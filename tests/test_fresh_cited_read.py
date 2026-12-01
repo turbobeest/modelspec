@@ -385,7 +385,7 @@ def test_the_plan_reads_its_own_data_dirs_terms(data, tmp_path, monkeypatch):
     run(data)
 
 
-def test_a_failed_queue_append_puts_the_card_back(data, monkeypatch):
+def test_a_failed_queue_append_changes_nothing(data, monkeypatch):
     planned = run(data)
     before = data.files()
 
@@ -404,3 +404,116 @@ def test_a_card_edit_after_planning_is_never_overwritten(data):
     with pytest.raises(tool.Refused):
         tool.apply(planned)
     assert data.files() == before
+
+
+def test_a_partial_queue_append_is_cut_back(data, monkeypatch):
+    planned = run(data)
+    before = data.files()
+
+    def partial(snapshot, lines):
+        with snapshot.path.open("ab") as fh:
+            fh.write(lines[:17])
+        raise OSError("disk full")
+    monkeypatch.setattr(tool, "append_exact", partial)
+    with pytest.raises(OSError):
+        tool.apply(planned)
+    assert data.files() == before
+
+
+def test_a_failed_card_write_is_half_done_and_a_rerun_finishes(data, monkeypatch):
+    planned = run(data)
+    real = tool.write_atomic
+
+    def fail(path, data_bytes):
+        raise OSError("read-only")
+    monkeypatch.setattr(tool, "write_atomic", fail)
+    with pytest.raises(tool.Refused) as caught:
+        tool.apply(planned)
+    assert caught.value.reason == "half_done"
+    assert len(data.events()) == 3
+    monkeypatch.setattr(tool, "write_atomic", real)
+    later = datetime(2026, 12, 1, 15, 31, tzinfo=UTC)
+    tool.apply(run(data, now=lambda: later))
+    claim = data.events()[-2]["claim"]
+    assert [s["source_id"] for s in claim["sources"]] == \
+        [s["source_id"] for s in data.fact()["sources"]] == ["terms"]
+    assert data.fact()["sources"][0]["retrieved_at"] == "2026-12-01T15:31:00Z"
+
+
+def test_hidden_text_is_not_a_quote_but_is_not_absent_either(data):
+    page = (f"<html><body><p>{FILLER}</p><div hidden><p>{QUOTE}</p></div>"
+            f"<span style='display: none'>per seat</span></body></html>").encode()
+    refused(data, "quote_not_found", request=serve({URL: page}))
+    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[],
+            absent=["per seat"], request=serve({URL: page}))
+
+
+def test_only_a_page_the_fact_cites_or_lists_is_read(data):
+    request = serve()
+    refused(data, "source_not_on_fact", source_id="moved", request=request)
+    assert request.calls == []
+    tool.apply(run(data, facet="licence.user_cap", quotes=[], absent=["per seat"]))
+
+
+def test_a_percent_encoded_host_is_never_requested(data):
+    data.sources[0]["url"] = "https://fa%C3%9F.cite.example/terms"
+    (data.root / "registry/sources.yaml").write_text(
+        yaml.safe_dump({"schema_version": 1, "sources": data.sources}))
+    request = serve()
+    refused(data, "host_unreadable", request=request)
+    assert request.calls == []
+
+
+def test_a_percent_encoded_redirect_host_is_never_requested(data):
+    request = serve({URL: (302, "https://fa%C3%9F.cite.example/x", b"")})
+    refused(data, "page_unreadable", request=request)
+    assert request.calls == [URL]
+
+
+def test_an_unregistered_redirect_path_is_not_kept(data):
+    hop = "https://terms.cite.example/" + MARKER
+    refused(data, "redirect_not_citable", request=serve({URL: (302, hop, b""), hop: PAGE}))
+
+
+def test_typed_spans_are_refused(data, monkeypatch, capsys):
+    class Tty:
+        def isatty(self):
+            return True
+
+        def read(self):
+            pytest.fail("read a terminal")
+    monkeypatch.setattr("sys.stdin", Tty())
+    argv = ["--data-dir", str(data.root), "--subject", SUBJECT, "--facet", FACET,
+            "--source", "terms", "--spans", "-"]
+    assert tool.main(argv, request=serve()) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "nothing_to_check"
+
+
+def test_a_comment_next_to_the_block_or_crlf_is_refused(data):
+    text = data.card.read_text()
+    data.card.write_text(text.replace("- facet: licence.user_cap",
+                                      "# a note on the user cap\n- facet: licence.user_cap"))
+    refused(data, "card_not_plain")
+    data.card.write_text(text.replace("\n", "\r\n"))
+    refused(data, "card_not_plain")
+
+
+def test_a_comment_elsewhere_is_kept(data):
+    text = data.card.read_text()
+    data.card.write_text(text.replace("- facet: model.context_window",
+                                      "# a note\n- facet: model.context_window"))
+    tool.apply(run(data))
+    assert "# a note\n- facet: model.context_window" in data.card.read_text()
+
+
+def test_the_filed_fact_is_cited_and_dated_by_the_read(data):
+    from decision.citation import fact_citation
+    from decision.retention import using_data_dir
+    from scripts.data_trust.catalogue import retrieved_on
+
+    tool.apply(run(data))
+    fact = data.fact()
+    with using_data_dir(data.root):
+        citation = fact_citation(fact, {s["id"]: s["url"] for s in data.sources})
+    assert citation["status"] == "cited"
+    assert retrieved_on(citation, {"terms"}) == "2026-12-01"
