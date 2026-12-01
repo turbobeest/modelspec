@@ -2,7 +2,7 @@
 
 import json
 import socket
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 import yaml
@@ -17,7 +17,8 @@ KEEP = "https://keep.example/model-1"
 NOW = datetime(2026, 12, 1, 15, 30, 45, 123456, tzinfo=UTC)
 MARKER = "SECRET-PAGE-MARKER"
 QUOTE = "You may use the Input and Output, provided your use complies with the Agreement."
-PAGE = (f"<html><body><p>Section 1.</p><p>You may use the  Input and Output, provided your use "
+FILLER = " ".join(f"Section {i} describes how the service handles requests." for i in range(12))
+PAGE = (f"<html><body><p>{FILLER}</p><p>You may use the  Input and Output, provided your use "
         f"complies with the\nAgreement.</p><script>var x = 'Seats per user';</script>"
         f"<p>{MARKER}</p></body></html>").encode()
 BODY = "\n# Example Model 1\n\nA body the writer keeps.\n"
@@ -48,7 +49,7 @@ def serve(pages=None):
 class Data:
     def __init__(self, root, monkeypatch):
         self.root = root
-        monkeypatch.setenv("MODELSPEC_DATA_DIR", str(root))
+        monkeypatch.delenv("MODELSPEC_DATA_DIR", raising=False)
         region = [{"id": "audit", "locator": {"kind": "page", "value": ""}}]
         self.sources = [
             {"id": "terms", "url": URL, "kind": "provider_terms", "publisher": "other",
@@ -62,9 +63,10 @@ class Data:
         ]
         self.facts = [
             {"facet": "model.context_window", "value": 1000, "state": "known",
-             "sources": [ref("model-page")]},
+             "sources": [ref("model-page")], "effective_from": date(2026, 9, 2)},
             {"facet": FACET, "value": "permitted_with_conditions", "state": "known",
-             "sources": [ref("model-page", "7"), ref("terms", "4")]},
+             "sources": [ref("model-page", "7"), ref("terms", "4")],
+             "effective_from": date(2026, 9, 2)},
             {"facet": "licence.user_cap", "value": "unbounded", "state": "known",
              "sources": [ref("terms", "4")], "checked_sources": ["old-page"]},
             {"facet": "licence.fine_tuning", "value": "prohibited", "state": "known",
@@ -145,7 +147,14 @@ def test_a_fresh_read_files_the_fact_cited_from_the_page_alone(data):
     assert source == {"source_id": "terms", "snapshot_ref": f"sha256:{sha256(PAGE)}",
                       "cited_regions": ["audit"], "retrieved_at": "2026-12-01T15:30:45Z"}
     assert fact["checked_sources"] == ["terms", "model-page"]
-    assert set(fact) == {"facet", "value", "state", "sources", "checked_sources"}
+    assert fact["effective_from"] == date(2026, 9, 2)
+    assert set(fact) == {"facet", "value", "state", "sources", "checked_sources",
+                         "effective_from"}
+    # Outside the fact's own block, every byte is kept.
+    after = data.card.read_text()
+    head = before[:before.index(f"- facet: {FACET}")]
+    tail = before[before.index("- facet: licence.user_cap"):]
+    assert after.startswith(head) and after.endswith(tail)
     # Every other fact and the card body are kept byte for byte.
     others = [f for f in data.front()["facts"] if f["facet"] != FACET]
     assert others == [f for f in data.facts if f["facet"] != FACET]
@@ -206,7 +215,7 @@ def test_an_absent_phrase_on_the_page_files_nothing(data):
 def test_quotes_fold_case_whitespace_and_typographic_marks(data):
     run(data, quotes=["you may use the input and output, provided your use complies with "
                       "the agreement."])
-    page = "<p>The “Service” — Model Studio’s terms.</p>".encode()
+    page = f"<p>{FILLER} The “Service” — Model Studio’s terms.</p>".encode()
     run(data, quotes=['the "service" - model studio\'s terms.'], request=serve({URL: page}))
 
 
@@ -286,14 +295,21 @@ def test_a_queue_event_after_the_read_is_refused(data):
     refused(data, "queue_ahead")
 
 
-def test_the_command_writes_only_with_write_and_prints_no_page_text(data, capsys):
+def spans(tmp_path, quote=(QUOTE,), absent=()):
+    path = tmp_path / "spans.json"
+    path.write_text(json.dumps({"quote": list(quote), "absent": list(absent)}))
+    return str(path)
+
+
+def test_the_command_writes_only_with_write_and_prints_no_page_text(data, tmp_path, capsys):
     argv = ["--data-dir", str(data.root), "--subject", SUBJECT, "--facet", FACET,
-            "--source", "terms", "--quote", QUOTE]
+            "--source", "terms", "--spans", spans(tmp_path)]
     before = data.files()
     assert tool.main(argv, request=serve()) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["outcome"] == "cited" and out["written"] is None and out["quotes_found"] == 1
     assert out["snapshot_ref"] == f"sha256:{sha256(PAGE)}"
+    assert out["fact_id"] == f"{SUBJECT}#{FACET}"
     assert data.files() == before
 
     assert tool.main([*argv, "--write"], request=serve()) == 0
@@ -301,6 +317,90 @@ def test_the_command_writes_only_with_write_and_prints_no_page_text(data, capsys
     assert json.loads(printed)["written"] == "models/example/model-1.md"
     assert MARKER not in printed and "Input and Output" not in printed
 
-    assert tool.main([*argv, "--quote", "not there"], request=serve()) == 1
+    argv[-1] = spans(tmp_path, quote=(QUOTE, "not there"))
+    assert tool.main(argv, request=serve()) == 1
     printed = capsys.readouterr().out
     assert json.loads(printed)["reason"] == "quote_not_found" and "not there" not in printed
+
+
+def test_a_bad_argument_is_not_echoed(data, capsys):
+    with pytest.raises(SystemExit):
+        tool.main(["--data-dir", str(data.root), "--quote", MARKER])
+    captured = capsys.readouterr()
+    assert MARKER not in captured.out + captured.err
+
+
+def test_a_malformed_spans_file_is_refused(data, tmp_path, capsys):
+    path = tmp_path / "spans.json"
+    path.write_text(json.dumps({"quote": QUOTE}))
+    argv = ["--data-dir", str(data.root), "--subject", SUBJECT, "--facet", FACET,
+            "--source", "terms", "--spans", str(path)]
+    assert tool.main(argv, request=serve()) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "nothing_to_check"
+
+
+def test_the_claim_carries_the_facts_stored_id(data):
+    data.facts[1]["id"] = "example/model-1#stored-id"
+    data.write()
+    tool.apply(run(data))
+    assert data.events()[-2]["claim"]["target"]["id"] == "example/model-1#stored-id"
+
+
+def test_the_claim_uses_the_cards_model_id(data):
+    front = data.front()
+    front["model_id"] = "example/Model-1"
+    data.card.write_text("---\n" + yaml.safe_dump(front, sort_keys=False) + "---\n" + BODY)
+    tool.apply(run(data))
+    assert data.events()[-1]["target"]["id"] == f"example/Model-1#{FACET}"
+
+
+def test_an_allowlisted_fact_is_refused(data):
+    path = data.root / tool.ALLOWLIST
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"schema_version": 1, "facts": [{"id": f"{SUBJECT}#{FACET}"}]}))
+    refused(data, "fact_allowlisted")
+
+
+def test_a_short_page_proves_nothing(data):
+    page = f"<html><body><script>{FILLER * 3}</script><p>{QUOTE}</p></body></html>".encode()
+    refused(data, "page_too_short", request=serve({URL: page}))
+
+
+def test_a_non_ascii_redirect_host_is_never_requested(data):
+    request = serve({URL: (302, "https://fa\u00df.cite.example/x", b"")})
+    refused(data, "page_unreadable", request=request)
+    assert request.calls == [URL]
+
+
+def test_a_redirect_with_a_query_is_not_kept(data):
+    refused(data, "redirect_not_citable",
+            request=serve({URL: (302, LOOP + "?t=" + MARKER, b""), LOOP + "?t=" + MARKER: PAGE}))
+
+
+def test_the_plan_reads_its_own_data_dirs_terms(data, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    (other / "registry").mkdir(parents=True)
+    (other / "registry/source-terms.json").write_text(json.dumps({"cite.example": "permits"}))
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(other))
+    run(data)
+
+
+def test_a_failed_queue_append_puts_the_card_back(data, monkeypatch):
+    planned = run(data)
+    before = data.files()
+
+    def fail(snapshot, lines):
+        raise OSError("disk full")
+    monkeypatch.setattr(tool, "append_exact", fail)
+    with pytest.raises(OSError):
+        tool.apply(planned)
+    assert data.files() == before
+
+
+def test_a_card_edit_after_planning_is_never_overwritten(data):
+    planned = run(data)
+    data.card.write_text(data.card.read_text().replace("Example Model 1", "Example Model One"))
+    before = data.files()
+    with pytest.raises(tool.Refused):
+        tool.apply(planned)
+    assert data.files() == before

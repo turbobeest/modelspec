@@ -121,11 +121,12 @@ Learned expensively during 2026-09-09/10.
     carries no machine verification: the engine returns `cited` and logs no
     record. Never write a verification record by hand. To file such a fact from a
     fresh read, use `scripts/fresh_cited_read.py` (MODEL-586): it reads the page
-    in memory with the gate's fetch, checks the spans you read (`--quote`, or
-    `--absent` for a value read from an absence) on its visible text, and cites
-    the one page with its sha256 and read time. The value does not change, no
-    page text or quote is written, and the queue gets `collected` and `checked`
-    (`cited`). Lifecycle facts are mostly
+    in memory with the gate's fetch, checks the spans you read (a spans file:
+    quotes, or absent phrases for a value read from an absence) on its visible
+    text, and cites the one page with its sha256 and read time. The checks show
+    the spans are on the page; you still read what the facet's rules require.
+    The value does not change, no page text or quote is written, and the queue
+    gets `collected` and `checked` (`cited`). Lifecycle facts are mostly
     cited from labs' deprecations pages, so the weekly rolling re-read
     (`scripts/evidence_reread.py`, `WATCHED_FACETS`) reads every page a
     `model.lifecycle` fact cites, keeps only the hash of its visible text

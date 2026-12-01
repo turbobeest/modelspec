@@ -1,7 +1,7 @@
 """File one card fact as a rule-14 citation of a fresh read of a cite-only page (MODEL-586).
 
 ``python -m scripts.fresh_cited_read --data-dir <data checkout> --subject <model id>
---facet <facet> --source <source id> (--quote TEXT | --absent TEXT)... [--region ID] [--write]``
+--facet <facet> --source <source id> --spans <file, or - for stdin> [--region ID] [--write]``
 
 Handoff rule 14 files a fact whose only stating page is on a cite-only host as a cited fact,
 with the page and the time it was read, and no machine verification. A fact cited from a
@@ -10,41 +10,56 @@ cite-only page beside a retainable one needs a counting verification of its valu
 undated (MODEL-411). This tool makes the read that dates it:
 
 - the page is fetched in memory with the rule-15 gate's own fetch
-  (``decision.cited_change._fetch``: redirects off, every hop on a cite-only host); no byte
-  is written anywhere;
-- each ``--quote`` (a span the operator read on the page) must occur in the page's visible
-  text and each ``--absent`` phrase must not (case, whitespace and typographic quotes folded).
-  The quotes, the phrases and the page text are never written or printed;
+  (``decision.cited_change._fetch``: redirects off, every hop on a cite-only host, ASCII hosts
+  only); no byte is written anywhere, and the page must have at least ``MIN_SILENT_TEXT``
+  characters of visible text, so a script shell or an error page proves nothing;
+- the spans file is JSON, ``{"quote": [...], "absent": [...]}``. Each quote (a span the
+  operator read on the page) must occur in the page's visible text and each absent phrase
+  must not (case, whitespace and typographic quotes folded). Spans never go on the command
+  line, and they, the page text and the redirect URLs' queries are never written or printed;
 - the fact keeps its value and state. Its ``sources`` become the one reference this read
   makes, with the fields ``SourceRef`` has: ``source_id``, ``snapshot_ref`` (the sha256 of
-  the page bytes), ``cited_regions`` (the source's registered region ids), ``retrieved_at``
-  (the fetch time, UTC) and ``resolved_urls`` (the redirect hops). Every source it cited
-  before stays in ``checked_sources``, so the rule-15 gate still counts it as registered;
+  the page bytes), ``cited_regions`` (the source's registered whole-page region ids),
+  ``retrieved_at`` (the fetch time, UTC) and ``resolved_urls`` (the redirect hops). Every
+  source it cited or checked before stays in ``checked_sources``, so the rule-15 gate still
+  counts it as registered;
 - the engine's ``decision.verify.verify`` must answer ``cited`` for the claim (no bytes read);
 - with ``--write`` the card's one fact block is replaced (every other byte kept) and the claim
-  is filed in ``verification/queue/events.jsonl``: ``collected``, then ``checked`` with outcome
-  ``cited``. Nothing is written to the verification log; there is no verification record.
+  is appended to ``verification/queue/events.jsonl`` under the fact's own id (its stored
+  ``id``, else ``<model_id>#<facet>``): ``collected``, then ``checked`` with outcome ``cited``.
+  The card is written first; if the queue then refuses, the card's old bytes are put back.
+  Nothing is written to the verification log; there is no verification record.
+
+The checks are mechanical: they show the spans are on the page that was read, not that the
+spans support the value. The operator reads the material the facet's rules require (rule 13,
+for example, needs the commercial terms read in full) and confirms the unchanged value; the
+quotes stand for that reading. A page whose text cannot be scoped to a region is read whole,
+so only a source's whole-page (``locator.kind: page``) regions are cited.
 
 It never changes a value (that is the rule-15 gate's work, ``scripts/cited_offering.py``),
 and it refuses a fact that carries a ``derivation`` (a cited change, a reconfirmation or an
-owner ruling keeps its own re-read path). Without ``--write`` it writes nothing. The output is
-one JSON line: the outcome, the refusal reason, counts, the snapshot ref and the read time.
+owner ruling keeps its own re-read path) or that the card-claim allow-list names. Without
+``--write`` it writes nothing. The output is one JSON line: the outcome, the refusal reason,
+counts, the snapshot ref and the read time.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import re
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from decision.cited_change import (
+    MIN_SILENT_TEXT,
     CitedChange,
     LookupFailed,
     _fetch,
@@ -54,20 +69,23 @@ from decision.cited_change import (
 )
 from decision.cited_reader import normalised_text, sha256
 from decision.model import DETERMINISTIC, SourceRef, TargetRef, VerificationActor
-from decision.retention import cite_only_status
+from decision.retention import cite_only_status, using_data_dir
 from decision.verify import Claim, Queue, Result, verify
-from scripts.file_owner_ruling import Refused as _ReplaceRefused
-from scripts.file_owner_ruling import Snapshot, _same, append_exact, replace_fact
+from scripts.file_owner_ruling import Refused as _OwnerRefused
+from scripts.file_owner_ruling import Snapshot, _front, _same, append_exact, load_yaml, replace_fact
 from scripts.refile_mixed_citations import QUEUE, event_target, event_time, write_atomic
 
 AGENT = "fresh-cited-read"
 METHOD = "rule-14-fresh-cited-read@1"
+#: The data repository's card-claim allow-list: a fact it names is held apart on purpose.
+ALLOWLIST = Path(".github/scripts/card_claim_sources_allowlist.json")
 
 #: Every named refusal.
 REFUSALS = (
-    "not_a_card_fact", "registry_lookup_failed", "fact_has_derivation", "unknown_facet",
-    "source_not_registered", "source_kind_not_permitted", "region_not_registered",
-    "host_unreadable", "host_not_cite_only", "redirect_to_retaining_host", "page_unreadable",
+    "not_a_card_fact", "registry_lookup_failed", "fact_has_derivation", "fact_allowlisted",
+    "unknown_facet", "source_not_registered", "source_kind_not_permitted",
+    "region_not_registered", "host_unreadable", "host_not_cite_only",
+    "redirect_to_retaining_host", "redirect_not_citable", "page_unreadable", "page_too_short",
     "nothing_to_check", "quote_not_found", "absent_phrase_found", "not_cited", "queue_ahead",
     "changed_since_planning",
 )
@@ -86,6 +104,7 @@ class Plan:
 
     subject: str
     facet: str
+    fact_id: str
     ref: SourceRef
     fact: dict[str, Any]
     claim: Claim
@@ -109,37 +128,66 @@ def fold(text: str) -> str:
 class _Urls:
     """The registry's source URLs, the one thing ``verify`` asks before it answers ``cited``."""
 
-    def __init__(self, sources: dict[str, Any]) -> None:
+    def __init__(self, sources: Mapping[str, Any]) -> None:
         self._urls = {k: v.get("url") for k, v in sources.items() if isinstance(v, dict)}
 
     def source_url(self, source_id: str) -> str:
         return str(self._urls.get(source_id) or "")
 
 
-def _regions(row: dict[str, Any], region: str | None) -> list[str]:
-    ids = [r.get("id") for r in row.get("cited_regions") or [] if isinstance(r, dict)]
-    ids = [i for i in ids if isinstance(i, str) and i]
-    if not ids:
-        raise Refused("region_not_registered", "the source registers no cited region")
+def _ascii_host(url: str) -> bool:
+    """A URL whose host is plain ASCII, so the host classed is the host requested."""
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    return bool(host) and host.isascii()
+
+
+def _citable(url: str) -> bool:
+    """A redirect hop fit to keep as citation metadata: http(s), ASCII host, no user, query or
+    fragment (a server could put text there)."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme in {"http", "https"} and _ascii_host(url) and not parts.query \
+        and not parts.fragment and "@" not in parts.netloc
+
+
+def _ascii_only(request: Callable[[str], tuple[int, str | None, bytes]]):
+    def guarded(url: str) -> tuple[int, str | None, bytes]:
+        if not _ascii_host(url):
+            raise ValueError("a non-ASCII host is not requested")
+        return request(url)
+    return guarded
+
+
+def _regions(row: Mapping[str, Any], region: str | None) -> list[str]:
+    """The source's whole-page region ids (or the one asked for): the read is not scoped."""
+    pages = [r.get("id") for r in row.get("cited_regions") or []
+             if isinstance(r, dict) and isinstance(r.get("id"), str) and r.get("id")
+             and (r.get("locator") or {}).get("kind") == "page"]
+    if not pages:
+        raise Refused("region_not_registered", "the source registers no whole-page region")
     if region is None:
-        return ids
-    if region not in ids:
-        raise Refused("region_not_registered", "the region is not one the source registers")
+        return pages
+    if region not in pages:
+        raise Refused("region_not_registered", "not a whole-page region of the source")
     return [region]
 
 
-def new_fact(old: dict[str, Any], ref: SourceRef) -> dict[str, Any]:
-    """The fact with ``ref`` as its one source; every other key kept in its order. Every source
-    it cited or checked before stays in ``checked_sources``."""
+def new_fact(old: Mapping[str, Any], ref: SourceRef) -> dict[str, Any]:
+    """The fact with ``ref`` as its one source; every other key kept in its order and type.
+    The cited source and every source it cited or checked before are in ``checked_sources``."""
     earlier = [r.get("source_id") for r in old.get("sources") or [] if isinstance(r, dict)]
     checked = list(dict.fromkeys(
         s for s in [ref.source_id, *(old.get("checked_sources") or []), *earlier]
         if isinstance(s, str) and s))
-    fact = dict(old)
+    fact = copy.deepcopy(dict(old))
     fact["sources"] = [ref.model_dump(mode="json")]
     fact["checked_sources"] = checked
-    # A plain copy: shared objects would dump as YAML anchors and aliases.
-    return json.loads(json.dumps(fact))
+    return fact
 
 
 def _queue_lines(claim: Claim, result: Result, at: datetime) -> bytes:
@@ -151,32 +199,49 @@ def _queue_lines(claim: Claim, result: Result, at: datetime) -> bytes:
         return queue.path.read_bytes()
 
 
-def _check_queue(snapshot: Snapshot, target: tuple[str, str], at: datetime) -> None:
+def _check_queue(snapshot: Snapshot, fact_id: str, at: datetime) -> None:
+    """No event of any kind for the fact is dated after the read, so the new claim is latest."""
     try:
         for line in (snapshot.data or b"").decode("utf-8").splitlines():
             if not line.strip():
                 continue
             event = json.loads(line)
-            if event.get("event") in {"collected", "checked"} and event_target(event) == target \
-                    and event_time(event) > at:
+            if event_target(event) == ("fact", fact_id) and event_time(event) > at:
                 raise Refused("queue_ahead", "a queue event for this fact is dated after the read")
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, AttributeError):
         raise Refused("registry_lookup_failed", "the queue does not parse") from None
+
+
+def _allowlisted(data_dir: Path, fact_id: str) -> bool:
+    path = data_dir / ALLOWLIST
+    if not path.is_file():
+        return False
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8")).get("facts") or []
+    except (OSError, ValueError, AttributeError):
+        raise Refused("registry_lookup_failed", "the allow-list does not parse") from None
+    return any(isinstance(e, dict) and e.get("id") == fact_id for e in entries)
 
 
 def plan(*, data_dir: str | Path, subject: str, facet: str, source_id: str,
          quotes: Sequence[str] = (), absent: Sequence[str] = (), region: str | None = None,
          request: Callable[[str], tuple[int, str | None, bytes]] = _http_once,
          now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> Plan:
-    """Read the page in memory and plan the filing, or raise ``Refused``. Writes nothing."""
+    """Read the page in memory and plan the filing, or raise ``Refused``. Writes nothing.
+    Host classes come from ``data_dir``'s own terms register."""
+    with using_data_dir(Path(data_dir)):
+        return _plan(Path(data_dir), subject, facet, source_id, quotes, absent, region,
+                     request, now)
+
+
+def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, now) -> Plan:
     from decision.registry import default
 
-    data_dir = Path(data_dir)
     if subject_kind(subject) != "model":
         raise Refused("not_a_card_fact", "the subject is not a model id")
     checks = [fold(q) for q in quotes], [fold(a) for a in absent]
     if not any(checks) or not all(all(c) for c in checks):
-        raise Refused("nothing_to_check", "give at least one non-empty --quote or --absent")
+        raise Refused("nothing_to_check", "give at least one non-empty quote or absent phrase")
     try:
         found = lookup(subject, facet, data_dir)
     except LookupFailed as error:
@@ -184,6 +249,15 @@ def plan(*, data_dir: str | Path, subject: str, facet: str, source_id: str,
     old = dict(found.fact)
     if "derivation" in old:
         raise Refused("fact_has_derivation", "a derived fact keeps its own re-read path")
+    card = Snapshot.read(found.path)
+    try:
+        front = load_yaml(_front(card.data.decode("utf-8"))[0])
+    except (ValueError, TypeError, AttributeError):
+        raise Refused("registry_lookup_failed", "the card does not parse") from None
+    # The id the build and the card-claim check key the fact by.
+    fact_id = old.get("id") or f"{front.get('model_id') or subject}#{facet}"
+    if not isinstance(fact_id, str) or _allowlisted(data_dir, fact_id):
+        raise Refused("fact_allowlisted", "the card-claim allow-list holds this fact apart")
     try:
         facet_def = default().facet(facet)
     except KeyError:
@@ -195,19 +269,24 @@ def plan(*, data_dir: str | Path, subject: str, facet: str, source_id: str,
         raise Refused("source_kind_not_permitted",
                       f"{row.get('kind')} is not a permitted source kind for {facet}")
     regions = _regions(row, region)
-    status = cite_only_status(row["url"])
+    status = cite_only_status(row["url"]) if _ascii_host(row["url"]) else None
     if status is None:
-        raise Refused("host_unreadable", "the source URL does not parse")
+        raise Refused("host_unreadable", "the source URL does not parse or its host is not ASCII")
     if not status:
         raise Refused("host_not_cite_only", "the host retains copies, so the verified path applies")
 
-    fetched = _fetch(row["url"], request)
+    fetched = _fetch(row["url"], _ascii_only(request))
     read_at = now().astimezone(UTC).replace(microsecond=0)
     if isinstance(fetched, CitedChange):
         reason = fetched.reason if fetched.reason in REFUSALS else "page_unreadable"
-        raise Refused(reason, fetched.detail)
+        raise Refused(reason, "the page was not read")
     page, resolved = fetched
+    del fetched
+    if not all(_citable(url) for url in resolved):
+        raise Refused("redirect_not_citable", "a redirect hop has a query, fragment or user part")
     text = fold(normalised_text(page))
+    if len(text) < MIN_SILENT_TEXT:
+        raise Refused("page_too_short", "the page has too little visible text to be read")
     missing = sum(1 for q in checks[0] if q not in text)
     if missing:
         raise Refused("quote_not_found",
@@ -217,76 +296,96 @@ def plan(*, data_dir: str | Path, subject: str, facet: str, source_id: str,
         raise Refused("absent_phrase_found",
                       f"{present} of {len(checks[1])} absent phrases are on the page")
     page_sha = sha256(page)
-    del page, text, fetched
+    del page, text
 
     ref = SourceRef(source_id=source_id, snapshot_ref=f"sha256:{page_sha}",
                     cited_regions=regions, retrieved_at=read_at, resolved_urls=list(resolved))
-    target = TargetRef(kind="fact", id=f"{subject}#{facet}")
+    target = TargetRef(kind="fact", id=fact_id)
     claim = Claim(target=target, subject=subject, names=found.names, field=facet,
                   value=old.get("value"),
                   collector=VerificationActor(agent=AGENT, model_family=DETERMINISTIC,
                                               method=METHOD),
                   sources=(ref,), unit=facet_def.unit, label=facet_def.label,
                   state=old.get("state"))
-    result = verify(claim, _Urls(dict(found.sources)), [], today=read_at.date())
+    result = verify(claim, _Urls(found.sources), [], today=read_at.date())
     if result.outcome != "cited":
         raise Refused("not_cited", f"verify answered {result.outcome}")
 
-    card = Snapshot.read(found.path)
     queue = Snapshot.read(data_dir / QUEUE)
-    _check_queue(queue, (target.kind, target.id), read_at)
+    _check_queue(queue, fact_id, read_at)
     fact = new_fact(old, ref)
     try:
         new_text = replace_fact(card.data.decode("utf-8"), card=True, row_id=None, facet=facet,
                                 fact=fact, expect=old)
-    except _ReplaceRefused as error:
+    except _OwnerRefused as error:
         raise Refused("changed_since_planning", error.detail) from None
     lines = _queue_lines(claim, Result(target, "cited", reason=result.reason), read_at)
-    return Plan(subject, facet, ref, fact, claim, card, queue, new_text.encode("utf-8"), lines,
-                len(checks[0]), len(checks[1]))
+    return Plan(subject, facet, fact_id, ref, fact, claim, card, queue,
+                new_text.encode("utf-8"), lines, len(checks[0]), len(checks[1]))
 
 
 def apply(result: Plan) -> Path:
-    """Append the claim to the exact queue planning read, then replace the card."""
+    """Write the card, then append the claim to the exact queue planning read. If the queue
+    refuses, the card's planned-against bytes are put back."""
     for snapshot in (result.queue, result.card):
         if not _same(snapshot.path, snapshot.data):
             raise Refused("changed_since_planning", f"{snapshot.path.name} changed since planning")
-    append_exact(result.queue, result.queue_lines)
-    if not _same(result.card.path, result.card.data):
-        raise Refused("changed_since_planning", "the card changed since planning")
     write_atomic(result.card.path, result.new_text)
+    try:
+        append_exact(result.queue, result.queue_lines)
+    except BaseException as error:
+        if _same(result.card.path, result.new_text):
+            write_atomic(result.card.path, result.card.data)
+        if isinstance(error, _OwnerRefused):
+            raise Refused("changed_since_planning", error.detail) from None
+        raise
     return result.card.path
 
 
+def read_spans(source: str) -> tuple[list[str], list[str]]:
+    """``{"quote": [...], "absent": [...]}`` from a file or stdin (``-``)."""
+    try:
+        text = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+        spans = json.loads(text)
+        quote, absent = spans.get("quote") or [], spans.get("absent") or []
+        if set(spans) - {"quote", "absent"} or not all(
+                isinstance(x, list) and all(isinstance(s, str) for s in x)
+                for x in (quote, absent)):
+            raise ValueError
+    except (OSError, ValueError, AttributeError):
+        raise Refused("nothing_to_check", "the spans file is not the expected JSON") from None
+    return quote, absent
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):  # never echo an argument
+        self.exit(2, "fresh_cited_read: bad arguments (see --help)\n")
+
+
 def main(argv: list[str] | None = None, *, request=_http_once) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = _Parser(description=__doc__.splitlines()[0])
     ap.add_argument("--data-dir", required=True, type=Path)
     ap.add_argument("--subject", required=True, help="the model id")
     ap.add_argument("--facet", required=True)
     ap.add_argument("--source", required=True, help="the registered cite-only source id to read")
-    ap.add_argument("--quote", action="append", default=[],
-                    help="a span read on the page that states the value (never written)")
-    ap.add_argument("--absent", action="append", default=[],
-                    help="a phrase the page must not contain, for a value read from an "
-                         "absence (never written)")
-    ap.add_argument("--region", help="one of the source's registered region ids (default: all)")
+    ap.add_argument("--spans", required=True,
+                    help='a JSON file (or - for stdin): {"quote": [...], "absent": [...]}')
+    ap.add_argument("--region", help="one of the source's whole-page region ids (default: all)")
     ap.add_argument("--write", action="store_true", help="write the card and the queue")
     args = ap.parse_args(argv)
-    from decision.retention import use_data_dir
-
-    use_data_dir(args.data_dir)
     out: dict[str, Any] = {"subject": args.subject, "facet": args.facet}
     try:
+        quotes, absent = read_spans(args.spans)
         planned = plan(data_dir=args.data_dir, subject=args.subject, facet=args.facet,
-                       source_id=args.source, quotes=args.quote, absent=args.absent,
+                       source_id=args.source, quotes=quotes, absent=absent,
                        region=args.region, request=request)
         written = str(apply(planned).relative_to(args.data_dir)) if args.write else None
     except Refused as refusal:
         out.update(outcome="refused", reason=refusal.reason, detail=refusal.detail)
         print(json.dumps(out))
         return 1
-    out.update(outcome="cited", quotes_found=planned.quotes, absent_checked=planned.absent,
-               snapshot_ref=planned.ref.snapshot_ref,
+    out.update(outcome="cited", fact_id=planned.fact_id, quotes_found=planned.quotes,
+               absent_checked=planned.absent, snapshot_ref=planned.ref.snapshot_ref,
                retrieved_at=planned.ref.retrieved_at.isoformat(),
                resolved_urls=[str(u) for u in planned.ref.resolved_urls], written=written)
     print(json.dumps(out))
