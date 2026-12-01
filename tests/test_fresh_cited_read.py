@@ -394,7 +394,7 @@ def test_a_failed_queue_append_changes_nothing(data, monkeypatch):
     planned = run(data)
     before = data.files()
 
-    def fail(handle, lines):
+    def fail(fd, lines):
         raise OSError("disk full")
     monkeypatch.setattr(tool, "_write", fail)
     with pytest.raises(OSError):
@@ -415,9 +415,9 @@ def test_a_partial_queue_append_is_cut_back(data, monkeypatch):
     planned = run(data)
     before = data.files()
 
-    def partial(handle, lines):
-        handle.write(lines[:17])
-        handle.flush()
+    def partial(fd, lines):
+        import os
+        os.write(fd, lines[:17])
         raise OSError("disk full")
     monkeypatch.setattr(tool, "_write", partial)
     with pytest.raises(OSError):
@@ -465,7 +465,7 @@ def test_a_failed_append_never_cuts_another_writers_line(data, monkeypatch):
     planned = run(data)
     foreign = b'{"event": "checked", "at": "2026-11-02T00:00:00+00:00"}\n'
 
-    def raced(handle, lines):
+    def raced(fd, lines):
         with data.queue.open("ab") as fh:
             fh.write(foreign)
         raise OSError("raced")

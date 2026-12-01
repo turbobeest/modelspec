@@ -437,33 +437,41 @@ def apply(result: Plan) -> Path:
     return result.card.path
 
 
-def _write(handle, data: bytes) -> None:
-    handle.write(data)
-    handle.flush()
-    os.fsync(handle.fileno())
+def _write(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+    os.fsync(fd)
+
+
+def _read_all(fd: int) -> bytes:
+    size = os.fstat(fd).st_size
+    return os.pread(fd, size, 0) if size else b""
 
 
 def _append(snapshot: Snapshot, ours: bytes) -> None:
-    """Append ``ours`` only to the exact bytes planning read. If the write itself fails, cut
-    the file back to those bytes, and only when what follows them is a strict prefix of
-    ``ours``: a failure before the write, or another writer's line, cuts nothing."""
+    """Append ``ours`` only to the exact bytes planning read, unbuffered. If the write itself
+    fails, cut the file back to those bytes, and only when what follows them is a strict prefix
+    of ``ours``: a failure before the write, or another writer's line, cuts nothing."""
     planned = snapshot.data or b""
     if planned and not planned.endswith(b"\n"):
         raise Refused("changed_since_planning", "the queue lacks a final newline")
-    with open(snapshot.path, "a+b") as handle:
-        handle.seek(0)
-        if handle.read() != planned:
+    fd = os.open(snapshot.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        if _read_all(fd) != planned:
             raise Refused("changed_since_planning", "the queue changed since planning")
         try:
-            _write(handle, ours)
+            _write(fd, ours)
         except BaseException:
-            handle.seek(0)
-            extra = handle.read()[len(planned):]
-            if extra and len(extra) < len(ours) and ours.startswith(extra):
-                handle.truncate(len(planned))
-                handle.flush()
-                os.fsync(handle.fileno())
+            current = _read_all(fd)
+            extra = current[len(planned):]
+            if current[:len(planned)] == planned and extra and len(extra) < len(ours) \
+                    and ours.startswith(extra):
+                os.ftruncate(fd, len(planned))
+                os.fsync(fd)
             raise
+    finally:
+        os.close(fd)
 
 
 def _check_only_the_block(before: str, after: str) -> None:
