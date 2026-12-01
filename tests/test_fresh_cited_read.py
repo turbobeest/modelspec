@@ -567,3 +567,42 @@ def test_the_filed_fact_is_cited_and_dated_by_the_read(data):
         citation = fact_citation(fact, {s["id"]: s["url"] for s in data.sources})
     assert citation["status"] == "cited"
     assert retrieved_on(citation, {"terms"}) == "2026-12-01"
+
+
+def test_a_refused_append_never_cuts_a_foreign_prefix(data, monkeypatch):
+    planned = run(data)
+    foreign = planned.queue_lines[:10]
+    real = tool.append_exact
+
+    def raced(snapshot, lines):
+        with snapshot.path.open("ab") as fh:
+            fh.write(foreign)
+        return real(snapshot, lines)
+    monkeypatch.setattr(tool, "append_exact", raced)
+    with pytest.raises(tool.Refused) as caught:
+        tool.apply(planned)
+    assert caught.value.reason == "changed_since_planning"
+    assert data.queue.read_bytes().endswith(foreign)
+
+
+def test_finish_writes_the_latest_read_time_of_an_unchanged_page(data, monkeypatch):
+    tool.apply(run(data))
+    later = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
+    planned = run(data, now=lambda: later)
+    real = tool.write_atomic
+    monkeypatch.setattr(tool, "write_atomic", lambda *a: (_ for _ in ()).throw(OSError("ro")))
+    with pytest.raises(tool.Refused):
+        tool.apply(planned)
+    monkeypatch.setattr(tool, "write_atomic", real)
+    assert data.fact()["sources"][0]["retrieved_at"] == "2026-12-01T15:30:45Z"
+    tool.finish(data_dir=data.root, subject=SUBJECT, facet=FACET)
+    assert data.fact()["sources"][0]["retrieved_at"] == "2026-12-02T09:00:00Z"
+
+
+def test_a_hidden_inline_word_is_not_absent(data):
+    page = (f"<html><body><p>{FILLER}</p><span hidden>user<em>name</em></span>"
+            f"<script>var seatcap = 1;</script></body></html>").encode()
+    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
+            absent=["username"], request=serve({URL: page}))
+    run(data, facet="licence.user_cap", quotes=[ANCHOR], absent=["seatcap"],
+        request=serve({URL: page}))

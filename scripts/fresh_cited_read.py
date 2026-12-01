@@ -184,8 +184,9 @@ class _Visible(HTMLParser):
     VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
                       "meta", "source", "track", "wbr"})
 
-    def __init__(self) -> None:
+    def __init__(self, *, hidden_too: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        self.hidden_too = hidden_too
         self.stack: list[tuple[str, bool]] = []
         self.parts: list[str] = []
 
@@ -220,13 +221,16 @@ class _Visible(HTMLParser):
                 return
 
     def handle_data(self, data):
-        if not (self.stack and self.stack[-1][1]):
+        if self.stack and self.stack[-1][0] in self.SKIP:
+            return
+        if self.hidden_too or not (self.stack and self.stack[-1][1]):
             self.parts.append(data)
 
 
-def visible_text(page: bytes) -> str:
-    """The page's shown text, in memory only."""
-    parser = _Visible()
+def visible_text(page: bytes, *, hidden_too: bool = False) -> str:
+    """The page's shown text (with ``hidden_too``, hidden elements' text as well; never a
+    script's or a style's), inline words kept whole, in memory only."""
+    parser = _Visible(hidden_too=hidden_too)
     parser.feed(page.decode("utf-8", "replace"))
     parser.close()
     return "".join(parser.parts)
@@ -371,7 +375,7 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
         raise Refused("quote_not_found",
                       f"{missing} of {len(checks[0])} quotes are not on the page")
     # An absent phrase must be nowhere in the page, hidden text included.
-    everything = fold(normalised_text(page))
+    everything = fold(normalised_text(page)) + " \n " + fold(visible_text(page, hidden_too=True))
     present = sum(1 for a in checks[1] if a in everything or a in shown)
     if present:
         raise Refused("absent_phrase_found",
@@ -422,10 +426,11 @@ def apply(result: Plan) -> Path:
                               f"{snapshot.path.name} changed since planning")
         try:
             append_exact(result.queue, result.queue_lines)
-        except BaseException as error:
+        except _OwnerRefused as error:
+            # append_exact refuses before it writes: there is nothing of ours to cut back.
+            raise Refused("changed_since_planning", error.detail) from None
+        except BaseException:
             _cut_back(path, result.queue.data or b"", result.queue_lines)
-            if isinstance(error, _OwnerRefused):
-                raise Refused("changed_since_planning", error.detail) from None
             raise
         try:
             if not _same(result.card.path, result.card.data):
@@ -495,19 +500,21 @@ def finish(*, data_dir: str | Path, subject: str, facet: str) -> Path:
                 or latest.state != old.get("state"):
             raise Refused("changed_since_planning", "the latest claim is not a filing to finish")
         (ref,) = latest.sources
-        if [r.get("source_id") for r in old.get("sources") or []] == [ref.source_id] \
-                and old["sources"][0].get("snapshot_ref") == ref.snapshot_ref:
-            return found.path  # already finished
         fact = new_fact(old, ref)
+        if json.dumps(fact, sort_keys=True, default=str) == \
+                json.dumps(old, sort_keys=True, default=str):
+            return found.path  # already finished
         try:
             new_text = replace_fact(card.data.decode("utf-8"), card=True, row_id=None,
                                     facet=facet, fact=fact, expect=old)
         except _OwnerRefused as error:
             raise Refused("changed_since_planning", error.detail) from None
         _check_only_the_block(card.data.decode("utf-8"), new_text)
-        if not _same(card.path, card.data):
-            raise Refused("changed_since_planning", "the card changed")
-        write_atomic(card.path, new_text.encode("utf-8"))
+        with open(queue.path, "a+b") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            if not _same(queue.path, queue.data) or not _same(card.path, card.data):
+                raise Refused("changed_since_planning", "the queue or the card changed")
+            write_atomic(card.path, new_text.encode("utf-8"))
         return card.path
 
 
