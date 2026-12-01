@@ -2552,7 +2552,9 @@ def _refresh_arena_boards(
         for model_id, benchmark, reason, diffs, outcome in skips:
             kind = _skip_class(reason, diffs, outcome)
             classes[kind] = classes.get(kind, 0) + 1
-            if not blocked:
+            # A ruled row that needs a new ruling is reported even when the revision gate
+            # holds the board: the gate writes nothing, and it must not hide the row.
+            if not blocked or kind == "owner-ruling":
                 report.failures.append(RowFailure(model_id, benchmark, board.source_url, reason))
                 summary["failures"].append(reason)
         summary["rows_skipped"] = classes

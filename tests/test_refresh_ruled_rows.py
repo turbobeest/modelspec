@@ -253,3 +253,37 @@ def test_an_arena_ruled_row_is_kept_only_at_the_value_a_refresh_would_store(
         assert kept == [row] and failures == []
     else:
         assert kept == [] and [f.reason for f in failures] == [refresh.RULED_ROW_DIFFERS]
+
+
+def test_a_blocked_arena_revision_gate_still_reports_a_changed_ruled_row(
+    monkeypatch, tmp_path: Path,
+) -> None:
+    from tests import test_arena_revision as arena
+
+    root = tmp_path / "repo"
+    premier, other = arena._catalogue(root, cited="aaaaaaaaaaaa")
+    text = premier.read_text(encoding="utf-8")
+    anchor = "    id: lab/premier#old\n"
+    premier.write_text(text.replace(anchor, anchor + """    derivation:
+      owner_ruling:
+        subject: lab/premier
+        facet: arena_elo_overall
+        epoch: e1
+        value: 1100.0
+        state: known
+        ruled_by: owner
+        ruled_at: '2026-11-01'
+        ticket: MODEL-1
+        source_ids: [model-160-arena-text]
+        resolves: []
+        basis: synthetic
+"""), encoding="utf-8")
+    before = premier.read_bytes()
+
+    report = arena._refresh_catalogue(monkeypatch, root, tmp_path / "copies", latest=True)
+
+    assert premier.read_bytes() == before
+    assert any("benchmark_version still names a revision" in f.reason for f in report.failures)
+    assert [(f.model_id, f.reason) for f in report.failures
+            if f.reason == refresh.RULED_ROW_DIFFERS] == [
+        ("lab/premier", refresh.RULED_ROW_DIFFERS)]
