@@ -394,9 +394,9 @@ def test_a_failed_queue_append_changes_nothing(data, monkeypatch):
     planned = run(data)
     before = data.files()
 
-    def fail(snapshot, lines):
+    def fail(handle, lines):
         raise OSError("disk full")
-    monkeypatch.setattr(tool, "append_exact", fail)
+    monkeypatch.setattr(tool, "_write", fail)
     with pytest.raises(OSError):
         tool.apply(planned)
     assert data.files() == before
@@ -415,11 +415,11 @@ def test_a_partial_queue_append_is_cut_back(data, monkeypatch):
     planned = run(data)
     before = data.files()
 
-    def partial(snapshot, lines):
-        with snapshot.path.open("ab") as fh:
-            fh.write(lines[:17])
+    def partial(handle, lines):
+        handle.write(lines[:17])
+        handle.flush()
         raise OSError("disk full")
-    monkeypatch.setattr(tool, "append_exact", partial)
+    monkeypatch.setattr(tool, "_write", partial)
     with pytest.raises(OSError):
         tool.apply(planned)
     assert data.files() == before
@@ -465,11 +465,11 @@ def test_a_failed_append_never_cuts_another_writers_line(data, monkeypatch):
     planned = run(data)
     foreign = b'{"event": "checked", "at": "2026-11-02T00:00:00+00:00"}\n'
 
-    def raced(snapshot, lines):
-        with snapshot.path.open("ab") as fh:
+    def raced(handle, lines):
+        with data.queue.open("ab") as fh:
             fh.write(foreign)
         raise OSError("raced")
-    monkeypatch.setattr(tool, "append_exact", raced)
+    monkeypatch.setattr(tool, "_write", raced)
     with pytest.raises(OSError):
         tool.apply(planned)
     assert data.queue.read_bytes().endswith(foreign)
@@ -572,13 +572,10 @@ def test_the_filed_fact_is_cited_and_dated_by_the_read(data):
 def test_a_refused_append_never_cuts_a_foreign_prefix(data, monkeypatch):
     planned = run(data)
     foreign = planned.queue_lines[:10]
-    real = tool.append_exact
-
-    def raced(snapshot, lines):
-        with snapshot.path.open("ab") as fh:
-            fh.write(foreign)
-        return real(snapshot, lines)
-    monkeypatch.setattr(tool, "append_exact", raced)
+    # Another writer's bytes land after the outer check: the append reads them and refuses.
+    monkeypatch.setattr(tool, "_same", lambda path, expected: True)
+    with data.queue.open("ab") as fh:
+        fh.write(foreign)
     with pytest.raises(tool.Refused) as caught:
         tool.apply(planned)
     assert caught.value.reason == "changed_since_planning"
@@ -606,3 +603,10 @@ def test_a_hidden_inline_word_is_not_absent(data):
             absent=["username"], request=serve({URL: page}))
     run(data, facet="licence.user_cap", quotes=[ANCHOR], absent=["seatcap"],
         request=serve({URL: page}))
+
+
+def test_a_noscript_inline_word_is_not_absent(data):
+    page = (f"<html><body><p>{FILLER}</p><noscript>user<em>name</em></noscript>"
+            f"</body></html>").encode()
+    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
+            absent=["username"], request=serve({URL: page}))

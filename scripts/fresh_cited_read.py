@@ -87,7 +87,7 @@ from decision.model import DETERMINISTIC, SourceRef, TargetRef, VerificationActo
 from decision.retention import cite_only_status, using_data_dir
 from decision.verify import Claim, Queue, Result, verify
 from scripts.file_owner_ruling import Refused as _OwnerRefused
-from scripts.file_owner_ruling import Snapshot, _front, _same, append_exact, load_yaml, replace_fact
+from scripts.file_owner_ruling import Snapshot, _front, _same, load_yaml, replace_fact
 from scripts.refile_mixed_citations import QUEUE, event_target, event_time, write_atomic
 
 AGENT = "fresh-cited-read"
@@ -187,7 +187,8 @@ class _Visible(HTMLParser):
     def __init__(self, *, hidden_too: bool = False) -> None:
         super().__init__(convert_charrefs=True)
         self.hidden_too = hidden_too
-        self.stack: list[tuple[str, bool]] = []
+        #: (tag, hidden from a reader, inside a script or style)
+        self.stack: list[tuple[str, bool, bool]] = []
         self.parts: list[str] = []
 
     def _hidden(self, tag: str, attrs) -> bool:
@@ -209,8 +210,9 @@ class _Visible(HTMLParser):
             self.parts.append(" ")
         if tag in self.VOID:
             return
-        inside = bool(self.stack) and self.stack[-1][1]
-        self.stack.append((tag, inside or self._hidden(tag, attrs)))
+        hidden, raw = self.stack[-1][1:] if self.stack else (False, False)
+        self.stack.append((tag, hidden or self._hidden(tag, attrs),
+                           raw or tag in {"script", "style"}))
 
     def handle_endtag(self, tag):
         if tag in self.BLOCK:
@@ -221,9 +223,9 @@ class _Visible(HTMLParser):
                 return
 
     def handle_data(self, data):
-        if self.stack and self.stack[-1][0] in self.SKIP:
-            return
-        if self.hidden_too or not (self.stack and self.stack[-1][1]):
+        hidden, raw = self.stack[-1][1:] if self.stack else (False, False)
+        # With ``hidden_too`` every text node counts but a script's or a style's.
+        if (self.hidden_too and not raw) or not hidden:
             self.parts.append(data)
 
 
@@ -424,14 +426,7 @@ def apply(result: Plan) -> Path:
             if not _same(snapshot.path, snapshot.data):
                 raise Refused("changed_since_planning",
                               f"{snapshot.path.name} changed since planning")
-        try:
-            append_exact(result.queue, result.queue_lines)
-        except _OwnerRefused as error:
-            # append_exact refuses before it writes: there is nothing of ours to cut back.
-            raise Refused("changed_since_planning", error.detail) from None
-        except BaseException:
-            _cut_back(path, result.queue.data or b"", result.queue_lines)
-            raise
+        _append(result.queue, result.queue_lines)
         try:
             if not _same(result.card.path, result.card.data):
                 raise OSError("the card changed")
@@ -442,17 +437,33 @@ def apply(result: Plan) -> Path:
     return result.card.path
 
 
-def _cut_back(path: Path, planned: bytes, ours: bytes) -> None:
-    """Drop this filing's own partial append: only when the file is the planned bytes followed by
-    a strict prefix of this filing's lines. Anything else (another writer's line) is kept."""
-    with open(path, "r+b") as handle:
-        current = handle.read()
-        extra = current[len(planned):]
-        if current[:len(planned)] == planned and extra and len(extra) < len(ours) \
-                and ours.startswith(extra):
-            handle.truncate(len(planned))
-            handle.flush()
-            os.fsync(handle.fileno())
+def _write(handle, data: bytes) -> None:
+    handle.write(data)
+    handle.flush()
+    os.fsync(handle.fileno())
+
+
+def _append(snapshot: Snapshot, ours: bytes) -> None:
+    """Append ``ours`` only to the exact bytes planning read. If the write itself fails, cut
+    the file back to those bytes, and only when what follows them is a strict prefix of
+    ``ours``: a failure before the write, or another writer's line, cuts nothing."""
+    planned = snapshot.data or b""
+    if planned and not planned.endswith(b"\n"):
+        raise Refused("changed_since_planning", "the queue lacks a final newline")
+    with open(snapshot.path, "a+b") as handle:
+        handle.seek(0)
+        if handle.read() != planned:
+            raise Refused("changed_since_planning", "the queue changed since planning")
+        try:
+            _write(handle, ours)
+        except BaseException:
+            handle.seek(0)
+            extra = handle.read()[len(planned):]
+            if extra and len(extra) < len(ours) and ours.startswith(extra):
+                handle.truncate(len(planned))
+                handle.flush()
+                os.fsync(handle.fileno())
+            raise
 
 
 def _check_only_the_block(before: str, after: str) -> None:
