@@ -181,3 +181,58 @@ def test_run_reports_a_ruled_row_whose_board_value_changed(monkeypatch, tmp_path
             if f.source == refresh.FINBENCH_URL] == [
         ("openai/gpt-5-4", refresh.RULED_ROW_DIFFERS)]
     assert report.boards["finbenchmark"]["models_reconfirmed"] == 7
+
+
+def test_an_unruled_twin_of_a_ruled_row_is_refused_so_the_ruled_row_is_never_found() -> None:
+    # The run finds a planned row again by benchmark, stored name and score; a twin
+    # without a ruling must not lead it to the ruled row.
+    ruled = _ruled(evidence("Changed Model", 80.0), 80.0)
+    twin = evidence("Changed Model", 80.0)
+    observations, failures, marks, kept = _plan([ruled, twin])
+    assert observations == [] and marks == [] and kept == []
+    assert sorted(f.reason for f in failures) == sorted(
+        [refresh.RULED_ROW_DIFFERS, refresh.RULED_ROW_TWIN])
+
+
+ARENA_DATASET = "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset"
+
+
+def _arena_board(tmp_path: Path, rating: float):
+    url = (f"{ARENA_DATASET}/resolve/0123456789abcdef0123456789abcdef01234567/"
+           "text/latest-00000-of-00001.parquet")
+    projection = refresh.readers.document(
+        [{"model_name": "Example Model", "rating": rating,
+          "leaderboard_publish_date": "2026-11-01"}],
+        url=url, page_ref="sha256:" + "b" * 64, read_date="2026-11-11", note="test",
+    )
+    return refresh._reading_from_projection(
+        key="arena:text", source_id="arena-source", benchmarks=("arena_elo_overall",),
+        source_url=url, projected=projection, observed_at="2026-11-11",
+        value_field="rating", store=refresh.CopyStore(tmp_path / "copies"),
+        card_urls=(ARENA_DATASET,),
+    )
+
+
+def _arena_row(score: float) -> dict:
+    return {"benchmark_id": "arena_elo_overall", "model_id_as_evaluated": "Example Model",
+            "score": score, "unit": "elo", "source_url": ARENA_DATASET}
+
+
+@pytest.mark.parametrize(("rating", "kept_expected"), [
+    pytest.param(1234.567, True, id="rounds-to-the-ruled-two-decimals"),
+    pytest.param(1234.58, False, id="one-hundredth-higher"),
+    pytest.param(1234.56, False, id="one-hundredth-lower"),
+])
+def test_an_arena_ruled_row_is_kept_only_at_the_value_a_refresh_would_store(
+    tmp_path: Path, rating: float, kept_expected: bool,
+) -> None:
+    row = _ruled(_arena_row(1234.57), 1234.57)
+    kept: list = []
+    observations, failures, marks = refresh._plan_observations(
+        "lab/model", "models/lab/model.md", [row], _arena_board(tmp_path, rating),
+        ruled_kept=kept)
+    assert observations == [] and marks == []
+    if kept_expected:
+        assert kept == [row] and failures == []
+    else:
+        assert kept == [] and [f.reason for f in failures] == [refresh.RULED_ROW_DIFFERS]

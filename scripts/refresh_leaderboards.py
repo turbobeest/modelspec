@@ -1218,8 +1218,19 @@ def _plan_observations(
     observations: list[RowObservation] = []
     failures: list[RowFailure] = []
     marks: list[PublicationMark] = []
+    # The callers find a planned row again by benchmark, stored name and score. A row
+    # without a ruling that shares those with a ruled row could lead them to the ruled
+    # row, so it is refused too.
+    ruled_keys = {_lookup_key(row) for row in evidence_rows
+                  if isinstance(row, Mapping) and _ruled_value(row) is not None}
     for evidence in evidence_rows:
         if not _row_is_tracked(board, evidence):
+            continue
+        if _ruled_value(evidence) is None and _lookup_key(evidence) in ruled_keys:
+            failures.append(RowFailure(
+                model_id, str(evidence.get("benchmark_id")), board.source_url,
+                RULED_ROW_TWIN,
+            ))
             continue
         arena_board = board.key.startswith("arena:")
         stored_name = str(evidence.get("model_id_as_evaluated") or "")
@@ -1835,7 +1846,21 @@ RULED_ROW_EMPTY = (
 )
 
 
+RULED_ROW_TWIN = (
+    "row shares its benchmark, stored name and score with an owner-ruled row; "
+    "not rewritten"
+)
+
 _MALFORMED_RULING = object()
+
+
+def _lookup_key(row: Mapping[str, Any]) -> tuple[object, object, object]:
+    """How the run finds a planned row again: benchmark, stored name and score."""
+    try:
+        score: object = float(row.get("score"))
+    except (TypeError, ValueError):
+        score = row.get("score")
+    return (row.get("benchmark_id"), row.get("model_id_as_evaluated"), score)
 
 
 def _ruled_value(row: Mapping[str, Any]) -> object:
@@ -1857,8 +1882,10 @@ def _ruled_value(row: Mapping[str, Any]) -> object:
 def _board_shows_ruled_value(row: Mapping[str, Any], board_value: float) -> bool:
     """The board's value is the ruled value, and the row still stores that value.
 
-    Equality is exact up to float noise from unit scaling (a fraction board times 100),
-    never the half-unit tolerance a reread uses: a ruling fixed one number."""
+    The board value is the score the card would store (``_stored_score``: an Arena
+    dataset-root row keeps two decimals, as every refresh stores it). Equality is exact up
+    to float noise from unit scaling (a fraction board times 100, an absolute 1e-9), never
+    the half-unit tolerance a reread uses: a ruling fixed one number."""
     ruled = _ruled_value(row)
     if ruled is None or ruled is _MALFORMED_RULING:
         return False
@@ -1868,7 +1895,7 @@ def _board_shows_ruled_value(row: Mapping[str, Any], board_value: float) -> bool
         return False
 
     def same(a: float, b: float) -> bool:
-        return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+        return math.isclose(a, b, rel_tol=0.0, abs_tol=1e-9)
 
     return same(float(ruled), stored) and same(float(board_value), float(ruled))
 
@@ -2290,7 +2317,7 @@ def _skip_class(reason: str, diffs: Sequence[Diff] = (), outcome: str = "") -> s
         return "no-unique-row"
     if text.startswith("empty cell for ") and text.endswith("; not marked"):
         return "empty-cell-not-marked"
-    if text in (RULED_ROW_DIFFERS, RULED_ROW_EMPTY):
+    if text in (RULED_ROW_DIFFERS, RULED_ROW_EMPTY, RULED_ROW_TWIN):
         return "owner-ruling"
     if text.startswith("verifier"):
         return "verifier"
