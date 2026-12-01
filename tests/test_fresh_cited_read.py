@@ -16,6 +16,7 @@ LOOP = "https://other.cite.example/moved"
 KEEP = "https://keep.example/model-1"
 NOW = datetime(2026, 12, 1, 15, 30, 45, 123456, tzinfo=UTC)
 MARKER = "SECRET-PAGE-MARKER"
+ANCHOR = "Section 1 describes how the service handles requests."
 QUOTE = "You may use the Input and Output, provided your use complies with the Agreement."
 FILLER = " ".join(f"Section {i} describes how the service handles requests." for i in range(12))
 PAGE = (f"<html><body><p>{FILLER}</p><p>You may use the  Input and Output, provided your use "
@@ -189,8 +190,8 @@ def test_no_page_text_or_quote_is_written_anywhere(data):
     assert not (data.root / "verification/log.jsonl").exists()
 
 
-def test_an_absence_reading_files_with_no_quote(data):
-    tool.apply(run(data, facet="licence.user_cap", quotes=[],
+def test_an_absence_reading_files_with_an_anchor_quote(data):
+    tool.apply(run(data, facet="licence.user_cap", quotes=[ANCHOR],
                    absent=["monthly active users", "per seat"]))
     fact = data.fact("licence.user_cap")
     assert fact["value"] == "unbounded" and [s["source_id"] for s in fact["sources"]] == ["terms"]
@@ -199,7 +200,7 @@ def test_an_absence_reading_files_with_no_quote(data):
 
 def test_script_text_is_not_page_text(data):
     """The visible text is what is read: a phrase only in a script does not count."""
-    tool.apply(run(data, facet="licence.user_cap", quotes=[], absent=["seats per user"]))
+    tool.apply(run(data, facet="licence.user_cap", quotes=[ANCHOR], absent=["seats per user"]))
 
 
 def test_a_quote_not_on_the_page_files_nothing(data):
@@ -208,7 +209,7 @@ def test_a_quote_not_on_the_page_files_nothing(data):
 
 
 def test_an_absent_phrase_on_the_page_files_nothing(data):
-    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[],
+    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
             absent=["provided your use"])
 
 
@@ -223,6 +224,7 @@ def test_nothing_to_check_is_refused_before_any_request(data):
     request = serve()
     refused(data, "nothing_to_check", quotes=[], request=request)
     refused(data, "nothing_to_check", quotes=["  "], request=request)
+    refused(data, "nothing_to_check", quotes=[], absent=["per seat"], request=request)
     assert request.calls == []
 
 
@@ -239,9 +241,12 @@ def test_a_redirect_to_a_retaining_host_is_refused(data):
 
 
 def test_a_redirect_between_cite_only_hosts_is_recorded(data):
+    data.facts[1]["sources"].append(ref("moved", "5"))
+    data.write()
     tool.apply(run(data, request=serve({URL: (301, LOOP, b""), LOOP: PAGE})))
     (source,) = data.fact()["sources"]
     assert source["resolved_urls"] == [LOOP]
+    assert data.fact()["checked_sources"] == ["terms", "model-page", "moved"]
     (claimed,) = data.events()[-2]["claim"]["sources"]
     assert claimed["resolved_urls"] == [LOOP]
 
@@ -420,7 +425,7 @@ def test_a_partial_queue_append_is_cut_back(data, monkeypatch):
     assert data.files() == before
 
 
-def test_a_failed_card_write_is_half_done_and_a_rerun_finishes(data, monkeypatch):
+def test_a_failed_card_write_is_half_done_and_finish_needs_no_read(data, monkeypatch, capsys):
     planned = run(data)
     real = tool.write_atomic
 
@@ -432,19 +437,61 @@ def test_a_failed_card_write_is_half_done_and_a_rerun_finishes(data, monkeypatch
     assert caught.value.reason == "half_done"
     assert len(data.events()) == 3
     monkeypatch.setattr(tool, "write_atomic", real)
-    later = datetime(2026, 12, 1, 15, 31, tzinfo=UTC)
-    tool.apply(run(data, now=lambda: later))
+
+    def no_read(url):
+        pytest.fail("finish read a page")
+    argv = ["--data-dir", str(data.root), "--subject", SUBJECT, "--facet", FACET, "--finish"]
+    assert tool.main(argv, request=no_read) == 0
+    assert json.loads(capsys.readouterr().out)["outcome"] == "finished"
     claim = data.events()[-2]["claim"]
-    assert [s["source_id"] for s in claim["sources"]] == \
-        [s["source_id"] for s in data.fact()["sources"]] == ["terms"]
-    assert data.fact()["sources"][0]["retrieved_at"] == "2026-12-01T15:31:00Z"
+    (source,) = data.fact()["sources"]
+    assert [s["source_id"] for s in claim["sources"]] == [source["source_id"]] == ["terms"]
+    assert source["snapshot_ref"] == claim["sources"][0]["snapshot_ref"]
+    assert data.fact()["checked_sources"] == ["terms", "model-page"]
+    before = data.files()
+    assert tool.main(argv, request=no_read) == 0  # already finished: nothing changes
+    assert data.files() == before
+
+
+def test_finish_refuses_a_claim_this_tool_did_not_file(data, capsys):
+    argv = ["--data-dir", str(data.root), "--subject", SUBJECT, "--facet", FACET, "--finish"]
+    before = data.files()
+    assert tool.main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "changed_since_planning"
+    assert data.files() == before
+
+
+def test_a_failed_append_never_cuts_another_writers_line(data, monkeypatch):
+    planned = run(data)
+    foreign = b'{"event": "checked", "at": "2026-11-02T00:00:00+00:00"}\n'
+
+    def raced(snapshot, lines):
+        with snapshot.path.open("ab") as fh:
+            fh.write(foreign)
+        raise OSError("raced")
+    monkeypatch.setattr(tool, "append_exact", raced)
+    with pytest.raises(OSError):
+        tool.apply(planned)
+    assert data.queue.read_bytes().endswith(foreign)
+
+
+def test_a_redirect_to_a_page_the_fact_does_not_cite_is_refused(data):
+    refused(data, "redirect_not_citable", request=serve({URL: (301, LOOP, b""), LOOP: PAGE}))
+
+
+def test_inline_markup_does_not_split_a_word(data):
+    page = f"<html><body><p>{FILLER}</p><p>The user<em>name</em> field.</p></body></html>"
+    page = page.encode()
+    run(data, quotes=["the username field"], request=serve({URL: page}))
+    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
+            absent=["username"], request=serve({URL: page}))
 
 
 def test_hidden_text_is_not_a_quote_but_is_not_absent_either(data):
     page = (f"<html><body><p>{FILLER}</p><div hidden><p>{QUOTE}</p></div>"
             f"<span style='display: none'>per seat</span></body></html>").encode()
     refused(data, "quote_not_found", request=serve({URL: page}))
-    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[],
+    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
             absent=["per seat"], request=serve({URL: page}))
 
 
@@ -452,7 +499,10 @@ def test_only_a_page_the_fact_cites_or_lists_is_read(data):
     request = serve()
     refused(data, "source_not_on_fact", source_id="moved", request=request)
     assert request.calls == []
-    tool.apply(run(data, facet="licence.user_cap", quotes=[], absent=["per seat"]))
+    tool.apply(run(data, facet="licence.user_cap", quotes=[ANCHOR], absent=["per seat"]))
+    data.facts[1]["checked_sources"] = ["moved"]
+    data.write()
+    refused(data, "source_not_on_fact", source_id="moved")
 
 
 def test_a_percent_encoded_host_is_never_requested(data):

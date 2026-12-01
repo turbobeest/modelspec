@@ -9,18 +9,18 @@ cite-only page beside a retainable one needs a counting verification of its valu
 (MODEL-422), and a fact whose cite-only reference has no fetch hash or no read time stays
 undated (MODEL-411). This tool makes the read that dates it:
 
-- the page is one the fact already cites or lists (which page states a fact is curation's
-  choice), of a kind the facet permits, on a cite-only host. It is fetched in memory with the
-  rule-15 gate's own fetch (``decision.cited_change._fetch``: redirects off, every hop on a
-  cite-only host, plain-ASCII hosts only); no byte is written anywhere. A redirect hop is kept
-  only when it is a registered source URL. The page must show at least ``MIN_SILENT_TEXT``
+- the page is one the fact already cites (which page states a fact is curation's choice), of
+  a kind the facet permits, on a cite-only host. It is fetched in memory with the rule-15
+  gate's own fetch (``decision.cited_change._fetch``: redirects off, every hop on a cite-only
+  host, plain-ASCII hosts only); no byte is written anywhere. A redirect hop is kept only when
+  it is the URL of a page the fact cites. The page must show at least ``MIN_SILENT_TEXT``
   characters, so a script shell proves nothing;
-- the spans file is JSON, ``{"quote": [...], "absent": [...]}``. Each quote (a span the
-  operator read on the page) must occur in the page's visible text and each absent phrase
-  must not (case, whitespace and typographic quotes folded). A quote counts only in shown text
-  (not in a script or a hidden element); an absent phrase must be nowhere, hidden text
-  included. Spans never go on the command line (nor typed at a terminal), and neither they
-  nor the page text are ever written or printed;
+- the spans file is JSON, ``{"quote": [...], "absent": [...]}``, with at least one quote (an
+  absence alone proves no reading). Each quote (a span the operator read on the page) must
+  occur in the page's shown text (not in a script or a hidden element) and each absent phrase
+  must be nowhere on it, hidden text included (case, whitespace and typographic quotes
+  folded). Spans never go on the command line (nor typed at a terminal), and neither they nor
+  the page text are ever written or printed;
 - the fact keeps its value and state. Its ``sources`` become the one reference this read
   makes, with the fields ``SourceRef`` has: ``source_id``, ``snapshot_ref`` (the sha256 of
   the page bytes), ``cited_regions`` (the source's registered whole-page region ids),
@@ -32,8 +32,9 @@ undated (MODEL-411). This tool makes the read that dates it:
   is appended to ``verification/queue/events.jsonl`` under the fact's own id (its stored
   ``id``, else ``<model_id>#<facet>``): ``collected``, then ``checked`` with outcome ``cited``.
   Under a lock on the queue file the claim is appended first (a failed append is cut back),
-  then the card is replaced; a card that then fails to write is ``half_done``, and a rerun
-  finishes it. A card with carriage returns, or a comment by the fact's block, is refused.
+  then the card is replaced; a card that then fails to write is ``half_done``, and
+  ``--finish`` writes it from the filed claim, with no new read. A card with carriage
+  returns, or a comment by the fact's block, is refused.
   Nothing is written to the verification log; there is no verification record.
 
 The checks are mechanical: they show the spans are on the page that was read, not that the
@@ -41,6 +42,11 @@ spans support the value. The operator reads the material the facet's rules requi
 for example, needs the commercial terms read in full) and confirms the unchanged value; the
 quotes stand for that reading. A page whose text cannot be scoped to a region is read whole,
 so only a source's whole-page (``locator.kind: page``) regions are cited.
+
+Limits, by design: other writers of the data checkout take no lock, so the byte checks are
+their guard (one operator, one worktree per ticket); a process killed mid-append can leave a
+partial queue line for a person to repair; styles from stylesheets are not rendered, so the
+shown-text check is a guard, not a renderer.
 
 It never changes a value (that is the rule-15 gate's work, ``scripts/cited_offering.py``),
 and it refuses a fact that carries a ``derivation`` (a cited change, a reconfirmation or an
@@ -190,13 +196,24 @@ class _Visible(HTMLParser):
             or found.get("aria-hidden", "").lower() == "true" \
             or "display:none" in style or "visibility:hidden" in style
 
+    #: Tags that start a new line of text; text inside any other tag runs on (``user<em>name``).
+    BLOCK = frozenset({"address", "article", "aside", "blockquote", "br", "dd", "details", "div",
+                       "dl", "dt", "figcaption", "figure", "footer", "form", "h1", "h2", "h3",
+                       "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre",
+                       "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead",
+                       "tr", "ul", "body", "html"})
+
     def handle_starttag(self, tag, attrs):
+        if tag in self.BLOCK:
+            self.parts.append(" ")
         if tag in self.VOID:
             return
         inside = bool(self.stack) and self.stack[-1][1]
         self.stack.append((tag, inside or self._hidden(tag, attrs)))
 
     def handle_endtag(self, tag):
+        if tag in self.BLOCK:
+            self.parts.append(" ")
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
                 del self.stack[i:]
@@ -212,7 +229,7 @@ def visible_text(page: bytes) -> str:
     parser = _Visible()
     parser.feed(page.decode("utf-8", "replace"))
     parser.close()
-    return " ".join(parser.parts)
+    return "".join(parser.parts)
 
 
 def _regions(row: Mapping[str, Any], region: str | None) -> list[str]:
@@ -292,8 +309,9 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
     if subject_kind(subject) != "model":
         raise Refused("not_a_card_fact", "the subject is not a model id")
     checks = [fold(q) for q in quotes], [fold(a) for a in absent]
-    if not any(checks) or not all(all(c) for c in checks):
-        raise Refused("nothing_to_check", "give at least one non-empty quote or absent phrase")
+    if not checks[0] or not all(all(c) for c in checks):
+        raise Refused("nothing_to_check",
+                      "give at least one quote (an absent phrase alone proves no reading)")
     try:
         found = lookup(subject, facet, data_dir)
     except LookupFailed as error:
@@ -322,9 +340,10 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
     if row.get("kind") not in facet_def.permitted_source_kinds:
         raise Refused("source_kind_not_permitted",
                       f"{row.get('kind')} is not a permitted source kind for {facet}")
-    if source_id not in found.registered_ids:
-        # Which page states the fact is curation's choice; a fresh read re-reads one of them.
-        raise Refused("source_not_on_fact", "the fact does not cite or list this source")
+    cited = {r.get("source_id") for r in old.get("sources") or [] if isinstance(r, dict)}
+    if source_id not in cited:
+        # Which page states the fact is curation's choice; a fresh read re-reads one it cites.
+        raise Refused("source_not_on_fact", "the fact does not cite this source")
     regions = _regions(row, region)
     status = cite_only_status(row["url"]) if _ascii_host(row["url"]) else None
     if status is None:
@@ -339,10 +358,11 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
         raise Refused(reason, "the page was not read")
     page, resolved = fetched
     del fetched
-    registered = {str(r.get("url")) for r in found.sources.values() if isinstance(r, dict)}
-    if not all(url in registered for url in resolved):
-        # A hop is kept as citation metadata only when the registry already names it.
-        raise Refused("redirect_not_citable", "a redirect hop is not a registered source URL")
+    own = {str(found.sources[i].get("url")) for i in cited
+           if isinstance(found.sources.get(i), dict)}
+    if not all(url in own for url in resolved):
+        # A hop is kept as citation metadata only when it is a page the fact already cites.
+        raise Refused("redirect_not_citable", "a redirect hop is not a page the fact cites")
     shown = fold(visible_text(page))
     if len(shown) < MIN_SILENT_TEXT:
         raise Refused("page_too_short", "the page has too little visible text to be read")
@@ -403,7 +423,7 @@ def apply(result: Plan) -> Path:
         try:
             append_exact(result.queue, result.queue_lines)
         except BaseException as error:
-            _cut_back(path, result.queue.data or b"")
+            _cut_back(path, result.queue.data or b"", result.queue_lines)
             if isinstance(error, _OwnerRefused):
                 raise Refused("changed_since_planning", error.detail) from None
             raise
@@ -412,16 +432,19 @@ def apply(result: Plan) -> Path:
                 raise OSError("the card changed")
             write_atomic(result.card.path, result.new_text)
         except OSError:
-            raise Refused("half_done", "the claim is filed but the card is not; run it again") \
+            raise Refused("half_done", "the claim is filed but the card is not; run --finish") \
                 from None
     return result.card.path
 
 
-def _cut_back(path: Path, planned: bytes) -> None:
-    """Drop a partial append: only bytes after the planned prefix, and only if it is intact."""
+def _cut_back(path: Path, planned: bytes, ours: bytes) -> None:
+    """Drop this filing's own partial append: only when the file is the planned bytes followed by
+    a strict prefix of this filing's lines. Anything else (another writer's line) is kept."""
     with open(path, "r+b") as handle:
         current = handle.read()
-        if len(current) > len(planned) and current[:len(planned)] == planned:
+        extra = current[len(planned):]
+        if current[:len(planned)] == planned and extra and len(extra) < len(ours) \
+                and ours.startswith(extra):
             handle.truncate(len(planned))
             handle.flush()
             os.fsync(handle.fileno())
@@ -438,6 +461,54 @@ def _check_only_the_block(before: str, after: str) -> None:
     removed = before[start:len(before) - end]
     if any(line.lstrip().startswith("#") for line in removed.splitlines()):
         raise Refused("card_not_plain", "a comment sits in or next to the fact's block")
+
+
+def finish(*, data_dir: str | Path, subject: str, facet: str) -> Path:
+    """Finish a ``half_done`` filing without a new read: write the card from the fact's latest
+    filed claim, when that claim is this tool's, cites one source, and states the value and
+    state the card still holds."""
+    data_dir = Path(data_dir)
+    with using_data_dir(data_dir):
+        try:
+            found = lookup(subject, facet, data_dir)
+        except LookupFailed as error:
+            raise Refused("registry_lookup_failed", str(error)) from None
+        old = dict(found.fact)
+        card = Snapshot.read(found.path)
+        if b"\r" in (card.data or b""):
+            raise Refused("card_not_plain", "the card has carriage returns; it is not edited here")
+        front = load_yaml(_front(card.data.decode("utf-8"))[0])
+        fact_id = old.get("id") or f"{front.get('model_id') or subject}#{facet}"
+        queue = Snapshot.read(data_dir / QUEUE)
+        latest = None
+        try:
+            events = [json.loads(x) for x in (queue.data or b"").decode("utf-8").splitlines()
+                      if x.strip()]
+            for event in sorted(events, key=event_time):
+                if event.get("event") == "collected" and event_target(event) == ("fact", fact_id):
+                    latest = Claim.from_dict(event["claim"])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise Refused("registry_lookup_failed", "the queue does not parse") from None
+        if latest is None or latest.collector.agent != AGENT or latest.collector.method != METHOD \
+                or len(latest.sources) != 1 or "derivation" in old \
+                or json.dumps(latest.value) != json.dumps(old.get("value")) \
+                or latest.state != old.get("state"):
+            raise Refused("changed_since_planning", "the latest claim is not a filing to finish")
+        (ref,) = latest.sources
+        if [r.get("source_id") for r in old.get("sources") or []] == [ref.source_id] \
+                and old["sources"][0].get("snapshot_ref") == ref.snapshot_ref:
+            return found.path  # already finished
+        fact = new_fact(old, ref)
+        try:
+            new_text = replace_fact(card.data.decode("utf-8"), card=True, row_id=None,
+                                    facet=facet, fact=fact, expect=old)
+        except _OwnerRefused as error:
+            raise Refused("changed_since_planning", error.detail) from None
+        _check_only_the_block(card.data.decode("utf-8"), new_text)
+        if not _same(card.path, card.data):
+            raise Refused("changed_since_planning", "the card changed")
+        write_atomic(card.path, new_text.encode("utf-8"))
+        return card.path
 
 
 def read_spans(source: str) -> tuple[list[str], list[str]]:
@@ -467,13 +538,27 @@ def main(argv: list[str] | None = None, *, request=_http_once) -> int:
     ap.add_argument("--data-dir", required=True, type=Path)
     ap.add_argument("--subject", required=True, help="the model id")
     ap.add_argument("--facet", required=True)
-    ap.add_argument("--source", required=True, help="the registered cite-only source id to read")
-    ap.add_argument("--spans", required=True,
+    ap.add_argument("--source", help="the registered cite-only source id to read")
+    ap.add_argument("--spans",
                     help='a JSON file (or - for stdin): {"quote": [...], "absent": [...]}')
     ap.add_argument("--region", help="one of the source's whole-page region ids (default: all)")
     ap.add_argument("--write", action="store_true", help="write the card and the queue")
+    ap.add_argument("--finish", action="store_true",
+                    help="finish a half_done filing from its filed claim (no read)")
     args = ap.parse_args(argv)
     out: dict[str, Any] = {"subject": args.subject, "facet": args.facet}
+    if args.finish:
+        try:
+            path = finish(data_dir=args.data_dir, subject=args.subject, facet=args.facet)
+        except Refused as refusal:
+            out.update(outcome="refused", reason=refusal.reason, detail=refusal.detail)
+            print(json.dumps(out))
+            return 1
+        out.update(outcome="finished", written=str(path.relative_to(args.data_dir)))
+        print(json.dumps(out))
+        return 0
+    if not args.source or not args.spans:
+        ap.error("")
     try:
         quotes, absent = read_spans(args.spans)
         planned = plan(data_dir=args.data_dir, subject=args.subject, facet=args.facet,
