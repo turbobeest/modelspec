@@ -1218,15 +1218,16 @@ def _plan_observations(
     observations: list[RowObservation] = []
     failures: list[RowFailure] = []
     marks: list[PublicationMark] = []
-    # The callers find a planned row again by benchmark, stored name and score. A row
-    # without a ruling that shares those with a ruled row could lead them to the ruled
-    # row, so it is refused too.
-    ruled_keys = {_lookup_key(row) for row in evidence_rows
+    # The callers find a planned row again among rows without a ruling
+    # (``_unruled_row``), and the card writer finds it by ``evidence_key``. A row
+    # without a ruling whose evidence key is a ruled row's could lead the writer to
+    # the ruled row, so it is refused too.
+    ruled_keys = {evidence_key(dict(row)) for row in evidence_rows
                   if isinstance(row, Mapping) and _ruled_value(row) is not None}
     for evidence in evidence_rows:
         if not _row_is_tracked(board, evidence):
             continue
-        if _ruled_value(evidence) is None and _lookup_key(evidence) in ruled_keys:
+        if _ruled_value(evidence) is None and evidence_key(dict(evidence)) in ruled_keys:
             failures.append(RowFailure(
                 model_id, str(evidence.get("benchmark_id")), board.source_url,
                 RULED_ROW_TWIN,
@@ -1847,20 +1848,22 @@ RULED_ROW_EMPTY = (
 
 
 RULED_ROW_TWIN = (
-    "row shares its benchmark, stored name and score with an owner-ruled row; "
-    "not rewritten"
+    "row shares its evidence key (benchmark, source, stored name, score) with an "
+    "owner-ruled row; not rewritten"
 )
 
 _MALFORMED_RULING = object()
 
 
-def _lookup_key(row: Mapping[str, Any]) -> tuple[object, object, object]:
-    """How the run finds a planned row again: benchmark, stored name and score."""
-    try:
-        score: object = float(row.get("score"))
-    except (TypeError, ValueError):
-        score = row.get("score")
-    return (row.get("benchmark_id"), row.get("model_id_as_evaluated"), score)
+def _unruled_row(rows: Iterable[Mapping[str, Any]], benchmark: str, model: str,
+                 score: float) -> Mapping[str, Any]:
+    """The planned row again, by benchmark, stored name and score. Only a row without an
+    owner ruling is planned (``_plan_observations``), so a ruled row is never returned."""
+    return next(row for row in rows
+                if row.get("benchmark_id") == benchmark
+                and row.get("model_id_as_evaluated") == model
+                and float(row["score"]) == score
+                and _ruled_value(row) is None)
 
 
 def _ruled_value(row: Mapping[str, Any]) -> object:
@@ -2510,10 +2513,8 @@ def _refresh_arena_boards(
             for failure in failures:
                 skips.append((failure.model_id, failure.benchmark, failure.reason, (), ""))
             for observation in observations:
-                old = next(row for row in relevant
-                           if row["benchmark_id"] == observation.benchmark
-                           and row.get("model_id_as_evaluated") == observation.model
-                           and float(row["score"]) == observation.old_value)
+                old = _unruled_row(relevant, observation.benchmark, observation.model,
+                                   observation.old_value)
                 prepared, reason, diffs, outcome = _prepare_refreshed_row(
                     model_id, old, observation, board, fronts[model_id],
                     regions, extractors, observed_at, collector,
@@ -3252,18 +3253,13 @@ def run(*, observed_at: str, dry_run: bool, root: Path = ROOT,
                 for mark in marks:
                     if mark.kind != "newly_marked":
                         continue
-                    old = next(row for row in relevant
-                               if row.get("benchmark_id") == mark.benchmark
-                               and row.get("model_id_as_evaluated") == mark.model
-                               and float(row["score"]) == mark.score)
+                    old = _unruled_row(relevant, mark.benchmark, mark.model, mark.score)
                     updated = dict(old)
                     updated["not_published_since"] = mark.day
                     pending_updates.setdefault(path, []).append((evidence_key(old), updated))
                 for observation in observations:
-                    old = next(row for row in relevant
-                               if row["benchmark_id"] == observation.benchmark
-                               and row.get("model_id_as_evaluated") == observation.model
-                               and float(row["score"]) == observation.old_value)
+                    old = _unruled_row(relevant, observation.benchmark, observation.model,
+                                       observation.old_value)
                     if board.cite_only and observation.changed:
                         # A cited row is never overwritten: a different value is an alert.
                         failure = RowFailure(

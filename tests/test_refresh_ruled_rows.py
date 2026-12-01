@@ -8,6 +8,7 @@ new ruling and the row is still not rewritten. Rows without a ruling refresh as 
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -183,15 +184,31 @@ def test_run_reports_a_ruled_row_whose_board_value_changed(monkeypatch, tmp_path
     assert report.boards["finbenchmark"]["models_reconfirmed"] == 7
 
 
-def test_an_unruled_twin_of_a_ruled_row_is_refused_so_the_ruled_row_is_never_found() -> None:
-    # The run finds a planned row again by benchmark, stored name and score; a twin
-    # without a ruling must not lead it to the ruled row.
+def test_an_unruled_twin_with_the_ruled_rows_evidence_key_is_refused() -> None:
+    # The card writer finds a row by its evidence key; a twin without a ruling must not
+    # lead it to the ruled row.
     ruled = _ruled(evidence("Changed Model", 80.0), 80.0)
     twin = evidence("Changed Model", 80.0)
     observations, failures, marks, kept = _plan([ruled, twin])
     assert observations == [] and marks == [] and kept == []
     assert sorted(f.reason for f in failures) == sorted(
         [refresh.RULED_ROW_DIFFERS, refresh.RULED_ROW_TWIN])
+
+
+def test_a_distinguishable_unruled_twin_still_refreshes_and_the_lookup_skips_the_ruled_row(
+) -> None:
+    ruled = _ruled(evidence("Changed Model", 80.0), 80.0)
+    other = "https://example.test/other.json"
+    twin = {**evidence("Changed Model", 80.0), "source_url": other}
+    # The board answers for both card URLs, so both rows are planned against it.
+    board = dataclasses.replace(_board(), card_urls=frozenset({URL, other}))
+    observations, failures, _marks = refresh._plan_observations(
+        "lab/model", "models/lab/model.md", [ruled, twin], board, ruled_kept=[])
+    assert [f.reason for f in failures] == [refresh.RULED_ROW_DIFFERS]
+    assert [(o.model, o.old_value, o.new_value) for o in observations] == [
+        ("Changed Model", 80.0, 81.5)]
+    found = refresh._unruled_row([ruled, twin], "fixture_benchmark", "Changed Model", 80.0)
+    assert found is twin
 
 
 ARENA_DATASET = "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset"
