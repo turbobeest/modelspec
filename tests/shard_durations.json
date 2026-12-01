@@ -324,6 +324,7 @@
   "tests/test_refresh_final_address.py": 9.648,
   "tests/test_refresh_left_stale.py": 0.04,
   "tests/test_refresh_read_day.py": 0.026,
+  "tests/test_refresh_ruled_rows.py": 7.63,
   "tests/test_relations.py": 34.754,
   "tests/test_relax_single.py": 0.097,
   "tests/test_release_blog.py": 1.998,
