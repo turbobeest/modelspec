@@ -356,6 +356,8 @@ class RefreshReport:
     left_stale: list[RowFailure] = field(default_factory=list)
     #: Rows whose source listed them with no value, or listed a value again.
     not_published: list[PublicationMark] = field(default_factory=list)
+    #: Owner-ruled rows the board still shows at the ruled value: read, left as they are.
+    ruled_kept: list[tuple[str, tuple[object, ...]]] = field(default_factory=list)
     added: int = 0
     #: Arena rows on boards this run left whole. Skips and a revision gate are not counted.
     arena_rows_left: int = 0
@@ -1193,8 +1195,14 @@ def _plan_observations(
     revision: str = "",
     tracked: Sequence[TrackedRow] | None = None,
     front: Mapping[str, Any] | None = None,
+    ruled_kept: list[Mapping[str, Any]] | None = None,
 ) -> tuple[list[RowObservation], list[RowFailure], list[PublicationMark]]:
     """Plan observations of existing rows; never add one.
+
+    A row that carries ``derivation.owner_ruling`` is never observed (MODEL-478). While
+    the board shows the ruled value it is appended to ``ruled_kept`` and left as it is;
+    a board that shows another value, or an empty cell, is a ``RowFailure``
+    (``RULED_ROW_DIFFERS``, ``RULED_ROW_EMPTY``) and the row is not rewritten or marked.
 
     ``front`` is the card's front matter. With it, an effort word that is part of
     the card's own name ("Mistral Medium") is not read as an effort (MODEL-568).
@@ -1287,6 +1295,12 @@ def _plan_observations(
                 ))
                 continue
             if len(named) == 1 and absent:
+                if _ruled_value(evidence) is not None:
+                    failures.append(RowFailure(
+                        model_id, str(evidence.get("benchmark_id")), board.source_url,
+                        RULED_ROW_EMPTY,
+                    ))
+                    continue
                 refusal = _empty_cell_refusal(board, named[0], evidence, tracked)
                 if refusal is None:
                     marks.append(_empty_cell_mark(model_id, card, evidence, board))
@@ -1358,6 +1372,16 @@ def _plan_observations(
             ))
             continue
         raw = _value(board, match, evidence.get("unit"))
+        if _ruled_value(evidence) is not None:
+            if _board_shows_ruled_value(evidence, _stored_score(raw, evidence)):
+                if ruled_kept is not None:
+                    ruled_kept.append(evidence)
+            else:
+                failures.append(RowFailure(
+                    model_id, str(evidence.get("benchmark_id")), board.source_url,
+                    RULED_ROW_DIFFERS,
+                ))
+            continue
         old = float(evidence["score"])
         new = _stored_score(raw, evidence)
         score_repair = False
@@ -1797,6 +1821,57 @@ _BOARD_RENAMED_TO_EFFORT = (
     "not matched without a stated effort"
 )
 
+#: A row that carries ``derivation.owner_ruling`` cites the copy its ruling read
+#: (``decision.board_ruling.row_problem``). The refresh never rewrites it: while the
+#: board shows the ruled value the row is left byte for byte, and a board that shows
+#: another value, or none, is reported for a new ruling (MODEL-478).
+RULED_ROW_DIFFERS = (
+    "owner-ruled row: the board shows a different value than the ruling; "
+    "not rewritten, it needs a new owner ruling"
+)
+RULED_ROW_EMPTY = (
+    "owner-ruled row: the board lists no value for it; "
+    "not marked, it needs a new owner ruling"
+)
+
+
+_MALFORMED_RULING = object()
+
+
+def _ruled_value(row: Mapping[str, Any]) -> object:
+    """The value the row's owner ruling fixed, or ``None`` when the row claims no ruling.
+
+    A ruling block with no number (``not_disclosed``, or a malformed block) has no value a
+    board can equal, so ``_MALFORMED_RULING`` stands for it and every board value differs."""
+    from decision.owner_ruling import has_ruling, ruling_block
+
+    if not has_ruling(row):
+        return None
+    block = ruling_block(row) or {}
+    value = block.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return _MALFORMED_RULING
+    return value
+
+
+def _board_shows_ruled_value(row: Mapping[str, Any], board_value: float) -> bool:
+    """The board's value is the ruled value, and the row still stores that value.
+
+    Equality is exact up to float noise from unit scaling (a fraction board times 100),
+    never the half-unit tolerance a reread uses: a ruling fixed one number."""
+    ruled = _ruled_value(row)
+    if ruled is None or ruled is _MALFORMED_RULING:
+        return False
+    try:
+        stored = float(row["score"])
+    except (KeyError, TypeError, ValueError):
+        return False
+
+    def same(a: float, b: float) -> bool:
+        return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+
+    return same(float(ruled), stored) and same(float(board_value), float(ruled))
+
 
 def _name_stem(subject: str | None) -> str:
     return readers.normalise_name(re.sub(r"\([^()]*\)\s*$", "", subject or ""))
@@ -2215,6 +2290,8 @@ def _skip_class(reason: str, diffs: Sequence[Diff] = (), outcome: str = "") -> s
         return "no-unique-row"
     if text.startswith("empty cell for ") and text.endswith("; not marked"):
         return "empty-cell-not-marked"
+    if text in (RULED_ROW_DIFFERS, RULED_ROW_EMPTY):
+        return "owner-ruling"
     if text.startswith("verifier"):
         return "verifier"
     if "interval" in text:
@@ -2397,10 +2474,12 @@ def _refresh_arena_boards(
             for row in relevant:
                 if _match(board, row) is not None:
                     models_read.add(model_id)
+            kept: list[Mapping[str, Any]] = []
             observations, failures, _marks = _plan_observations(
                 model_id, path.relative_to(root).as_posix(), relevant, board, revision=revision,
-                front=fronts[model_id],
+                front=fronts[model_id], ruled_kept=kept,
             )
+            report.ruled_kept.extend((model_id, evidence_key(dict(row))) for row in kept)
             for failure in failures:
                 skips.append((failure.model_id, failure.benchmark, failure.reason, (), ""))
             for observation in observations:
@@ -3132,10 +3211,13 @@ def run(*, observed_at: str, dry_run: bool, root: Path = ROOT,
                 for row in relevant:
                     if _match(board, row) is not None:
                         models_read.add(model_id)
+                kept: list[Mapping[str, Any]] = []
                 observations, failures, marks = _plan_observations(
                     model_id, path.relative_to(root).as_posix(), relevant, board,
                     revision=effective, tracked=tracked, front=fronts[model_id],
+                    ruled_kept=kept,
                 )
+                report.ruled_kept.extend((model_id, evidence_key(dict(row))) for row in kept)
                 report.failures.extend(failures)
                 summary["failures"].extend(failure.reason for failure in failures)
                 _count_refused(summary, failures)
@@ -3241,6 +3323,8 @@ def run(*, observed_at: str, dry_run: bool, root: Path = ROOT,
         (model_of[card], key)
         for card, updates in pending_updates.items() for key, _new in updates
     }
+    # A ruled row the board still shows at its value was read this run; it is not stale.
+    refreshed.update(report.ruled_kept)
     # Only the premier (lineup) cards: the extras group is the Arena catalogue expansion and
     # the freshness layer's lineup check does not cover it.
     report.left_stale = left_stale_rows(
@@ -3595,6 +3679,8 @@ def render_report(report: RefreshReport) -> str:
             for board, skipped in refused
         )
     lines.extend(_dates_a_person_must_rewrite(report.failures))
+    if report.ruled_kept:
+        lines.extend(["", f"Owner-ruled rows left as ruled: {len(report.ruled_kept)}"])
     first = _first_row_lines(report)
     if first:
         lines.extend(["", *first])
