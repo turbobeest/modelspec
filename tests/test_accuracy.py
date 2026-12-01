@@ -1669,6 +1669,98 @@ def test_two_identical_same_host_replacements_are_both_shells(
     _assert_shell_fails(_shell_run(public, private, size), lag)
 
 
+def _redirected_shell(monkeypatch, *hops: str) -> None:
+    """``lag`` answers a shell after redirecting through ``hops`` (MODEL-575)."""
+    from decision import sources as source_module
+
+    shell = replace(_SHELL, resolved_urls=("https://example.test/lag", *hops))
+    monkeypatch.setattr(source_module, "Fetcher", lambda: _FetchResults({
+        "https://example.test/lag": shell, "https://example.test/plain": _OK}))
+
+
+def test_a_shell_that_lands_on_a_render_only_host_is_render_required(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    public, private, lag, size = _shell_fidelity(tmp_path, monkeypatch)
+    _redirected_shell(monkeypatch, "https://aistudio.google.com/models/lag")
+
+    result = _shell_run(public, private, size)
+
+    assert result.status == "pass", result.summary
+    assert result.details["shell_page"] == 0
+    assert result.counts["unreachable"] == 0
+    assert result.counts["undetermined"] == 1
+    assert result.details["values_drawn"] == size
+    assert "1 draw(s) needed a renderer (render_required)" in result.summary
+    row = _lag_row(result, lag)
+    assert row["outcome"] == "undetermined"
+    assert row["reason"] == "render_required"
+    assert row["sources"][0]["error_category"] == "render_required"
+    assert Queue(public / "verification").recrawl_requests() == []
+
+
+@pytest.mark.parametrize("hops", [
+    (),
+    ("https://ai.google.dev/elsewhere",),
+    ("https://aistudio.google.com.example.test/lag",),
+    ("https://aistudio.google.com/lag", "https://example.test/landing"),
+], ids=["no_redirect", "other_host", "lookalike_host", "passes_through_only"])
+def test_a_shell_that_does_not_land_on_a_render_only_host_still_fails(
+    tmp_path: Path, monkeypatch, hops,
+) -> None:
+    public, private, lag, size = _shell_fidelity(tmp_path, monkeypatch)
+    _redirected_shell(monkeypatch, *hops)
+
+    result = _shell_run(public, private, size)
+
+    _assert_shell_fails(result, lag)
+    assert _lag_row(result, lag)["outcome"] == "unreachable"
+
+
+@pytest.mark.parametrize(("other_fetch", "expected"), [
+    ("http", "unreachable"), ("rendered", "undetermined"),
+], ids=["http_source_fails", "rendered_source_as_before"])
+def test_a_render_only_shell_beside_another_failed_source(
+    tmp_path: Path, other_fetch, expected,
+) -> None:
+    # The render-only shell counts as a rendered source would, no more: a failed
+    # ``fetch: http`` source beside it keeps the draw unreachable (MODEL-575).
+    sources = {"lag": _text_source("lag", "http"), "other": _text_source("other", other_fetch)}
+    claim = replace(_sourced("lab/mixed#context", "lag"), sources=tuple(
+        SourceRef(source_id=sid, snapshot_ref="sha256:" + "b" * 64, cited_regions=["table"])
+        for sid in ("lag", "other")))
+    shell = replace(_SHELL, resolved_urls=(
+        "https://example.test/lag", "https://aistudio.google.com/models/lag"))
+
+    result, unread, _, _ = _run_fidelity_fetch(tmp_path, sources, [claim], {
+        "https://example.test/lag": shell, "https://example.test/other": _FORBIDDEN})
+
+    assert result.details[0]["outcome"] == expected
+    assert unread[("fact", claim.target.id)] == (
+        "render_required" if expected == "undetermined" else "source_changed")
+    categories = [row["error_category"] for row in result.details[0]["sources"]]
+    assert categories == ["render_required", "http_error"]
+
+
+def test_an_http_error_from_a_render_only_host_still_fails(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from decision import sources as source_module
+
+    public, private, lag, size = _shell_fidelity(tmp_path, monkeypatch)
+    gone = FetchResult("ok", 404, content_type="text/html", resolved_urls=(
+        "https://example.test/lag", "https://aistudio.google.com/models/lag"))
+    monkeypatch.setattr(source_module, "Fetcher", lambda: _FetchResults({
+        "https://example.test/lag": gone, "https://example.test/plain": _OK}))
+
+    result = _shell_run(public, private, size)
+
+    assert result.status == "fail"
+    row = _lag_row(result, lag)
+    assert row["outcome"] == "unreachable"
+    assert row["sources"][0]["error_category"] == "http_error"
+
+
 def test_two_identical_same_host_replacements_are_both_shells_unit(tmp_path: Path) -> None:
     from decision.sources import CopyStore
 

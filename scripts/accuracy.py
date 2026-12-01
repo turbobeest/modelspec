@@ -1238,9 +1238,9 @@ def _superseded_detail(
 #: - ``source_changed``: the source has changed since. The value is re-queued for
 #:   re-collection, not logged as a mismatch that would quarantine it.
 #: - ``render_required``: every source of the claim refused plain HTTP, and each is
-#:   declared rendered. A 403 from a page that needs a renderer says nothing about
-#:   the value, so the draw is replaced. A failed ``fetch: http`` source stays
-#:   ``unreachable``.
+#:   declared rendered or answered a shell from a render-only host (MODEL-575). A 403
+#:   from a page that needs a renderer says nothing about the value, so the draw is
+#:   replaced. A failed ``fetch: http`` source stays ``unreachable``.
 #: - ``missing_source_metadata``: an evidence reading lacks a recognised unit or
 #:   the optional scoring metadata needed to determine agreement.
 #: ``public_image_lag`` is an older public fact superseded by a newer verified
@@ -1272,6 +1272,20 @@ def _oll_projection(url: str, raw: bytes) -> bytes:
 #: Collectors whose retained copy is a projection of the fetched page, and how to
 #: rebuild it. While the page is unchanged the rebuild is byte-identical.
 _PROJECTIONS = {"hf-result-projection@1": _oll_projection}
+
+#: Hosts that serve a page only to a renderer (MODEL-575): plain HTTP gets a script shell,
+#: whatever the page says. A shell whose fetch ends on one of these hosts says nothing about
+#: the value, so it is ``render_required``, not a failing ``shell_page``. Only a shell
+#: qualifies: an HTTP error, a timeout or a refusal from such a host still fails.
+RENDER_ONLY_HOSTS = frozenset({"aistudio.google.com"})
+
+
+def _lands_on_render_only_host(url: str, resolved_urls: Sequence[str]) -> bool:
+    """The fetch of ``url`` ended (after any redirects) on a render-only host."""
+    from urllib.parse import urlsplit
+
+    final = resolved_urls[-1] if resolved_urls else url
+    return (urlsplit(str(final)).hostname or "").lower() in RENDER_ONLY_HOSTS
 
 
 def _read_nothing(result: Any) -> bool:
@@ -1490,8 +1504,9 @@ def _current_copies(
     in the very bytes it was verified against, that is a ``mismatch`` if a nightly
     reader performed the verification (the reader regressed), and otherwise
     undetermined with ``source_unchanged``. When every source of the claim failed
-    this fetch and each is declared ``FetchMode.RENDERED``, the unread reason is
-    ``render_required``.
+    this fetch and each is declared ``FetchMode.RENDERED`` or answered a shell from a
+    render-only host (``RENDER_ONLY_HOSTS``), the unread reason is ``render_required``.
+    Such a shell's diagnostic row says ``render_required``, never ``shell_page``.
     """
     from decision.model import SourceRef
     from decision.sources import FetchMode, recheck, refusal_reason
@@ -1512,6 +1527,32 @@ def _current_copies(
     }
     current: list[Any] = []
     unread: dict[tuple[str, str], Unread] = {}
+
+    def error_category(source_id: str) -> str | None:
+        response = report.fetches[source_id]
+        if (refused := refusal_reason(response)) is not None:
+            # Refused at the terms register (MODEL-509): its own category, so the
+            # layer counts it and fails; never a plain transport error.
+            return refused.partition(":")[0]
+        if response.status is not None and response.status >= 400:
+            return "http_error"
+        if response.error:
+            return "timeout" if response.error.startswith("timeout:") else "transport_error"
+        if source_id in fetched:
+            return None
+        category = next(
+            (row.reason for row in report.skipped if row.source_id == source_id), "no_copy")
+        if category.startswith("shell_page:"):
+            # Bytes that are a shell (MODEL-519): its own category, unless the fetch
+            # ended on a host that serves only a renderer (MODEL-575).
+            category = (
+                "render_required"
+                if _lands_on_render_only_host(
+                    str(sources[source_id].url), report.fetches[source_id].resolved_urls)
+                else "shell_page"
+            )
+        return category
+
     for claim, method in batch:
         project = _PROJECTIONS.get(claim.collector.method)
         refs: dict[str, str] = {}
@@ -1553,32 +1594,13 @@ def _current_copies(
                 resolved_urls = list(dict.fromkeys([
                     *map(str, source.resolved_urls), *response.resolved_urls,
                 ]))
-                error_category = None
-                if (refused := refusal_reason(response)) is not None:
-                    # Refused at the terms register (MODEL-509): its own category, so the
-                    # layer counts it and fails; never a plain transport error.
-                    error_category = refused.partition(":")[0]
-                elif response.status is not None and response.status >= 400:
-                    error_category = "http_error"
-                elif response.error:
-                    error_category = (
-                        "timeout" if response.error.startswith("timeout:") else "transport_error"
-                    )
-                elif source.source_id not in refs:
-                    error_category = next(
-                        (row.reason for row in report.skipped if row.source_id == source.source_id),
-                        "no_copy",
-                    )
-                    if error_category.startswith("shell_page:"):
-                        # Bytes that are a shell (MODEL-519): its own category.
-                        error_category = "shell_page"
                 diagnostics.append({
                     "source_id": source.source_id,
                     "url": str(sources[source.source_id].url),
                     "declared_fetch": str(sources[source.source_id].fetch),
                     "transport": "http",
                     "http_status": response.status,
-                    "error_category": error_category,
+                    "error_category": error_category(source.source_id),
                     "copy_ref": refs.get(source.source_id),
                     "cited_copy_ref": source.snapshot_ref,
                     **({"retrieved_at": observed.retrieved_at.isoformat()} if observed else {}),
@@ -1586,7 +1608,9 @@ def _current_copies(
                 })
             fetch_diagnostics[key] = diagnostics
         if failed and len(failed) == len(claim.sources) and all(
-            sources[source_id].fetch == FetchMode.RENDERED for source_id in failed
+            sources[source_id].fetch == FetchMode.RENDERED
+            or error_category(source_id) == "render_required"
+            for source_id in failed
         ):
             unread[key] = "render_required"
         else:
