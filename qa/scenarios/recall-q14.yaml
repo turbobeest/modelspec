@@ -12,7 +12,12 @@ expected:
   notes: 'The approved Arena dataset now supplies vision rows. Those rows are preference evidence,
     not a chart-reading benchmark, and the document split remains only a proxy. A chart-specific
     order is not established. The MODEL-161 triage at docs/recall/2026-09-25-model-161-triage.md
-    records the approved vision evidence (read 2026-09-25).
+    records the approved vision evidence (read 2026-09-25). MODEL-478: the Arena vision overall board
+    published 2026-11-25 (https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset, read 2026-12-01)
+    has rows for Claude Opus 5.5 (High), Gemini 3.8 Flash (High) and Claude Sonnet 5.5 (xHigh), each
+    that model''s only row. Their intervals overlap admitted acceptable models, so all three are
+    acceptable. Opus 5.5 and Gemini 3.8 Flash were may-qualify only because no such row existed;
+    that is no longer true.
 
     '
   acceptable:
@@ -55,30 +60,34 @@ expected:
     sources:
     - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
       read: '2026-12-01'
-  must_never:
-  - model_id: openai/text-embedding-3-large
-    reason: An embedding model does not interpret an image.
+  - model_id: anthropic/claude-opus-5-5
+    reason: 'Arena vision overall rank 3 at 1320.73 (interval 1311.86 to 1329.6, published 2026-11-25)
+      for Claude Opus 5.5 (High), its only row. The interval overlaps Fable 5.1 max and Opus 5 high.
+      It has no Arena document row. This is preference evidence, not a chart score.
+
+      '
     sources:
-    - url: https://github.com/turbobeest/modelspec/blob/76eabc11/models/openai/text-embedding-3-large.md
-      read: '2026-09-24'
-  must_flag:
+    - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
+      read: '2026-12-01'
   - model_id: google/gemini-3-8-flash
-    reason: 'The model card accepts images. It is not on the Arena document board, and no chart score
-      was read.
+    reason: 'Arena vision overall rank 6 at 1315.65 (interval 1308.35 to 1322.96, published 2026-11-25)
+      for Gemini 3.8 Flash (High), its only row, overlapping Fable 5.1 max and Opus 5 high. Its Arena
+      document row (published 2026-11-30) is rank 9 at 1483.86, a proxy only. This is preference
+      evidence, not a chart score.
 
       '
     sources:
     - url: https://deepmind.google/models/model-cards/gemini-3-8-flash/
       read: '2026-09-24'
     - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
-      read: '2026-09-24'
-  - model_id: anthropic/claude-opus-5-5
-    reason: No Arena document row and no chart score read.
+      read: '2026-12-01'
+  must_never:
+  - model_id: openai/text-embedding-3-large
+    reason: An embedding model does not interpret an image.
     sources:
-    - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
+    - url: https://github.com/turbobeest/modelspec/blob/76eabc11/models/openai/text-embedding-3-large.md
       read: '2026-09-24'
-    - url: https://matharena.ai/models
-      read: '2026-09-24'
+  must_flag: []
   missing_cards: []
 expected_source: tests/recall/expected.yaml#Q14
 sources:

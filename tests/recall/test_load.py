@@ -145,6 +145,8 @@ def test_model_164_approved_expected_answer_changes_are_preserved() -> None:
             "meta/muse-spark-1-1",
             "google/gemini-2-5-flash",
             "anthropic/claude-sonnet-5-5",
+            "anthropic/claude-opus-5-5",
+            "google/gemini-3-8-flash",
         },
         "Q15": {
             "IEITYuan/Yuan-embedding-2.0-en",
