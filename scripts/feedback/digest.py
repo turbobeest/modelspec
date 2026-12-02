@@ -36,7 +36,7 @@ import json
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -259,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--records", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--ledger", type=Path)
-    parser.add_argument("--until", type=date.fromisoformat, default=date.today())
+    parser.add_argument("--until", type=date.fromisoformat, default=datetime.now(UTC).date())
     parser.add_argument("--days", type=int, default=7)
     parser.add_argument("--min-cluster", type=int, default=MIN_CLUSTER)
     args = parser.parse_args(argv)

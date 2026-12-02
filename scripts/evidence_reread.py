@@ -607,7 +607,7 @@ def cited_change_rereads(root: Path, terms: dict[str, str], report: "Report", *,
     ``verification/cited-reread-requests.jsonl``). This run changes no value.
     """
     pacer = pacer or Pacer()
-    now = datetime.combine(observed_at or date.today(), datetime.min.time(), UTC)
+    now = datetime.combine(observed_at or datetime.now(UTC).date(), datetime.min.time(), UTC)
     last = _last_requests(root)
     pages: dict[str, Fetched] = {}
     for fact in [*cited_change_facts(root), *cited_change_readings(root)]:
@@ -680,7 +680,7 @@ def ruled_reading_rereads(root: Path, terms: dict[str, str], report: Report, *, 
     if not readings:
         return
     pacer = pacer or Pacer()
-    day = observed_at or date.today()
+    day = observed_at or datetime.now(UTC).date()
     lines: list[dict] = []
     for entry in readings:
         report.ruled_readings_checked += 1
@@ -753,7 +753,7 @@ def ruled_fact_rereads(root: Path, terms: dict[str, str], report: Report, *, sou
     if not facts:
         return
     pacer = pacer or Pacer()
-    day = observed_at or date.today()
+    day = observed_at or datetime.now(UTC).date()
     try:
         inputs = read_ruling_inputs(root, private=private)
         records = rr.Records.read(root)
@@ -861,7 +861,7 @@ def watched_page_rereads(root: Path, terms: dict[str, str], report: Report, *, s
 
         sources = load_sources(root / "registry" / "sources.yaml")
     pacer = pacer or Pacer()
-    day = (observed_at or date.today()).isoformat()
+    day = (observed_at or datetime.now(UTC).date()).isoformat()
     path = root / WATCH_STATE
     state: dict = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     by_url: dict[str, dict] = {}
@@ -1007,7 +1007,7 @@ def render(report: Report) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--root", type=Path, default=Path("."))
-    parser.add_argument("--observed-at", default=date.today().isoformat())
+    parser.add_argument("--observed-at", default=datetime.now(UTC).date().isoformat())
     parser.add_argument("--source-cache", type=Path, required=True)
     parser.add_argument("--report-json", type=Path)
     parser.add_argument("--dry-run", action="store_true")

@@ -8,7 +8,7 @@ import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -630,7 +630,7 @@ def run(
     """Run all 20 specs and write a Markdown report plus its JSON twin. ``private`` says
     ``root`` is the private data, so the build applies MODEL-491's rule."""
     root = Path(root).resolve()
-    report_date = report_date or date.today()
+    report_date = report_date or datetime.now(UTC).date()
     output_dir = Path(output_dir) if output_dir is not None else root / "docs" / "recall"
     registry = default_registry()
     snapshot, completeness_gaps = _snapshot(
@@ -727,7 +727,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--snapshot-file", type=Path)
     parser.add_argument("--output-dir", type=Path)
-    parser.add_argument("--date", type=date.fromisoformat, default=date.today())
+    parser.add_argument("--date", type=date.fromisoformat, default=datetime.now(UTC).date())
     parser.add_argument("--private-data", action="store_true",
                         help="--root is the private data: apply MODEL-491's counting rule")
     args = parser.parse_args(argv)

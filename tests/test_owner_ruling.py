@@ -455,7 +455,8 @@ def test_the_basis_is_short_one_line_and_carries_no_url(data, kw):
 def test_a_ruling_date_before_the_attempt_or_in_the_future_is_refused(data):
     disagree()
     refuses(data, "bad_ruling_date", ruled_at="2020-01-01")
-    refuses(data, "bad_ruling_date", ruled_at=(date.today() + timedelta(days=3)).isoformat())
+    later = datetime.now(UTC).date() + timedelta(days=3)
+    refuses(data, "bad_ruling_date", ruled_at=later.isoformat())
     refuses(data, "bad_ruling_date", ruled_at="25 Nov")
 
 
