@@ -101,6 +101,7 @@ def test_model_164_approved_expected_answer_changes_are_preserved() -> None:
             "anthropic/claude-opus-4-6",
             "anthropic/claude-fable-5",
             "google/gemini-3-8-flash",
+            "anthropic/claude-opus-5-5",
         },
         "Q05": {
             "anthropic/claude-fable-5-1",
@@ -108,6 +109,7 @@ def test_model_164_approved_expected_answer_changes_are_preserved() -> None:
             "anthropic/claude-opus-4-6",
             "anthropic/claude-fable-5",
             "google/gemini-3-8-flash",
+            "anthropic/claude-opus-5-5",
         },
         "Q08": {
             "openai/gpt-6-astra",

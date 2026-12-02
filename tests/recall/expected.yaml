@@ -192,12 +192,16 @@ questions:
       preference, not a tool-use score. GPT-6 Astra max is overall rank 59.
       The MODEL-161 triage at docs/recall/2026-09-25-model-161-triage.md
       records the approved additional Arena overall evidence (read 2026-09-25).
-      MODEL-478: the Arena text overall board published 2026-11-22 (read
+      MODEL-478: the Arena text overall board published 2026-11-22
+      (https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset, read
       2026-12-01) has rows for GPT-6 Sol (Max), rank 165 at 1397.93, and
       GPT-6 Luna (Max), rank 176 at 1390.58. Each is that model's only, and
       so highest-effort, row. Their preference rating is now known, so they
       are no longer may-qualify models, and they are far below the leading
-      cluster, so they are not acceptable.
+      cluster, so they are not acceptable. The same board has Claude Opus
+      5.5 (High), its only row, at rank 4 with 1514.12 (interval 1508.48 to
+      1519.76), overlapping Fable 5.1 max. It moves from may-qualify to
+      acceptable.
     acceptable:
       - model_id: anthropic/claude-fable-5-1
         reason: Highest raw Arena overall rating. The interval overlaps Opus 5 and Opus 4.6 high.
@@ -224,20 +228,21 @@ questions:
         sources:
           - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
             read: "2026-09-25"
+      - model_id: anthropic/claude-opus-5-5
+        reason: >
+          Arena text overall rank 4 at 1514.12 (interval 1508.48 to 1519.76,
+          published 2026-11-22) for Claude Opus 5.5 (High), its only row. The
+          interval overlaps Fable 5.1 max.
+        sources:
+          - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
+            read: "2026-12-01"
     must_never:
       - model_id: openai/text-embedding-3-large
         reason: An embedding model is not a general assistant.
         sources:
           - url: https://github.com/turbobeest/modelspec/blob/76eabc11/models/openai/text-embedding-3-large.md
             read: "2026-09-24"
-    must_flag:
-      - model_id: anthropic/claude-opus-5-5
-        reason: Released after the Arena snapshot, so its preference rating is unknown.
-        sources:
-          - url: https://matharena.ai/models
-            read: "2026-09-24"
-          - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
-            read: "2026-09-24"
+    must_flag: []
     missing_cards: []
 
   - id: Q05
@@ -247,11 +252,15 @@ questions:
       (2025-04-14) is overall rank 157 at 1382.77, far below that cluster.
       The MODEL-161 triage at docs/recall/2026-09-25-model-161-triage.md
       records the approved additional Arena overall evidence (read 2026-09-25).
-      MODEL-478: the Arena text overall board published 2026-11-22 (read
+      MODEL-478: the Arena text overall board published 2026-11-22
+      (https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset, read
       2026-12-01) has a row for GPT-6 Sol (Max), its only and so
       highest-effort row, at rank 165 and 1397.93. Its preference rating is
       now known, so it is no longer a may-qualify model, and it is far below
-      the leading cluster, so it is not acceptable.
+      the leading cluster, so it is not acceptable. The same board has
+      Claude Opus 5.5 (High), its only row, at rank 4 with 1514.12
+      (interval 1508.48 to 1519.76). It moves from may-qualify to
+      acceptable.
     acceptable:
       - model_id: anthropic/claude-fable-5-1
         reason: Highest raw Arena overall rating, not separated by its interval from Opus 5 or Opus 4.6 high.
@@ -278,6 +287,14 @@ questions:
         sources:
           - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
             read: "2026-09-25"
+      - model_id: anthropic/claude-opus-5-5
+        reason: >
+          Arena text overall rank 4 at 1514.12 (interval 1508.48 to 1519.76,
+          published 2026-11-22) for Claude Opus 5.5 (High), its only row. The
+          interval overlaps Fable 5.1 max.
+        sources:
+          - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
+            read: "2026-12-01"
     must_never:
       - model_id: openai/gpt-4-1
         reason: >
@@ -291,14 +308,7 @@ questions:
         sources:
           - url: https://github.com/turbobeest/modelspec/blob/76eabc11/models/openai/text-embedding-3-large.md
             read: "2026-09-24"
-    must_flag:
-      - model_id: anthropic/claude-opus-5-5
-        reason: Not in the Arena snapshot published 2026-09-13.
-        sources:
-          - url: https://matharena.ai/models
-            read: "2026-09-24"
-          - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
-            read: "2026-09-24"
+    must_flag: []
     missing_cards: []
 
   - id: Q06
