@@ -7,7 +7,7 @@ agreements through the gate with stub readers, and stub HTTP.
 
 import json
 import socket
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 import yaml
@@ -33,7 +33,9 @@ def legacy_log(monkeypatch):
 
     pin_whole_log(monkeypatch)
 
-DAY = date(2026, 12, 1)
+# The sweep's UTC day: the ruling it reads is dated by the UTC clock (``TODAY`` of
+# ``tests.test_owner_ruling``), so a fixed day falls behind it at the next rollover.
+DAY = datetime.now(UTC).date()
 TARGET = f"{SUBJECT}#{RETENTION}"
 FILLER = " ".join(f"Section {i} describes how the service handles requests." for i in range(30))
 
@@ -152,6 +154,31 @@ def test_the_baseline_is_the_region_the_resolved_disagreement_logged(ruled, web)
         assert outcome(sweep(ruled, body, web)) == {"current": 1}
     assert records(ruled) == [] and len(attempts(ruled)) == before, "no reader was asked"
     assert offering_fact(ruled)["value"] == 30
+
+
+def test_the_default_day_is_the_utc_day_the_ruling_was_dated(ruled, web, monkeypatch):
+    """MODEL-586: just after UTC midnight a host west of UTC still has yesterday's local date.
+    A ruling filed then is dated the UTC day, and the sweep's own day must be that day too."""
+    utc_now = datetime.combine(DAY, datetime.min.time(), UTC) + timedelta(seconds=30)
+
+    class Clock(datetime):  # 00:00:30 UTC; the host clock (no zone) is New York's, 5 hours behind
+        @classmethod
+        def now(cls, tz=None):
+            local = (utc_now - timedelta(hours=5)).replace(tzinfo=None)
+            return utc_now if tz is not None else local
+
+    class LocalDate(date):
+        @classmethod
+        def today(cls):
+            return DAY - timedelta(days=1)
+
+    monkeypatch.setattr(script, "datetime", Clock)
+    monkeypatch.setattr(script, "date", LocalDate)
+    web.pages[URL] = RULED
+    report = script.Report(DAY.isoformat(), True)
+    script.ruled_fact_rereads(ruled.root, script.load_terms(ruled.root), report,
+                              pacer=script.Pacer(0, sleep=lambda s: None), dry_run=True)
+    assert outcome(report) == {"current": 1}
 
 
 def test_unrelated_visible_text_churn_opens_no_epoch(ruled, web):
@@ -487,7 +514,7 @@ def test_a_cleared_fact_is_re_read_in_the_epoch_its_own_block_names(tmp_path, mo
         report = script.Report("x", True)
         script.cited_change_rereads(d.root, {}, report, request=serve({URL: body}),
                                     pacer=script.Pacer(0, sleep=lambda s: None),
-                                    observed_at=date.today().replace(year=date.today().year + 1))
+                                    observed_at=DAY.replace(year=DAY.year + 1))
         return report
 
     same = cited(offering.PAGE)

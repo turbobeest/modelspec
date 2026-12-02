@@ -14,7 +14,7 @@ import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -255,7 +255,7 @@ def process(
                         signal,
                         root=root,
                         fetch=_fetch,
-                        read_date=date.today(),
+                        read_date=datetime.now(UTC).date(),
                         discover_huggingface=True,
                         price_fetcher=price_fetcher,
                     )
@@ -286,7 +286,7 @@ def process(
                 if drafted.identity_basis:
                     result["identity_basis"] = drafted.identity_basis
                 report = refresh_leaderboards.run(
-                    observed_at=date.today().isoformat(),
+                    observed_at=datetime.now(UTC).date().isoformat(),
                     dry_run=False,
                     root=root,
                     source_cache=Path(os.environ.get(
@@ -319,10 +319,10 @@ def process(
                     result["sources"] = list(gathered.evidence_urls)
                     result["gather_failures"] = list(gathered.gather_failures)
                     result["card"] = str(update_existing_card(
-                        gathered, root=root, read_date=date.today()
+                        gathered, root=root, read_date=datetime.now(UTC).date()
                     ).relative_to(root))
                 report = refresh_leaderboards.run(
-                    observed_at=date.today().isoformat(),
+                    observed_at=datetime.now(UTC).date().isoformat(),
                     dry_run=False,
                     root=root,
                     source_cache=Path(
