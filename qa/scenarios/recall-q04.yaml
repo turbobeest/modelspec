@@ -25,7 +25,8 @@ expected:
     '
   acceptable:
   - model_id: anthropic/claude-fable-5-1
-    reason: Highest raw Arena overall rating. The interval overlaps Opus 5 and Opus 4.6 high.
+    reason: Highest raw Arena overall rating in the 2026-09-13 snapshot. The interval overlaps Opus
+      5 and Opus 4.6 high.
     sources:
     - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
       read: '2026-09-24'

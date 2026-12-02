@@ -16,8 +16,9 @@ expected:
     published 2026-11-25 (https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset, read 2026-12-01)
     has rows for Claude Opus 5.5 (High), Gemini 3.8 Flash (High) and Claude Sonnet 5.5 (xHigh), each
     that model''s only row. Their intervals overlap admitted acceptable models, so all three are
-    acceptable. Opus 5.5 and Gemini 3.8 Flash were may-qualify only because no such row existed;
-    that is no longer true.
+    acceptable. Opus 5.5 and Gemini 3.8 Flash were flagged because no Arena document row or chart
+    score had been read for them. Their November vision rows are now the evidence used to accept
+    them, as for the other models accepted on vision rows.
 
     '
   acceptable:
