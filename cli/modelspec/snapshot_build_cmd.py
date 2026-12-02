@@ -10,7 +10,7 @@ facet and source for each gate gap.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Optional
 
@@ -33,7 +33,7 @@ def build(
     """Build the decision snapshot. Fails when a premier model lacks a guaranteed fact."""
     premier = premier or root / "premier" / "slice-1.yaml"
     try:
-        when = date.fromisoformat(as_of) if as_of else date.today()
+        when = date.fromisoformat(as_of) if as_of else datetime.now(UTC).date()
         built = snap.build_from_repo(root, premier=premier, as_of=when,
                                      registry=snap.default_registry())
     except ValueError as exc:  # SnapshotError, CompletenessError, a bad --as-of
