@@ -993,7 +993,7 @@ questions:
         reason: >
           Arena vision overall rank 3 at 1320.73 (interval 1311.86 to 1329.6,
           published 2026-11-25) for Claude Opus 5.5 (High), its only row. The
-          interval overlaps Fable 5.1 max and Opus 5 high. It has no Arena
+          interval overlaps Fable 5.1 max. It has no Arena
           document row. This is preference evidence, not a chart score.
         sources:
           - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
@@ -1002,7 +1002,7 @@ questions:
         reason: >
           Arena vision overall rank 6 at 1315.65 (interval 1308.35 to 1322.96,
           published 2026-11-25) for Gemini 3.8 Flash (High), its only row,
-          overlapping Fable 5.1 max and Opus 5 high. Its Arena document row
+          overlapping Fable 5.1 max. Its Arena document row
           (published 2026-11-30) is rank 9 at 1483.86, a proxy only. This is
           preference evidence, not a chart score.
         sources:
