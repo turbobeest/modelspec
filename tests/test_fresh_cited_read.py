@@ -1,0 +1,612 @@
+"""MODEL-586: file a card fact as a rule-14 citation of a fresh read of a cite-only page."""
+
+import json
+import socket
+from datetime import UTC, date, datetime
+
+import pytest
+import yaml
+from decision.cited_reader import sha256
+from scripts import fresh_cited_read as tool
+
+SUBJECT = "example/model-1"
+FACET = "licence.commercial_use"
+URL = "https://terms.cite.example/product-terms"
+LOOP = "https://other.cite.example/moved"
+KEEP = "https://keep.example/model-1"
+NOW = datetime(2026, 12, 1, 15, 30, 45, 123456, tzinfo=UTC)
+MARKER = "SECRET-PAGE-MARKER"
+ANCHOR = "Section 1 describes how the service handles requests."
+QUOTE = "Customers may ship the widget in paid products if they follow the example rules."
+FILLER = " ".join(f"Section {i} describes how the service handles requests." for i in range(12))
+PAGE = (f"<html><body><p>{FILLER}</p><p>Customers may ship the  widget in paid products if "
+        f"they follow the\nexample rules.</p><script>var x = 'Seats per user';</script>"
+        f"<p>{MARKER}</p></body></html>").encode()
+BODY = "\n# Example Model 1\n\nA body the writer keeps.\n"
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    monkeypatch.setattr(socket.socket, "connect", lambda *a: pytest.fail("Network attempted"))
+
+
+def ref(source_id, digest="0"):
+    return {"source_id": source_id, "snapshot_ref": "sha256:" + digest * 64,
+            "cited_regions": ["audit"]}
+
+
+def serve(pages=None):
+    pages = {URL: PAGE} if pages is None else pages
+    calls = []
+
+    def request(url):
+        calls.append(url)
+        page = pages[url]
+        return page if isinstance(page, tuple) else (200, None, page)
+    request.calls = calls
+    return request
+
+
+class Data:
+    def __init__(self, root, monkeypatch):
+        self.root = root
+        monkeypatch.delenv("MODELSPEC_DATA_DIR", raising=False)
+        region = [{"id": "audit", "locator": {"kind": "page", "value": ""}}]
+        self.sources = [
+            {"id": "terms", "url": URL, "kind": "provider_terms", "publisher": "other",
+             "fetch": "http", "normaliser": "html-default", "cited_regions": region},
+            {"id": "guide", "url": URL, "kind": "provider_documentation", "publisher": "example",
+             "fetch": "http", "normaliser": "html-default", "cited_regions": region},
+            {"id": "model-page", "url": KEEP, "kind": "provider_terms", "publisher": "example",
+             "fetch": "http", "normaliser": "html-default", "cited_regions": region},
+            {"id": "moved", "url": LOOP, "kind": "provider_terms", "publisher": "other",
+             "fetch": "http", "normaliser": "html-default", "cited_regions": region},
+        ]
+        self.facts = [
+            {"facet": "model.context_window", "value": 1000, "state": "known",
+             "sources": [ref("model-page")], "effective_from": date(2026, 9, 2)},
+            {"facet": FACET, "value": "permitted_with_conditions", "state": "known",
+             "sources": [ref("model-page", "7"), ref("terms", "4")],
+             "effective_from": date(2026, 9, 2)},
+            {"facet": "licence.user_cap", "value": "unbounded", "state": "known",
+             "sources": [ref("terms", "4")], "checked_sources": ["old-page"]},
+            {"facet": "licence.fine_tuning", "value": "prohibited", "state": "known",
+             "sources": [ref("terms", "4")],
+             "derivation": {"owner_ruling": {"ruled_by": "someone"}}},
+        ]
+        (root / "registry").mkdir(parents=True)
+        (root / "registry/source-terms.json").write_text(json.dumps(
+            {"cite.example": "forbids", "keep.example": "permits"}))
+        (root / "registry/sources.yaml").write_text(
+            yaml.safe_dump({"schema_version": 1, "sources": self.sources}))
+        (root / "verification/queue").mkdir(parents=True)
+        self.queue.write_text(json.dumps({"event": "checked", "at": "2026-11-01T00:00:00+00:00",
+                                          "target": {"kind": "fact", "id": "other#x"},
+                                          "outcome": "verified", "diff": []}) + "\n")
+        self.write()
+
+    @property
+    def card(self):
+        return self.root / "models/example/model-1.md"
+
+    @property
+    def queue(self):
+        return self.root / "verification/queue/events.jsonl"
+
+    def write(self):
+        self.card.parent.mkdir(parents=True, exist_ok=True)
+        front = {"model_id": SUBJECT, "display_name": "Example Model 1", "facts": self.facts}
+        self.card.write_text("---\n" + yaml.safe_dump(front, sort_keys=False) + "---\n" + BODY)
+
+    def front(self):
+        return yaml.safe_load(self.card.read_text().split("---", 2)[1])
+
+    def fact(self, facet=FACET):
+        return next(f for f in self.front()["facts"] if f["facet"] == facet)
+
+    def events(self):
+        return [json.loads(x) for x in self.queue.read_text().splitlines()]
+
+    def files(self):
+        return {p.relative_to(self.root).as_posix(): p.read_bytes()
+                for p in self.root.rglob("*") if p.is_file()}
+
+
+@pytest.fixture
+def data(tmp_path, monkeypatch):
+    return Data(tmp_path / "data", monkeypatch)
+
+
+def run(data, **kw):
+    args = dict(data_dir=data.root, subject=SUBJECT, facet=FACET, source_id="terms",
+                quotes=[QUOTE], request=serve(), now=lambda: NOW)
+    args.update(kw)
+    return tool.plan(**args)
+
+
+def refused(data, reason, **kw):
+    before = data.files()
+    with pytest.raises(tool.Refused) as caught:
+        tool.apply(run(data, **kw))
+    assert caught.value.reason == reason, (caught.value.reason, caught.value.detail)
+    assert data.files() == before
+    for text in (caught.value.detail, str(caught.value)):
+        assert MARKER not in text and "widget in paid" not in text
+    return caught.value
+
+
+def test_a_fresh_read_files_the_fact_cited_from_the_page_alone(data):
+    before = data.card.read_text()
+    old_queue = data.queue.read_bytes()
+    planned = run(data)
+    assert data.card.read_text() == before and data.queue.read_bytes() == old_queue
+    tool.apply(planned)
+
+    fact = data.fact()
+    assert fact["value"] == "permitted_with_conditions" and fact["state"] == "known"
+    (source,) = fact["sources"]
+    assert source == {"source_id": "terms", "snapshot_ref": f"sha256:{sha256(PAGE)}",
+                      "cited_regions": ["audit"], "retrieved_at": "2026-12-01T15:30:45Z"}
+    assert fact["checked_sources"] == ["terms", "model-page"]
+    assert fact["effective_from"] == date(2026, 9, 2)
+    assert set(fact) == {"facet", "value", "state", "sources", "checked_sources",
+                         "effective_from"}
+    # Outside the fact's own block, every byte is kept.
+    after = data.card.read_text()
+    head = before[:before.index(f"- facet: {FACET}")]
+    tail = before[before.index("- facet: licence.user_cap"):]
+    assert after.startswith(head) and after.endswith(tail)
+    # Every other fact and the card body are kept byte for byte.
+    others = [f for f in data.front()["facts"] if f["facet"] != FACET]
+    assert others == [f for f in data.facts if f["facet"] != FACET]
+    assert data.card.read_text().endswith("---\n" + BODY)
+
+    raw = data.queue.read_bytes()
+    assert raw.startswith(old_queue)
+    collected, checked = data.events()[-2:]
+    assert len(data.events()) == 3
+    assert collected["event"] == "collected" and checked["event"] == "checked"
+    assert collected["at"] == checked["at"] == "2026-12-01T15:30:45+00:00"
+    claim = collected["claim"]
+    assert claim["target"] == checked["target"] == {"kind": "fact", "id": f"{SUBJECT}#{FACET}"}
+    assert claim["collector"] == {"agent": tool.AGENT, "model_family": "deterministic",
+                                  "method": tool.METHOD}
+    assert claim["value"] == "permitted_with_conditions" and claim["state"] == "known"
+    assert claim["names"] == ["Example Model 1"]
+    # The claim and the card name one copy.
+    (claimed,) = claim["sources"]
+    assert {k: claimed[k] for k in ("source_id", "snapshot_ref", "cited_regions")} == \
+        {k: source[k] for k in ("source_id", "snapshot_ref", "cited_regions")}
+    assert datetime.fromisoformat(claimed["retrieved_at"]) == \
+        datetime.fromisoformat(source["retrieved_at"])
+    assert checked["outcome"] == "cited" and checked["diff"] == []
+
+
+def test_no_page_text_or_quote_is_written_anywhere(data):
+    tool.apply(run(data))
+    for name, blob in data.files().items():
+        assert MARKER.encode() not in blob, name
+        assert b"widget in paid" not in blob, name
+    assert not (data.root / "verification/log.jsonl").exists()
+
+
+def test_an_absence_reading_files_with_an_anchor_quote(data):
+    tool.apply(run(data, facet="licence.user_cap", quotes=[ANCHOR],
+                   absent=["monthly active users", "per seat"]))
+    fact = data.fact("licence.user_cap")
+    assert fact["value"] == "unbounded" and [s["source_id"] for s in fact["sources"]] == ["terms"]
+    assert fact["checked_sources"] == ["terms", "old-page"]
+
+
+def test_script_text_is_not_page_text(data):
+    """The visible text is what is read: a phrase only in a script does not count."""
+    tool.apply(run(data, facet="licence.user_cap", quotes=[ANCHOR], absent=["seats per user"]))
+
+
+def test_a_quote_not_on_the_page_files_nothing(data):
+    error = refused(data, "quote_not_found", quotes=[QUOTE, "Fine-tuning is prohibited."])
+    assert error.detail == "1 of 2 quotes are not on the page"
+
+
+def test_an_absent_phrase_on_the_page_files_nothing(data):
+    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
+            absent=["if they follow"])
+
+
+def test_quotes_fold_case_whitespace_and_typographic_marks(data):
+    run(data, quotes=["customers may ship the widget in paid products if they follow the "
+                      "example rules."])
+    page = f"<p>{FILLER} The “Service” — Example Studio’s terms.</p>".encode()
+    run(data, quotes=['the "service" - example studio\'s terms.'], request=serve({URL: page}))
+
+
+def test_nothing_to_check_is_refused_before_any_request(data):
+    request = serve()
+    refused(data, "nothing_to_check", quotes=[], request=request)
+    refused(data, "nothing_to_check", quotes=["  "], request=request)
+    refused(data, "nothing_to_check", quotes=[], absent=["per seat"], request=request)
+    assert request.calls == []
+
+
+def test_a_retaining_host_is_never_requested(data):
+    request = serve()
+    refused(data, "host_not_cite_only", source_id="model-page", request=request)
+    assert request.calls == []
+
+
+def test_a_redirect_to_a_retaining_host_is_refused(data):
+    request = serve({URL: (302, KEEP, b"")})
+    refused(data, "redirect_to_retaining_host", request=request)
+    assert request.calls == [URL]
+
+
+def test_a_redirect_between_cite_only_hosts_is_recorded(data):
+    data.facts[1]["sources"].append(ref("moved", "5"))
+    data.write()
+    tool.apply(run(data, request=serve({URL: (301, LOOP, b""), LOOP: PAGE})))
+    (source,) = data.fact()["sources"]
+    assert source["resolved_urls"] == [LOOP]
+    assert data.fact()["checked_sources"] == ["terms", "model-page", "moved"]
+    (claimed,) = data.events()[-2]["claim"]["sources"]
+    assert claimed["resolved_urls"] == [LOOP]
+
+
+def test_an_unreadable_page_files_nothing(data):
+    refused(data, "page_unreadable", request=serve({URL: (404, None, b"")}))
+
+
+def test_the_source_must_be_registered_and_of_a_permitted_kind(data):
+    refused(data, "source_not_registered", source_id="missing")
+    refused(data, "source_kind_not_permitted", source_id="guide")
+
+
+def test_the_region_must_be_registered(data):
+    refused(data, "region_not_registered", region="model-spec")
+    run(data, region="audit")
+
+
+def test_a_derived_fact_keeps_its_own_path(data):
+    refused(data, "fact_has_derivation", facet="licence.fine_tuning")
+
+
+def test_only_card_facts(data):
+    refused(data, "not_a_card_fact", subject="openai/openai/gpt-x/global/standard")
+    refused(data, "registry_lookup_failed", subject="example/missing")
+    refused(data, "registry_lookup_failed", facet="licence.patent_grant")
+
+
+def test_a_card_or_queue_changed_after_planning_is_not_written(data):
+    planned = run(data)
+    data.card.write_text(data.card.read_text() + "\n")
+    before = data.files()
+    with pytest.raises(tool.Refused) as caught:
+        tool.apply(planned)
+    assert caught.value.reason == "changed_since_planning" and data.files() == before
+
+    planned = run(data)
+    with data.queue.open("a") as fh:
+        fh.write("{}\n")
+    before = data.files()
+    with pytest.raises(tool.Refused):
+        tool.apply(planned)
+    assert data.files() == before
+
+
+def test_a_queue_event_after_the_read_is_refused(data):
+    with data.queue.open("a") as fh:
+        fh.write(json.dumps({"event": "checked", "at": "2026-12-02T00:00:00+00:00",
+                             "target": {"kind": "fact", "id": f"{SUBJECT}#{FACET}"},
+                             "outcome": "cited", "diff": []}) + "\n")
+    refused(data, "queue_ahead")
+
+
+def spans(tmp_path, quote=(QUOTE,), absent=()):
+    path = tmp_path / "spans.json"
+    path.write_text(json.dumps({"quote": list(quote), "absent": list(absent)}))
+    return str(path)
+
+
+def test_the_command_writes_only_with_write_and_prints_no_page_text(data, tmp_path, capsys):
+    argv = ["--data-dir", str(data.root), "--subject", SUBJECT, "--facet", FACET,
+            "--source", "terms", "--spans", spans(tmp_path)]
+    before = data.files()
+    assert tool.main(argv, request=serve()) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["outcome"] == "cited" and out["written"] is None and out["quotes_found"] == 1
+    assert out["snapshot_ref"] == f"sha256:{sha256(PAGE)}"
+    assert out["fact_id"] == f"{SUBJECT}#{FACET}"
+    assert data.files() == before
+
+    assert tool.main([*argv, "--write"], request=serve()) == 0
+    printed = capsys.readouterr().out
+    assert json.loads(printed)["written"] == "models/example/model-1.md"
+    assert MARKER not in printed and "widget in paid" not in printed
+
+    argv[-1] = spans(tmp_path, quote=(QUOTE, "not there"))
+    assert tool.main(argv, request=serve()) == 1
+    printed = capsys.readouterr().out
+    assert json.loads(printed)["reason"] == "quote_not_found" and "not there" not in printed
+
+
+def test_a_bad_argument_is_not_echoed(data, capsys):
+    with pytest.raises(SystemExit):
+        tool.main(["--data-dir", str(data.root), "--quote", MARKER])
+    captured = capsys.readouterr()
+    assert MARKER not in captured.out + captured.err
+
+
+def test_a_malformed_spans_file_is_refused(data, tmp_path, capsys):
+    path = tmp_path / "spans.json"
+    path.write_text(json.dumps({"quote": QUOTE}))
+    argv = ["--data-dir", str(data.root), "--subject", SUBJECT, "--facet", FACET,
+            "--source", "terms", "--spans", str(path)]
+    assert tool.main(argv, request=serve()) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "nothing_to_check"
+
+
+def test_the_claim_carries_the_facts_stored_id(data):
+    data.facts[1]["id"] = "example/model-1#stored-id"
+    data.write()
+    tool.apply(run(data))
+    assert data.events()[-2]["claim"]["target"]["id"] == "example/model-1#stored-id"
+
+
+def test_the_claim_uses_the_cards_model_id(data):
+    front = data.front()
+    front["model_id"] = "example/Model-1"
+    data.card.write_text("---\n" + yaml.safe_dump(front, sort_keys=False) + "---\n" + BODY)
+    tool.apply(run(data))
+    assert data.events()[-1]["target"]["id"] == f"example/Model-1#{FACET}"
+
+
+def test_an_allowlisted_fact_is_refused(data):
+    path = data.root / tool.ALLOWLIST
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"schema_version": 1, "facts": [{"id": f"{SUBJECT}#{FACET}"}]}))
+    refused(data, "fact_allowlisted")
+
+
+def test_a_short_page_proves_nothing(data):
+    page = f"<html><body><script>{FILLER * 3}</script><p>{QUOTE}</p></body></html>".encode()
+    refused(data, "page_too_short", request=serve({URL: page}))
+
+
+def test_a_non_ascii_redirect_host_is_never_requested(data):
+    request = serve({URL: (302, "https://fa\u00df.cite.example/x", b"")})
+    refused(data, "page_unreadable", request=request)
+    assert request.calls == [URL]
+
+
+def test_a_redirect_with_a_query_is_not_kept(data):
+    refused(data, "redirect_not_citable",
+            request=serve({URL: (302, LOOP + "?t=" + MARKER, b""), LOOP + "?t=" + MARKER: PAGE}))
+
+
+def test_the_plan_reads_its_own_data_dirs_terms(data, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    (other / "registry").mkdir(parents=True)
+    (other / "registry/source-terms.json").write_text(json.dumps({"cite.example": "permits"}))
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(other))
+    run(data)
+
+
+def test_a_failed_queue_append_changes_nothing(data, monkeypatch):
+    planned = run(data)
+    before = data.files()
+
+    def fail(fd, lines):
+        raise OSError("disk full")
+    monkeypatch.setattr(tool, "_write", fail)
+    with pytest.raises(OSError):
+        tool.apply(planned)
+    assert data.files() == before
+
+
+def test_a_card_edit_after_planning_is_never_overwritten(data):
+    planned = run(data)
+    data.card.write_text(data.card.read_text().replace("Example Model 1", "Example Model One"))
+    before = data.files()
+    with pytest.raises(tool.Refused):
+        tool.apply(planned)
+    assert data.files() == before
+
+
+def test_a_partial_queue_append_is_cut_back(data, monkeypatch):
+    planned = run(data)
+    before = data.files()
+
+    def partial(fd, lines):
+        import os
+        os.write(fd, lines[:17])
+        raise OSError("disk full")
+    monkeypatch.setattr(tool, "_write", partial)
+    with pytest.raises(OSError):
+        tool.apply(planned)
+    assert data.files() == before
+
+
+def test_a_failed_card_write_is_half_done_and_finish_needs_no_read(data, monkeypatch, capsys):
+    planned = run(data)
+    real = tool.write_atomic
+
+    def fail(path, data_bytes):
+        raise OSError("read-only")
+    monkeypatch.setattr(tool, "write_atomic", fail)
+    with pytest.raises(tool.Refused) as caught:
+        tool.apply(planned)
+    assert caught.value.reason == "half_done"
+    assert len(data.events()) == 3
+    monkeypatch.setattr(tool, "write_atomic", real)
+
+    def no_read(url):
+        pytest.fail("finish read a page")
+    argv = ["--data-dir", str(data.root), "--subject", SUBJECT, "--facet", FACET, "--finish"]
+    assert tool.main(argv, request=no_read) == 0
+    assert json.loads(capsys.readouterr().out)["outcome"] == "finished"
+    claim = data.events()[-2]["claim"]
+    (source,) = data.fact()["sources"]
+    assert [s["source_id"] for s in claim["sources"]] == [source["source_id"]] == ["terms"]
+    assert source["snapshot_ref"] == claim["sources"][0]["snapshot_ref"]
+    assert data.fact()["checked_sources"] == ["terms", "model-page"]
+    before = data.files()
+    assert tool.main(argv, request=no_read) == 0  # already finished: nothing changes
+    assert data.files() == before
+
+
+def test_finish_refuses_a_claim_this_tool_did_not_file(data, capsys):
+    argv = ["--data-dir", str(data.root), "--subject", SUBJECT, "--facet", FACET, "--finish"]
+    before = data.files()
+    assert tool.main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "changed_since_planning"
+    assert data.files() == before
+
+
+def test_a_failed_append_never_cuts_another_writers_line(data, monkeypatch):
+    planned = run(data)
+    foreign = b'{"event": "checked", "at": "2026-11-02T00:00:00+00:00"}\n'
+
+    def raced(fd, lines):
+        with data.queue.open("ab") as fh:
+            fh.write(foreign)
+        raise OSError("raced")
+    monkeypatch.setattr(tool, "_write", raced)
+    with pytest.raises(OSError):
+        tool.apply(planned)
+    assert data.queue.read_bytes().endswith(foreign)
+
+
+def test_a_redirect_to_a_page_the_fact_does_not_cite_is_refused(data):
+    refused(data, "redirect_not_citable", request=serve({URL: (301, LOOP, b""), LOOP: PAGE}))
+
+
+def test_inline_markup_does_not_split_a_word(data):
+    page = f"<html><body><p>{FILLER}</p><p>The user<em>name</em> field.</p></body></html>"
+    page = page.encode()
+    run(data, quotes=["the username field"], request=serve({URL: page}))
+    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
+            absent=["username"], request=serve({URL: page}))
+
+
+def test_hidden_text_is_not_a_quote_but_is_not_absent_either(data):
+    page = (f"<html><body><p>{FILLER}</p><div hidden><p>{QUOTE}</p></div>"
+            f"<span style='display: none'>per seat</span></body></html>").encode()
+    refused(data, "quote_not_found", request=serve({URL: page}))
+    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
+            absent=["per seat"], request=serve({URL: page}))
+
+
+def test_only_a_page_the_fact_cites_or_lists_is_read(data):
+    request = serve()
+    refused(data, "source_not_on_fact", source_id="moved", request=request)
+    assert request.calls == []
+    tool.apply(run(data, facet="licence.user_cap", quotes=[ANCHOR], absent=["per seat"]))
+    data.facts[1]["checked_sources"] = ["moved"]
+    data.write()
+    refused(data, "source_not_on_fact", source_id="moved")
+
+
+def test_a_percent_encoded_host_is_never_requested(data):
+    data.sources[0]["url"] = "https://fa%C3%9F.cite.example/terms"
+    (data.root / "registry/sources.yaml").write_text(
+        yaml.safe_dump({"schema_version": 1, "sources": data.sources}))
+    request = serve()
+    refused(data, "host_unreadable", request=request)
+    assert request.calls == []
+
+
+def test_a_percent_encoded_redirect_host_is_never_requested(data):
+    request = serve({URL: (302, "https://fa%C3%9F.cite.example/x", b"")})
+    refused(data, "page_unreadable", request=request)
+    assert request.calls == [URL]
+
+
+def test_an_unregistered_redirect_path_is_not_kept(data):
+    hop = "https://terms.cite.example/" + MARKER
+    refused(data, "redirect_not_citable", request=serve({URL: (302, hop, b""), hop: PAGE}))
+
+
+def test_typed_spans_are_refused(data, monkeypatch, capsys):
+    class Tty:
+        def isatty(self):
+            return True
+
+        def read(self):
+            pytest.fail("read a terminal")
+    monkeypatch.setattr("sys.stdin", Tty())
+    argv = ["--data-dir", str(data.root), "--subject", SUBJECT, "--facet", FACET,
+            "--source", "terms", "--spans", "-"]
+    assert tool.main(argv, request=serve()) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "nothing_to_check"
+
+
+def test_a_comment_next_to_the_block_or_crlf_is_refused(data):
+    text = data.card.read_text()
+    data.card.write_text(text.replace("- facet: licence.user_cap",
+                                      "# a note on the user cap\n- facet: licence.user_cap"))
+    refused(data, "card_not_plain")
+    data.card.write_text(text.replace("\n", "\r\n"))
+    refused(data, "card_not_plain")
+
+
+def test_a_comment_elsewhere_is_kept(data):
+    text = data.card.read_text()
+    data.card.write_text(text.replace("- facet: model.context_window",
+                                      "# a note\n- facet: model.context_window"))
+    tool.apply(run(data))
+    assert "# a note\n- facet: model.context_window" in data.card.read_text()
+
+
+def test_the_filed_fact_is_cited_and_dated_by_the_read(data):
+    from decision.citation import fact_citation
+    from decision.retention import using_data_dir
+    from scripts.data_trust.catalogue import retrieved_on
+
+    tool.apply(run(data))
+    fact = data.fact()
+    with using_data_dir(data.root):
+        citation = fact_citation(fact, {s["id"]: s["url"] for s in data.sources})
+    assert citation["status"] == "cited"
+    assert retrieved_on(citation, {"terms"}) == "2026-12-01"
+
+
+def test_a_refused_append_never_cuts_a_foreign_prefix(data, monkeypatch):
+    planned = run(data)
+    foreign = planned.queue_lines[:10]
+    # Another writer's bytes land after the outer check: the append reads them and refuses.
+    monkeypatch.setattr(tool, "_same", lambda path, expected: True)
+    with data.queue.open("ab") as fh:
+        fh.write(foreign)
+    with pytest.raises(tool.Refused) as caught:
+        tool.apply(planned)
+    assert caught.value.reason == "changed_since_planning"
+    assert data.queue.read_bytes().endswith(foreign)
+
+
+def test_finish_writes_the_latest_read_time_of_an_unchanged_page(data, monkeypatch):
+    tool.apply(run(data))
+    later = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
+    planned = run(data, now=lambda: later)
+    real = tool.write_atomic
+    monkeypatch.setattr(tool, "write_atomic", lambda *a: (_ for _ in ()).throw(OSError("ro")))
+    with pytest.raises(tool.Refused):
+        tool.apply(planned)
+    monkeypatch.setattr(tool, "write_atomic", real)
+    assert data.fact()["sources"][0]["retrieved_at"] == "2026-12-01T15:30:45Z"
+    tool.finish(data_dir=data.root, subject=SUBJECT, facet=FACET)
+    assert data.fact()["sources"][0]["retrieved_at"] == "2026-12-02T09:00:00Z"
+
+
+def test_a_hidden_inline_word_is_not_absent(data):
+    page = (f"<html><body><p>{FILLER}</p><span hidden>user<em>name</em></span>"
+            f"<script>var seatcap = 1;</script></body></html>").encode()
+    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
+            absent=["username"], request=serve({URL: page}))
+    run(data, facet="licence.user_cap", quotes=[ANCHOR], absent=["seatcap"],
+        request=serve({URL: page}))
+
+
+def test_a_noscript_inline_word_is_not_absent(data):
+    page = (f"<html><body><p>{FILLER}</p><noscript>user<em>name</em></noscript>"
+            f"</body></html>").encode()
+    refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
+            absent=["username"], request=serve({URL: page}))
