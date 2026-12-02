@@ -192,6 +192,12 @@ questions:
       preference, not a tool-use score. GPT-6 Astra max is overall rank 59.
       The MODEL-161 triage at docs/recall/2026-09-25-model-161-triage.md
       records the approved additional Arena overall evidence (read 2026-09-25).
+      MODEL-478: the Arena text overall board published 2026-11-22 (read
+      2026-12-01) has rows for GPT-6 Sol (Max), rank 165 at 1397.93, and
+      GPT-6 Luna (Max), rank 176 at 1390.58. Each is that model's only, and
+      so highest-effort, row. Their preference rating is now known, so they
+      are no longer may-qualify models, and they are far below the leading
+      cluster, so they are not acceptable.
     acceptable:
       - model_id: anthropic/claude-fable-5-1
         reason: Highest raw Arena overall rating. The interval overlaps Opus 5 and Opus 4.6 high.
@@ -232,18 +238,6 @@ questions:
             read: "2026-09-24"
           - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
             read: "2026-09-24"
-      - model_id: openai/gpt-6-sol
-        reason: MathArena dates the max variant 2026-09-22, after the Arena snapshot.
-        sources:
-          - url: https://matharena.ai/models
-            read: "2026-09-24"
-      - model_id: openai/gpt-6-luna
-        reason: On the current OpenAI price list, and not in the Arena snapshot's leading rows.
-        sources:
-          - url: https://developers.openai.com/api/docs/pricing
-            read: "2026-09-24"
-          - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
-            read: "2026-09-24"
     missing_cards: []
 
   - id: Q05
@@ -253,6 +247,11 @@ questions:
       (2025-04-14) is overall rank 157 at 1382.77, far below that cluster.
       The MODEL-161 triage at docs/recall/2026-09-25-model-161-triage.md
       records the approved additional Arena overall evidence (read 2026-09-25).
+      MODEL-478: the Arena text overall board published 2026-11-22 (read
+      2026-12-01) has a row for GPT-6 Sol (Max), its only and so
+      highest-effort row, at rank 165 and 1397.93. Its preference rating is
+      now known, so it is no longer a may-qualify model, and it is far below
+      the leading cluster, so it is not acceptable.
     acceptable:
       - model_id: anthropic/claude-fable-5-1
         reason: Highest raw Arena overall rating, not separated by its interval from Opus 5 or Opus 4.6 high.
@@ -299,11 +298,6 @@ questions:
           - url: https://matharena.ai/models
             read: "2026-09-24"
           - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
-            read: "2026-09-24"
-      - model_id: openai/gpt-6-sol
-        reason: Dated 2026-09-22 by MathArena, after the Arena snapshot.
-        sources:
-          - url: https://matharena.ai/models
             read: "2026-09-24"
     missing_cards: []
 
@@ -967,6 +961,15 @@ questions:
         sources:
           - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
             read: "2026-11-21"
+      - model_id: anthropic/claude-sonnet-5-5
+        reason: >
+          Arena vision overall rating 1285.42 (interval 1276.35 to 1294.49,
+          published 2026-11-25) for Claude Sonnet 5.5 (xHigh), its only and so
+          highest-effort row. The interval overlaps Muse Spark 1.1. This is
+          preference evidence, not a chart score.
+        sources:
+          - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
+            read: "2026-12-01"
     must_never:
       - model_id: openai/text-embedding-3-large
         reason: An embedding model does not interpret an image.

@@ -46,6 +46,15 @@ expected:
     sources:
     - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
       read: '2026-11-21'
+  - model_id: anthropic/claude-sonnet-5-5
+    reason: 'Arena vision overall rating 1285.42 (interval 1276.35 to 1294.49, published 2026-11-25)
+      for Claude Sonnet 5.5 (xHigh), its only and so highest-effort row. The interval overlaps Muse
+      Spark 1.1. This is preference evidence, not a chart score.
+
+      '
+    sources:
+    - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
+      read: '2026-12-01'
   must_never:
   - model_id: openai/text-embedding-3-large
     reason: An embedding model does not interpret an image.
