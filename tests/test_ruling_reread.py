@@ -158,8 +158,11 @@ def test_the_baseline_is_the_region_the_resolved_disagreement_logged(ruled, web)
 
 def test_the_default_day_is_the_utc_day_the_ruling_was_dated(ruled, web, monkeypatch):
     """MODEL-586: just after UTC midnight a host west of UTC still has yesterday's local date.
-    A ruling filed then is dated the UTC day, and the sweep's own day must be that day too."""
-    utc_now = datetime.combine(DAY, datetime.min.time(), UTC) + timedelta(seconds=30)
+    A ruling filed then is dated the UTC day, and the sweep's own day must be that day too.
+    The frozen day is the day the ruling was filed with, so a run across midnight holds."""
+    line = (ruled.root / RULINGS_FILE).read_text().splitlines()[0]
+    day = date.fromisoformat(json.loads(line)["ruled_at"])
+    utc_now = datetime.combine(day, datetime.min.time(), UTC) + timedelta(seconds=30)
 
     class Clock(datetime):  # 00:00:30 UTC; the host clock (no zone) is New York's, 5 hours behind
         @classmethod
@@ -170,12 +173,12 @@ def test_the_default_day_is_the_utc_day_the_ruling_was_dated(ruled, web, monkeyp
     class LocalDate(date):
         @classmethod
         def today(cls):
-            return DAY - timedelta(days=1)
+            return day - timedelta(days=1)
 
     monkeypatch.setattr(script, "datetime", Clock)
     monkeypatch.setattr(script, "date", LocalDate)
     web.pages[URL] = RULED
-    report = script.Report(DAY.isoformat(), True)
+    report = script.Report(day.isoformat(), True)
     script.ruled_fact_rereads(ruled.root, script.load_terms(ruled.root), report,
                               pacer=script.Pacer(0, sleep=lambda s: None), dry_run=True)
     assert outcome(report) == {"current": 1}
