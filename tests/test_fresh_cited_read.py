@@ -17,10 +17,10 @@ KEEP = "https://keep.example/model-1"
 NOW = datetime(2026, 12, 1, 15, 30, 45, 123456, tzinfo=UTC)
 MARKER = "SECRET-PAGE-MARKER"
 ANCHOR = "Section 1 describes how the service handles requests."
-QUOTE = "You may use the Input and Output, provided your use complies with the Agreement."
+QUOTE = "Customers may ship the widget in paid products if they follow the example rules."
 FILLER = " ".join(f"Section {i} describes how the service handles requests." for i in range(12))
-PAGE = (f"<html><body><p>{FILLER}</p><p>You may use the  Input and Output, provided your use "
-        f"complies with the\nAgreement.</p><script>var x = 'Seats per user';</script>"
+PAGE = (f"<html><body><p>{FILLER}</p><p>Customers may ship the  widget in paid products if "
+        f"they follow the\nexample rules.</p><script>var x = 'Seats per user';</script>"
         f"<p>{MARKER}</p></body></html>").encode()
 BODY = "\n# Example Model 1\n\nA body the writer keeps.\n"
 
@@ -131,7 +131,7 @@ def refused(data, reason, **kw):
     assert caught.value.reason == reason, (caught.value.reason, caught.value.detail)
     assert data.files() == before
     for text in (caught.value.detail, str(caught.value)):
-        assert MARKER not in text and "Input and Output" not in text
+        assert MARKER not in text and "widget in paid" not in text
     return caught.value
 
 
@@ -186,7 +186,7 @@ def test_no_page_text_or_quote_is_written_anywhere(data):
     tool.apply(run(data))
     for name, blob in data.files().items():
         assert MARKER.encode() not in blob, name
-        assert b"Input and Output" not in blob, name
+        assert b"widget in paid" not in blob, name
     assert not (data.root / "verification/log.jsonl").exists()
 
 
@@ -210,14 +210,14 @@ def test_a_quote_not_on_the_page_files_nothing(data):
 
 def test_an_absent_phrase_on_the_page_files_nothing(data):
     refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
-            absent=["provided your use"])
+            absent=["if they follow"])
 
 
 def test_quotes_fold_case_whitespace_and_typographic_marks(data):
-    run(data, quotes=["you may use the input and output, provided your use complies with "
-                      "the agreement."])
-    page = f"<p>{FILLER} The “Service” — Model Studio’s terms.</p>".encode()
-    run(data, quotes=['the "service" - model studio\'s terms.'], request=serve({URL: page}))
+    run(data, quotes=["customers may ship the widget in paid products if they follow the "
+                      "example rules."])
+    page = f"<p>{FILLER} The “Service” — Example Studio’s terms.</p>".encode()
+    run(data, quotes=['the "service" - example studio\'s terms.'], request=serve({URL: page}))
 
 
 def test_nothing_to_check_is_refused_before_any_request(data):
@@ -320,7 +320,7 @@ def test_the_command_writes_only_with_write_and_prints_no_page_text(data, tmp_pa
     assert tool.main([*argv, "--write"], request=serve()) == 0
     printed = capsys.readouterr().out
     assert json.loads(printed)["written"] == "models/example/model-1.md"
-    assert MARKER not in printed and "Input and Output" not in printed
+    assert MARKER not in printed and "widget in paid" not in printed
 
     argv[-1] = spans(tmp_path, quote=(QUOTE, "not there"))
     assert tool.main(argv, request=serve()) == 1
