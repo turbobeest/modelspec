@@ -368,7 +368,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     prompts = inventory.load(args.inventory)
     config = load_config(args.config)
-    today = date.today()
+    today = datetime.now(UTC).date()
     spent = month_spend(args.out, today.strftime("%Y-%m"))
     estimate = sum(e.est_call_usd for e in config.engines) * len(prompts)
     print(f"{len(prompts)} prompts x {len(config.engines)} engines; estimate ${estimate:.2f}; "
