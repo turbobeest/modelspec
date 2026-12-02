@@ -27,7 +27,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -157,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--today", default=None, help="ISO date; default: today (UTC)")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
-    today = date.fromisoformat(args.today) if args.today else date.today()
+    today = date.fromisoformat(args.today) if args.today else datetime.now(UTC).date()
     result = run(Path(args.private), Path(args.public), today, dry_run=args.dry_run)
     print(json.dumps(result))
     return 0

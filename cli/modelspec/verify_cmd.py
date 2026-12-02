@@ -16,7 +16,7 @@ family. The two readers share one completion function and one call budget.
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import typer
@@ -82,7 +82,7 @@ def verify(
             skip_absent_copies=skip_absent_copies,
         ),
         extractors,
-        today=date.today(),
+        today=datetime.now(UTC).date(),
         changed_only=changed_only,
         only=only,
     )
@@ -130,7 +130,7 @@ def accuracy(
             param_hint="--profile",
         )
     try:
-        day = date.fromisoformat(report_date) if report_date else date.today()
+        day = date.fromisoformat(report_date) if report_date else datetime.now(UTC).date()
     except ValueError as exc:
         raise typer.BadParameter("expected YYYY-MM-DD", param_hint="--date") from exc
     report = harness.run_profile(

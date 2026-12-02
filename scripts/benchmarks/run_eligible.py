@@ -14,7 +14,7 @@ import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -123,7 +123,7 @@ def job(
     def gate() -> bool:
         if pause_marker() is None:
             return False
-        report = build_report(evidence, reference, date.today())
+        report = build_report(evidence, reference, datetime.now(UTC).date())
         return candidate_id in report.active_ids
 
     def phase(value: str) -> None:
@@ -156,7 +156,7 @@ freshness.reviewed and freshness.reviewed_by when editing. Never mark your own p
 Do not write other pages, schemas, git state, secrets, subagents, deployments, or external trackers.
 """,
         )
-        report = build_report(evidence, reference, date.today())
+        report = build_report(evidence, reference, datetime.now(UTC).date())
         row = next(row for row in report.rows if row.candidate_id == candidate_id)
         atomic_json(job_dir / "eligibility.json", row.model_dump(mode="json"))
         records = []
@@ -294,7 +294,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("QUALITY_AUDIT_PAUSE.json is required while the legacy controller is paused")
     global_lock = None
     try:
-        report: EligibilityReport = build_report(args.evidence, args.reference_set, date.today())
+        today = datetime.now(UTC).date()
+        report: EligibilityReport = build_report(args.evidence, args.reference_set, today)
         if set(args.ids) - set(report.active_ids):
             parser.error("every requested id must be active in the current eligibility report")
         for candidate_id in args.ids:

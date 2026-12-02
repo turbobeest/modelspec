@@ -23,7 +23,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -129,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--branch", required=True, help="the pull request's head branch name")
     parser.add_argument("--today", default=None, help="ISO date; default: today (UTC)")
     args = parser.parse_args(argv)
-    today = date.fromisoformat(args.today) if args.today else date.today()
+    today = date.fromisoformat(args.today) if args.today else datetime.now(UTC).date()
     changed, added, as_of = collect(args.base, args.head)
     verdict = judge(changed, added, as_of, args.branch, today)
     for problem in verdict.problems:

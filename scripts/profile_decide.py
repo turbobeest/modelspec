@@ -325,13 +325,13 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     if args.build_public_snapshot:
-        from datetime import date
+        from datetime import UTC, datetime
 
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from decision.snapshot import build_from_repo
 
         built = build_from_repo(
-            Path(__file__).resolve().parents[1], premier=None, as_of=date.today()
+            Path(__file__).resolve().parents[1], premier=None, as_of=datetime.now(UTC).date()
         )
         built.write(args.build_public_snapshot, key="model247-memory-fixture-key")
         print(json.dumps({"snapshot": built.snapshot_id}))

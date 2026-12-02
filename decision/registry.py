@@ -558,6 +558,11 @@ def _wall_clock_is_trusted() -> bool:
     return sys.platform != "emscripten"
 
 
+def _utc_today() -> date:
+    """The UTC day: the day the registry's dates are stamped in (MODEL-586)."""
+    return _calendar.datetime.now(_calendar.UTC).date()
+
+
 def _iso_date(value: Any) -> bool:
     try:
         date.fromisoformat(str(value))
@@ -826,7 +831,8 @@ def _load_providers(err: _Errors, root: Path) -> dict[str, Provider]:
             if not _iso_date(checked):
                 err.add(where, "trust_centre `none` needs trust_centre_checked as an ISO date")
                 trust_centre = None
-            elif _wall_clock_is_trusted() and date.fromisoformat(str(checked)) > date.today():
+            elif _wall_clock_is_trusted() \
+                    and date.fromisoformat(str(checked)) > _utc_today():
                 err.add(where, "trust_centre_checked must not be in the future")
                 trust_centre = None
             if not (isinstance(searched, list) and searched and all(_https(u) for u in searched)):

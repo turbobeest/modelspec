@@ -8,7 +8,7 @@ import json
 import os
 import subprocess
 import tempfile
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from decision import retention
@@ -29,7 +29,7 @@ def main(argv=None) -> int:
                    help="--data-dir is the private data: apply MODEL-491's counting rule")
     p.add_argument("--n", type=int, default=60)
     p.add_argument("--seed")
-    p.add_argument("--date", type=date.fromisoformat, default=date.today())
+    p.add_argument("--date", type=date.fromisoformat, default=datetime.now(UTC).date())
     p.add_argument("--stale-days", type=int, default=None)
     p.add_argument("--stale-days-price", type=int, default=None)
     p.add_argument("--json", action="store_true")

@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Building a snapshot from the repository's frozen public data (~1 min)...",
               file=sys.stderr, flush=True)
         built = decision_snapshot.build_from_repo(
-            REPO, premier=REPO / "premier" / "slice-1.yaml", as_of=date.today())
+            REPO, premier=REPO / "premier" / "slice-1.yaml", as_of=datetime.now(UTC).date())
         snapshot = decision_snapshot.load_built_snapshot(built, include_archive=True)
     else:
         snapshot = decision_snapshot.load_snapshot(

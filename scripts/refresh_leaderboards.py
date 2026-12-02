@@ -5544,7 +5544,7 @@ def collect_readings(observed_at: str, store: CopyStore, tau_urls: Iterable[str]
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--observed-at", default=date.today().isoformat())
+    parser.add_argument("--observed-at", default=datetime.now(UTC).date().isoformat())
     parser.add_argument("--audit-json", type=Path)
     parser.add_argument("--report-json", type=Path)
     parser.add_argument(
