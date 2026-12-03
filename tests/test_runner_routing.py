@@ -26,6 +26,22 @@ Rule 4 holds on every trigger, with or without the variable (MODEL-582): a job
 that holds a secret, a write scope, an environment, a reusable-workflow call or
 a deploy step restores no cache. Nor does it take an artifact from a run that
 has any cache-restoring job, or read `needs` outputs relayed from one.
+
+Rule 5 holds on every trigger (MODEL-583): a job that holds a privilege reads
+another job's outputs only in one of two ways, and fails closed otherwise.
+
+- As a gate: in a job or step `if:`, compared with `==` or `!=` to a quoted
+  literal. Only a boolean leaves the comparison; no step sees the value.
+- As its matrix, `strategy.matrix: ${{ fromJSON(needs.<job>.outputs.<name>) }}`,
+  and then only behind the validation step `id: validate-job-outputs`. That
+  step takes the whole leg as `${{ toJSON(matrix) }}` through `env`, holds no
+  expression in its `run`, has no `if:` or `continue-on-error`, and checks
+  the leg against a strict schema or a recomputed list. No step before it and
+  no job-level key reads the matrix, and no step after it runs on failure.
+
+OUTPUT_EXCEPTIONS lists the other reads, each with its reason. An exception
+may only name a source job that itself holds a privilege: a job without one
+never feeds a privileged job except through the two forms above.
 """
 
 from __future__ import annotations
@@ -82,9 +98,11 @@ REVIEWED_ACTIONS = frozenset(
         "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
     }
 )
+# Context names are case-insensitive: `Secrets.K` is a secret too.
+SECRETS = re.compile(r"\bsecrets\b", re.I)
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 # Any use of the `needs` context except `needs.<job>.result` reads job data.
-NEEDS_DATA = re.compile(r"\bneeds\b(?!\.[A-Za-z0-9_-]+\.result\b)")
+NEEDS_DATA = re.compile(r"\bneeds\b(?!\.[A-Za-z0-9_-]+\.result\b)", re.I)
 CROSS_RUN_DOWNLOAD = re.compile(
     r"\bgh\s+run\s+download\b|actions/artifacts|actions/runs/.*?/artifacts"
     r"|listWorkflowRunArtifacts|downloadArtifact|getArtifact"
@@ -229,7 +247,7 @@ def _holds_privilege(workflow: dict, job: dict) -> bool:
     body = _dump(job) + _dump(workflow.get("env") or {})
     permissions = job.get("permissions", workflow.get("permissions"))
     return (
-        "secrets" in body
+        bool(SECRETS.search(body))
         or "environment" in job
         or "uses" in job
         or _grants_write(permissions)
@@ -260,6 +278,178 @@ def cache_failures(name: str, workflow: dict) -> list[str]:
             upstream = _ancestors(jobs, job_name)
             if upstream & caching or any(_downloads_artifacts(jobs[u]) for u in upstream):
                 failures.append(f"{where}: privileged and reads needs data built under a cache")
+    return failures
+
+
+# (workflow, privileged job, source job, output): reason. Only privileged
+# sources may appear here; tests check that and that each entry is still used.
+OUTPUT_EXCEPTIONS = {
+    ("coverage-slo.yml", "report", "release-counts", "counts"): (
+        "release-counts holds the private-data token in the same scheduled or"
+        " dispatched run of main; its only output is the counts JSON its CLI"
+        " validated, and report parses it again with scripts.slo read_counts"
+    ),
+    ("deploy-sites.yml", "deploy", "build", "mode"): (
+        "deploy runs only for main outside pull_request, so build ran main's code"
+        " in the same run with a secret and no cache; pipeline.holding prints mode"
+    ),
+    ("deploy-sites.yml", "deploy", "build", "production"): (
+        "as for mode: build derives it from mode as dist or dist-holding"
+    ),
+    ("deploy-sites.yml", "smoke", "build", "mode"): (
+        "smoke runs only after a real deploy for main, from the same run's build"
+    ),
+}
+
+VALIDATOR_ID = "validate-job-outputs"
+# The structure guard cannot read what a validator's script checks. Each job
+# behind one names the test that runs that script against bad legs, so a
+# validator emptied to a no-op fails that test.
+VALIDATOR_TESTS = {
+    ("release-breakdown.yml", "draft"): (
+        "tests/test_release_pipeline.py",
+        "test_draft_job_validates_its_matrix_leg_before_using_it",
+    ),
+}
+NAME = r"[A-Za-z0-9_-]+"
+# Context and function names are case-insensitive in expressions.
+OUTPUT_REF = re.compile(
+    rf"needs(?:\.({NAME})|\[\s*'({NAME})'\s*\])\.outputs(?:\.({NAME})|\[\s*'({NAME})'\s*\])",
+    re.I,
+)
+LITERAL_COMPARE = r"\s*[!=]=\s*'[^']*'"
+MATRIX_FROM_OUTPUT = re.compile(
+    rf"\$\{{\{{\s*fromJSON\(\s*({OUTPUT_REF.pattern})\s*\)\s*\}}\}}", re.I
+)
+# Any status function replaces the implicit success(), so `!success()` runs on failure.
+STATUS_FUNCTION = re.compile(r"\b(always|failure|cancelled|success)\s*\(", re.I)
+MATRIX_READ = re.compile(r"\bmatrix\b", re.I)
+WHOLE_LEG = re.compile(r"\$\{\{\s*toJSON\(\s*matrix\s*\)\s*\}\}", re.I)
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _strings(key)
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _raw(value) -> list[str]:
+    """Every string, whole: a quoted '}}' must not end the scan of an expression early."""
+    return list(_strings(value))
+
+
+def _output_reads(job: dict):
+    """Yield (kind, text, match) for each read of `needs` data in a job.
+
+    kind is "if" for a job or step condition, "matrix" for strategy.matrix and
+    "other" for anything else. match is None for a read that is not a plain
+    `needs.<job>.outputs.<name>` (toJSON(needs), needs[expr], ...).
+    """
+    places = []
+    for key, value in job.items():
+        if key == "needs":
+            continue
+        if key == "if":
+            places.append(("if", [str(value)]))
+        elif key == "steps":
+            for step in value or []:
+                for skey, svalue in step.items():
+                    if skey == "if":
+                        places.append(("if", [str(svalue)]))
+                    else:
+                        places.append(("other", _raw(svalue)))
+        elif key == "strategy" and isinstance(value, dict):
+            for skey, svalue in value.items():
+                kind = "matrix" if skey == "matrix" and isinstance(svalue, str) else "other"
+                places.append((kind, [svalue] if kind == "matrix" else _raw(svalue)))
+        else:
+            places.append(("other", _raw(value)))
+    for kind, texts in places:
+        for text in texts:
+            for found in NEEDS_DATA.finditer(text):
+                yield kind, text, OUTPUT_REF.match(text, found.start())
+
+
+def _gate(text: str, match: re.Match) -> bool:
+    after = re.match(LITERAL_COMPARE, text[match.end():])
+    before = re.search(r"'[^']*'\s*[!=]=\s*$", text[: match.start()])
+    return bool(after or before)
+
+
+def _validator_failures(where: str, job: dict) -> list[str]:
+    failures = []
+    steps = job.get("steps") or []
+    at = [i for i, step in enumerate(steps) if step.get("id") == VALIDATOR_ID]
+    if len(at) != 1:
+        return [f"{where}: matrix from another job's output without one {VALIDATOR_ID} step"]
+    validator = steps[at[0]]
+    if "if" in validator or "continue-on-error" in validator:
+        failures.append(f"{where}: {VALIDATOR_ID} may be skipped or ignored")
+    if "${{" in str(validator.get("run", "")) or "uses" in validator:
+        failures.append(f"{where}: {VALIDATOR_ID} must be a run step without expressions")
+    env = validator.get("env") or {}
+    if sum(bool(WHOLE_LEG.fullmatch(str(value))) for value in env.values()) != 1:
+        failures.append(f"{where}: {VALIDATOR_ID} must take the whole leg as one toJSON(matrix)")
+    # The runner reads the step's other fields before its script runs.
+    elsewhere = [v for v in env.values() if not WHOLE_LEG.fullmatch(str(v))] + [
+        value for key, value in validator.items() if key not in {"env", "run"}
+    ]
+    if any(MATRIX_READ.search(text) for text in _raw(elsewhere)):
+        failures.append(f"{where}: {VALIDATOR_ID} reads the matrix outside its whole-leg env value")
+    for step in steps[: at[0]]:
+        if any(MATRIX_READ.search(text) for text in _raw(step) + [str(step.get("if", ""))]):
+            failures.append(f"{where}: a step reads the matrix before {VALIDATOR_ID}")
+    for step in steps[at[0] + 1 :]:
+        if STATUS_FUNCTION.search(str(step.get("if", ""))):
+            failures.append(f"{where}: a step after {VALIDATOR_ID} runs when it fails")
+    for key, value in job.items():
+        if key not in {"steps", "strategy", "needs"} and any(
+            MATRIX_READ.search(text) for text in _raw(value)
+        ):
+            failures.append(f"{where}: job-level {key} reads the matrix")
+    if "continue-on-error" in job:
+        failures.append(f"{where}: continue-on-error on a job behind {VALIDATOR_ID}")
+    return failures
+
+
+def output_failures(
+    name: str, workflow: dict, exceptions=None, validator_tests=None
+) -> list[str]:
+    """Rule 5: a privileged job reads job outputs only as a gate or a validated matrix."""
+    exceptions = OUTPUT_EXCEPTIONS if exceptions is None else exceptions
+    validator_tests = VALIDATOR_TESTS if validator_tests is None else validator_tests
+    failures = []
+    jobs = _jobs(workflow)
+    for job_name, job in jobs.items():
+        if not _holds_privilege(workflow, job):
+            continue
+        where = f"{name}:{job_name}"
+        validated_matrix = False
+        for kind, text, match in _output_reads(job):
+            if match is None:
+                failures.append(f"{where}: reads needs data other than needs.<job>.outputs.<name>")
+                continue
+            source = match.group(1) or match.group(2)
+            output = match.group(3) or match.group(4)
+            if kind == "if" and _gate(text, match):
+                continue
+            if kind == "matrix" and MATRIX_FROM_OUTPUT.fullmatch(text.strip()):
+                validated_matrix = True
+                continue
+            key = (name, job_name, source, output)
+            if key in exceptions and source in jobs and _holds_privilege(workflow, jobs[source]):
+                continue
+            failures.append(f"{where}: uses needs.{source}.outputs.{output} without validation")
+        if validated_matrix:
+            failures.extend(_validator_failures(where, job))
+            if (name, job_name) not in validator_tests:
+                failures.append(f"{where}: {VALIDATOR_ID} has no executing test in VALIDATOR_TESTS")
     return failures
 
 
@@ -316,6 +506,7 @@ def routing_failures(workflows: dict[str, dict], moved: frozenset[str]) -> list[
             if _cross_run_download(job):
                 failures.append(f"{name}:{job_name}: downloads artifacts from another run")
         failures.extend(cache_failures(name, workflow))
+        failures.extend(output_failures(name, workflow))
     return failures
 
 
@@ -598,3 +789,149 @@ def test_the_guard_ignores_unreviewed_actions_in_a_workflow_without_privilege() 
 )
 def test_the_guard_rejects_an_unreviewed_action_in_a_privileged_job(job) -> None:
     assert routing_failures({"o.yml": _other(j=job)}, frozenset())
+
+
+# Rule 5 (MODEL-583): a privileged job reads job outputs only as a gate or a validated matrix.
+
+_SECRET = {"env": {"K": "${{ secrets.K }}"}}
+_COUNT = "${{ needs.plan.outputs.count }}"
+
+
+def _validator(**extra) -> dict:
+    return {
+        "id": VALIDATOR_ID,
+        "env": {"LEG": "${{ toJSON(matrix) }}"},
+        "run": "python check.py",
+        **extra,
+    }
+
+
+def _matrix_job(*steps, **extra) -> dict:
+    return _job(
+        *steps,
+        needs="plan",
+        strategy={"matrix": "${{ fromJSON(needs.plan.outputs.matrix) }}"},
+        **{**_SECRET, **extra},
+    )
+
+
+def _plan_and(job: dict) -> dict:
+    plan = _job({"run": "x"}, outputs={"matrix": "x", "count": "1"})
+    return _other(plan=plan, use=job)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "needs.plan.outputs.count != '0'",
+        "${{ needs.plan.outputs.count == '1' && github.ref == 'refs/heads/main' }}",
+        "${{ !cancelled() && 'true' == needs['plan'].outputs['count'] }}",
+    ],
+)
+def test_the_guard_accepts_a_privileged_job_gated_on_an_output(condition) -> None:
+    job = _job({"run": "x", "if": condition}, needs="plan", **_SECRET, **{"if": condition})
+    assert routing_failures({"o.yml": _plan_and(job)}, frozenset()) == []
+
+
+def test_the_guard_accepts_a_matrix_behind_the_validation_step() -> None:
+    job = _matrix_job(
+        {"uses": "actions/checkout@x"},
+        _validator(),
+        {"run": "go", "env": {"S": "${{ matrix.signal }}"}},
+    )
+    registered = {("o.yml", "use"): ("tests/t.py", "test_v")}
+    assert output_failures("o.yml", _plan_and(job), validator_tests=registered) == []
+    assert cache_failures("o.yml", _plan_and(job)) == []
+    # Unregistered, the validator has no test that runs its script.
+    assert routing_failures({"o.yml": _plan_and(job)}, frozenset())
+
+
+def test_every_registered_validator_test_exists() -> None:
+    for path, test in VALIDATOR_TESTS.values():
+        assert f"def {test}(" in (REPO_ROOT / path).read_text(encoding="utf-8"), (path, test)
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        _job({"run": "echo " + _COUNT}, needs="plan", **_SECRET),
+        _job({"run": "x", "env": {"C": _COUNT}}, needs="plan", **_SECRET),
+        _job({"run": "x", "with": {"c": _COUNT}}, needs="plan", **_SECRET),
+        _job({"run": "x", "name": "n " + _COUNT}, needs="plan", **_SECRET),
+        _job({"run": "x"}, needs="plan", outputs={"c": _COUNT}, **_SECRET),
+        _job({"run": "x"}, needs="plan", env={"C": _COUNT, "K": "${{ secrets.K }}"}),
+        _job({"run": "echo ${{ toJSON(needs) }}"}, needs="plan", **_SECRET),
+        _job({"run": "echo ${{ NEEDS.plan.Outputs.count }}"}, needs="plan", **_SECRET),
+        _job({"run": "echo " + _COUNT}, needs="plan", env={"K": "${{ Secrets.K }}"}),
+        _job({"run": "echo ${{ format('}}') && needs.plan.outputs.c }}"}, needs="plan", **_SECRET),
+        _job({"run": "echo ${{ needs[format('p{0}', 'n')].outputs.c }}"}, needs="plan", **_SECRET),
+        # A condition that is not a comparison with a literal is not a gate.
+        _job({"run": "x"}, needs="plan", **_SECRET, **{"if": "contains(needs.plan.outputs.c, '')"}),
+        _job({"run": "x"}, needs="plan", **_SECRET, **{"if": "needs.plan.outputs.count"}),
+        _job({"run": "x"}, needs="plan", permissions={"contents": "write"},
+             **{"if": "needs.plan.outputs.count == needs.plan.outputs.matrix"}),
+        # A matrix without the validation step, or around it.
+        _matrix_job({"run": "go ${{ matrix.signal }}"}),
+        _matrix_job({"run": "go ${{ matrix.signal }}"}, _validator()),
+        _matrix_job({"run": "x", "if": "matrix.signal == 'a'"}, _validator()),
+        _matrix_job(_validator(**{"if": "github.ref == 'refs/heads/main'"})),
+        _matrix_job(_validator(**{"continue-on-error": True})),
+        _matrix_job(_validator(run="python check.py '${{ matrix.signal }}'")),
+        _matrix_job(_validator(env={"LEG": "${{ matrix.signal }}"})),
+        _matrix_job(_validator(**{"working-directory": "${{ matrix.signal }}"})),
+        _matrix_job(_validator(env={"LEG": "${{ toJSON(matrix) }}", "S": "${{ matrix.signal }}"})),
+        _matrix_job(_validator(), {"run": "go", "if": "${{ always() }}"}),
+        _matrix_job(_validator(), {"run": "go", "if": "failure()"}),
+        _matrix_job(_validator(), {"run": "go", "if": "${{ !success() }}"}),
+        _matrix_job({"run": "x ${{ MATRIX.signal }}"}, _validator()),
+        _matrix_job(_validator(), _validator()),
+        _matrix_job(_validator(env={"A": "${{ toJSON(matrix) }}", "B": "${{ toJSON(matrix) }}"})),
+        _matrix_job(_validator(), env={"S": "${{ matrix.signal }}", "K": "${{ secrets.K }}"}),
+        _matrix_job(_validator(), **{"continue-on-error": True}),
+        _job(
+            _validator(),
+            needs="plan",
+            strategy={"matrix": {"include": "${{ fromJSON(needs.plan.outputs.matrix) }}"}},
+            **_SECRET,
+        ),
+    ],
+)
+def test_the_guard_rejects_a_privileged_job_using_an_output_unvalidated(job) -> None:
+    assert routing_failures({"o.yml": _plan_and(job)}, frozenset())
+
+
+def test_the_guard_ignores_outputs_read_by_an_unprivileged_job() -> None:
+    job = _job({"run": "echo ${{ needs.plan.outputs.count }}"}, needs="plan")
+    assert routing_failures({"o.yml": _plan_and(job)}, frozenset()) == []
+
+
+def test_an_exception_never_covers_an_unprivileged_source() -> None:
+    job = _job({"run": "echo ${{ needs.plan.outputs.count }}"}, needs="plan", **_SECRET)
+    workflow = _plan_and(job)
+    exception = {("o.yml", "use", "plan", "count"): "reason"}
+    assert output_failures("o.yml", workflow, exception)
+    workflow["jobs"]["plan"].update(_SECRET)
+    assert output_failures("o.yml", workflow, exception) == []
+    assert output_failures("o.yml", workflow, {})
+
+
+def test_every_output_exception_is_reasoned_used_and_privileged() -> None:
+    workflows = _workflows()
+    for (name, job_name, source, output), reason in OUTPUT_EXCEPTIONS.items():
+        assert reason.strip(), (name, job_name)
+        jobs = _jobs(workflows[name])
+        assert _holds_privilege(workflows[name], jobs[source]), (name, source)
+        reads = {
+            (m.group(1) or m.group(2), m.group(3) or m.group(4))
+            for _, _, m in _output_reads(jobs[job_name])
+            if m
+        }
+        assert (source, output) in reads, (name, job_name, source, output)
+
+
+def test_release_breakdown_validates_its_matrix_inside_the_secret_job() -> None:
+    workflow = _workflows()["release-breakdown.yml"]
+    assert output_failures("release-breakdown.yml", workflow) == []
+    draft = workflow["jobs"]["draft"]
+    del draft["steps"][[s.get("id") for s in draft["steps"]].index(VALIDATOR_ID)]
+    assert output_failures("release-breakdown.yml", workflow)
