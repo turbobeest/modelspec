@@ -791,10 +791,40 @@ def _hours(hours: float) -> str:
     return f"{hours / 24:g} d" if hours >= 48 and hours % 24 == 0 else f"{hours:.0f} h"
 
 
+def _blank(value: Any) -> bool:
+    return not isinstance(value, str) or not value.strip()
+
+
+def _readable_runs(runs: Any) -> bool:
+    """Whether a run listing can be judged at all (MODEL-576).
+
+    Fails closed, as an unreadable workflow state does (MODEL-574): the listing
+    must be a list, and every run in it a mapping with a ``status`` and a
+    ``created_at`` that reads as a time with a zone. A ``completed`` run must
+    also have a ``conclusion``. A queued or in-progress run has none yet; that
+    is normal, not unreadable.
+    """
+    if not isinstance(runs, (list, tuple)):
+        return False
+    for r in runs:
+        if not isinstance(r, Mapping) or _blank(r.get("status")) or _blank(r.get("created_at")):
+            return False
+        try:
+            if _when(r["created_at"]).tzinfo is None:
+                return False
+        except ValueError:
+            return False
+        if r["status"] == "completed" and _blank(r.get("conclusion")):
+            return False
+    return True
+
+
 def _red(w: WatchedWorkflow, runs: Sequence[Mapping[str, Any]], now: datetime) -> list[str]:
     """Why one workflow is red, naming each run; empty when it is green.
 
-    A disabled workflow is never red: it is switched off, not failing.
+    A disabled workflow is never red: it is switched off, not failing. The
+    runs must be readable (``_readable_runs``); ``check_workflows`` reports an
+    unreadable listing as an error before it gets here.
     """
     if not w.enabled:
         return []
@@ -836,6 +866,9 @@ def check_workflows(runs: Mapping[str, Sequence[Mapping[str, Any]] | str],
     of any kind, finished or not, started more than ``max_age_hours`` ago.
     Each finding names the run and links to it.
 
+    A run listing that is not readable (MODEL-576: a run with no ``status``, a
+    completed run with no ``conclusion``) is an error, never a pass.
+
     A repository in ``private`` is reported only as counts: how many of its
     scheduled workflows are red and how many could not be read. The names,
     runs and reasons go to that repository's own workflow-health issue
@@ -861,11 +894,13 @@ def check_workflows(runs: Mapping[str, Sequence[Mapping[str, Any]] | str],
     for w in watched:
         total[w.repo] += 1
         got = runs.get(w.key)
-        if got is None or isinstance(got, str):
+        if got is None or isinstance(got, str) or not _readable_runs(got):
             if w.repo in private:
                 unread[w.repo] += 1
-            else:
+            elif got is None or isinstance(got, str):
                 out.append(f"{w.key}: {got or 'runs not fetched'}")
+            else:
+                out.append(f"{w.key}: {UNREADABLE}")
             continue
         measured += 1
         why = _red(w, got, now)
