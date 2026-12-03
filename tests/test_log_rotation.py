@@ -452,18 +452,18 @@ def test_the_lock_is_reentrant_and_every_write_takes_it(tmp_path, clock):
     legacy = tmp_path / "verification" / "queue" / "events.jsonl"
     clock(DEC)
     seen = []
-    original = log_segments.append_planned
+    original = log_segments._append_segment
 
     def spy(*args, **kwargs):
         seen.append(dict(_HELD))
         return original(*args, **kwargs)
 
     with log_lock(legacy):
-        log_segments.append_planned = spy
+        log_segments._append_segment = spy
         try:
             Queue(tmp_path / "verification").file(claim("a"), at=DEC)  # re-enters the lock
         finally:
-            log_segments.append_planned = original
+            log_segments._append_segment = original
     assert seen and all(count >= 2 for held in seen for count in held.values())
     assert _HELD == {}
     assert len(read_log(legacy).splitlines()) == 1
@@ -495,3 +495,85 @@ def test_the_guard_refuses_a_rotated_log_file_the_head_lacks(data):
         "verification/queue/events-2027-01.jsonl: a file of a rotated log in the working tree "
         "that the head lacks",
     ]
+
+
+# --- review round 2 ---------------------------------------------------------------------------
+
+
+def test_the_lock_excludes_another_thread(tmp_path):
+    import threading
+
+    from decision.log_segments import log_lock
+
+    legacy = tmp_path / "events.jsonl"
+    order: list[str] = []
+    held, release = threading.Event(), threading.Event()
+
+    def first() -> None:
+        with log_lock(legacy):
+            order.append("first in")
+            held.set()
+            release.wait(5)
+            order.append("first out")
+
+    def second() -> None:
+        held.wait(5)
+        with log_lock(legacy):
+            order.append("second in")
+
+    threads = [threading.Thread(target=first), threading.Thread(target=second)]
+    for thread in threads:
+        thread.start()
+    held.wait(5)
+    threads[1].join(0.3)  # the second thread must still be waiting
+    assert order == ["first in"]
+    release.set()
+    for thread in threads:
+        thread.join(5)
+    assert order == ["first in", "first out", "second in"]
+
+
+def test_an_absent_log_is_not_an_empty_segment(tmp_path):
+    legacy = tmp_path / "events.jsonl"
+    planned = snapshot(legacy)
+    assert planned is None
+    (tmp_path / "events-2026-11.jsonl").write_bytes(b"")
+    with pytest.raises(LogChangedError):
+        append_planned(legacy, planned, b'{"n": 1}\n', now=DEC)
+
+
+def test_an_append_reads_only_the_open_segment(tmp_path, clock, monkeypatch):
+    legacy = tmp_path / "verification" / "queue" / "events.jsonl"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text('{"n": 1}\n')
+    clock(DEC)
+    read = []
+    original = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: read.append(self.name) or original(self))
+    Queue(tmp_path / "verification").file(claim("a"), at=DEC)
+    assert "events.jsonl" not in read  # the frozen history is not reread to append
+    assert legacy.read_text() == '{"n": 1}\n'
+
+
+def test_log_locks_take_directories_in_path_order(tmp_path):
+    from decision.log_segments import _HELD, log_locks
+
+    queue = tmp_path / "verification" / "queue" / "events.jsonl"
+    log = tmp_path / "verification" / "log.jsonl"
+    with log_locks(queue, log, queue):
+        assert sorted(_HELD) == sorted({str(queue.parent.resolve()), str(log.parent.resolve())})
+    assert _HELD == {}
+
+
+def test_the_guard_refuses_a_symlink_above_a_rotated_log_the_head_lacks(tmp_path):
+    root = tmp_path / "data"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    head = commit(root, {"verification/log.jsonl": '{"n": 1}\n'})  # no queue in the head
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "events-2026-10.jsonl").write_text('{"n": 9}\n')
+    (root / "verification" / "queue").symlink_to(elsewhere)
+    assert guard.worktree_problems(root, head) == [
+        "verification/queue: a symlink in the working tree above a rotated log "
+        "(verification/queue/events.jsonl)"]

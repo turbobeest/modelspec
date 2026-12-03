@@ -704,12 +704,13 @@ def append_exact(snapshot: Snapshot, data: bytes) -> None:
 
 
 def apply(result: Plan) -> None:
-    """Under the queue's lock (``decision.log_segments.log_lock``, MODEL-599), check every file
-    still holds what planning read, then append the ruling, append the claim and replace the
-    fact file."""
-    from decision.log_segments import log_lock
+    """Under the locks of the queue and of the verification log (``decision.log_segments``,
+    MODEL-599), check every file still holds what planning read, then append the ruling,
+    append the claim and replace the fact file."""
+    from decision.log_segments import log_locks
 
-    with log_lock(result.queue.path):
+    logs = [s.path for s in (result.queue, result.verifications) if s is not None and s.rotated]
+    with log_locks(*logs):
         _apply(result)
 
 

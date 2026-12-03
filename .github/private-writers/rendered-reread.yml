@@ -72,20 +72,21 @@ jobs:
                 # MODEL-599: the branch's whole log, one stream per file: its legacy file (when
                 # the branch has it), then its monthly segments in name order.
                 stem="$(basename "$path" .jsonl)"
+                parts=()
+                if git cat-file -e "$ref:$path" 2>/dev/null; then parts+=("$path"); fi
+                # In this shell, so a failed listing fails the step (never a partial restore).
+                listing="$(git ls-tree --name-only "$ref" "$(dirname "$path")/")"
+                while IFS= read -r segment; do
+                  if [[ "$(basename "$segment")" =~ ^${stem}-[0-9]{4}-(0[1-9]|1[0-2])\.jsonl$ ]]; then
+                    parts+=("$segment")
+                  fi
+                done < <(LC_ALL=C sort <<< "$listing")
                 n=0
-                while IFS= read -r part; do
+                for part in "${parts[@]}"; do
                   n=$((n + 1))
                   git show "$ref:$part" > "$RUNNER_TEMP/rendered-restored-stream-$n"
                   streams+=("$RUNNER_TEMP/rendered-restored-stream-$n")
-                done < <(
-                  if git cat-file -e "$ref:$path" 2>/dev/null; then echo "$path"; fi
-                  git ls-tree --name-only "$ref" "$(dirname "$path")/" | LC_ALL=C sort \
-                    | while IFS= read -r segment; do
-                        if [[ "$(basename "$segment")" =~ ^${stem}-[0-9]{4}-(0[1-9]|1[0-2])\.jsonl$ ]]; then
-                          echo "$segment"
-                        fi
-                      done
-                )
+                done
                 [ "${#streams[@]}" -gt 0 ] || continue
                 ;;
               *)

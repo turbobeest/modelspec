@@ -297,8 +297,17 @@ def worktree_problems(data: Path, head: str) -> list[str]:
     # segment the head lacks (untracked or ignored) would be read without any check above.
     for legacy in ROTATED:
         directory, _, name = legacy.rpartition("/")
-        folder = data / directory
-        if folder.is_symlink() or not folder.is_dir():
+        folder, linked = data, False
+        for part in directory.split("/"):
+            folder = folder / part
+            if folder.is_symlink():
+                linked = True
+                break
+        if linked:  # whether or not the head has any file of this log
+            out.append(f"{folder.relative_to(data).as_posix()}: a symlink in the working tree "
+                       f"above a rotated log ({legacy})")
+            continue
+        if not folder.is_dir():
             continue
         stem = name[:-len(".jsonl")]
         for entry in sorted(folder.iterdir(), key=lambda p: p.name):
@@ -309,7 +318,7 @@ def worktree_problems(data: Path, head: str) -> list[str]:
             if rel not in tree:
                 out.append(f"{rel}: a file of a rotated log in the working tree that the head "
                            "lacks")
-    return out
+    return sorted(set(out))
 
 
 def check(data: Path, base: str | None = None, head: str | None = None,

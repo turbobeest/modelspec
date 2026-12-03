@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -141,49 +142,69 @@ def snapshot(legacy: str | Path) -> LogBytes | None:
 
 def unchanged(legacy: str | Path, planned: bytes | None) -> bool:
     """Whether the log still holds exactly what ``planned`` (a ``snapshot``) read: the same
-    files, in the same order, with the same bytes. ``None`` or empty plain bytes: no file, or
-    only empty ones. Other plain bytes compare as ``read_log_bytes``."""
+    files, in the same order, with the same bytes. ``None``: no file at all (an empty segment
+    that appeared since is a change). Plain bytes (not a ``snapshot``) compare as
+    ``read_log_bytes``."""
     current = _parts(legacy)
+    if planned is None:
+        return current == ()
     if isinstance(planned, LogBytes):
         return current == planned.parts
-    if not planned:
-        return all(not data for _name, data in current)
     return read_log_bytes(legacy) == planned
 
 
-#: Directories this process holds ``log_lock`` on, and how many times (it is re-entrant).
+#: Per directory: a thread lock (``RLock``: re-entrant for its owning thread only) and how
+#: deep this process holds the directory's ``flock``.
+_GUARD = threading.Lock()
+_THREAD_LOCKS: dict[str, threading.RLock] = {}
 _HELD: dict[str, int] = {}
 
 
 @contextmanager
 def log_lock(legacy: str | Path) -> Iterator[None]:
-    """An exclusive ``flock`` on the log's directory: one lock for the legacy file and every
-    segment, taken without creating any file. Re-entrant within a process. Every write through
-    this module takes it (``append_planned``, ``append_lines``), so a writer that compares
-    and then appends cannot interleave with another; a writer outside this module is caught by
-    the byte checks."""
+    """An exclusive lock on the log's directory: one lock for the legacy file and every
+    segment, taken without creating any file. Across processes an ``flock`` on the directory;
+    within a process a per-directory ``RLock``, so it is re-entrant for the thread that holds
+    it and excludes every other thread. Every write through this module takes it
+    (``append_planned``, ``append_lines``), so a writer that compares and then appends cannot
+    interleave with another; a writer outside this module is caught by the byte checks."""
     import fcntl  # POSIX only; the Worker never writes a log
 
     directory = Path(legacy).parent
     directory.mkdir(parents=True, exist_ok=True)
     key = str(directory.resolve())
-    if _HELD.get(key):
-        _HELD[key] += 1
+    with _GUARD:
+        thread_lock = _THREAD_LOCKS.setdefault(key, threading.RLock())
+    with thread_lock:
+        if _HELD.get(key):
+            _HELD[key] += 1
+            try:
+                yield
+            finally:
+                _HELD[key] -= 1
+            return
+        fd = os.open(directory, os.O_RDONLY)
         try:
-            yield
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            _HELD[key] = 1
+            try:
+                yield
+            finally:
+                _HELD.pop(key, None)
         finally:
-            _HELD[key] -= 1
-        return
-    fd = os.open(directory, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        _HELD[key] = 1
-        try:
-            yield
-        finally:
-            _HELD.pop(key, None)
-    finally:
-        os.close(fd)
+            os.close(fd)
+
+
+@contextmanager
+def log_locks(*legacies: str | Path) -> Iterator[None]:
+    """``log_lock`` on several logs' directories at once, always taken in path order, so two
+    writers that hold more than one never wait on each other in a cycle."""
+    keys = sorted({str(Path(legacy).parent.resolve()): Path(legacy) for legacy in legacies}
+                  .items())
+    with ExitStack() as stack:
+        for _key, legacy in keys:
+            stack.enter_context(log_lock(legacy))
+        yield
 
 
 def _read_all(fd: int) -> bytes:
@@ -198,52 +219,58 @@ def _write(fd: int, data: bytes) -> None:
     os.fsync(fd)
 
 
+def _append_segment(legacy: str | Path, data: bytes, now: datetime | None) -> Path:
+    """Append ``data`` to the segment of the month, chosen now (the caller holds the lock).
+    The segment's own bytes must end in a newline. If the write itself fails, the segment is
+    cut back to its bytes before it, and only when what follows them is a strict prefix of
+    ``data``. A segment this call created and left empty is removed again."""
+    target = segment_for_write(legacy, now)
+    if not data:
+        return target
+    existed = target.exists()
+    fd = os.open(target, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        own = _read_all(fd)
+        if own and not own.endswith(b"\n"):
+            raise LogChangedError(f"{target.name} lacks a final newline")
+        try:
+            _write(fd, data)
+        except BaseException:
+            current = _read_all(fd)
+            extra = current[len(own):]
+            if current[:len(own)] == own and extra and len(extra) < len(data) \
+                    and data.startswith(extra):
+                os.ftruncate(fd, len(own))
+                os.fsync(fd)
+            raise
+    finally:
+        os.close(fd)
+        # A segment this call created and left empty (failed or cut back) goes again.
+        if not existed and target.exists() and target.stat().st_size == 0:
+            target.unlink()
+    return target
+
+
 def append_lines(legacy: str | Path, data: bytes, *, now: datetime | None = None) -> Path:
     """Append ``data`` (whole lines) to the segment of the month, under ``log_lock``, with no
-    precondition on what the log holds: ``Queue`` and ``VerificationLog`` write through this.
-    The segment's own bytes must end in a newline (else ``LogChangedError``)."""
+    precondition on the rest of the log (only the open segment is read): ``Queue`` and
+    ``VerificationLog`` write through this. Raises ``LogChangedError`` when the segment lacks a
+    final newline."""
     with log_lock(legacy):
-        current = snapshot(legacy)
-        return append_planned(legacy, current, data, now=now)
+        return _append_segment(legacy, data, now)
 
 
 def append_planned(legacy: str | Path, planned: bytes | None, ours: bytes, *,
                    now: datetime | None = None) -> Path:
-    """Append ``ours`` to the segment of the month (``segment_for_write``), only while the log
-    still holds exactly what ``planned`` (a ``snapshot`` at planning) read (``unchanged``).
-    The check and the append run under ``log_lock``; a caller that also writes a card holds
-    the lock around both. Unbuffered and fsynced. The segment's own bytes must end in a
-    newline. If the write itself fails, the segment is cut back to its bytes before it, and
-    only when what follows them is a strict prefix of ``ours``. A segment this call created
-    and left empty is removed again. Returns the segment. Raises ``LogChangedError``."""
-    target = segment_for_write(legacy, now)
+    """Append ``ours`` to the segment of the month, only while the log still holds exactly
+    what ``planned`` (a ``snapshot`` at planning) read (``unchanged``). The check, the choice
+    of segment and the append run under ``log_lock``; a caller that also writes a card holds
+    the lock around both. Unbuffered and fsynced; see ``_append_segment`` for the cut-back.
+    Returns the segment. Raises ``LogChangedError``."""
     with log_lock(legacy):
         if not unchanged(legacy, planned):
             raise LogChangedError(f"{Path(legacy).name} changed since planning")
-        if not ours:
-            return target
-        existed = target.exists()
-        fd = os.open(target, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
-        try:
-            own = _read_all(fd)
-            if own and not own.endswith(b"\n"):
-                raise LogChangedError(f"{target.name} lacks a final newline")
-            try:
-                _write(fd, ours)
-            except BaseException:
-                current = _read_all(fd)
-                extra = current[len(own):]
-                if current[:len(own)] == own and extra and len(extra) < len(ours) \
-                        and ours.startswith(extra):
-                    os.ftruncate(fd, len(own))
-                    os.fsync(fd)
-                raise
-        finally:
-            os.close(fd)
-            # A segment this call created and left empty (failed or cut back) goes again.
-            if not existed and target.exists() and target.stat().st_size == 0:
-                target.unlink()
-    return target
+        return _append_segment(legacy, ours, now)
 
 
 def rotated_log_of(rel: str) -> str | None:
