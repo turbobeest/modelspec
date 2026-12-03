@@ -47,7 +47,7 @@ from array import array
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -421,6 +421,11 @@ class SnapshotInputs:
     #: private; the engine's frozen public image and hand-built test inputs that name only a few
     #: records leave it off.
     check_held_rows: bool = False
+    #: Rows the data has that a narrowed build leaves out on purpose (``narrow``): input field
+    #: name -> the dropped rows. ``held_row_missing`` counts the ids the compiler would record for
+    #: them in a whole build as present, so a narrowed build neither refuses a hold on a row that
+    #: still exists nor hides a hold on a row a whole build would not see (MODEL-601).
+    narrowed_rows: Mapping[str, tuple[Any, ...]] = field(default_factory=dict)
     #: Whether ``retained-source-proof@1`` rows and a round-1 label matcher's rows on a null value
     #: stop counting (MODEL-491, ``decision.model.verification_row_counts``): on for every build
     #: from the private data, off for the engine's frozen public image, which builds as it was
@@ -489,6 +494,37 @@ HELD_LISTED = "held (listed)"
 
 def _offering_id(o: Mapping[str, Any]) -> str:
     return f"{o['provider']}/{o['model']}/{o['region']}/{o['tier']}"
+
+
+#: The row-bearing inputs ``narrow`` may drop rows from (``_Compiler.narrowed_seen_ids`` knows
+#: how each one's verdict target ids are recorded). A field not named here cannot be narrowed.
+#: Evidence is not narrowable: a hold on a board reading's earlier id is carried by the current
+#: rows of its model and benchmark (``missing_holds``), which a narrowed build would not have.
+NARROWABLE = ("offerings", "subscriptions", "hardware", "hardware_fit_records")
+
+
+def _row_key(row: Any) -> str:
+    return json.dumps(_as_dict(row), sort_keys=True, default=str)
+
+
+def narrow(inputs: SnapshotInputs, **kept: Sequence[Any]) -> SnapshotInputs:
+    """``inputs`` with only the ``kept`` rows of each named field, for a build that serves a part
+    of the data (the premier lineup's). Every row left out joins ``narrowed_rows``, so the
+    held-row check still counts the ids a whole build would record for it as present: a failed
+    verdict on a row the data has is neither reported missing nor released by the narrowing, and
+    one on a row a whole build would not see is still reported (MODEL-601). Raises
+    ``ValueError`` for a field ``narrow`` cannot narrow."""
+    unknown = set(kept) - set(NARROWABLE)
+    if unknown:
+        raise ValueError(f"narrow cannot drop rows of {sorted(unknown)}")
+    narrowed = {name: tuple(rows) for name, rows in inputs.narrowed_rows.items()}
+    for name, rows in kept.items():
+        keep = {_row_key(row) for row in rows}
+        dropped = tuple(row for row in getattr(inputs, name) if _row_key(row) not in keep)
+        if dropped:
+            narrowed[name] = (*narrowed.get(name, ()), *dropped)
+    return replace(inputs, **{name: tuple(rows) for name, rows in kept.items()},
+                   narrowed_rows=narrowed)
 
 
 def check_identity_region(region: str) -> None:
@@ -1165,6 +1201,7 @@ class _Compiler:
         from decision.quarantine_clearing import reading_held, verdict_sha256
 
         grandfather = self.inputs.held_row_grandfather
+        narrowed = self.narrowed_seen_ids()
         missing: list[tuple[str, str]] = []
         carried: dict[tuple[str, str], set[tuple[str, str, str]]] = {}
 
@@ -1190,7 +1227,7 @@ class _Compiler:
         for key, (_, _, row) in self.log.items():
             kind, rid = key[0], key[1]
             if kind not in ("fact", "evidence") or row.get("outcome") == "verified" \
-                    or (kind, rid) in self.seen_ids:
+                    or (kind, rid) in self.seen_ids or (kind, rid) in narrowed:
                 continue
             sha = verdict_sha256(row)
             if sha in self.cleared_verdicts or sha in grandfather.get(kind, ()):
@@ -1199,6 +1236,67 @@ class _Compiler:
                 continue
             missing.append((kind, sha))
         return sorted(missing)
+
+    def narrowed_seen_ids(self) -> set[tuple[str, str]]:
+        """The ``(kind, id)`` pairs a whole build would record in ``seen_ids`` for the rows a
+        narrowed build left out (``narrow``), by the steps that record them: an offering whose
+        region is refused or whose model is unknown, a subscription whose plan has no owner, an
+        invalid hardware-fit record, and a price schedule entry not in force at ``as_of`` record
+        nothing, so a hold on them is still missing (MODEL-601)."""
+        from pydantic import ValidationError
+
+        from decision.hardware_fit import RECORD_ADAPTER
+
+        seen: set[tuple[str, str]] = set()
+        rows = self.inputs.narrowed_rows
+
+        def facts(sid: str, raw: Any) -> None:
+            try:
+                resolved = self._resolve_prices(sid, self._authored_facts(sid, "offering", raw))
+                # ``_add_facts`` reads a fact's facet and state before it records its ids.
+                ids = [(str(f["facet"]), str(f["state"]), f.get("id")) for f in resolved]
+            except (SnapshotBuildError, KeyError, TypeError):
+                return
+            for facet_id, _, fid in ids:
+                seen.add(("fact", f"{sid}#{facet_id}"))
+                # Only what ``_add_facts`` records for every fact, before any path that skips
+                # ``_admit``: a falsy id is recorded only if ``_admit`` is reached, so it is not
+                # counted here (a narrowed build is never more lenient than a whole build).
+                if fid:
+                    seen.add(("fact", str(fid)))
+
+        # A subject the whole build refuses as a duplicate records nothing the second time.
+        replayed: set[str] = set()
+        for raw in rows.get("offerings", ()):
+            o = _as_dict(raw)
+            try:
+                check_identity_region(str(o["region"]))
+                oid, mid = _offering_id(o), str(o["model"])
+            except (SnapshotBuildError, ValueError, KeyError):
+                continue
+            if mid in self.subjects and oid not in self.subjects and oid not in replayed:
+                replayed.add(oid)
+                facts(oid, o.get("facts"))
+        for raw in rows.get("subscriptions", ()):
+            sub = _as_dict(raw)
+            try:
+                sid = f"{sub['provider']}/subscription/{sub['plan']}"
+                if sid in self.subjects or sid in replayed:
+                    continue
+                if self.registry is not None:
+                    self.registry.plan_owner(str(sub["provider"]))
+                str(sub["name"])  # ``add_subscription`` reads it before the facts
+            except KeyError:
+                continue
+            replayed.add(sid)
+            facts(sid, sub.get("facts"))
+        for raw in rows.get("hardware_fit_records", ()):
+            try:
+                seen.add(("fact", str(RECORD_ADAPTER.validate_python(raw).id)))
+            except ValidationError:
+                continue
+        # Hardware devices record no verdict target id (``add_hardware``).
+        return seen
 
     def _clearing_log(self):
         if self._attempt_log is None:

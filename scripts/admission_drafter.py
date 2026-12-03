@@ -495,9 +495,12 @@ def draft_packet(*, root: Path, model_id: str, fetcher, store: CopyStore,
                 if reason:
                     strict_gaps[(subject, facet.id)] = Gap(
                         model_id, subject, facet.id, reason, (url,))
+    # A one-model draft audit, not a build of the data: it drops every other row and replaces
+    # this model's, so the data's held-row check (``held_row_missing``) is not its to run; the
+    # whole-data builds run it (MODEL-601).
     audit = audit_build(
         replace(inputs, models=[model], offerings=offerings, subscriptions=[], evidence=[],
-                hardware=[], hardware_fit_records=[],
+                hardware=[], hardware_fit_records=[], check_held_rows=False,
                 sources=source_urls,
                 verifications=[*inputs.verifications,
                                *(r.verification for _, r in checks)]),
