@@ -2775,6 +2775,9 @@ def test_higher_effort_rows_need_the_same_identity_and_a_value() -> None:
     ])
     assert refresh._higher_effort_row(cell, cell.rows[0], "lab/foo-max", front) \
         is cell.rows[1]
+    bare = board({"model_name": "Foo Max", "rating": 1},
+                 {"model_name": "Foo Max (High)", "rating": 2})
+    assert refresh._higher_effort_row(bare, bare.rows[0], "lab/foo", None) is None
     versions = SimpleNamespace(value_field="binary_reward", rows=[
         {"model": "Foo", "reasoning_effort": "high", "version": "v2", "binary_reward": "50%"},
         {"model": "Foo", "reasoning_effort": "max", "version": "v1", "binary_reward": "40%"},

@@ -1907,9 +1907,15 @@ def _higher_effort_row(
     a level. Only the spellings ``split_model_cell`` reads are compared: a row in
     another spelling is not refused here (the check reports, it never picks a row).
     """
-    if match.get("reasoning_effort") in (None, "") \
-            and _effort_word_is_card_name(_subject(match), model_id, front):
-        return None
+    if match.get("reasoning_effort") in (None, ""):
+        subject = _subject(match)
+        if _effort_word_is_card_name(subject, model_id, front):
+            return None
+        # A bare trailing effort word ("Foo Max") is a level ``split_model_cell``
+        # leaves in the identity; this check does not rank that spelling.
+        if split_model_cell(subject)[1] is None \
+                and _stem_without_trailing_effort(subject) != readers.normalise_name(subject):
+            return None
     ranked = _row_effort_rank(match)
     if ranked is None or not ranked[0]:
         return None
