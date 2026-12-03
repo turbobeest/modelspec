@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from decision import verify as v
+from decision.log_segments import read_log, read_log_bytes
 from decision.model import SourceRef, TargetRef, VerificationActor
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "evidence_reread.py"
@@ -76,8 +77,8 @@ class Data:
         (self.root / "registry/source-terms.json").write_text(json.dumps(self.terms))
 
     def lines(self):
-        path = self.root / "verification/log.jsonl"
-        return [json.loads(x) for x in path.read_text().splitlines()]
+        # The whole log: the frozen legacy file, then its monthly segments (MODEL-599).
+        return [json.loads(x) for x in read_log(self.root / "verification/log.jsonl").splitlines()]
 
 
 @pytest.fixture
@@ -206,7 +207,7 @@ def test_a_cite_only_host_is_cited_with_no_bytes_kept(reread, data, tmp_path):
               and not p.name.endswith(".json")]
     assert not cached, "no page bytes of a cite-only host in the cache"
     events = [json.loads(x) for x in
-              (data.root / "verification/queue/events.jsonl").read_text().splitlines()]
+              read_log(data.root / "verification/queue/events.jsonl").splitlines()]
     assert events[-1]["event"] == "checked" and events[-1]["outcome"] == "cited"
     assert events[-1]["at"].startswith("2026-11-23")
 
@@ -214,12 +215,12 @@ def test_a_cite_only_host_is_cited_with_no_bytes_kept(reread, data, tmp_path):
 def test_a_dry_run_writes_nothing(reread, data, tmp_path):
     data.row(OLD.format("a"), score=50.0)
     data.write()
-    log = (data.root / "verification/log.jsonl").read_bytes()
-    events = (data.root / "verification/queue/events.jsonl").read_bytes()
+    log = read_log_bytes(data.root / "verification/log.jsonl")
+    events = read_log_bytes(data.root / "verification/queue/events.jsonl")
     report = run(reread, data, tmp_path, {OLD.format("a"): body(50.0)}, dry_run=True)
     assert report.counts["verified"] == 1 and report.bytes_retained > 0
-    assert (data.root / "verification/log.jsonl").read_bytes() == log
-    assert (data.root / "verification/queue/events.jsonl").read_bytes() == events
+    assert read_log_bytes(data.root / "verification/log.jsonl") == log
+    assert read_log_bytes(data.root / "verification/queue/events.jsonl") == events
     assert not (data.root / reread.COPIES_DIRECTORY).exists()
 
 
@@ -278,14 +279,14 @@ def test_a_cite_only_origin_that_redirects_is_deferred_not_cited(reread, data, t
     data.row(CITE_ONLY)
     data.terms["other.example.net"] = "forbids"
     data.write()
-    events = (data.root / "verification/queue/events.jsonl").read_bytes()
+    events = read_log_bytes(data.root / "verification/queue/events.jsonl")
     request = serve({CITE_ONLY: (302, "https://other.example.net/x", b"")})
     report = reread.run(data.root, observed_at=TODAY, dry_run=False, store_root=tmp_path / "c",
                         request=request, pacer=reread.Pacer(0, sleep=lambda s: None))
     assert request.calls == [CITE_ONLY]
     assert report.counts["deferred"] == 1 and not report.counts["cited"]
     assert len(data.lines()) == 1
-    assert (data.root / "verification/queue/events.jsonl").read_bytes() == events
+    assert read_log_bytes(data.root / "verification/queue/events.jsonl") == events
 
 
 # --- watched facets: the lifecycle pages are read every week (MODEL-527) -----------------------

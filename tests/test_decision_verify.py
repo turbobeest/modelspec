@@ -26,6 +26,7 @@ import yaml
 from typer.testing import CliRunner
 
 from decision import verify
+from decision.log_segments import log_exists, read_log, read_log_bytes
 from decision.model import (
     CitedRegion,
     Source,
@@ -193,7 +194,7 @@ def test_seeded_errors_are_quarantined_and_correct_values_are_not(store, regions
 
 def test_the_log_shows_collector_and_verifier_differ_on_every_record(store, regions, log) -> None:
     _seeded_run(store, regions, log)
-    lines = log.path.read_text().splitlines()
+    lines = read_log(log.path).splitlines()
     assert len(lines) == sum(e["expect"] != "skipped" for e in SPEC["claims"])
     for line in lines:
         record = Verification.model_validate_json(line)
@@ -1635,12 +1636,12 @@ def test_mismatches_and_unreachables_are_requeued_for_recrawl(store, regions, lo
 
 def test_a_second_run_has_nothing_left_to_do(store, regions, log) -> None:
     _seeded_run(store, regions, log)
-    before = log.path.read_text()
+    before = read_log(log.path)
     report = verify.run(verify.Queue(log.directory), log, regions,
                         verify.deterministic_extractors(), today=TODAY)
     # Unreadable and unbound claims remain pending, with no fabricated receipt.
     assert [r.target.id for r in report.results] == ["orion-absent", "sol-prose-no-extractor"]
-    assert log.path.read_text() == before
+    assert read_log(log.path) == before
 
 
 def test_a_fetch_that_failed_in_this_run_is_unreachable_and_logged(store, log) -> None:
@@ -2616,7 +2617,7 @@ def test_the_log_is_append_only_and_the_latest_outcome_wins(log) -> None:
     assert not log.is_quarantined(target)
     log.append(_record("x", "unreachable", date(2026, 8, 30)))  # an older record, appended late
     assert not log.is_quarantined(target)
-    assert len(log.path.read_text().splitlines()) == 4
+    assert len(read_log(log.path).splitlines()) == 4
     assert log.path.parent.name == "verification" and log.path.suffix == ".jsonl"
 
 
@@ -2651,12 +2652,12 @@ def test_queue_stale_append_preserves_newer_claim_and_success(store, log) -> Non
     queue.checked(verify.Result(current.target, "verified"), at=newer)
     queue.file(old, at=NOW)
     queue.checked(verify.Result(old.target, "mismatch"), at=NOW)
-    before = queue.path.read_bytes()
+    before = read_log_bytes(queue.path)
 
     assert queue.filed() == {(current.target.kind, current.target.id): current}
     assert queue.pending() == ([], [])
     assert queue.recrawl_requests() == []
-    assert queue.path.read_bytes() == before
+    assert read_log_bytes(queue.path) == before
 
 
 def test_queue_stale_check_does_not_clear_a_newer_pending_claim(store, log) -> None:
@@ -2841,7 +2842,7 @@ def test_cli_verifies_what_is_queued_and_prints_a_summary(tmp_path, store, monke
     assert "no copy:" in result.output
     assert "skipped_no_copy" not in result.output
     assert "sol-max-filed-as-default" in result.output
-    assert (root / "verification" / "log.jsonl").is_file()
+    assert log_exists(root / "verification" / "log.jsonl")
 
     again = CliRunner().invoke(cli_mod.app, ["verify", "--root", str(root), "--changed-only",
                                              "--json"])
@@ -3760,7 +3761,7 @@ def test_a_deterministic_licence_absence_with_a_readme_stays_queued(tmp_path) ->
     assert report.results[0].diffs == ()
     assert "no_extractor" in report.results[0].reason
     assert "source_kind" not in report.results[0].reason
-    assert not log.path.exists()
+    assert not log_exists(log.path)  # neither the legacy file nor a segment
     pending, unknown = queue.pending()
     assert unknown == []
     assert [item.target.id for item in pending] == [claim.target.id]

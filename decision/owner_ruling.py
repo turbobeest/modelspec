@@ -215,6 +215,18 @@ def read_json_lines(path: Path) -> list[Any]:
     return _json_lines(path.read_text(encoding="utf-8"), path)
 
 
+def read_json_log(legacy: Path) -> list[Any]:
+    """``read_json_lines`` over a rotated log (MODEL-599): the legacy file, then its monthly
+    segments in name order (``decision.log_segments``), each decoded by ``loads``; an error
+    names the file and line it is in. An absent log is empty."""
+    from decision.log_segments import log_files
+
+    out: list[Any] = []
+    for path in log_files(legacy):
+        out.extend(_json_lines(path.read_text(encoding="utf-8"), path))
+    return out
+
+
 def _json_lines(text: str, path: Path) -> list[Any]:
     out, repeated = [], []
     for number, line in enumerate(text.splitlines(), 1):
@@ -332,19 +344,19 @@ def ruling_claim_events(events_path: Path) -> tuple[dict[str, dict[str, Any]],
     that claim; ``history`` to every ``collected`` and ``checked`` event for the fact, in queue
     order, so a build as of an earlier day can find the claim that stood then. Any later
     admitted change files a later claim, so a fact absent here has no standing ruling."""
-    if not events_path.is_file():
-        return {}, {}
+    from decision.log_segments import iter_lines
+
     events: dict[str, list[tuple[datetime, int, dict[str, Any]]]] = {}
-    with events_path.open(encoding="utf-8") as handle:
-        for index, line in enumerate(handle):
-            if '"collected"' not in line and '"checked"' not in line:
-                continue
-            event = json.loads(line)
-            kind = event.get("event")
-            target = ((event.get("claim") or {}).get("target") if kind == "collected"
-                      else event.get("target") if kind == "checked" else None)
-            if isinstance(target, dict) and target.get("kind") == "fact" and target.get("id"):
-                events.setdefault(target["id"], []).append((_event_time(event), index, event))
+    # The legacy file, then the monthly segments in name order (MODEL-599).
+    for index, line in enumerate(iter_lines(events_path)):
+        if '"collected"' not in line and '"checked"' not in line:
+            continue
+        event = json.loads(line)
+        kind = event.get("event")
+        target = ((event.get("claim") or {}).get("target") if kind == "collected"
+                  else event.get("target") if kind == "checked" else None)
+        if isinstance(target, dict) and target.get("kind") == "fact" and target.get("id"):
+            events.setdefault(target["id"], []).append((_event_time(event), index, event))
     claims, history = {}, {}
     for fid, rows in events.items():
         ordered = [event for _, _, event in sorted(rows, key=lambda r: (r[0], r[1]))]
@@ -737,7 +749,7 @@ def read_ruling_inputs(root: Path, *, verdicts: bool = True,
         from decision.cited_change import VERIFICATION_LOG
         from decision.snapshot import _Compiler
 
-        ranked = _Compiler._verification_log(read_json_lines(root / VERIFICATION_LOG),
+        ranked = _Compiler._verification_log(read_json_log(root / VERIFICATION_LOG),
                                              retire=private)
     from decision.ruling_reread import Records
 

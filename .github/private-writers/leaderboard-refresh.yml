@@ -58,6 +58,14 @@ jobs:
         env:
           PIN: ${{ steps.engine_pin.outputs.sha }}
         run: test "$(git -C ../engine rev-parse HEAD)" = "$PIN"
+      - name: Require an engine that reads and writes the monthly log segments
+        run: |
+          # MODEL-599: an engine from before the rotation would neither read the monthly
+          # segments nor leave the frozen legacy files alone.
+          if [ ! -f ../engine/decision/log_segments.py ]; then
+            echo "::error::the pinned engine predates the monthly log segments (MODEL-599)"
+            exit 1
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -341,7 +349,9 @@ jobs:
             reports/evidence-reread/**
             verification/cited-reread-requests.jsonl
             verification/log.jsonl
+            verification/log-*.jsonl
             verification/queue/events.jsonl
+            verification/queue/events-*.jsonl
           signoff: true
           commit-message: |-
             data: refresh live-board observations (MODEL-124)

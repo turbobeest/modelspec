@@ -58,6 +58,10 @@ Files, under ``verification/`` at the repository root:
   what it checked (``checked``). Mismatched and unreachable targets stay listed
   by ``Queue.recrawl_requests`` until a collector files them again.
 
+Both logs rotate by month (MODEL-599, ``decision.log_segments``): the files above are frozen
+as segment 0, appends go to ``log-YYYY-MM.jsonl`` and ``queue/events-YYYY-MM.jsonl`` by the UTC
+month of the write, and readers see the legacy file, then the segments in name order, as one log.
+
 Refs from ``decision.sources`` (``Citation.ref``, ``RecheckReport.requeue``)
 are ``"fact:<id>"`` or ``"evidence:<id>"``.
 """
@@ -8637,7 +8641,9 @@ def verify(claim: Claim, regions: Regions, extractors: Sequence[Extractor], *,
 class VerificationLog:
     """``verification/log.jsonl``: append-only; the latest outcome per target wins.
 
-    Only ``log.jsonl`` is read, as ``decision.snapshot.collect_repo`` reads it. Other
+    ``path`` is the frozen legacy file; appends go to ``log-YYYY-MM.jsonl`` and reads see the
+    legacy file then the segments, in order (MODEL-599, ``decision.log_segments``).
+    Only this log is read, as ``decision.snapshot.collect_repo`` reads it. Other
     streams in the directory, such as ``supersessions.jsonl`` (MODEL-415), are not
     verifications.
     """
@@ -8656,27 +8662,30 @@ class VerificationLog:
         return verification_row_counts(record, retire=self.private)
 
     def append(self, verification: Verification) -> None:
-        self.directory.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(verification.model_dump_json() + "\n")
+        """Append to the segment of the UTC month, under the log's lock (MODEL-599,
+        ``decision.log_segments.append_lines``); ``log.jsonl`` is frozen."""
+        from decision.log_segments import append_lines
+
+        append_lines(self.path, (verification.model_dump_json() + "\n").encode("utf-8"))
 
     def records(self) -> list[Verification]:
         """Every record. A line that repeats a key, in any spelling, is refused as the build
         refuses it (MODEL-554), never read as its last value."""
+        from decision.log_segments import log_files
         from decision.owner_ruling import RepeatedKeyError, loads
 
         records = []
-        if not self.path.is_file():
-            return records
-        for number, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), 1):
-            if line.strip():
-                with private_errors(self.path, line=number):
-                    try:
-                        loads(line)
-                    except RepeatedKeyError:
-                        raise RepeatedKeyError(f"{self.path}: line {number}: a JSON object repeats "
-                                          "a key") from None
-                    records.append(Verification.model_validate_json(line))
+        # The legacy file, then the monthly segments in name order (MODEL-599).
+        for path in log_files(self.path):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if line.strip():
+                    with private_errors(path, line=number):
+                        try:
+                            loads(line)
+                        except RepeatedKeyError:
+                            raise RepeatedKeyError(f"{path}: line {number}: a JSON object "
+                                                   "repeats a key") from None
+                        records.append(Verification.model_validate_json(line))
         return records
 
     def latest(self) -> dict[tuple[str, str], Verification]:
@@ -8770,6 +8779,9 @@ RETIRE_REASONS = frozenset({"no_data_row"})
 class Queue:
     """``verification/queue/events.jsonl``: what to verify, and what to re-crawl.
 
+    ``path`` is the frozen legacy file; appends go to ``events-YYYY-MM.jsonl`` and reads see
+    the legacy file then the segments, in order (MODEL-599, ``decision.log_segments``).
+
     Events: ``collected`` (a claim filed), ``changed`` (a cited source changed),
     ``checked`` (a verification ran) and ``retired`` (the target's claim no longer
     stands; a later ``collected`` files it again).
@@ -8780,10 +8792,14 @@ class Queue:
         self.path = self.directory / "queue" / "events.jsonl"
 
     def _append(self, events: Iterable[dict[str, Any]]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
-            for event in events:
-                fh.write(json.dumps(event, sort_keys=True, ensure_ascii=False) + "\n")
+        """Append to the segment of the UTC month, under the queue's lock (MODEL-599,
+        ``decision.log_segments.append_lines``); ``events.jsonl`` is frozen."""
+        from decision.log_segments import append_lines
+
+        data = "".join(json.dumps(event, sort_keys=True, ensure_ascii=False) + "\n"
+                       for event in events)
+        if data:
+            append_lines(self.path, data.encode("utf-8"))
 
     def file(self, claim: Claim, *, at: datetime) -> None:
         """A collector files a new or re-collected value: verify it before first use."""
@@ -8844,11 +8860,11 @@ class Queue:
                        "reason": reason} for ref in refs])
 
     def _state(self) -> dict[tuple[str, str], _Pending]:
+        from decision.log_segments import iter_lines
+
         state: dict[tuple[str, str], _Pending] = {}
-        if not self.path.is_file():
-            return state
-        events = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()
-                  if line.strip()]
+        # The legacy file, then the monthly segments in name order (MODEL-599).
+        events = [json.loads(line) for line in iter_lines(self.path) if line.strip()]
 
         def event_time(event: dict[str, Any]) -> datetime:
             at = datetime.fromisoformat(event["at"])

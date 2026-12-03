@@ -262,24 +262,25 @@ def queue_history(path: Path, ids: set[str]) -> dict[str, list[dict[str, Any]]]:
     time, a later line on a tie), for the ids asked for. An absent queue has none. An event whose
     time cannot be read is kept, after every dated one (in line order): no pairing uses it (a
     pairing needs a time), and ``never_left_first`` refuses when it sees one (MODEL-491)."""
+    from decision.log_segments import iter_lines
     from decision.owner_ruling import loads
 
     rows: dict[str, list[tuple[bool, datetime, int, dict[str, Any]]]] = {}
     never = datetime.max.replace(tzinfo=UTC)
-    if not ids or not path.is_file():
+    if not ids:
         return {}
     few = len(ids) <= 64
-    with path.open(encoding="utf-8") as handle:
-        for index, raw in enumerate(handle):
-            if '"collected"' not in raw and '"checked"' not in raw and '"retired"' not in raw:
-                continue
-            if few and not any(i in raw for i in ids):
-                continue  # a quick text test first, for a handful of ids; the parse decides
-            event = loads(raw)  # a repeated key refuses (MODEL-554)
-            target = _event_target(event)
-            at = _event_at(event)
-            if target in ids and event.get("event") in ("collected", "checked", "retired"):
-                rows.setdefault(target, []).append((at is None, at or never, index, event))
+    # The legacy file, then the monthly segments in name order (MODEL-599): one line order.
+    for index, raw in enumerate(iter_lines(path)):
+        if '"collected"' not in raw and '"checked"' not in raw and '"retired"' not in raw:
+            continue
+        if few and not any(i in raw for i in ids):
+            continue  # a quick text test first, for a handful of ids; the parse decides
+        event = loads(raw)  # a repeated key refuses (MODEL-554)
+        target = _event_target(event)
+        at = _event_at(event)
+        if target in ids and event.get("event") in ("collected", "checked", "retired"):
+            rows.setdefault(target, []).append((at is None, at or never, index, event))
     return {k: [e for *_, e in sorted(v, key=lambda r: r[:3])] for k, v in rows.items()}
 
 

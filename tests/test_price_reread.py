@@ -16,6 +16,7 @@ import yaml
 
 from decision import verify as verify_module
 from decision.excluded import ExcludedSources
+from decision.log_segments import log_files, read_log
 from decision.model import (
     DETERMINISTIC,
     SourceRef,
@@ -258,14 +259,14 @@ def by_id(report: price_reread.Report) -> dict[str, price_reread.FactResult]:
 def test_an_unchanged_page_logs_a_dated_reconfirmation_and_edits_no_offering(estate) -> None:
     root, _ = estate
     before = {p: p.read_text() for p in (root / "offerings").glob("**/*.yaml")}
-    queue_before = (root / "verification" / "queue" / "events.jsonl").read_text()
+    queue_before = read_log(root / "verification" / "queue" / "events.jsonl")
     report, fetcher = reread(estate, [page("plans.html")], write=True)
 
     assert report.counts() == {"unchanged": 5, "changed": 0, "needs_review": 0,
                                "unreadable": 0, "unreachable": 0, "not_reread": 1}
     assert report.alerts == [] and report.changes == []
     assert {p: p.read_text() for p in before} == before
-    assert (root / "verification" / "queue" / "events.jsonl").read_text() == queue_before
+    assert read_log(root / "verification" / "queue" / "events.jsonl") == queue_before
     assert RENDERED_URL not in fetcher.fetched
 
     latest = VerificationLog(root / "verification").latest()
@@ -281,7 +282,7 @@ def test_a_changed_plan_price_is_proposed_for_review_and_never_written(estate) -
     """MODEL-423: the re-read never writes a changed value; a person files it."""
     root, store = estate
     before = {path: path.read_text() for path in (root / "offerings").glob("**/*.yaml")}
-    queue_before = (root / "verification" / "queue" / "events.jsonl").read_text()
+    queue_before = read_log(root / "verification" / "queue" / "events.jsonl")
     report, _ = reread(estate, [page("plans-price-change.html")], write=True)
 
     assert report.changes == [] and report.counts()["changed"] == 0
@@ -298,7 +299,7 @@ def test_a_changed_plan_price_is_proposed_for_review_and_never_written(estate) -
         .status is Status.UNCHANGED
 
     assert {path: path.read_text() for path in before} == before
-    assert (root / "verification" / "queue" / "events.jsonl").read_text() == queue_before
+    assert read_log(root / "verification" / "queue" / "events.jsonl") == queue_before
     latest = VerificationLog(root / "verification").latest()[("fact", PRO_PRICE)]
     assert latest.target.value_hash == value_hash(20) and latest.date != TODAY
     assert Queue(root / "verification").filed()[("fact", PRO_PRICE)].value == 20
@@ -544,7 +545,7 @@ def test_free_text_changes_must_be_read_from_a_narrow_region(
     log = VerificationLog(root / "verification")
     log.append(result.verification)
     before = path.read_text()
-    queue_before = queue.path.read_text()
+    queue_before = read_log(queue.path)
 
     report, _ = reread(estate, [allowance_page(new_value)], write=True)
 
@@ -562,7 +563,7 @@ def test_free_text_changes_must_be_read_from_a_narrow_region(
         assert result.new_value is None
     assert result.claim is None
     assert path.read_text() == before
-    assert queue.path.read_text() == queue_before
+    assert read_log(queue.path) == queue_before
     assert queue.filed()[("fact", fact_id)].value == "5-hour rolling and weekly windows"
     assert log.latest()[("fact", fact_id)].target.value_hash == value_hash(old_value)
 
@@ -880,10 +881,12 @@ def test_render_to_skips_sources_a_reread_would_not_render(estate, tmp_path, cha
         monkeypatch.setattr(price_reread, "excluded_sources",
                             lambda: ExcludedSources(hosts=("excluded.example",)))
         path.write_text(SOURCES.replace(RENDERED_URL, "https://excluded.example/pricing"))
-    elif change == "unfiled":
-        (root / "verification" / "queue" / "events.jsonl").unlink()
+    elif change == "unfiled":  # no queue: the legacy file and every segment (MODEL-599)
+        for part in log_files(root / "verification" / "queue" / "events.jsonl"):
+            part.unlink()
     else:
-        (root / "verification" / "log.jsonl").unlink()
+        for part in log_files(root / "verification" / "log.jsonl"):
+            part.unlink()
     renderer = FakeRenderer({})
     price_reread.render_to(root=root, directory=tmp_path / "rendered", rendered=renderer)
     assert renderer.fetched == []
@@ -1246,7 +1249,7 @@ def test_a_cited_rewrite_stamps_retrieved_at_as_utc_z() -> None:
 def test_a_value_change_never_reaches_the_rewriter(estate, monkeypatch) -> None:
     """Only cite-only citations are rewritten; a value change has no write path."""
     root, _ = estate
-    log_before = (root / "verification" / "log.jsonl").read_text()
+    log_before = read_log(root / "verification" / "log.jsonl")
 
     def forbidden(text: str, change: price_reread.FactResult) -> str:
         pytest.fail(f"rewrote {change.fact_id}")
@@ -1256,7 +1259,7 @@ def test_a_value_change_never_reaches_the_rewriter(estate, monkeypatch) -> None:
 
     assert report.changes == []
     assert by_id(report)[PRO_PRICE].status is Status.NEEDS_REVIEW
-    log_after = (root / "verification" / "log.jsonl").read_text()
+    log_after = read_log(root / "verification" / "log.jsonl")
     new_records = [json.loads(line) for line in log_after[len(log_before):].splitlines()]
     assert all(r["target"]["id"] != PRO_PRICE for r in new_records)
 
@@ -1384,7 +1387,8 @@ def test_overdue_offering_is_fetched_and_reconfirmed(estate):
 
 def test_overdue_price_without_filed_claim_alerts(estate):
     root, store = estate
-    Queue(root / 'verification').path.unlink()
+    for part in log_files(Queue(root / 'verification').path):  # the legacy file and segments
+        part.unlink()
     fetcher = ReplayFetcher({})
     report = price_reread.run(root=root, fetcher=fetcher, store=store, today=date(2026, 10, 20))
     assert LARGE_INPUT in {fact.fact_id for fact in report.alerts}

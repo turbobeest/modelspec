@@ -4,7 +4,8 @@ Use existing verification and queue history, never page bytes or a fresh reading
 Unknown support leaves the fact unchanged. No verification record is created.
 
 A fact's sources and its latest filed claim (the latest ``collected`` event in
-``verification/queue/events.jsonl``, ordered as ``Queue`` orders them) stay in
+``verification/queue/events.jsonl`` and its monthly segments, MODEL-599, ordered as
+``Queue`` orders them) stay in
 step (MODEL-546, MODEL-549). Rule 2 files the matching cited claim in the same
 run, ordered after every earlier event for the fact. Rule 1 files nothing: a
 claim on retained sources needs a two-key check on the retained copies, a new
@@ -12,8 +13,8 @@ reading. So rule 1 drops the cite-only refs only when the latest filed claim
 already names exactly the sources that remain, and otherwise refuses the fact.
 
 The queue is read once. Planning, the guard and the write all use that one
-snapshot. ``--write`` appends to the queue first (append mode, only the new
-lines, after checking that the file still has the planned size and sha256) and
+snapshot. ``--write`` appends to the queue first (to the segment of the month, only the
+new lines, after checking that the whole queue still reads as planned) and
 then writes the cards. A card that fails to write after the append exits
 non-zero; a rerun finishes it, because its latest claim now names its sources.
 """
@@ -21,7 +22,6 @@ non-zero; a rerun finishes it, because its latest claim now names its sources.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import stat
@@ -37,6 +37,14 @@ import yaml
 
 from decision import registry, retention
 from decision.citation import fact_citation, ref_states
+from decision.log_segments import (
+    LogChangedError,
+    append_planned,
+    log_exists,
+    log_locks,
+    unchanged,
+)
+from decision.log_segments import snapshot as log_snapshot
 from decision.model import (
     Fact,
     SourceRef,
@@ -67,6 +75,10 @@ class Plan:
     cards: dict = dataclass_field(default_factory=dict)
     #: card path -> (facts changed, facts whose claim this run files)
     facts: dict = dataclass_field(default_factory=dict)
+    #: The verification log every decision was made from (MODEL-599: a ``snapshot``, each
+    #: file's exact bytes); ``apply`` refuses when it changed. None: no log, or not checked.
+    log_path: Path | None = None
+    log_bytes: bytes | None = None
 
 
 def json_lines(path):
@@ -320,11 +332,16 @@ def drop_refs(text, offset, source_node, keep):
 def plan(root, store, today, *, private=False):
     sources = load_sources(root / "registry/sources.yaml")
     urls = {sid: str(source.url) for sid, source in sources.items()}
-    records = json_lines(root / "verification/log.jsonl")
+    # The legacy files, then their monthly segments in name order (MODEL-599), read once: the
+    # write checks the log still holds these exact bytes.
+    log_path = root / "verification/log.jsonl"
+    log_bytes = log_snapshot(log_path)
+    records = [json.loads(line) for line in (log_bytes or b"").decode("utf-8").splitlines()
+               if line.strip()]
     compiler = _Compiler(SnapshotInputs(sources=urls, verifications=records, retire_rsp=private),
                          registry.default(), None, today, source_cache=store)
     queue_path = root / QUEUE
-    queue_bytes = queue_path.read_bytes() if queue_path.exists() else None
+    queue_bytes = log_snapshot(queue_path)
     queue_events = [json.loads(line) for line in (queue_bytes or b"").decode("utf-8").splitlines()
                     if line.strip()]
     history = verification_history(queue_events, records, compiler)
@@ -430,7 +447,7 @@ def plan(root, store, today, *, private=False):
         counted = facts.setdefault(path, [0, 0])
         counted[0] += 1
         counted[1] += files_claim
-    result = Plan(changes, queue_path, queue_bytes,
+    result = Plan(changes, queue_path, queue_bytes, log_path=log_path, log_bytes=log_bytes,
                   facts={path: tuple(counts) for path, counts in facts.items()})
     for path, replacements in edits.items():
         text = originals[path].decode("utf-8")
@@ -441,8 +458,6 @@ def plan(root, store, today, *, private=False):
         result.cards[path] = (originals[path], text.encode("utf-8"))
     lines = [json.dumps(event, sort_keys=True, ensure_ascii=False) for event in events]
     if lines:
-        if queue_bytes and not queue_bytes.endswith(b"\n"):
-            raise ValueError(f"append-only log lacks a final newline: {queue_path}")
         result.append = ("\n".join(lines) + "\n").encode("utf-8")
     # Every changed fact must now cite exactly what its latest filed claim names.
     latest = latest_claim_sources(queue_events + events)
@@ -453,24 +468,17 @@ def plan(root, store, today, *, private=False):
 
 
 def append_queue(plan):
-    """Append only the new lines, and only to the exact bytes the plan read."""
+    """Append only the new lines, to the queue's segment of the month, and only while the whole
+    queue (the legacy file, then its segments) still reads as the plan read it (MODEL-599)."""
     path, snapshot = plan.queue_path, plan.queue_bytes
     if snapshot is None and not plan.append:
-        if path.exists():
+        if log_exists(path):
             raise ValueError("STOP: the queue changed since planning; nothing was written")
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    expected = snapshot or b""
-    with path.open("a+b") as handle:
-        handle.seek(0)
-        current = handle.read()
-        if (len(current) != len(expected)
-                or hashlib.sha256(current).digest() != hashlib.sha256(expected).digest()):
-            raise ValueError("STOP: the queue changed since planning; nothing was written")
-        if plan.append:
-            handle.write(plan.append)
-            handle.flush()
-            os.fsync(handle.fileno())
+    try:
+        append_planned(path, snapshot, plan.append)
+    except LogChangedError:
+        raise ValueError("STOP: the queue changed since planning; nothing was written") from None
 
 
 def write_atomic(path, data):
@@ -491,9 +499,20 @@ def write_atomic(path, data):
 
 
 def apply(plan):
-    """Queue first, then cards. Rule 1 also depends on the queue, so it is checked too."""
+    """Queue first, then cards, all under the queue's lock (MODEL-599): no other writer that
+    takes it appends between the check and the card writes. Rule 1 also depends on the queue,
+    so it is checked too."""
     if not plan.cards and not plan.append:
         return
+    logs = [plan.queue_path] + ([plan.log_path] if plan.log_path is not None else [])
+    with log_locks(*logs):
+        if plan.log_path is not None and not unchanged(plan.log_path, plan.log_bytes):
+            raise ValueError("STOP: the verification log changed since planning; nothing was "
+                             "written")
+        _apply(plan)
+
+
+def _apply(plan):
     for path, (original, _) in plan.cards.items():
         if path.read_bytes() != original:
             raise ValueError(f"data changed during planning: {path}")

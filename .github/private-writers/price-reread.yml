@@ -59,6 +59,14 @@ jobs:
         env:
           PIN: ${{ steps.engine_pin.outputs.sha }}
         run: test "$(git -C ../engine rev-parse HEAD)" = "$PIN"
+      - name: Require an engine that reads and writes the monthly log segments
+        run: |
+          # MODEL-599: an engine from before the rotation would neither read the monthly
+          # segments nor leave the frozen legacy files alone.
+          if [ ! -f ../engine/decision/log_segments.py ]; then
+            echo "::error::the pinned engine predates the monthly log segments (MODEL-599)"
+            exit 1
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -200,6 +208,14 @@ jobs:
         env:
           PIN: ${{ steps.engine_pin.outputs.sha }}
         run: test "$(git -C ../engine rev-parse HEAD)" = "$PIN"
+      - name: Require an engine that reads and writes the monthly log segments
+        run: |
+          # MODEL-599: an engine from before the rotation would neither read the monthly
+          # segments nor leave the frozen legacy files alone.
+          if [ ! -f ../engine/decision/log_segments.py ]; then
+            echo "::error::the pinned engine predates the monthly log segments (MODEL-599)"
+            exit 1
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -353,6 +369,14 @@ jobs:
         env:
           PIN: ${{ steps.engine_pin.outputs.sha }}
         run: test "$(git -C ../engine rev-parse HEAD)" = "$PIN"
+      - name: Require an engine that reads and writes the monthly log segments
+        run: |
+          # MODEL-599: an engine from before the rotation would neither read the monthly
+          # segments nor leave the frozen legacy files alone.
+          if [ ! -f ../engine/decision/log_segments.py ]; then
+            echo "::error::the pinned engine predates the monthly log segments (MODEL-599)"
+            exit 1
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -537,7 +561,9 @@ jobs:
           add-paths: |
             offerings/**
             verification/log.jsonl
+            verification/log-*.jsonl
             verification/queue/events.jsonl
+            verification/queue/events-*.jsonl
             verification/final-hosts.json
           signoff: true
           commit-message: |-
@@ -585,7 +611,9 @@ jobs:
           # The guard above allows only reconfirmations and dated citations here.
           add-paths: |
             verification/log.jsonl
+            verification/log-*.jsonl
             verification/queue/events.jsonl
+            verification/queue/events-*.jsonl
             verification/final-hosts.json
             offerings/**
           signoff: true

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from decision.log_segments import log_exists, read_log
 from decision.model import VerificationActor
 from scripts import refresh_leaderboards as refresh
 
@@ -206,7 +207,7 @@ def test_an_exact_name_files_one_row_on_an_active_card_outside_the_premier_set(
     assert row["id"] == refresh.evidence_id("lab/new-one", row)
     assert card.read_text(encoding="utf-8").endswith("---\nProse stays.\n")
     log = [json.loads(line) for line in
-           (root / "verification" / "log.jsonl").read_text().splitlines()]
+           read_log(root / "verification" / "log.jsonl").splitlines()]
     mine = [line for line in log if line["target"]["id"] == row["id"]]
     assert [line["outcome"] for line in mine] == ["verified"]
     assert mine[0]["collector"] == refresh.COLLECTOR.model_dump(mode="json")
@@ -564,7 +565,7 @@ def test_an_effort_word_in_a_cards_own_name_is_identity(monkeypatch, tmp_path: P
         [row] = _rows(card)
         assert (row["model_id_as_evaluated"], row.get("effort")) == (name, None)
     log = [json.loads(line) for line in
-           (root / "verification" / "log.jsonl").read_text().splitlines()]
+           read_log(root / "verification" / "log.jsonl").splitlines()]
     assert {line["outcome"] for line in log} == {"verified"}
 
 
@@ -734,7 +735,7 @@ def test_a_dry_run_reports_first_rows_and_writes_nothing(monkeypatch, tmp_path: 
 
     assert [entry.model_id for entry in report.first_rows] == ["lab/new-one"]
     assert _rows(card) == []
-    assert not (root / "verification" / "log.jsonl").exists()
+    assert not log_exists(root / "verification" / "log.jsonl")
     text = refresh.render_report(report)
     assert "## First rows (human review)" in text
     assert f"Label: `{refresh.FIRST_ROW_LABEL}`" in text
@@ -839,7 +840,7 @@ def test_an_add_missing_run_logs_its_own_collector(monkeypatch, tmp_path: Path) 
     assert row["date_type"] == "published"
     assert "1 votes" not in row["configuration"] and "2222 votes" in row["configuration"]
     log = [json.loads(line) for line in
-           (root / "verification" / "log.jsonl").read_text().splitlines()]
+           read_log(root / "verification" / "log.jsonl").splitlines()]
     assert {line["collector"]["agent"] for line in log} == {"fixture-signal"}
 
 

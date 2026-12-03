@@ -648,11 +648,11 @@ def quarantine_rows(fact_ids: Sequence[str], fact: Mapping[str, Any],
     root = data_dir or os.environ.get(DATA_DIR_ENV, "").strip()
     if not root:
         raise LookupFailed("no data directory is named")
-    from decision.owner_ruling import read_json_lines
+    from decision.owner_ruling import read_json_log
 
     path = Path(root) / VERIFICATION_LOG
     try:
-        rows = read_json_lines(path)
+        rows = read_json_log(path)  # the legacy file, then its monthly segments (MODEL-599)
         # MODEL-491's rule when the gate's caller states the data is private.
         return held_rows(_Compiler._verification_log(rows, retire=_PRIVATE.get()), fact_ids,
                          fact, kind=kind, owns=owns)
@@ -1750,14 +1750,14 @@ def _ranked_verdicts() -> Mapping[tuple[str, str, str], Any]:
     """The verification log ranked by the build's own rule, as ``quarantine_rows`` reads it."""
     import os
 
-    from decision.owner_ruling import read_json_lines
+    from decision.owner_ruling import read_json_log
     from decision.snapshot import _Compiler
 
     root = os.environ.get(DATA_DIR_ENV, "").strip()
     if not root:
         raise LookupFailed("no data directory is named")
     try:
-        return _Compiler._verification_log(read_json_lines(Path(root) / VERIFICATION_LOG),
+        return _Compiler._verification_log(read_json_log(Path(root) / VERIFICATION_LOG),
                                            retire=_PRIVATE.get())  # the caller's statement
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise LookupFailed(f"verification log: {type(error).__name__}") from None
@@ -2407,7 +2407,7 @@ def _reading_held(found: ReadingLookup, data_dir: str | Path | None = None, *,
     when the log or the queue cannot be read."""
     import os
 
-    from decision.owner_ruling import read_json_lines
+    from decision.owner_ruling import read_json_log
     from decision.quarantine_clearing import (
         QUEUE_FILE,
         queue_history,
@@ -2418,7 +2418,7 @@ def _reading_held(found: ReadingLookup, data_dir: str | Path | None = None, *,
 
     root = Path(data_dir or os.environ.get(DATA_DIR_ENV, "").strip() or ".")
     try:
-        latest = _Compiler._verification_log(read_json_lines(root / VERIFICATION_LOG),
+        latest = _Compiler._verification_log(read_json_log(root / VERIFICATION_LOG),
                                              retire=_PRIVATE.get() if retire is None else retire)
         own = str(found.row.get("id") or "")
         earlier = {key[1] for key, _ in reading_candidates(latest, found.row,

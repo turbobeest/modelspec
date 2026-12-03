@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from decision.log_segments import log_exists
 from release_signals.contract import ReleaseSignal
 from release_signals.pipeline import FetchResult, draft_signal
 
@@ -74,7 +75,7 @@ def test_new_release_card_carries_verified_offering_without_full_admission(tmp_p
         gap["facet"] for gap in result.price_gaps
     }
     assert result.firecrawl_credits == 0
-    assert (tmp_path / "verification/log.jsonl").is_file()
+    assert log_exists(tmp_path / "verification/log.jsonl")  # a monthly segment (MODEL-599)
     assert (tmp_path / "registry/sources.yaml").is_file()
     assert not (tmp_path / "premier").exists()
     front = yaml.safe_load(result.card_path.read_text().split("---", 2)[1])

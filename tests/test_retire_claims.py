@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from decision import verify
+from decision.log_segments import read_log, segment_for_write
 from decision.model import SourceRef, TargetRef, VerificationActor
 from scripts import accuracy, retire_claims
 from tests.snapshot_records import fact
@@ -38,7 +39,8 @@ def root(tmp_path, monkeypatch):
 
 
 def lines(root):
-    return (root / "verification" / "queue" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    # The whole queue: the legacy file, then its monthly segments (MODEL-599).
+    return read_log(root / "verification" / "queue" / "events.jsonl").splitlines()
 
 
 def test_retired_claim_is_not_filed_pending_or_recrawled(root):
@@ -121,8 +123,8 @@ def test_accuracy_orders_events_as_the_queue_does(root):
     path = root / "verification" / "queue" / "events.jsonl"
     queue = verify.Queue(root / "verification")
     queue.file(claim("lab/beta", value=256000), at=AT + timedelta(minutes=5))
-    # Appended after the newer claim, but dated before it.
-    with path.open("a", encoding="utf-8") as fh:
+    # Appended after the newer claim (to the segment it went to), but dated before it.
+    with segment_for_write(path).open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"event": "retired", "at": (AT + timedelta(minutes=1)).isoformat(),
                              "target": {"kind": "fact", "id": BETA.target.id},
                              "reason": "no_data_row"}) + "\n")

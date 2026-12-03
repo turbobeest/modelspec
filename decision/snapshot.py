@@ -2481,7 +2481,8 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
     * Subscription offerings: ``offerings/subscriptions/<provider>.yaml``, each a list.
     * Sources: canonical ``registry/sources.yaml``; see ``verification/README.md``.
     * Domains: each benchmark page's ``domains`` tags.
-    * The verification log: ``verification/log.jsonl``.
+    * The verification log: ``verification/log.jsonl``, then its monthly segments
+      ``verification/log-YYYY-MM.jsonl`` in name order (MODEL-599).
     * A log row, card, benchmark page or offering file that repeats a key, in any
       spelling, is refused with ``SnapshotBuildError`` or ``LoadError`` (MODEL-554; the
       frozen public image's ten known pages warn, ``pipeline.load.FROZEN_DUPLICATE_PAGES``).
@@ -2566,13 +2567,14 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
             "sample_size": dataset.get("size"),
             "direction": metric.get("direction", "higher_is_better"),
         }
-    from decision.owner_ruling import RepeatedKeyError, read_json_lines
+    from decision.owner_ruling import RepeatedKeyError, read_json_log
 
     verification_log = root / "verification" / "log.jsonl"
     try:
         # A row that repeats a key, in any spelling, is refused (MODEL-554): a repeated
-        # ``outcome`` would read as its last value and could hide a mismatch.
-        verifications = read_json_lines(verification_log)
+        # ``outcome`` would read as its last value and could hide a mismatch. The legacy file,
+        # then its monthly segments in name order (MODEL-599).
+        verifications = read_json_log(verification_log)
     except RepeatedKeyError as exc:
         raise SnapshotBuildError(str(exc)) from None
     supersessions = []

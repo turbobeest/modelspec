@@ -12,6 +12,7 @@ from datetime import date
 
 import pytest
 from decision import verify
+from decision.log_segments import read_log
 from decision.model import SourceRef, TargetRef, VerificationActor
 from decision.sources import CopyStore, load_sources
 
@@ -464,7 +465,8 @@ def test_a_two_column_batch_section_never_reconfirms_a_stale_batch_price(
                            today=date(2026, 10, 17))
     assert result.outcome == "verified", result
     log.append(result.verification)
-    before = {p: p.read_text() for p in (path, queue.path, log.path)}
+    # The queue and the log: the legacy file, then the month's segment (MODEL-599).
+    before = {p: read_log(p) for p in (path, queue.path, log.path)}
     new_page = _batch_section("| Metric | Price (batch) | Price |", "| Input | $0.01 | $0.10 |",
                               "| Output | $0.20 | $0.50 |")
 
@@ -480,7 +482,7 @@ def test_a_two_column_batch_section_never_reconfirms_a_stale_batch_price(
     [result] = report.facts
     assert result.status in {price_reread.Status.NEEDS_REVIEW, price_reread.Status.UNREADABLE}, \
         json.dumps(result.to_dict())
-    assert {p: p.read_text() for p in before} == before
+    assert {p: read_log(p) for p in before} == before
 
 
 # --- MODEL-426: the looser offering-price reader keeps to the same heading rule -------------

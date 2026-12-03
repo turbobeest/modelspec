@@ -18,7 +18,8 @@ every condition holds:
 * the fact's stored id is its location id, and no ruling is filed for that key yet.
 
 On success it appends the ruling line to ``verification/owner-rulings.jsonl``, files the
-matching claim in ``verification/queue/events.jsonl`` (``collected``, then ``checked`` with
+matching claim in the queue (``verification/queue/events.jsonl`` and its monthly segments,
+MODEL-599; ``collected``, then ``checked`` with
 outcome ``cited``, ordered after every earlier event for the fact) and rewrites the one
 fact: the ruling's value and state, its sources at the copy each resolved attempt read
 (``snapshot_ref``, ``retrieved_at``), and ``derivation.owner_ruling``. A source no resolved
@@ -97,14 +98,32 @@ class Refused(Exception):  # noqa: N818  (a named refusal, as the gate's)
 
 @dataclass
 class Snapshot:
-    """A file's bytes as planning read them (``None``: absent)."""
+    """A file's bytes as planning read them (``None``: absent). For a rotated log
+    (``rotated``, MODEL-599) ``path`` is the frozen legacy file and ``data`` the whole log:
+    the legacy file, then its monthly segments (``decision.log_segments.snapshot``)."""
 
     path: Path
     data: bytes | None
+    rotated: bool = False
 
     @classmethod
     def read(cls, path: Path) -> Snapshot:
         return cls(path, path.read_bytes() if path.is_file() else None)
+
+    @classmethod
+    def read_log(cls, legacy: Path) -> Snapshot:
+        """A rotated log as one: the legacy file, then its segments in name order."""
+        from decision.log_segments import snapshot
+
+        return cls(legacy, snapshot(legacy), rotated=True)
+
+    def same(self) -> bool:
+        """Whether the file (or the whole rotated log) still holds what planning read."""
+        if self.rotated:
+            from decision.log_segments import unchanged
+
+            return unchanged(self.path, self.data)  # each file's exact bytes
+        return _same(self.path, self.data)
 
     def lines(self) -> list[dict[str, Any]]:
         """Each line as JSON; a repeated key, in any spelling, is a ``ValueError``."""
@@ -293,9 +312,9 @@ def plan(*, data_dir: Path, subject: str, facet: str, value: Any, state: str, ru
         raise Refused("fact_id_mismatch", "the fact's stored id or subject is not its location's")
     # One snapshot of every file the plan rests on; the write checks each is unchanged.
     attempts_snapshot = Snapshot.read(root / ATTEMPTS_FILE)
-    verifications = Snapshot.read(root / VERIFICATION_LOG)
+    verifications = Snapshot.read_log(root / VERIFICATION_LOG)
     rulings = Snapshot.read(root / RULINGS_FILE)
-    queue = Snapshot.read(root / QUEUE)
+    queue = Snapshot.read_log(root / QUEUE)
     fact_file = Snapshot.read(found.path)
     try:
         attempts, filed, events = (attempts_snapshot.lines(), rulings.lines(), queue.lines())
@@ -531,9 +550,9 @@ def plan_board(*, data_dir: Path, subject: str, facet: str, reading: Any, value:
         raise Refused("registry_lookup_failed", str(found.reason))
     card = root / "models" / f"{subject}.md"
     attempts_snapshot = Snapshot.read(root / ATTEMPTS_FILE)
-    verifications = Snapshot.read(root / VERIFICATION_LOG)
+    verifications = Snapshot.read_log(root / VERIFICATION_LOG)
     rulings = Snapshot.read(root / RULINGS_FILE)
-    queue = Snapshot.read(root / QUEUE)
+    queue = Snapshot.read_log(root / QUEUE)
     card_file = Snapshot.read(card)
     try:
         attempts, filed = attempts_snapshot.lines(), rulings.lines()
@@ -657,8 +676,17 @@ def _same(path: Path, expected: bytes | None) -> bool:
 
 
 def append_exact(snapshot: Snapshot, data: bytes) -> None:
-    """Append ``data`` only to the exact bytes planning read."""
+    """Append ``data`` only to the exact bytes planning read. A rotated log's lines go to the
+    segment of the month, while the whole log still reads as planned (MODEL-599)."""
     if not data:
+        return
+    if snapshot.rotated:
+        from decision.log_segments import LogChangedError, append_planned
+
+        try:
+            append_planned(snapshot.path, snapshot.data, data)
+        except LogChangedError as error:
+            raise Refused("changed_since_planning", str(error)) from None
         return
     expected = snapshot.data or b""
     if expected and not expected.endswith(b"\n"):
@@ -676,13 +704,22 @@ def append_exact(snapshot: Snapshot, data: bytes) -> None:
 
 
 def apply(result: Plan) -> None:
-    """Check every file still holds what planning read, then append the ruling, append the
-    claim and replace the fact file."""
+    """Under the locks of the queue and of the verification log (``decision.log_segments``,
+    MODEL-599), check every file still holds what planning read, then append the ruling,
+    append the claim and replace the fact file."""
+    from decision.log_segments import log_locks
+
+    logs = [s.path for s in (result.queue, result.verifications) if s is not None and s.rotated]
+    with log_locks(*logs):
+        _apply(result)
+
+
+def _apply(result: Plan) -> None:
     for snapshot in (result.rulings, result.queue, result.fact_file, result.attempts,
                      result.verifications):
         if snapshot is None:
             continue
-        if not _same(snapshot.path, snapshot.data):
+        if not snapshot.same():
             raise Refused("changed_since_planning", f"{snapshot.path.name} changed since planning")
     append_exact(result.rulings, result.ruling_line)
     append_exact(result.queue, result.queue_lines)

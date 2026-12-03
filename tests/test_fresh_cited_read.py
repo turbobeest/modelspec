@@ -6,7 +6,9 @@ from datetime import UTC, date, datetime
 
 import pytest
 import yaml
+from decision import log_segments
 from decision.cited_reader import sha256
+from decision.log_segments import read_log, read_log_bytes, segment_for_write
 from scripts import fresh_cited_read as tool
 
 SUBJECT = "example/model-1"
@@ -105,7 +107,8 @@ class Data:
         return next(f for f in self.front()["facts"] if f["facet"] == facet)
 
     def events(self):
-        return [json.loads(x) for x in self.queue.read_text().splitlines()]
+        # The whole queue: the frozen legacy file, then its monthly segments (MODEL-599).
+        return [json.loads(x) for x in read_log(self.queue).splitlines()]
 
     def files(self):
         return {p.relative_to(self.root).as_posix(): p.read_bytes()
@@ -137,9 +140,10 @@ def refused(data, reason, **kw):
 
 def test_a_fresh_read_files_the_fact_cited_from_the_page_alone(data):
     before = data.card.read_text()
-    old_queue = data.queue.read_bytes()
+    old_legacy = data.queue.read_bytes()
+    old_queue = read_log_bytes(data.queue)
     planned = run(data)
-    assert data.card.read_text() == before and data.queue.read_bytes() == old_queue
+    assert data.card.read_text() == before and read_log_bytes(data.queue) == old_queue
     tool.apply(planned)
 
     fact = data.fact()
@@ -161,8 +165,9 @@ def test_a_fresh_read_files_the_fact_cited_from_the_page_alone(data):
     assert others == [f for f in data.facts if f["facet"] != FACET]
     assert data.card.read_text().endswith("---\n" + BODY)
 
-    raw = data.queue.read_bytes()
+    raw = read_log_bytes(data.queue)
     assert raw.startswith(old_queue)
+    assert data.queue.read_bytes() == old_legacy  # the legacy file is frozen (MODEL-599)
     collected, checked = data.events()[-2:]
     assert len(data.events()) == 3
     assert collected["event"] == "collected" and checked["event"] == "checked"
@@ -396,7 +401,7 @@ def test_a_failed_queue_append_changes_nothing(data, monkeypatch):
 
     def fail(fd, lines):
         raise OSError("disk full")
-    monkeypatch.setattr(tool, "_write", fail)
+    monkeypatch.setattr(log_segments, "_write", fail)
     with pytest.raises(OSError):
         tool.apply(planned)
     assert data.files() == before
@@ -419,7 +424,7 @@ def test_a_partial_queue_append_is_cut_back(data, monkeypatch):
         import os
         os.write(fd, lines[:17])
         raise OSError("disk full")
-    monkeypatch.setattr(tool, "_write", partial)
+    monkeypatch.setattr(log_segments, "_write", partial)
     with pytest.raises(OSError):
         tool.apply(planned)
     assert data.files() == before
@@ -466,13 +471,13 @@ def test_a_failed_append_never_cuts_another_writers_line(data, monkeypatch):
     foreign = b'{"event": "checked", "at": "2026-11-02T00:00:00+00:00"}\n'
 
     def raced(fd, lines):
-        with data.queue.open("ab") as fh:
+        with segment_for_write(data.queue).open("ab") as fh:  # the segment being appended to
             fh.write(foreign)
         raise OSError("raced")
-    monkeypatch.setattr(tool, "_write", raced)
+    monkeypatch.setattr(log_segments, "_write", raced)
     with pytest.raises(OSError):
         tool.apply(planned)
-    assert data.queue.read_bytes().endswith(foreign)
+    assert read_log_bytes(data.queue).endswith(foreign)
 
 
 def test_a_redirect_to_a_page_the_fact_does_not_cite_is_refused(data):
@@ -573,13 +578,13 @@ def test_a_refused_append_never_cuts_a_foreign_prefix(data, monkeypatch):
     planned = run(data)
     foreign = planned.queue_lines[:10]
     # Another writer's bytes land after the outer check: the append reads them and refuses.
-    monkeypatch.setattr(tool, "_same", lambda path, expected: True)
-    with data.queue.open("ab") as fh:
+    monkeypatch.setattr(tool.Snapshot, "same", lambda self: True)
+    with segment_for_write(data.queue).open("ab") as fh:  # the segment the append goes to
         fh.write(foreign)
     with pytest.raises(tool.Refused) as caught:
         tool.apply(planned)
     assert caught.value.reason == "changed_since_planning"
-    assert data.queue.read_bytes().endswith(foreign)
+    assert segment_for_write(data.queue).read_bytes().endswith(foreign)
 
 
 def test_finish_writes_the_latest_read_time_of_an_unchanged_page(data, monkeypatch):
