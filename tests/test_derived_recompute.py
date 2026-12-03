@@ -429,6 +429,41 @@ def test_a_folder_swapped_outside_and_back_during_the_open_is_refused(
     assert "changed while it was read" in result.reason
 
 
+def test_a_card_folder_swapped_outside_and_back_during_the_open_is_refused(
+        repo, tmp_path, monkeypatch) -> None:
+    root, manifest = repo
+    lab = root / "models" / SUBJECT.split("/")[0]
+    outside = tmp_path / "outside-lab"
+    outside.mkdir()
+    for path in lab.iterdir():
+        (outside / path.name).write_bytes(path.read_bytes())
+    kept = lab.with_name(lab.name + "-kept")
+
+    def swap(do_open):
+        lab.rename(kept)
+        lab.symlink_to(outside, target_is_directory=True)
+        try:
+            return do_open()
+        finally:
+            lab.unlink()
+            kept.rename(lab)
+
+    _swap_on_open(monkeypatch, lab.name, swap)
+    with pytest.raises(dr.RecomputeRefusedError, match="changed while it was read"):
+        dr.card_facts(root, SUBJECT)
+
+
+@pytest.mark.parametrize("body", [b"---\nmodel_id: \xff\xfe\n---\n", b"---\n- a list\n---\n",
+                                  b"---\nmodel_id: lab/open-model\nfacts: [1, 2]\n---\n"])
+def test_a_card_that_is_not_utf8_or_not_a_mapping_is_refused(repo, tmp_path, body) -> None:
+    root, manifest = repo
+    (root / "models" / f"{SUBJECT}.md").write_bytes(body)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+
+
 def test_a_card_swapped_for_an_outside_link_after_the_check_is_refused(
         repo, tmp_path, monkeypatch) -> None:
     root, manifest = repo
@@ -518,12 +553,15 @@ def test_the_script_skips_a_refused_card_and_goes_on(tmp_path) -> None:
     _write_repo(root, openness="closed_weights", derivation_parameters=None)
     other = "lab/deep-model"
     (root / "models" / f"{other}.md").write_text("---\nmodel_id: " + DEEP + "\n---\n")
+    (root / "models" / "lab" / "bad-bytes.md").write_bytes(b"---\nmodel_id: \xff\n---\n")
+    (root / "models" / "lab" / "a-list.md").write_text("---\n- a list\n---\n")
     (root / "premier").mkdir()
     (root / "premier" / "slice-1.yaml").write_text(
-        yaml.safe_dump({"models": [{"model_id": other}, {"model_id": SUBJECT}]}))
+        yaml.safe_dump({"models": [{"model_id": other}, {"model_id": "lab/bad-bytes"},
+                                   {"model_id": "lab/a-list"}, {"model_id": SUBJECT}]}))
     directory = tmp_path / "verification"
     skipped: list[str] = []
     count = verify_hardware(CopyStore(tmp_path / "empty-store"), v.VerificationLog(directory),
                             v.Queue(directory), root=root, today=TODAY, skipped=skipped)
-    assert skipped == [other]
+    assert skipped == [other, "lab/bad-bytes", "lab/a-list"]
     assert count == 2

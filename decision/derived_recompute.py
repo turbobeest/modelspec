@@ -98,45 +98,49 @@ def _inside(base: Path, relative: Path) -> Path | None:
     return path if path.is_relative_to(resolved_base) else None
 
 
-def _read_inside(root: Path, relative: Path, refused: str) -> bytes:
-    """The bytes of ``root / relative``, read so that a path swapped during the read
-    cannot lead outside the data root.
+_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 
-    The folder is opened once at its resolved in-repo path, and that open folder must
-    still be the one the path resolves to inside the root (same device and inode, after
-    a fresh resolve). The file is then opened inside that open folder by name, without
-    following a link, and must be a regular file. A path that resolves outside, or a
-    folder or file that changes while it is read, is refused (``refused``, or "changed
-    while it was read"), never read.
+
+def _read_inside(root: Path, relative: Path, refused: str) -> bytes:
+    """The bytes of ``root / relative``, read by walking descriptors down from the root.
+
+    The data root is opened once. Each folder below it is opened relative to its
+    parent's descriptor with ``O_NOFOLLOW | O_DIRECTORY``, and the file relative to its
+    folder's descriptor with ``O_NOFOLLOW``, so no link is followed below the root and
+    nothing depends on re-resolving a path: a folder or file swapped for a link while it
+    is read is refused (``refused``: it changed while it was read), never read. A path
+    that already resolves outside the root is refused with ``refused``.
     """
-    resolved = _inside(root, relative)
-    folder = _inside(root, relative.parent)
-    if resolved is None or folder is None or resolved.parent != folder:
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        raise RecomputeRefusedError(refused)
+    if _inside(root, relative) is None:
         raise RecomputeRefusedError(refused)
     changed = RecomputeRefusedError(f"{refused}: it changed while it was read")
     try:
-        dir_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(root.resolve(), os.O_RDONLY | os.O_DIRECTORY | _CLOEXEC)
     except OSError:
         raise RecomputeRefusedError(refused) from None
     try:
-        opened = os.fstat(dir_fd)
+        for part in relative.parts[:-1]:
+            try:
+                child = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | _CLOEXEC,
+                                dir_fd=fd)
+            except FileNotFoundError:
+                raise RecomputeRefusedError(refused) from None
+            except OSError:
+                raise changed from None
+            os.close(fd)
+            fd = child
         try:
-            now = os.stat(folder)
-        except OSError:
-            raise changed from None
-        if (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino) \
-                or _inside(root, relative.parent) != folder:
-            raise changed
-        try:
-            fd = os.open(resolved.name, os.O_RDONLY | os.O_NOFOLLOW
-                         | getattr(os, "O_CLOEXEC", 0), dir_fd=dir_fd)
+            file_fd = os.open(relative.parts[-1], os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC,
+                              dir_fd=fd)
         except FileNotFoundError:
             raise RecomputeRefusedError(refused) from None
         except OSError:
             raise changed from None
     finally:
-        os.close(dir_fd)
-    with os.fdopen(fd, "rb") as handle:
+        os.close(fd)
+    with os.fdopen(file_fd, "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise RecomputeRefusedError(refused)
         return handle.read()
@@ -246,12 +250,18 @@ def card_facts(root: Path, subject: str) -> dict[str, Mapping[str, Any]]:
     relative = Path("models") / f"{subject}.md"
     if relative.is_absolute() or ".." in relative.parts:
         raise RecomputeRefusedError("no card in this data repository for the subject")
-    text = _read_inside(root, relative, "no card in this data repository for the subject") \
-        .decode("utf-8")
+    body = _read_inside(root, relative, "no card in this data repository for the subject")
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        raise RecomputeRefusedError("the card is not valid UTF-8") from None
     parts = text.split("---", 2)
     if len(parts) < 3:
         raise RecomputeRefusedError("the card has no front matter")
     front = _safe_load(parts[1], "the card's front matter") or {}
+    if not isinstance(front, Mapping) or not isinstance(front.get("facts") or [], list) \
+            or not all(isinstance(fact, Mapping) for fact in front.get("facts") or []):
+        raise RecomputeRefusedError("the card's front matter is not a mapping of facts")
     if front.get("model_id") != subject:
         raise RecomputeRefusedError("the card names another model")
     return {str(fact.get("facet")): fact for fact in front.get("facts") or []}
