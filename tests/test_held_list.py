@@ -530,3 +530,15 @@ def test_a_later_narrowing_does_not_bring_back_a_superseded_version():
     assert twice.narrowed_rows["models"] == (drafted,)
     with pytest.raises(SnapshotBuildError, match="held list"):
         _compile(replace(twice), default(), None, AT.date(), False).held_listed()
+
+
+def test_a_dropped_fact_counts_only_on_its_own_card():
+    """A listed fact filed on another card is refused by a whole build; narrowing that card
+    away does not let the listing resolve."""
+    split = attempt()
+    wrong = model("lab/wrong", facts=[held_fact()])  # the fact names lab/alpha as its subject
+    beta = model("lab/beta")
+    with pytest.raises(SnapshotBuildError):
+        _whole([wrong, beta], [listing(split)], [split])  # control
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _narrowed([wrong, beta], [beta], [listing(split)], [split])

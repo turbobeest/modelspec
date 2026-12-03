@@ -46,7 +46,7 @@ import warnings
 from array import array
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -1186,13 +1186,17 @@ class _Compiler:
 
                 facts: dict[tuple[str, str], dict] = {}
 
-                def card_facts(rows: Iterable[Any]) -> dict[tuple[str, str], dict]:
+                def card_facts(rows: Iterable[Any], owner: Callable[[Any], str | None] | None = None
+                               ) -> dict[tuple[str, str], dict]:
                     found: dict[tuple[str, str], dict] = {}
                     for raw in rows:
+                        card = owner(raw) if owner is not None else None
                         for f in _as_dict(raw).get("facts") or ():
                             f = _as_dict(f)
                             subject = (f.get("subject") or {}).get("id")
-                            if isinstance(subject, str):
+                            # A dropped card's fact counts only on its own card: a whole build
+                            # refuses a fact that names another owner (``_authored_facts``).
+                            if isinstance(subject, str) and (owner is None or subject == card):
                                 found[(subject, str(f.get("facet")))] = f
                     return found
 
@@ -1206,10 +1210,10 @@ class _Compiler:
                     for row in getattr(self.inputs, name)
                     if (i := _card_identity(name, row)) is not None}
                 narrowed = self.inputs.narrowed_rows
-                facts.update({key: f for key, f in card_facts(
-                    [*narrowed.get("models", ()), *narrowed.get("offerings", ()),
-                     *narrowed.get("subscriptions", ())]).items()
-                    if key[0] not in kept_subjects})
+                for name in ("models", "offerings", "subscriptions"):
+                    facts.update({key: f for key, f in card_facts(
+                        narrowed.get(name, ()), lambda r, n=name: _card_identity(n, r)).items()
+                        if key[0] not in kept_subjects})
                 facts.update(kept)
                 listed, problems = standing(
                     self.inputs.held, fact_at=lambda s, fa: facts.get((s, fa)),
@@ -2527,6 +2531,13 @@ def _compile(inputs: SnapshotInputs, registry: Any, guard: ExcludedSources | Non
         c.add_hardware(device)
     for record in inputs.hardware_fit_records:
         c.add_hardware_fit(record)
+    # A card a narrowed build left out (``narrow``) that shares a subject with a kept card stops
+    # the whole build as a duplicate; the narrowed build stops too (MODEL-601).
+    for name in ("models", "offerings", "subscriptions"):
+        for row in inputs.narrowed_rows.get(name, ()):
+            if (i := _card_identity(name, row)) is not None and i in c.subjects:
+                raise SnapshotBuildError(f"a left-out {name[:-1]} shares subject {i} with a kept "
+                                         "card")
     if inputs.check_held_rows:
         missing = c.held_row_missing()
         if missing:
