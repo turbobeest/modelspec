@@ -577,3 +577,44 @@ def test_the_guard_refuses_a_symlink_above_a_rotated_log_the_head_lacks(tmp_path
     assert guard.worktree_problems(root, head) == [
         "verification/queue: a symlink in the working tree above a rotated log "
         "(verification/queue/events.jsonl)"]
+
+
+# --- review round 3 ---------------------------------------------------------------------------
+
+
+def test_the_guard_requires_regular_files_and_real_directories_in_the_head(data):
+    root, base = data
+    sha = git(root, "rev-parse", "HEAD")
+    # A submodule where the open segment would be, and a symlink where the queue's directory is.
+    git(root, "update-index", "--add", "--cacheinfo",
+        f"160000,{sha},verification/log-2026-12.jsonl")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "s")
+    head = git(root, "rev-parse", "HEAD")
+    assert found(root, base, head) == [
+        "verification/log-2026-12.jsonl: a segment that is not a regular file"]
+    other = root.parent / "other"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    first = commit(other, {"verification/log.jsonl": '{"n": 1}\n'})
+    (other / "verification" / "queue").symlink_to(root.parent)
+    second = commit(other, {})
+    assert "verification/queue: not a directory in the head, above a rotated log " \
+        "(verification/queue/events.jsonl)" in found(other, first, second)
+
+
+def test_refile_refuses_when_the_verification_log_changed_since_planning(tmp_path, clock):
+    from scripts.refile_mixed_citations import Plan, apply
+
+    queue = tmp_path / "verification" / "queue" / "events.jsonl"
+    log = tmp_path / "verification" / "log.jsonl"
+    queue.parent.mkdir(parents=True)
+    queue.write_text('{"n": 1}\n')
+    log.write_text('{"v": 1}\n')
+    clock(DEC)
+    plan = Plan([], queue, snapshot(queue), append=b'{"n": 2}\n', log_path=log,
+                log_bytes=snapshot(log))
+    VerificationLog(tmp_path / "verification").append(
+        verification("x", "verified", date(2026, 12, 1)))
+    with pytest.raises(ValueError, match="verification log changed"):
+        apply(plan)
+    assert read_log(queue) == '{"n": 1}\n'

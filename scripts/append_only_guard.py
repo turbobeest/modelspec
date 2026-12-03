@@ -55,6 +55,8 @@ LOG_ROOTS = (("verification/", True), ("reports/evidence-reread/", False))
 NEWLINE = b"\n"
 _SHA = re.compile(r"[0-9a-f]{40}")
 SYMLINK = "120000"
+#: Regular file modes in a git tree.
+REGULAR = ("100644", "100755")
 
 
 #: The rotated logs (MODEL-599). The guard stands alone (no engine import, so a copy of it runs
@@ -218,6 +220,16 @@ def rotation_problems(old_tree: dict[str, tuple[str, str]], new_tree: dict[str, 
     for legacy in ROTATED:
         directory, _, name = legacy.rpartition("/")
         stem = name[:-len(".jsonl")]
+        # The log's directory and every directory above it are directories in the head: a
+        # recursive tree lists only non-tree entries, so any entry at one of them is a symlink,
+        # a submodule or a file standing where the readers look for the log.
+        parts = directory.split("/")
+        for n in range(1, len(parts) + 1):
+            above = "/".join(parts[:n])
+            if above in new_tree:
+                out.append(f"{above}: not a directory in the head, above a rotated log ({legacy})")
+        if legacy in new_tree and new_tree[legacy][0] not in REGULAR:
+            out.append(f"{legacy}: a rotated log that is not a regular file")
         found = False
         for path in sorted(new_tree):
             head, _, tail = path.rpartition("/")
@@ -225,6 +237,9 @@ def rotation_problems(old_tree: dict[str, tuple[str, str]], new_tree: dict[str, 
                 continue
             shape = SEGMENT_SHAPE.fullmatch(tail)
             if not shape or shape["stem"] != stem:
+                continue
+            if new_tree[path][0] not in REGULAR:
+                out.append(f"{path}: a segment that is not a regular file")
                 continue
             month = segment_month(name, tail)
             if month is None:

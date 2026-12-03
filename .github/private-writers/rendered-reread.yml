@@ -73,14 +73,17 @@ jobs:
                 # the branch has it), then its monthly segments in name order.
                 stem="$(basename "$path" .jsonl)"
                 parts=()
-                if git cat-file -e "$ref:$path" 2>/dev/null; then parts+=("$path"); fi
-                # In this shell, so a failed listing fails the step (never a partial restore).
+                # Checked assignments in this shell: a failed listing or sort fails the step
+                # (never a partial restore).
                 listing="$(git ls-tree --name-only "$ref" "$(dirname "$path")/")"
-                while IFS= read -r segment; do
-                  if [[ "$(basename "$segment")" =~ ^${stem}-[0-9]{4}-(0[1-9]|1[0-2])\.jsonl$ ]]; then
-                    parts+=("$segment")
+                listing="$(LC_ALL=C sort <<< "$listing")"
+                while IFS= read -r entry; do
+                  if [ "$entry" = "$path" ]; then
+                    parts=("$path" "${parts[@]}")
+                  elif [[ "$(basename "$entry")" =~ ^${stem}-[0-9]{4}-(0[1-9]|1[0-2])\.jsonl$ ]]; then
+                    parts+=("$entry")
                   fi
-                done < <(LC_ALL=C sort <<< "$listing")
+                done <<< "$listing"
                 n=0
                 for part in "${parts[@]}"; do
                   n=$((n + 1))
@@ -263,6 +266,14 @@ jobs:
         env:
           PIN: ${{ steps.engine_pin.outputs.sha }}
         run: test "$(git -C ../engine rev-parse HEAD)" = "$PIN"
+      - name: Require an engine that reads and writes the monthly log segments
+        run: |
+          # MODEL-599: the restore above may have written a monthly segment; an engine from
+          # before the rotation would neither read it nor leave the frozen legacy files alone.
+          if [ ! -f ../engine/decision/log_segments.py ]; then
+            echo "::error::the pinned engine predates the monthly log segments (MODEL-599)"
+            exit 1
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

@@ -41,8 +41,8 @@ from decision.log_segments import (
     LogChangedError,
     append_planned,
     log_exists,
-    log_lock,
-    read_log,
+    log_locks,
+    unchanged,
 )
 from decision.log_segments import snapshot as log_snapshot
 from decision.model import (
@@ -75,6 +75,10 @@ class Plan:
     cards: dict = dataclass_field(default_factory=dict)
     #: card path -> (facts changed, facts whose claim this run files)
     facts: dict = dataclass_field(default_factory=dict)
+    #: The verification log every decision was made from (MODEL-599: a ``snapshot``, each
+    #: file's exact bytes); ``apply`` refuses when it changed. None: no log, or not checked.
+    log_path: Path | None = None
+    log_bytes: bytes | None = None
 
 
 def json_lines(path):
@@ -328,8 +332,11 @@ def drop_refs(text, offset, source_node, keep):
 def plan(root, store, today, *, private=False):
     sources = load_sources(root / "registry/sources.yaml")
     urls = {sid: str(source.url) for sid, source in sources.items()}
-    # The legacy files, then their monthly segments in name order (MODEL-599).
-    records = [json.loads(line) for line in read_log(root / "verification/log.jsonl").splitlines()
+    # The legacy files, then their monthly segments in name order (MODEL-599), read once: the
+    # write checks the log still holds these exact bytes.
+    log_path = root / "verification/log.jsonl"
+    log_bytes = log_snapshot(log_path)
+    records = [json.loads(line) for line in (log_bytes or b"").decode("utf-8").splitlines()
                if line.strip()]
     compiler = _Compiler(SnapshotInputs(sources=urls, verifications=records, retire_rsp=private),
                          registry.default(), None, today, source_cache=store)
@@ -440,7 +447,7 @@ def plan(root, store, today, *, private=False):
         counted = facts.setdefault(path, [0, 0])
         counted[0] += 1
         counted[1] += files_claim
-    result = Plan(changes, queue_path, queue_bytes,
+    result = Plan(changes, queue_path, queue_bytes, log_path=log_path, log_bytes=log_bytes,
                   facts={path: tuple(counts) for path, counts in facts.items()})
     for path, replacements in edits.items():
         text = originals[path].decode("utf-8")
@@ -497,7 +504,11 @@ def apply(plan):
     so it is checked too."""
     if not plan.cards and not plan.append:
         return
-    with log_lock(plan.queue_path):
+    logs = [plan.queue_path] + ([plan.log_path] if plan.log_path is not None else [])
+    with log_locks(*logs):
+        if plan.log_path is not None and not unchanged(plan.log_path, plan.log_bytes):
+            raise ValueError("STOP: the verification log changed since planning; nothing was "
+                             "written")
         _apply(plan)
 
 
