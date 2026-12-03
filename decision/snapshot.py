@@ -511,6 +511,21 @@ def _row_key(row: Any) -> str:
     return json.dumps(_as_dict(row), sort_keys=True, default=str)
 
 
+def _card_identity(name: str, row: Any) -> str | None:
+    """The subject a row of input ``name`` files under, or ``None`` when it names none."""
+    try:
+        r = _as_dict(row)
+        if name == "models":
+            return str(r["id"])
+        if name == "offerings":
+            return _offering_id(r)
+        if name == "subscriptions":
+            return f"{r['provider']}/subscription/{r['plan']}"
+        return str(r["id"])
+    except (KeyError, TypeError, SnapshotBuildError):
+        return None
+
+
 def narrow(inputs: SnapshotInputs, **kept: Sequence[Any]) -> SnapshotInputs:
     """``inputs`` with only the ``kept`` rows of each named field, for a build that serves a part
     of the data (the premier lineup's, the admission drafter's one-model audit). Every row left
@@ -525,9 +540,18 @@ def narrow(inputs: SnapshotInputs, **kept: Sequence[Any]) -> SnapshotInputs:
     narrowed = {name: tuple(rows) for name, rows in inputs.narrowed_rows.items()}
     for name, rows in kept.items():
         keep = {_row_key(row) for row in rows}
-        dropped = tuple(row for row in getattr(inputs, name) if _row_key(row) not in keep)
-        if dropped:
-            narrowed[name] = (*narrowed.get(name, ()), *dropped)
+        # A row the build keeps in another version (a drafted card) supersedes every earlier
+        # version of that card: none of them stays behind to be resolved or replayed, now or
+        # after a later narrowing (MODEL-601).
+        superseded = {i for row in rows if (i := _card_identity(name, row)) is not None}
+        dropped = tuple(row for row in getattr(inputs, name) if _row_key(row) not in keep
+                        and _card_identity(name, row) not in superseded)
+        earlier = tuple(row for row in narrowed.get(name, ())
+                        if _card_identity(name, row) not in superseded)
+        if earlier or dropped:
+            narrowed[name] = (*earlier, *dropped)
+        else:
+            narrowed.pop(name, None)
     return replace(inputs, **{name: tuple(rows) for name, rows in kept.items()},
                    narrowed_rows=narrowed)
 
@@ -1177,7 +1201,10 @@ class _Compiler:
                 # A listing on a card a narrowed build left out (``narrow``) resolves against
                 # that card's rows, as in a whole build; a card this build keeps, even in another
                 # version (a drafted model), resolves only against the kept version (MODEL-601).
-                kept_subjects = {subject for subject, _ in kept}
+                kept_subjects = {subject for subject, _ in kept} | {
+                    i for name in ("models", "offerings", "subscriptions")
+                    for row in getattr(self.inputs, name)
+                    if (i := _card_identity(name, row)) is not None}
                 narrowed = self.inputs.narrowed_rows
                 facts.update({key: f for key, f in card_facts(
                     [*narrowed.get("models", ()), *narrowed.get("offerings", ()),
@@ -1287,7 +1314,10 @@ class _Compiler:
                     seen.add(("fact", str(fid)))
 
         # A subject the whole build refuses as a duplicate records nothing the second time.
-        replayed: set[str] = set()
+        # Models are added first: a dropped model's id takes its subject even though the replay
+        # records none of its facts.
+        replayed: set[str] = {i for row in rows.get("models", ())
+                              if (i := _card_identity("models", row)) is not None}
         for raw in rows.get("offerings", ()):
             o = _as_dict(raw)
             try:

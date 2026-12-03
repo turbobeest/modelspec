@@ -491,3 +491,42 @@ def test_narrowing_resolves_no_listing_a_whole_build_would_refuse():
     alpha, drafted = model(MID, facts=[held_fact()]), model(MID)
     with pytest.raises(SnapshotBuildError, match="held list"):
         _narrowed([alpha, beta], [drafted, beta], [listing(split)], [split])
+
+
+def _whole(models, held, attempts):
+    from decision.registry import default
+
+    inputs = SnapshotInputs(models=models, sources={**SOURCES, **CITE}, verifications=[MISMATCH],
+                            cited_attempt_lines=[raw(a) for a in attempts], held=list(held))
+    return _compile(inputs, default(), None, AT.date(), False).held_listed()
+
+
+def test_a_drafted_card_with_no_facts_never_falls_back_to_its_original():
+    split = attempt()
+    alpha, empty, beta = model(MID, facts=[held_fact()]), {**model(MID), "facts": []}, model(
+        "lab/beta")
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _whole([empty, beta], [listing(split)], [split])  # control: the whole build refuses
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _narrowed([alpha, beta], [empty, beta], [listing(split)], [split])
+
+
+def test_a_later_narrowing_does_not_bring_back_a_superseded_version():
+    from dataclasses import replace
+
+    from decision.registry import default
+    from decision.snapshot import narrow
+
+    split = attempt()
+    alpha, beta = model(MID, facts=[held_fact()]), model("lab/beta")
+    drafted = model(MID, facts=[fact("model", MID, OTHER, 8192)])
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _whole([drafted, beta], [listing(split)], [split])  # control
+    inputs = SnapshotInputs(models=[alpha, beta], sources={**SOURCES, **CITE},
+                            verifications=[MISMATCH], cited_attempt_lines=[raw(split)],
+                            held=[listing(split)])
+    once = narrow(inputs, models=[drafted, beta])
+    twice = narrow(once, models=[beta])
+    assert twice.narrowed_rows["models"] == (drafted,)
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _compile(replace(twice), default(), None, AT.date(), False).held_listed()

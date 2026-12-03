@@ -184,3 +184,15 @@ def test_a_dropped_model_records_no_held_row_id():
     build_snapshot(inputs, as_of=TODAY)
     with pytest.raises(SnapshotBuildError, match="held_row_missing: 1 failed verdict"):
         build_snapshot(narrow(inputs, models=[alpha]), as_of=TODAY)
+
+
+def test_a_dropped_model_takes_its_subject_before_a_dropped_subscription():
+    """A model whose id collides with a subscription's stops the whole build before the
+    subscription's facts are recorded; narrowing both away does not count them."""
+    clash = model(SID)
+    inputs = replace(_inputs(_held_price()), models=[model("lab/alpha"), clash])
+    with pytest.raises(SnapshotBuildError):
+        build_snapshot(inputs, as_of=TODAY)
+    with pytest.raises(SnapshotBuildError, match="held_row_missing: 1 failed verdict"):
+        build_snapshot(narrow(inputs, models=[model("lab/alpha")], subscriptions=()),
+                       as_of=TODAY)
