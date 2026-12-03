@@ -98,6 +98,8 @@ REVIEWED_ACTIONS = frozenset(
         "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
     }
 )
+# Context names are case-insensitive: `Secrets.K` is a secret too.
+SECRETS = re.compile(r"\bsecrets\b", re.I)
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 # Any use of the `needs` context except `needs.<job>.result` reads job data.
 NEEDS_DATA = re.compile(r"\bneeds\b(?!\.[A-Za-z0-9_-]+\.result\b)", re.I)
@@ -245,7 +247,7 @@ def _holds_privilege(workflow: dict, job: dict) -> bool:
     body = _dump(job) + _dump(workflow.get("env") or {})
     permissions = job.get("permissions", workflow.get("permissions"))
     return (
-        "secrets" in body
+        bool(SECRETS.search(body))
         or "environment" in job
         or "uses" in job
         or _grants_write(permissions)
@@ -385,6 +387,12 @@ def _validator_failures(where: str, job: dict) -> list[str]:
     env = validator.get("env") or {}
     if not any(WHOLE_LEG.fullmatch(str(value)) for value in env.values()):
         failures.append(f"{where}: {VALIDATOR_ID} does not take the whole leg as toJSON(matrix)")
+    # The runner reads the step's other fields before its script runs.
+    elsewhere = [v for v in env.values() if not WHOLE_LEG.fullmatch(str(v))] + [
+        value for key, value in validator.items() if key not in {"env", "run"}
+    ]
+    if any(MATRIX_READ.search(text) for text in _raw(elsewhere)):
+        failures.append(f"{where}: {VALIDATOR_ID} reads the matrix outside its whole-leg env value")
     for step in steps[: at[0]]:
         if any(MATRIX_READ.search(text) for text in _raw(step) + [str(step.get("if", ""))]):
             failures.append(f"{where}: a step reads the matrix before {VALIDATOR_ID}")
@@ -831,6 +839,7 @@ def test_the_guard_accepts_a_matrix_behind_the_validation_step() -> None:
         _job({"run": "x"}, needs="plan", env={"C": _COUNT, "K": "${{ secrets.K }}"}),
         _job({"run": "echo ${{ toJSON(needs) }}"}, needs="plan", **_SECRET),
         _job({"run": "echo ${{ NEEDS.plan.Outputs.count }}"}, needs="plan", **_SECRET),
+        _job({"run": "echo " + _COUNT}, needs="plan", env={"K": "${{ Secrets.K }}"}),
         _job({"run": "echo ${{ format('}}') && needs.plan.outputs.c }}"}, needs="plan", **_SECRET),
         _job({"run": "echo ${{ needs[format('p{0}', 'n')].outputs.c }}"}, needs="plan", **_SECRET),
         # A condition that is not a comparison with a literal is not a gate.
@@ -846,6 +855,8 @@ def test_the_guard_accepts_a_matrix_behind_the_validation_step() -> None:
         _matrix_job(_validator(**{"continue-on-error": True})),
         _matrix_job(_validator(run="python check.py '${{ matrix.signal }}'")),
         _matrix_job(_validator(env={"LEG": "${{ matrix.signal }}"})),
+        _matrix_job(_validator(**{"working-directory": "${{ matrix.signal }}"})),
+        _matrix_job(_validator(env={"LEG": "${{ toJSON(matrix) }}", "S": "${{ matrix.signal }}"})),
         _matrix_job(_validator(), {"run": "go", "if": "${{ always() }}"}),
         _matrix_job(_validator(), {"run": "go", "if": "failure()"}),
         _matrix_job(_validator(), {"run": "go", "if": "${{ !success() }}"}),
