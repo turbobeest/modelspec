@@ -341,6 +341,8 @@ MALFORMED_RUNS = {
     "status missing": _without(_run("success", 1), "status"),
     "status blank": _run("success", 1, status="  "),
     "status null": _run("success", 1, status=None),  # type: ignore[arg-type]
+    "status padded": _run(None, 1, status="completed "),
+    "status unknown": _run(None, 1, status="finished"),
     "completed, conclusion missing": _without(_run("success", 1), "conclusion"),
     "completed, conclusion blank": _run("", 1),
     "completed, conclusion null": _run(None, 1),
@@ -381,7 +383,7 @@ def test_a_run_listing_that_is_not_a_list_fails_closed(listing) -> None:
     assert settle(TARGET, check).status == "error"
 
 
-@pytest.mark.parametrize("status", ["queued", "in_progress", "waiting", "requested"])
+@pytest.mark.parametrize("status", ["requested", "queued", "pending", "waiting", "in_progress"])
 def test_a_run_not_yet_completed_with_no_conclusion_is_readable(status) -> None:
     for conclusion in (None, "missing"):
         run = _run(None, 1, status=status)

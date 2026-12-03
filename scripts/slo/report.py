@@ -791,6 +791,12 @@ def _hours(hours: float) -> str:
     return f"{hours / 24:g} d" if hours >= 48 and hours % 24 == 0 else f"{hours:.0f} h"
 
 
+#: A run's ``status`` on GitHub. Any other value, a padded one included, is
+#: unreadable (MODEL-576): only an exact ``completed`` is judged by its conclusion.
+RUN_STATUSES = frozenset({"requested", "queued", "pending", "waiting", "in_progress",
+                          "completed"})
+
+
 def _blank(value: Any) -> bool:
     return not isinstance(value, str) or not value.strip()
 
@@ -799,15 +805,16 @@ def _readable_runs(runs: Any) -> bool:
     """Whether a run listing can be judged at all (MODEL-576).
 
     Fails closed, as an unreadable workflow state does (MODEL-574): the listing
-    must be a list, and every run in it a mapping with a ``status`` and a
-    ``created_at`` that reads as a time with a zone. A ``completed`` run must
+    must be a list, and every run in it a mapping with a known ``status``
+    (``RUN_STATUSES``) and a ``created_at`` that reads as a time with a zone. A ``completed`` run must
     also have a ``conclusion``. A queued or in-progress run has none yet; that
     is normal, not unreadable.
     """
     if not isinstance(runs, (list, tuple)):
         return False
     for r in runs:
-        if not isinstance(r, Mapping) or _blank(r.get("status")) or _blank(r.get("created_at")):
+        if not isinstance(r, Mapping) or r.get("status") not in RUN_STATUSES \
+                or _blank(r.get("created_at")):
             return False
         try:
             if _when(r["created_at"]).tzinfo is None:
