@@ -6,6 +6,7 @@ import json
 import shutil
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -2676,6 +2677,149 @@ def test_several_effort_rows_for_one_name_are_left_for_a_person(
     assert row["score"] == 1100.0
     assert row["effort"] == card_effort
     assert row["model_id_as_evaluated"] == "some-model"
+
+
+def test_a_stored_lower_effort_row_is_not_redated_when_the_board_lists_a_higher_one(
+    monkeypatch, tmp_path: Path,
+) -> None:
+    """MODEL-588 anchor. The board lists (xHigh) and (Max) for one model. A stored
+    (xHigh) row is reported, never re-dated: MODEL-123 keeps the highest-effort row."""
+    report, card, _root = _run_arena_effort_refresh(
+        monkeypatch, tmp_path,
+        dataset_name="unused",
+        evaluated="Some Model (xHigh)",
+        display="Some Model",
+        model="lab/some-model",
+        effort="xhigh",
+        dataset_rows=[
+            _renamed_effort_row("Some Model (xHigh)"),
+            _renamed_effort_row(
+                "Some Model (Max)", 1400.0, lower=1380.0, upper=1420.0, votes=3333, rank=1,
+            ),
+        ],
+    )
+
+    assert [row.reason for row in report.failures] == [refresh.HIGHER_EFFORT_ON_BOARD]
+    assert _arena_skip_classes(report) == {"effort": 1}
+    assert report.changes == [] and report.reconfirmed == []
+    row = _evidence_row(card)
+    assert row["score"] == 1100.0
+    assert row["effort"] == "xhigh"
+    assert row["observed_at"] == "2026-10-01"
+
+
+@pytest.mark.parametrize(("evaluated", "effort", "rows"), [
+    ("Some Model (Max)", "max", ["Some Model (Max)", "Some Model (xHigh)"]),
+    ("Some Model (High, 32K, 20251101)", "high",
+     ["Some Model (High, 32K, 20251101)", "Some Model (20251101)"]),
+    ("Some Model (xHigh)", "xhigh", ["Some Model (xHigh)", "Other Model (Max)",
+                                     "Some Model Preview (Max)"]),
+], ids=["highest-stored", "compound-is-its-own-identity", "other-identities"])
+def test_a_stored_highest_effort_row_still_refreshes(
+    monkeypatch, tmp_path: Path, evaluated: str, effort: str, rows: list[str],
+) -> None:
+    """Only a higher level of the same identity refuses; the stored row is first."""
+    report, card, _root = _run_arena_effort_refresh(
+        monkeypatch, tmp_path,
+        dataset_name="unused",
+        evaluated=evaluated,
+        display="Some Model",
+        model="lab/some-model",
+        effort=effort,
+        dataset_rows=[_renamed_effort_row(rows[0])] + [
+            _renamed_effort_row(name, 1400.0, lower=1380.0, upper=1420.0, votes=3333, rank=1)
+            for name in rows[1:]
+        ],
+    )
+
+    assert report.failures == []
+    row = _evidence_row(card)
+    assert row["score"] == 1210.25
+    assert row["effort"] == effort
+
+
+def test_higher_effort_rows_compare_within_one_agent() -> None:
+    """A board with an agent cell (Terminal-Bench): another agent's row is another run."""
+    board = SimpleNamespace(key="terminal-bench-4-1", value_field="accuracy", rows=[
+        {"model": "Some Model", "reasoning_effort": "xhigh", "agent": "A", "accuracy": 50},
+        {"model": "Some Model", "reasoning_effort": "max", "agent": "B", "accuracy": 40},
+        {"model": "Some Model", "reasoning_effort": "max", "agent": "A", "accuracy": None},
+    ])
+    assert refresh._higher_effort_row(board, board.rows[0], "lab/some-model", None) is None
+    board.rows[2]["accuracy"] = 45
+    assert refresh._higher_effort_row(board, board.rows[0], "lab/some-model", None) \
+        is board.rows[2]
+
+
+def test_higher_effort_rows_need_the_same_identity_and_a_value() -> None:
+    """``Foo+`` is not ``Foo``; an empty or blank cell is no row; an unknown cell level
+    is not ranked; a ``reasoning_effort`` cell is a level even when the card's name
+    holds the word."""
+    def board(*rows):
+        return SimpleNamespace(key="arena:text", value_field="rating", rows=list(rows))
+
+    stored = {"model_name": "Foo (xHigh)", "rating": 1}
+    plus = board(stored, {"model_name": "Foo+ (Max)", "rating": 2})
+    assert refresh._higher_effort_row(plus, plus.rows[0], "lab/foo", None) is None
+    blank = board(stored, {"model_name": "Foo (Max)", "rating": ""})
+    assert refresh._higher_effort_row(blank, blank.rows[0], "lab/foo", None) is None
+    unknown = SimpleNamespace(key="terminal-bench-4-1", value_field="accuracy", rows=[
+        {"model": "Foo", "reasoning_effort": "turbo", "accuracy": 50},
+        {"model": "Foo", "reasoning_effort": "low", "accuracy": 40},
+    ])
+    assert refresh._higher_effort_row(unknown, unknown.rows[0], "lab/foo", None) is None
+    front = {"model_id": "lab/foo-max", "display_name": "Foo Max", "version": "foo-max"}
+    cell = SimpleNamespace(key="terminal-bench-4-1", value_field="accuracy", rows=[
+        {"model": "Foo Max", "reasoning_effort": "high", "accuracy": 50},
+        {"model": "Foo Max", "reasoning_effort": "max", "accuracy": 40},
+    ])
+    assert refresh._higher_effort_row(cell, cell.rows[0], "lab/foo-max", front) \
+        is cell.rows[1]
+    bare = board({"model_name": "Foo Max", "rating": 1},
+                 {"model_name": "Foo Max (High)", "rating": 2})
+    assert refresh._higher_effort_row(bare, bare.rows[0], "lab/foo", None) is None
+    versions = SimpleNamespace(key="osworld", value_field="binary_reward", rows=[
+        {"model": "Foo", "reasoning_effort": "high", "version": "v2", "binary_reward": "50%"},
+        {"model": "Foo", "reasoning_effort": "max", "version": "v1", "binary_reward": "40%"},
+    ])
+    assert refresh._higher_effort_row(versions, versions.rows[0], "lab/foo", None) is None
+
+
+@pytest.mark.parametrize(("stored", "other"), [
+    ("GPT-5.1 Codex High", "GPT-5.1 Codex Max"),
+    ("Mistral Medium", "Mistral High"),
+], ids=["codex-and-codex-max", "mistral-medium-and-high"])
+def test_an_effort_cell_cut_off_the_name_is_never_ranked(stored: str, other: str) -> None:
+    """CursorBench's reader cuts a trailing effort word off the model cell, so another
+    model whose name ends in an effort word (Codex Max) reads as a higher level."""
+    projection = json.loads(refresh.readers.project_cursorbench(
+        "<table><tr><th>#</th><th>Model</th><th>Score</th><th>Cost</th></tr>"
+        f"<tr><td>1</td><td>{other}</td><td>60%</td><td>$1.00</td></tr>"
+        f"<tr><td>2</td><td>{stored}</td><td>50%</td><td>$1.00</td></tr></table>",
+        url="https://cursor.com/cursorbench", page_ref="sha256:" + "c" * 64,
+    ))
+    rows = projection["rows"]
+    assert {row["model"] for row in rows} == {rows[0]["model"]}  # the reader merged them
+    board = SimpleNamespace(key="cursorbench", value_field="accuracy", rows=rows)
+    match = next(row for row in rows if f"{row['model']} {row['reasoning_effort']}".casefold()
+                 == stored.casefold())
+    assert refresh._higher_effort_row(board, match, "lab/model", None) is None
+
+
+def test_an_effort_word_of_the_card_name_is_the_bare_row() -> None:
+    """MODEL-568: on a card named Mistral Medium, "Mistral Medium" is the bare name, so a
+    "(High)" row of that name is above it and the stored row is not re-dated."""
+    front = {"model_id": "mistral/mistral-medium", "display_name": "Mistral Medium",
+             "version": "mistral-medium"}
+    board = SimpleNamespace(key="arena:text", value_field="rating", rows=[
+        {"model_name": "Mistral Medium", "rating": 1},
+        {"model_name": "Mistral Medium (High)", "rating": 2},
+    ])
+    assert refresh._higher_effort_row(board, board.rows[0], "mistral/mistral-medium", front) \
+        is board.rows[1]
+    alone = SimpleNamespace(key="arena:text", value_field="rating", rows=board.rows[:1])
+    assert refresh._higher_effort_row(alone, alone.rows[0], "mistral/mistral-medium", front) \
+        is None
 
 
 def test_a_parenthesis_that_is_not_an_effort_is_not_written(
