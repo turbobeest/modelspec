@@ -612,33 +612,6 @@ jobs:
           title: 'data: re-read prices and plans (MODEL-217)'
           body-path: ${{ runner.temp }}/pr-body.md
           path: data
-      - name: Prove a no-change run wrote only reconfirmations and dated citations
-        id: reconfirm
-        if: inputs.dry_run != true && steps.result.outputs.changes == '0' && steps.result.outputs.reconfirmed != '0'
-        run: |
-          # MODEL-423: appended log and queue lines, and dated citations on references
-          # whose registered source is cite-only. Anything else fails.
-          python -I .github/scripts/price_reread_guard.py --report "$RUNNER_TEMP/report.json"
-          echo "log_only=true" >> "$GITHUB_OUTPUT"
-      - name: Fit the reconfirmation pull-request body
-        if: steps.reconfirm.outputs.log_only == 'true'
-        env:
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if ! python -I - "$RUNNER_TEMP/report.md" "$RUNNER_TEMP/reconfirm-body.md" <<'PY' 2>"$RUNNER_TEMP/reconfirm-body.err"
-          import sys
-          from pathlib import Path
-          from scripts.price_reread import fit_pull_request_body
-
-          report_path, body_path = sys.argv[1:]
-          report = Path(report_path).read_text(encoding="utf-8")
-          Path(body_path).write_text(fit_pull_request_body(report), encoding="utf-8")
-          PY
-          then
-            last="$(sed -n '$p' "$RUNNER_TEMP/reconfirm-body.err" | tr -d '\r')"
-            echo "::warning::${last}"
-            printf 'Run: %s\n\nprice-reread-report\n' "$RUN_URL" > "$RUNNER_TEMP/reconfirm-body.md"
-          fi
       - name: List the paths this run wrote
         id: written_reconfirm
         working-directory: ${{ github.workspace }}/data
@@ -647,7 +620,10 @@ jobs:
           # MODEL-599: create-pull-request runs one git add over every add-paths
           # entry, and an entry that matches no file fails the whole add (a log
           # segment before its first write, an offering a draft did not write).
-          # Pass only the files this run changed or created under the patterns.
+          # Pass only the files this run changed or created under the patterns. With no
+          # value change, a run that wrote anything here (reconfirmations, or cite-only
+          # queue lines alone) must pass the guard below and open the reconfirmation pull
+          # request: a written log line is never left unstaged.
           # -z, no renames: one "XY path" record per file, never quoted. Every path must
           # be plain (no glob, comma or space) so add-paths passes it literally.
           status="$(git status --porcelain=v1 -z --no-renames --untracked-files=all -- \
@@ -684,6 +660,33 @@ jobs:
             if [ -n "$written" ]; then echo "$written"; fi
             echo 'WRITTEN_PATHS_EOF'
           } >> "$GITHUB_OUTPUT"
+      - name: Prove a no-change run wrote only reconfirmations and dated citations
+        id: reconfirm
+        if: inputs.dry_run != true && steps.result.outputs.changes == '0' && steps.written_reconfirm.outputs.paths != ''
+        run: |
+          # MODEL-423: appended log and queue lines, and dated citations on references
+          # whose registered source is cite-only. Anything else fails.
+          python -I .github/scripts/price_reread_guard.py --report "$RUNNER_TEMP/report.json"
+          echo "log_only=true" >> "$GITHUB_OUTPUT"
+      - name: Fit the reconfirmation pull-request body
+        if: steps.reconfirm.outputs.log_only == 'true'
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if ! python -I - "$RUNNER_TEMP/report.md" "$RUNNER_TEMP/reconfirm-body.md" <<'PY' 2>"$RUNNER_TEMP/reconfirm-body.err"
+          import sys
+          from pathlib import Path
+          from scripts.price_reread import fit_pull_request_body
+
+          report_path, body_path = sys.argv[1:]
+          report = Path(report_path).read_text(encoding="utf-8")
+          Path(body_path).write_text(fit_pull_request_body(report), encoding="utf-8")
+          PY
+          then
+            last="$(sed -n '$p' "$RUNNER_TEMP/reconfirm-body.err" | tr -d '\r')"
+            echo "::warning::${last}"
+            printf 'Run: %s\n\nprice-reread-report\n' "$RUN_URL" > "$RUNNER_TEMP/reconfirm-body.md"
+          fi
       - name: Open the reconfirmation pull request
         id: pr_reconfirm
         if: (steps.reconfirm.outputs.log_only == 'true') && steps.written_reconfirm.outputs.paths != ''

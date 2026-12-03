@@ -43,12 +43,16 @@ def _steps(name: str) -> list[tuple[str, dict]]:
 
 
 def _pull_request_steps(name: str) -> list[tuple[dict, dict]]:
-    """Each create-pull-request step with the listing step just before it."""
-    steps = _steps(name)
+    """Each create-pull-request step with the listing step that feeds its add-paths."""
+    steps = [step for _job, step in _steps(name)]
+    by_id = {step["id"]: step for step in steps if "id" in step}
     pairs = []
-    for index, (_job, step) in enumerate(steps):
+    for index, step in enumerate(steps):
         if "peter-evans/create-pull-request@" in step.get("uses", ""):
-            pairs.append((steps[index - 1][1], step))
+            source = step["with"]["add-paths"].removeprefix("${{ steps.").split(".")[0]
+            listing = by_id[source]
+            assert steps.index(listing) < index
+            pairs.append((listing, step))
     return pairs
 
 
@@ -225,3 +229,32 @@ def test_a_newline_in_a_name_cannot_forge_a_second_record(checkout: Path,
     result = _run_listing(checkout, listing, tmp_path)
     assert result.returncode != 0
     assert "cannot pass to add-paths literally" in result.stdout
+
+
+def test_a_cite_only_price_run_opens_the_reconfirmation_pull_request(checkout: Path,
+                                                                     tmp_path: Path) -> None:
+    """The coordinator's case: no value change and no reconfirmation, only cite-only queue
+    lines. The written-file list is not empty, so the reconfirmation guard runs on the diff
+    and, when it accepts, the pull request stages the queue segment; nothing is left
+    unstaged because a count was zero."""
+    steps = [step for _job, step in _steps("price-reread")]
+    names = [step.get("name") for step in steps]
+    listing = next(step for step in steps if step.get("id") == "written_reconfirm")
+    guard = next(step for step in steps if step.get("id") == "reconfirm")
+    pr = next(step for step in steps if step.get("id") == "pr_reconfirm")
+    assert steps.index(listing) < steps.index(guard) < steps.index(pr)
+    assert guard["if"] == ("inputs.dry_run != true && steps.result.outputs.changes == '0' && "
+                           "steps.written_reconfirm.outputs.paths != ''")
+    assert "reconfirmed" not in guard["if"]
+    assert "steps.reconfirm.outputs.log_only == 'true'" in pr["if"]
+    assert names.count("List the paths this run wrote") == 2
+    queue = Queue(checkout / "verification")
+    queue.file(_claim("lab/model-x#price"), at=datetime(2026, 12, 3, tzinfo=UTC))
+    queue.checked(Result(TargetRef(kind="fact", id="lab/model-x#price"), "cited"),
+                  at=datetime(2026, 12, 3, tzinfo=UTC))
+    listed = _listed(checkout, listing, tmp_path)
+    from decision.log_segments import segment_for_write
+
+    segment = segment_for_write(checkout / "verification/queue/events.jsonl")
+    assert listed == [segment.relative_to(checkout).as_posix()]
+    assert _stage_like_the_action(checkout, listed) == listed
