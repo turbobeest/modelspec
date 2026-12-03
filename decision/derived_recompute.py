@@ -108,21 +108,18 @@ def _hardware_files(root: Path) -> list[Path]:
     return files
 
 
-def hardware_registry_hash(root: Path) -> str:
-    """The manifest hash of ``root/hardware`` that a derived fact cites."""
-    digest = hashlib.sha256()
-    for path in _hardware_files(root):
-        digest.update(path.name.encode())
-        digest.update(b"\0")
-        digest.update(path.read_bytes())
-        digest.update(b"\0")
-    return "sha256:" + digest.hexdigest()
+def _safe_load(text: str, what: str) -> Any:
+    """``yaml.safe_load``, with a nesting too deep to parse refused rather than raised."""
+    try:
+        return yaml.safe_load(text)
+    except RecursionError:
+        raise RecomputeRefusedError(f"{what} is nested too deeply to parse") from None
 
 
-def hardware_devices(root: Path) -> tuple[DeviceInput, ...]:
+def _devices_from(files: Iterable[tuple[str, bytes]]) -> tuple[DeviceInput, ...]:
     rows = []
-    for path in _hardware_files(root):
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for _name, body in files:
+        raw = _safe_load(body.decode("utf-8"), "a device file")
         capacity = (raw.get("memory") or {}).get("capacity_gb")
         if capacity is None:
             continue
@@ -133,6 +130,35 @@ def hardware_devices(root: Path) -> tuple[DeviceInput, ...]:
             raw.get("single_device_fit_reason"),
         ))
     return tuple(rows)
+
+
+def _manifest_of(files: Iterable[tuple[str, bytes]]) -> str:
+    digest = hashlib.sha256()
+    for name, body in files:
+        digest.update(name.encode())
+        digest.update(b"\0")
+        digest.update(body)
+        digest.update(b"\0")
+    return "sha256:" + digest.hexdigest()
+
+
+def hardware_snapshot(root: Path) -> tuple[str, tuple[DeviceInput, ...]]:
+    """The manifest hash of ``root/hardware`` and its devices, from one read of each file.
+
+    The hash and the device parse use the same bytes, so a file that changes
+    between the two can never be hashed in one state and parsed in another.
+    """
+    files = [(path.name, path.read_bytes()) for path in _hardware_files(root)]
+    return _manifest_of(files), _devices_from(files)
+
+
+def hardware_registry_hash(root: Path) -> str:
+    """The manifest hash of ``root/hardware`` that a derived fact cites."""
+    return _manifest_of((path.name, path.read_bytes()) for path in _hardware_files(root))
+
+
+def hardware_devices(root: Path) -> tuple[DeviceInput, ...]:
+    return _devices_from((path.name, path.read_bytes()) for path in _hardware_files(root))
 
 
 def recompute_fit(
@@ -167,7 +193,7 @@ def card_facts(root: Path, subject: str) -> dict[str, Mapping[str, Any]]:
     parts = text.split("---", 2)
     if len(parts) < 3:
         raise RecomputeRefusedError("the card has no front matter")
-    front = yaml.safe_load(parts[1]) or {}
+    front = _safe_load(parts[1], "the card's front matter") or {}
     if front.get("model_id") != subject:
         raise RecomputeRefusedError("the card names another model")
     return {str(fact.get("facet")): fact for fact in front.get("facts") or []}
@@ -201,10 +227,9 @@ def recompute(
     if len(sources) != 1 or source_kind(sources[0][0]) != SOURCE_KIND:
         raise RecomputeRefusedError(f"a derived fact cites exactly one {SOURCE_KIND} source")
     source_id, snapshot_ref = sources[0]
-    manifest = hardware_registry_hash(root)
+    manifest, devices = hardware_snapshot(root)
     if snapshot_ref != manifest:
         raise RecomputeRefusedError("the cited snapshot is not the in-repo hardware registry")
-    devices = hardware_devices(root)
     facts = card_facts(root, subject)
     fact = facts.get(facet)
     if fact is None:
@@ -260,5 +285,6 @@ def recompute(
 __all__ = [
     "DERIVATION_METHOD", "DERIVED_FACETS", "RECOMPUTE", "RECOMPUTE_METHOD", "RecomputeRefusedError",
     "SOURCE_KIND", "card_facts", "counts_for", "hardware_devices", "hardware_registry_hash",
+    "hardware_snapshot",
     "is_derived_facet", "recompute", "recompute_fit",
 ]

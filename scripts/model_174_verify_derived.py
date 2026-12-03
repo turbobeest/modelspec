@@ -189,7 +189,7 @@ def verify_private(store: CopyStore, log: VerificationLog, queue: Queue,
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=ROOT, help="data repository root")
+    parser.add_argument("--root", type=Path, required=True, help="data repository root")
     parser.add_argument("--as-of", type=date.fromisoformat, required=True)
     parser.add_argument("--only", nargs="*", default=None, help="model ids")
     args = parser.parse_args(argv)

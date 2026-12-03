@@ -8,7 +8,7 @@ in-repo data. Fixtures are synthetic: no card, copy or value from real data.
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -344,3 +344,79 @@ def test_a_linked_folder_outside_the_data_repository_is_refused(repo, tmp_path, 
                       _regions(root, tmp_path), [], today=TODAY)
     assert result.outcome == "skipped"
     assert result.verification is None
+
+
+DEEP = "[" * 3000 + "]" * 3000
+
+
+def test_each_device_file_is_read_once_for_both_the_hash_and_the_parse(repo, tmp_path,
+                                                                        monkeypatch) -> None:
+    root, manifest = repo
+    hardware = (root / "hardware").resolve()
+    reads: list[str] = []
+    read_bytes, read_text = Path.read_bytes, Path.read_text
+
+    def counted_bytes(self: Path) -> bytes:
+        if self.resolve().parent == hardware:
+            reads.append(self.name)
+        return read_bytes(self)
+
+    def counted_text(self: Path, *args, **kwargs) -> str:
+        if self.resolve().parent == hardware:
+            reads.append(self.name)
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", counted_bytes)
+    monkeypatch.setattr(Path, "read_text", counted_text)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "verified", result.reason
+    assert sorted(reads) == sorted(f"{device}.yaml" for device in DEVICES)
+
+
+def test_the_snapshot_hash_and_devices_come_from_the_same_bytes(repo) -> None:
+    root, manifest = repo
+    snapshot_hash, devices = dr.hardware_snapshot(root)
+    assert snapshot_hash == manifest == dr.hardware_registry_hash(root)
+    assert devices == dr.hardware_devices(root)
+    assert len(devices) == len(DEVICES)
+
+
+def test_a_card_nested_too_deeply_is_skipped_not_raised(repo, tmp_path) -> None:
+    root, manifest = repo
+    card = root / "models" / f"{SUBJECT}.md"
+    card.write_text("---\nmodel_id: " + DEEP + "\n---\n")
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+    assert "nested too deeply" in result.reason
+
+
+def test_a_device_file_nested_too_deeply_is_skipped_not_raised(repo, tmp_path) -> None:
+    root, _ = repo
+    (root / "hardware" / "large.yaml").write_text("id: " + DEEP + "\n")
+    manifest = dr.hardware_registry_hash(root)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+    assert "nested too deeply" in result.reason
+
+
+def test_a_run_skips_a_deeply_nested_card_and_goes_on(repo, tmp_path) -> None:
+    root, manifest = repo
+    other = "lab/deep-model"
+    (root / "models" / f"{other}.md").write_text("---\nmodel_id: " + DEEP + "\n---\n")
+    directory = tmp_path / "verification"
+    queue, log = v.Queue(directory), v.VerificationLog(directory)
+    at = datetime(2026, 12, 3, 12, tzinfo=UTC)
+    deep = replace(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                   target=TargetRef(kind="fact", id=f"{other}#model.fits_hardware"),
+                   subject=other)
+    queue.file(deep, at=at)
+    queue.file(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"), at=at)
+    report = v.run(queue, log, _regions(root, tmp_path), [], today=TODAY, at=at)
+    outcomes = {r.target.id: r.outcome for r in report.results}
+    assert outcomes == {f"{other}#model.fits_hardware": "skipped",
+                        f"{SUBJECT}#model.fits_hardware": "verified"}
