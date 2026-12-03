@@ -797,6 +797,11 @@ RUN_STATUSES = frozenset({"requested", "queued", "pending", "waiting", "in_progr
                           "completed"})
 
 
+#: A completed run's ``conclusion`` on GitHub. Any other value is unreadable.
+RUN_CONCLUSIONS = frozenset({"success", "failure", "neutral", "cancelled", "skipped",
+                             "timed_out", "action_required", "stale", "startup_failure"})
+
+
 def _blank(value: Any) -> bool:
     return not isinstance(value, str) or not value.strip()
 
@@ -806,10 +811,11 @@ def _readable_runs(runs: Any) -> bool:
 
     Fails closed, as an unreadable workflow state does (MODEL-574): the listing
     must be a list, and every run in it a mapping with a known ``status``
-    (``RUN_STATUSES``) and a ``created_at`` that reads as a time with a zone. A ``completed`` run must
-    also have a ``conclusion``. A queued or in-progress run has none yet; that
-    is normal, not unreadable. One that does have a conclusion is unreadable:
-    its conclusion would otherwise go unjudged.
+    (``RUN_STATUSES``) and a ``created_at`` that reads as a time with a zone.
+    A ``completed`` run must also have a known ``conclusion``
+    (``RUN_CONCLUSIONS``). A queued or in-progress run has none yet; that is
+    normal, not unreadable. One that does have a conclusion is unreadable: its
+    conclusion would otherwise go unjudged.
     """
     if not isinstance(runs, (list, tuple)):
         return False
@@ -823,7 +829,7 @@ def _readable_runs(runs: Any) -> bool:
         except ValueError:
             return False
         if r["status"] == "completed":
-            if _blank(r.get("conclusion")):
+            if not isinstance(r.get("conclusion"), str) or r["conclusion"] not in RUN_CONCLUSIONS:
                 return False
         elif r.get("conclusion") is not None:
             return False
@@ -840,7 +846,7 @@ def _red(w: WatchedWorkflow, runs: Sequence[Mapping[str, Any]], now: datetime) -
     if not w.enabled:
         return []
     why = []
-    newest_first = sorted(runs, key=lambda r: r["created_at"], reverse=True)
+    newest_first = sorted(runs, key=lambda r: _when(r["created_at"]), reverse=True)
     done = [r for r in newest_first if r.get("status") == "completed"]
     if done and done[0].get("conclusion") not in GREEN:
         latest = done[0]

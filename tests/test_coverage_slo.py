@@ -349,6 +349,8 @@ MALFORMED_RUNS = {
     "completed, conclusion missing": _without(_run("success", 1), "conclusion"),
     "completed, conclusion blank": _run("", 1),
     "completed, conclusion null": _run(None, 1),
+    "completed, conclusion padded": _run("failure ", 1),
+    "completed, conclusion unknown": _run("broken", 1),
     "created_at missing": _without(_run("success", 1), "created_at"),
     "created_at not a time": {**_run("success", 1), "created_at": "yesterday"},
     "created_at without a zone": {**_run("success", 1), "created_at": "2026-09-29T08:00:00"},
@@ -377,6 +379,14 @@ def test_a_malformed_run_record_in_a_private_repo_is_counted_unread() -> None:
     assert check.errors == ("modelspec-data: could not read run status of 1 of 1 "
                             "scheduled workflow(s)",)
     assert settle(TARGET, check).status == "error"
+
+
+def test_runs_are_ordered_by_time_not_by_text() -> None:
+    # 08:30-01:00 is 09:30Z: the failure is newer than the 09:00Z success.
+    failed = {**_run("failure", 1), "created_at": "2026-09-29T08:30:00-01:00"}
+    passed = {**_run("success", 1), "created_at": "2026-09-29T09:00:00Z"}
+    check = check_workflows({DAILY.key: [passed, failed]}, [DAILY], NOW)
+    assert settle(TARGET, check).status == "breach"
 
 
 @pytest.mark.parametrize("listing", [{"workflow_runs": []}, None, 3],
