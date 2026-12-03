@@ -8408,7 +8408,8 @@ def _verify_derived(claim: Claim, regions: Regions, today: date) -> Result:
         )
     except RecomputeRefusedError as exc:
         return Result(claim.target, "skipped", reason=f"derived recompute refused: {exc}")
-    except (KeyError, TypeError, ValueError, AttributeError, OSError, yaml.YAMLError):
+    except (KeyError, TypeError, ValueError, AttributeError, OSError, OverflowError,
+            yaml.YAMLError):
         # Malformed in-repo data is skipped, never verified, and never stops the run.
         return Result(claim.target, "skipped",
                       reason="derived recompute refused: malformed in-repo input")

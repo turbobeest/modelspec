@@ -301,7 +301,8 @@ def test_snapshot_admission_checks_the_facts_own_facet_not_its_id() -> None:
     assert compiler._verdicts("fact", rid, None, PARAMETERS, "model.fits_hardware")[0] == row
 
 
-@pytest.mark.parametrize("quant_bytes", ["{'bf16': 'x'}", "{'bf16': None}", "[1, 2]", "not python"])
+@pytest.mark.parametrize("quant_bytes", ["{'bf16': 'x'}", "{'bf16': None}", "[1, 2]", "not python",
+                                         "{'bf16': " + "9" * 400 + "}"])
 def test_malformed_quantisation_widths_are_refused_not_raised(tmp_path, quant_bytes) -> None:
     root = tmp_path / "data"
     manifest = _write_repo(root, quant_bytes=quant_bytes)
@@ -331,3 +332,15 @@ def test_a_device_file_outside_the_data_repository_is_refused(repo, tmp_path) ->
     (root / "hardware" / "far.yaml").symlink_to(target)
     with pytest.raises(dr.RecomputeRefusedError, match="outside the data repository"):
         dr.hardware_registry_hash(root)
+
+
+@pytest.mark.parametrize("folder", ["models", "hardware"])
+def test_a_linked_folder_outside_the_data_repository_is_refused(repo, tmp_path, folder) -> None:
+    root, manifest = repo
+    moved = tmp_path / f"outside-{folder}"
+    (root / folder).rename(moved)
+    (root / folder).symlink_to(moved, target_is_directory=True)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None

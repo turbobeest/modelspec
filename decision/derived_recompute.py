@@ -87,7 +87,8 @@ def counts_for(method: object, target_id: object) -> bool:
 
 
 def _inside(base: Path, relative: Path) -> Path | None:
-    """``base / relative`` when it stays inside ``base`` after symlinks, else ``None``."""
+    """``base / relative`` when it stays inside ``base`` (the data root) after symlinks,
+    else ``None``. A ``models`` or ``hardware`` folder that links outside is refused too."""
     if relative.is_absolute() or ".." in relative.parts:
         return None
     resolved_base = base.resolve()
@@ -101,7 +102,7 @@ def _hardware_files(root: Path) -> list[Path]:
     for path in sorted((root / "hardware").glob("*.yaml")):
         if path.name == "_schema.yaml":
             continue
-        if _inside(root / "hardware", Path(path.name)) is None:
+        if _inside(root, Path("hardware") / path.name) is None:
             raise RecomputeRefusedError("a device file resolves outside the data repository")
         files.append(path)
     return files
@@ -159,7 +160,7 @@ def recompute_fit(
 
 def card_facts(root: Path, subject: str) -> dict[str, Mapping[str, Any]]:
     """The card's facts by facet, read from ``root/models/<subject>.md``."""
-    path = _inside(root / "models", Path(f"{subject}.md"))
+    path = _inside(root, Path("models") / f"{subject}.md")
     if path is None or not path.is_file():
         raise RecomputeRefusedError("no card in this data repository for the subject")
     text = path.read_text(encoding="utf-8")
@@ -226,7 +227,7 @@ def recompute(
     try:
         widths = ast.literal_eval(str(inputs.get("quant_bytes")))
         named = {float(w) for w in widths.values()} if isinstance(widths, dict) else None
-    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError, OverflowError):
         named = None
     if named != set(_QUANT_BYTES):
         raise RecomputeRefusedError("the derivation names other quantisation widths")
