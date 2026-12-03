@@ -124,6 +124,20 @@ def test_a_hold_on_a_malformed_fact_stays_missing_after_narrowing():
         build_snapshot(narrow(inputs, subscriptions=()), as_of=TODAY)
 
 
+def test_a_hold_on_a_subscription_the_whole_build_refuses_stays_missing_after_narrowing():
+    """A subscription with no name, or a second copy of one, stops the whole build before its
+    facts' ids are recorded; narrowing does not count them as present."""
+    extra = {**subscription()["facts"][0], "id": f"{SID}#price-copy"}
+    held = verification("fact", extra["id"], "mismatch", day="2026-10-01", value=20)
+    nameless = {k: v for k, v in subscription(facts=[extra]).items() if k != "name"}
+    for rows in ([nameless], [subscription(), subscription(facts=[extra])]):
+        inputs = replace(_inputs(held), subscriptions=rows)
+        with pytest.raises((KeyError, SnapshotBuildError)):
+            build_snapshot(inputs, as_of=TODAY)
+        with pytest.raises(SnapshotBuildError, match="held_row_missing: 1 failed verdict"):
+            build_snapshot(narrow(inputs, subscriptions=()), as_of=TODAY)
+
+
 def test_narrow_refuses_a_field_whose_row_ids_it_does_not_know():
     with pytest.raises(ValueError, match="models"):
         narrow(_inputs(), models=())

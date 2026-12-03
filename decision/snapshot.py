@@ -1259,25 +1259,34 @@ class _Compiler:
                 return
             for facet_id, _, fid in ids:
                 seen.add(("fact", f"{sid}#{facet_id}"))
-                if fid:
+                if fid is not None:  # ``_admit`` records every id that is not None
                     seen.add(("fact", str(fid)))
 
+        # A subject the whole build refuses as a duplicate records nothing the second time.
+        replayed: set[str] = set()
         for raw in rows.get("offerings", ()):
             o = _as_dict(raw)
             try:
                 check_identity_region(str(o["region"]))
+                oid, mid = _offering_id(o), str(o["model"])
             except (SnapshotBuildError, ValueError, KeyError):
                 continue
-            if str(o["model"]) in self.subjects:
-                facts(_offering_id(o), o.get("facts"))
+            if mid in self.subjects and oid not in self.subjects and oid not in replayed:
+                replayed.add(oid)
+                facts(oid, o.get("facts"))
         for raw in rows.get("subscriptions", ()):
             sub = _as_dict(raw)
-            if self.registry is not None:
-                try:
-                    self.registry.plan_owner(str(sub["provider"]))
-                except KeyError:
+            try:
+                sid = f"{sub['provider']}/subscription/{sub['plan']}"
+                if sid in self.subjects or sid in replayed:
                     continue
-            facts(f"{sub['provider']}/subscription/{sub['plan']}", sub.get("facts"))
+                if self.registry is not None:
+                    self.registry.plan_owner(str(sub["provider"]))
+                str(sub["name"])  # ``add_subscription`` reads it before the facts
+            except KeyError:
+                continue
+            replayed.add(sid)
+            facts(sid, sub.get("facts"))
         for raw in rows.get("hardware_fit_records", ()):
             try:
                 seen.add(("fact", str(RECORD_ADAPTER.validate_python(raw).id)))
