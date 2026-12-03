@@ -257,7 +257,10 @@ def _deploy_steps(job: dict) -> list[str]:
     return found
 
 
-def _restores_cache(job: dict) -> bool:
+def _restores_cache(job: dict, workflow: dict | None = None) -> bool:
+    envs = [job.get("env"), (workflow or {}).get("env")]
+    if any(CACHE_API.search(text) for text in _raw(envs)):
+        return True
     for step in job.get("steps", []):
         if any(CACHE_API.search(text) for text in _raw(step)):
             return True
@@ -382,7 +385,7 @@ def cache_failures(name: str, workflow: dict) -> list[str]:
     """Rule 4: no cache, and nothing built under one, inside a privileged job."""
     failures = []
     jobs = _jobs(workflow)
-    caching = {job_name for job_name, job in jobs.items() if _restores_cache(job)}
+    caching = {job_name for job_name, job in jobs.items() if _restores_cache(job, workflow)}
     if any(_holds_privilege(workflow, job) for job in jobs.values()):
         # What an upstream job runs can reach a privileged job, so every job counts.
         for job_name, job in jobs.items():
@@ -491,7 +494,7 @@ INPUT_ENV = re.compile(
 # The event payload or the github context taken whole carries the inputs too.
 WHOLE_EVENT = re.compile(
     r"\bgithub\s*(?:\.\s*event\b|\[\s*'event'\s*\])(?!\s*(?:\.\s*[A-Za-z_]|\[\s*'))"
-    r"|\bgithub\b(?!\s*[.\[])",
+    r"|\bgithub\b(?!\s*\.|\s*\[\s*')",
     re.I,
 )
 
@@ -643,6 +646,22 @@ def _validator_structure(where: str, workflow: dict, job: dict, step_id: str) ->
     return failures
 
 
+def _excepted_step_failures(where: str, workflow: dict, job: dict, index) -> list[str]:
+    """An env value an exception covers reaches a script that runs as written."""
+    failures = []
+    step = (job.get("steps") or [])[index] if index is not None else {}
+    if "shell" in step:
+        failures.append(f"{where}: a step an exception covers sets its own shell")
+    for scope, holder in (("job", job), ("workflow", workflow)):
+        run_defaults = (holder.get("defaults") or {}).get("run") or {}
+        if not isinstance(run_defaults, dict) or "shell" in run_defaults:
+            failures.append(f"{where}: {scope} defaults.run.shell beside an exception")
+    for env in (workflow.get("env"), job.get("env"), step.get("env")):
+        if any(SHELL_STARTUP.match(str(key)) for key in (env if isinstance(env, dict) else {})):
+            failures.append(f"{where}: a shell start-up variable beside an exception")
+    return failures
+
+
 def _validator_failures(where: str, workflow: dict, job: dict) -> list[str]:
     steps = job.get("steps") or []
     at = _validator_index(job, VALIDATOR_ID)
@@ -709,6 +728,7 @@ def output_failures(
                 and source in jobs
                 and _holds_privilege(workflow, jobs[source])
             ):
+                failures.extend(_excepted_step_failures(where, workflow, job, index))
                 continue
             failures.append(f"{where}: uses needs.{source}.outputs.{output} without validation")
         if validated_matrix:
@@ -783,6 +803,7 @@ def input_failures(name: str, workflow: dict, exceptions=None, validator_tests=N
                     failures.append(f"{where}: a step reading inputs runs when {step_id} fails")
                 continue
             if plain and (name, job_name, _where(job, index), plain.group(1)) in exceptions:
+                failures.extend(_excepted_step_failures(where, workflow, job, index))
                 continue
             failures.append(f"{where}: reads inputs in {kind} without {INPUT_VALIDATOR_ID}")
         if step_id == INPUT_VALIDATOR_ID and at is not None and not validated:
@@ -1651,3 +1672,44 @@ def test_a_marked_job_never_runs_in_the_pr_runner_lane() -> None:
 def test_the_event_file_named_in_workflow_env_counts() -> None:
     job = _job({"run": "go < \"$E\""}, **_SECRET)
     assert input_failures("o.yml", _dispatch(job, env={"E": "${{ github.event_path }}"}))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"step": {"shell": "sh"}},
+        {"job": {"defaults": {"run": {"shell": "sh"}}}},
+        {"workflow": {"defaults": {"run": {"shell": "sh"}}}},
+        {"step": {"env": {"C": _COUNT, "BASH_ENV": _COUNT}}},
+        {"job": {"env": {"PATH": "x", "K": "${{ secrets.K }}"}}},
+    ],
+)
+def test_an_excepted_read_runs_in_plain_bash(extra) -> None:
+    step = {"name": "s", "run": "echo \"$C\"", "env": {"C": _COUNT}, **extra.get("step", {})}
+    job = _job(step, needs="plan", **{**_SECRET, **extra.get("job", {})})
+    workflow = {**_plan_and(job), **extra.get("workflow", {})}
+    workflow["jobs"]["plan"].update(_SECRET)
+    exception = {("o.yml", "use", "s", "plan", "count"): "reason"}
+    assert output_failures("o.yml", workflow, exception)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "${{ toJSON(github[format('{0}', 'event')]) }}",
+        "${{ github[format('{0}', 'event')].inputs.n }}",
+    ],
+)
+def test_a_computed_key_into_github_is_a_whole_read(value) -> None:
+    job = _job({"run": "go", "env": {"E": value}}, **_SECRET)
+    assert input_failures("o.yml", _dispatch(job))
+
+
+@pytest.mark.parametrize("scope", ["job", "workflow"])
+def test_cache_names_in_job_or_workflow_env_count(scope) -> None:
+    env = {"U": "${{ env.ACTIONS_CACHE_URL }}"}
+    job = _job({"run": "node c.js"}, env={**_SECRET["env"], **(env if scope == "job" else {})})
+    workflow = _other(j=job)
+    if scope == "workflow":
+        workflow["env"] = env
+    assert any("restores a cache" in f for f in cache_failures("o.yml", workflow))

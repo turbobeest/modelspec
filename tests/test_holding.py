@@ -162,6 +162,7 @@ def test_the_smoke_steps_check_the_mode_before_reading_it():
     assert len(readers) == 2
     for step in readers:
         assert step["env"]["BUILD_MODE"] == "${{ needs.build.outputs.mode }}"
+        assert "shell" not in step
         first = step["run"].splitlines()[0]
         assert first.startswith('case "$BUILD_MODE" in'), step["name"]
         _assert_mode_check(first)
@@ -191,6 +192,11 @@ def test_the_workflow_sends_the_holding_trees_to_production_unless_live():
     assert steps[check]["env"] == {"BUILD_MODE": "${{ needs.build.outputs.mode }}"}
     assert set(steps[check]) == {"name", "if", "env", "run"}
     assert all("pages deploy" not in json.dumps(step) for step in steps[:check])
+    # Steps before it read the mode only as `if` gates, never as a value.
+    for step in steps[:check]:
+        assert "needs.build" not in json.dumps({k: v for k, v in step.items() if k != "if"})
+    job = yaml.safe_load(text)["jobs"]["deploy"]
+    assert "defaults" not in job and "shell" not in steps[check]
     _assert_mode_check(steps[check]["run"])
     ready = "steps.creds.outputs.ready == 'true'"
     for step in steps:
