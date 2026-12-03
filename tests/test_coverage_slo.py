@@ -333,6 +333,83 @@ def test_unreadable_runs_are_an_error_not_a_pass() -> None:
     assert check.errors == ("modelspec/daily.yml: could not read run status",)
 
 
+def _without(run: dict, key: str) -> dict:
+    return {k: v for k, v in run.items() if k != key}
+
+
+MALFORMED_RUNS = {
+    "status missing": _without(_run("success", 1), "status"),
+    "status blank": _run("success", 1, status="  "),
+    "status null": _run("success", 1, status=None),  # type: ignore[arg-type]
+    "status padded": _run(None, 1, status="completed "),
+    "status unknown": _run(None, 1, status="finished"),
+    "status a list": _run(None, 1, status=["completed"]),  # type: ignore[arg-type]
+    "status an object": _run(None, 1, status={"completed": 1}),  # type: ignore[arg-type]
+    "in progress, with a conclusion": _run("failure", 1, status="in_progress"),
+    "completed, conclusion missing": _without(_run("success", 1), "conclusion"),
+    "completed, conclusion blank": _run("", 1),
+    "completed, conclusion null": _run(None, 1),
+    "completed, conclusion padded": _run("failure ", 1),
+    "completed, conclusion unknown": _run("broken", 1),
+    "created_at missing": _without(_run("success", 1), "created_at"),
+    "created_at not a time": {**_run("success", 1), "created_at": "yesterday"},
+    "created_at without a zone": {**_run("success", 1), "created_at": "2026-09-29T08:00:00"},
+    "not a mapping": "a run",
+}
+
+
+@pytest.mark.parametrize("bad", MALFORMED_RUNS.values(), ids=MALFORMED_RUNS.keys())
+def test_a_malformed_run_record_fails_closed(bad) -> None:
+    """MODEL-576: an active workflow with a malformed run never passes."""
+    # Newest first, then an older green run that alone would pass.
+    runs = [bad, _run("success", 2)]
+    check = check_workflows({DAILY.key: runs}, [DAILY], NOW)
+    assert settle(TARGET, check).status == "error"
+    assert check.errors == ("modelspec/daily.yml: could not read run status",)
+    assert (check.measured, check.findings) == (0, ())
+    # Behind a newer green run, it still fails closed.
+    check = check_workflows({DAILY.key: [_run("success", 0.5), bad]}, [DAILY], NOW)
+    assert settle(TARGET, check).status == "error"
+
+
+def test_a_malformed_run_record_in_a_private_repo_is_counted_unread() -> None:
+    private = WatchedWorkflow(PRIVATE, "private-daily.yml", 24, 36)
+    runs = {private.key: [_without(_run("success", 1), "status")]}
+    check = check_workflows(runs, [private], NOW, (), CONFIG.private_repos)
+    assert check.errors == ("modelspec-data: could not read run status of 1 of 1 "
+                            "scheduled workflow(s)",)
+    assert settle(TARGET, check).status == "error"
+
+
+def test_runs_are_ordered_by_time_not_by_text() -> None:
+    # 08:30-01:00 is 09:30Z: the failure is newer than the 09:00Z success.
+    failed = {**_run("failure", 1), "created_at": "2026-09-29T08:30:00-01:00"}
+    passed = {**_run("success", 1), "created_at": "2026-09-29T09:00:00Z"}
+    check = check_workflows({DAILY.key: [passed, failed]}, [DAILY], NOW)
+    assert settle(TARGET, check).status == "breach"
+
+
+@pytest.mark.parametrize("listing", [{"workflow_runs": []}, None, 3],
+                         ids=["mapping", "null", "number"])
+def test_a_run_listing_that_is_not_a_list_fails_closed(listing) -> None:
+    check = check_workflows({DAILY.key: listing}, [DAILY], NOW)
+    assert settle(TARGET, check).status == "error"
+
+
+@pytest.mark.parametrize("status", ["requested", "queued", "pending", "waiting", "in_progress"])
+def test_a_run_not_yet_completed_with_no_conclusion_is_readable(status) -> None:
+    for conclusion in (None, "missing"):
+        run = _run(None, 1, status=status)
+        if conclusion == "missing":
+            run = _without(run, "conclusion")
+        check = check_workflows({DAILY.key: [run, _run("success", 25)]}, [DAILY], NOW)
+        assert (check.measured, check.findings, check.errors) == (1, (), ())
+        assert settle(TARGET, check).status == "met"
+        # Its conclusion is still pending, so an older red run still reads red.
+        check = check_workflows({DAILY.key: [run, _run("failure", 25)]}, [DAILY], NOW)
+        assert check.errors == () and len(check.findings) == 1
+
+
 def test_an_unset_private_token_is_an_error_for_its_workflows() -> None:
     from scripts.slo.report import repo_clients
 
