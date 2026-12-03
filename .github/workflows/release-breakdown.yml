@@ -74,7 +74,7 @@ jobs:
           SELECTED: ${{ inputs.signal }}
         run: |
           python - <<'PY'
-          import json, os, re
+          import json, os, re, subprocess
           from pathlib import Path
           manifest = re.compile(r'blog/releases/[A-Za-z0-9][A-Za-z0-9._-]*\.yaml')
           raw = os.environ['LEG']
@@ -89,8 +89,12 @@ jobs:
           selected = os.environ.get('SELECTED', '')
           if selected and not manifest.fullmatch(selected):
               raise SystemExit('signal must name a public release manifest')
-          expected = [selected] if selected else sorted(str(p) for p in Path('blog/releases').glob('*.yaml'))
-          if signal not in expected:
+          tracked = subprocess.run(['git', 'ls-files', '-z', '--', 'blog/releases'],
+                                   check=True, capture_output=True, text=True).stdout.split('\0')
+          committed = sorted(p for p in tracked if manifest.fullmatch(p))
+          expected = [selected] if selected else committed
+          path = Path(signal)
+          if signal not in expected or signal not in committed or path.is_symlink() or not path.is_file():
               raise SystemExit('matrix leg is not a committed release manifest')
           PY
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5

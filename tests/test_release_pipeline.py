@@ -464,6 +464,9 @@ elif args != ['auth', 'setup-git']:
         ({"signal": "blog/releases/a.yaml"}, "blog/releases/a.yaml", True),
         ({"signal": "blog/releases/b.yaml"}, "blog/releases/a.yaml", False),
         ({"signal": "blog/releases/missing.yaml"}, "", False),
+        ({"signal": "blog/releases/missing.yaml"}, "blog/releases/missing.yaml", False),
+        ({"signal": "blog/releases/untracked.yaml"}, "", False),
+        ({"signal": "blog/releases/link.yaml"}, "", False),
         ({"signal": "blog/releases/../a.yaml"}, "", False),
         ({"signal": "blog/releases/a.yaml", "extra": "x"}, "", False),
         ({"signal": ["blog/releases/a.yaml"]}, "", False),
@@ -480,6 +483,10 @@ def test_draft_job_validates_its_matrix_leg_before_using_it(tmp_path, leg, selec
     (tmp_path / "blog/releases").mkdir(parents=True)
     for name in ("a.yaml", "b.yaml"):
         (tmp_path / "blog/releases" / name).write_text("x: 1\n")
+    (tmp_path / "blog/releases/link.yaml").symlink_to("a.yaml")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "blog"], cwd=tmp_path, check=True)
+    (tmp_path / "blog/releases/untracked.yaml").write_text("x: 1\n")
     path = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
     env = {"PATH": path, "LEG": json.dumps(leg), "SELECTED": selected}
     result = subprocess.run(

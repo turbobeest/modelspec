@@ -100,7 +100,7 @@ REVIEWED_ACTIONS = frozenset(
 )
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 # Any use of the `needs` context except `needs.<job>.result` reads job data.
-NEEDS_DATA = re.compile(r"\bneeds\b(?!\.[A-Za-z0-9_-]+\.result\b)")
+NEEDS_DATA = re.compile(r"\bneeds\b(?!\.[A-Za-z0-9_-]+\.result\b)", re.I)
 CROSS_RUN_DOWNLOAD = re.compile(
     r"\bgh\s+run\s+download\b|actions/artifacts|actions/runs/.*?/artifacts"
     r"|listWorkflowRunArtifacts|downloadArtifact|getArtifact"
@@ -301,14 +301,19 @@ OUTPUT_EXCEPTIONS = {
 
 VALIDATOR_ID = "validate-job-outputs"
 NAME = r"[A-Za-z0-9_-]+"
+# Context and function names are case-insensitive in expressions.
 OUTPUT_REF = re.compile(
-    rf"needs(?:\.({NAME})|\[\s*'({NAME})'\s*\])\.outputs(?:\.({NAME})|\[\s*'({NAME})'\s*\])"
+    rf"needs(?:\.({NAME})|\[\s*'({NAME})'\s*\])\.outputs(?:\.({NAME})|\[\s*'({NAME})'\s*\])",
+    re.I,
 )
 LITERAL_COMPARE = r"\s*[!=]=\s*'[^']*'"
-MATRIX_FROM_OUTPUT = re.compile(rf"\$\{{\{{\s*fromJSON\(\s*({OUTPUT_REF.pattern})\s*\)\s*\}}\}}")
-STATUS_FUNCTION = re.compile(r"\b(always|failure|cancelled)\s*\(", re.I)
-MATRIX_READ = re.compile(r"\bmatrix\b")
-WHOLE_LEG = re.compile(r"\$\{\{\s*toJSON\(\s*matrix\s*\)\s*\}\}")
+MATRIX_FROM_OUTPUT = re.compile(
+    rf"\$\{{\{{\s*fromJSON\(\s*({OUTPUT_REF.pattern})\s*\)\s*\}}\}}", re.I
+)
+# Any status function replaces the implicit success(), so `!success()` runs on failure.
+STATUS_FUNCTION = re.compile(r"\b(always|failure|cancelled|success)\s*\(", re.I)
+MATRIX_READ = re.compile(r"\bmatrix\b", re.I)
+WHOLE_LEG = re.compile(r"\$\{\{\s*toJSON\(\s*matrix\s*\)\s*\}\}", re.I)
 
 
 def _strings(value):
@@ -323,8 +328,9 @@ def _strings(value):
             yield from _strings(item)
 
 
-def _expressions(value) -> list[str]:
-    return [text for string in _strings(value) for text in EXPRESSION.findall(string)]
+def _raw(value) -> list[str]:
+    """Every string, whole: a quoted '}}' must not end the scan of an expression early."""
+    return list(_strings(value))
 
 
 def _output_reads(job: dict):
@@ -346,13 +352,13 @@ def _output_reads(job: dict):
                     if skey == "if":
                         places.append(("if", [str(svalue)]))
                     else:
-                        places.append(("other", _expressions(svalue)))
+                        places.append(("other", _raw(svalue)))
         elif key == "strategy" and isinstance(value, dict):
             for skey, svalue in value.items():
                 kind = "matrix" if skey == "matrix" and isinstance(svalue, str) else "other"
-                places.append((kind, [svalue] if kind == "matrix" else _expressions(svalue)))
+                places.append((kind, [svalue] if kind == "matrix" else _raw(svalue)))
         else:
-            places.append(("other", _expressions(value)))
+            places.append(("other", _raw(value)))
     for kind, texts in places:
         for text in texts:
             for found in NEEDS_DATA.finditer(text):
@@ -380,14 +386,14 @@ def _validator_failures(where: str, job: dict) -> list[str]:
     if not any(WHOLE_LEG.fullmatch(str(value)) for value in env.values()):
         failures.append(f"{where}: {VALIDATOR_ID} does not take the whole leg as toJSON(matrix)")
     for step in steps[: at[0]]:
-        if any(MATRIX_READ.search(text) for text in _expressions(step) + [str(step.get("if", ""))]):
+        if any(MATRIX_READ.search(text) for text in _raw(step) + [str(step.get("if", ""))]):
             failures.append(f"{where}: a step reads the matrix before {VALIDATOR_ID}")
     for step in steps[at[0] + 1 :]:
         if STATUS_FUNCTION.search(str(step.get("if", ""))):
             failures.append(f"{where}: a step after {VALIDATOR_ID} runs when it fails")
     for key, value in job.items():
         if key not in {"steps", "strategy", "needs"} and any(
-            MATRIX_READ.search(text) for text in _expressions(value)
+            MATRIX_READ.search(text) for text in _raw(value)
         ):
             failures.append(f"{where}: job-level {key} reads the matrix")
     if "continue-on-error" in job:
@@ -824,6 +830,8 @@ def test_the_guard_accepts_a_matrix_behind_the_validation_step() -> None:
         _job({"run": "x"}, needs="plan", outputs={"c": _COUNT}, **_SECRET),
         _job({"run": "x"}, needs="plan", env={"C": _COUNT, "K": "${{ secrets.K }}"}),
         _job({"run": "echo ${{ toJSON(needs) }}"}, needs="plan", **_SECRET),
+        _job({"run": "echo ${{ NEEDS.plan.Outputs.count }}"}, needs="plan", **_SECRET),
+        _job({"run": "echo ${{ format('}}') && needs.plan.outputs.c }}"}, needs="plan", **_SECRET),
         _job({"run": "echo ${{ needs[format('p{0}', 'n')].outputs.c }}"}, needs="plan", **_SECRET),
         # A condition that is not a comparison with a literal is not a gate.
         _job({"run": "x"}, needs="plan", **_SECRET, **{"if": "contains(needs.plan.outputs.c, '')"}),
@@ -840,6 +848,8 @@ def test_the_guard_accepts_a_matrix_behind_the_validation_step() -> None:
         _matrix_job(_validator(env={"LEG": "${{ matrix.signal }}"})),
         _matrix_job(_validator(), {"run": "go", "if": "${{ always() }}"}),
         _matrix_job(_validator(), {"run": "go", "if": "failure()"}),
+        _matrix_job(_validator(), {"run": "go", "if": "${{ !success() }}"}),
+        _matrix_job({"run": "x ${{ MATRIX.signal }}"}, _validator()),
         _matrix_job(_validator(), _validator()),
         _matrix_job(_validator(), env={"S": "${{ matrix.signal }}", "K": "${{ secrets.K }}"}),
         _matrix_job(_validator(), **{"continue-on-error": True}),
