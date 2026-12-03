@@ -476,6 +476,81 @@ def load_catalogue_identities(models_dir: Path) -> list[CatalogueIdentity]:
     return identities
 
 
+class LabIndex:
+    """Card slugs and display names per lab directory (MODEL-604).
+
+    Read from disk once, then extended with every card the run proposes, so a
+    dry run and a write run hold the same cards at each step.
+    """
+
+    def __init__(self) -> None:
+        self.slugs: dict[str, set[str]] = {}
+        self.names: dict[str, dict[str, set[str]]] = {}
+        self._name_of: dict[tuple[str, str], str] = {}
+
+    @classmethod
+    def from_disk(cls, models_dir: Path) -> "LabIndex":
+        index = cls()
+        if not models_dir.is_dir():
+            return index
+        for path in sorted(models_dir.glob("*/*.md")):
+            data = _front_matter(path.read_text(encoding="utf-8"))
+            index.add(path.parent.name, path.stem, str(data.get("display_name") or ""))
+        return index
+
+    def add(self, lab: str, slug: str, display_name: str) -> None:
+        """Record a card; a rewritten card's old display name is forgotten."""
+        self.slugs.setdefault(lab, set()).add(slug)
+        old = self._name_of.pop((lab, slug), None)
+        if old:
+            self.names[lab][old].discard(slug)
+        name = normalize_display_name(display_name)
+        if name:
+            self.names.setdefault(lab, {}).setdefault(name, set()).add(slug)
+            self._name_of[(lab, slug)] = name
+
+
+def held_by_lab(
+    *,
+    lab: str,
+    file_slug: str,
+    display_name: str,
+    index: LabIndex,
+    strip_only: bool = False,
+) -> str | None:
+    """The other card in ``lab`` this listing already is, or None (MODEL-604).
+
+    Two matches, both exact and both inside one lab:
+
+    - the slug and a card slug there differ only by one leading ``<lab>-``
+      (``zhipu-glm-5-3`` is ``zhipu/glm-5-3``, and the other way round). Only
+      the lab prefix is removed and only an exact slug matches, so
+      ``zhipu-glm-5-3-air`` never maps to ``glm-5-3``;
+    - the normalised display name equals a card's there.
+
+    ``strip_only`` (used before the creator is settled) keeps only the first
+    direction, where the listing's own id carries ``<lab>-``, and no names.
+
+    The listing's own path never counts: rewriting a card is not a duplicate.
+    """
+    slugs = index.slugs.get(lab, set())
+    head = f"{lab}-"
+    twins = []
+    if file_slug.startswith(head) and len(file_slug) > len(head):
+        twins.append(file_slug[len(head):])
+    if not strip_only:
+        twins.append(head + file_slug)
+    for twin in twins:
+        if twin != file_slug and twin in slugs:
+            return f"{lab}/{twin}"
+    name = normalize_display_name(display_name)
+    if not strip_only and name:
+        others = sorted(index.names.get(lab, {}).get(name, set()) - {file_slug})
+        if others:
+            return f"{lab}/{others[0]}"
+    return None
+
+
 def catalogue_duplicate_warning(
     *,
     display_name: str,
@@ -883,12 +958,14 @@ def main() -> None:
     total_skipped_known = 0
     total_skipped_non_models = 0
     total_skipped_creator_page = 0
+    total_skipped_lab = 0
     total_errors = 0
     created_ids: list[str] = []
     total_completeness = 0.0
     seen_model_ids: set[str] = set()
     stale_notices: list[StaleNotice] = []
     identities = load_catalogue_identities(models_dir)
+    lab_index = LabIndex.from_disk(models_dir)
     duplicate_findings: list[tuple[str, str]] = []
 
     def note_proposal(raw: dict, proposed_id: str) -> str | None:
@@ -945,7 +1022,8 @@ def main() -> None:
 
                 # Held already? Look under every organisation the evidence
                 # names, not only the page's: qwen/kimi-k3 and moonshot/kimi-k3
-                # are the same model. Display names are never consulted.
+                # are the same model. Display names are not consulted here;
+                # held_by_lab below compares them inside one lab (MODEL-604).
                 orgs_to_check = [provider_cfg["slug"]] + [
                     o for o in evidence.candidates if o != provider_cfg["slug"]
                 ]
@@ -975,6 +1053,25 @@ def main() -> None:
                 if held == "exists":
                     total_skipped_existing += 1
                     continue
+                # MODEL-604: an id that itself starts with "<lab>-"
+                # (zhipu-glm-5-3) is the card that lab holds. Everything else
+                # waits for the resolved creator: a name shared with another
+                # lab is not an identity. The name is the one the card would get.
+                listing_name = str(
+                    raw_model.get("name", raw_model.get("id", "Unknown")) or ""
+                )
+                lab_held = None
+                for org in orgs_to_check:
+                    lab_held = held_by_lab(
+                        lab=org, file_slug=file_slug,
+                        display_name=listing_name, index=lab_index, strip_only=True,
+                    )
+                    if lab_held:
+                        break
+                if lab_held:
+                    total_skipped_lab += 1
+                    print(f"    SKIP {attribution.safe(md_id)} (already {lab_held})")
+                    continue
 
                 result = attributor.decide(evidence, deterministic_only=args.dry_run)
                 attributor.results.append(result)
@@ -995,6 +1092,14 @@ def main() -> None:
                     continue
 
                 creator = result.creator
+                lab_held = held_by_lab(
+                    lab=creator, file_slug=file_slug,
+                    display_name=listing_name, index=lab_index,
+                )
+                if lab_held:
+                    total_skipped_lab += 1
+                    print(f"    SKIP {attribution.safe(md_id)} (already {lab_held})")
+                    continue
                 listed_by_other = creator != provider_cfg["slug"]
                 if listed_by_other:
                     # The creator's own page lists it too: card it from there.
@@ -1025,6 +1130,7 @@ def main() -> None:
 
                 if args.dry_run:
                     print(mark_possible_duplicate(f"    NEW {card.identity.model_id}", warning))
+                    lab_index.add(creator, file_slug, card.identity.display_name)
                     created_ids.append(card.identity.model_id)
                     total_created += 1
                     continue
@@ -1042,6 +1148,7 @@ def main() -> None:
                 loaded = ModelCard.from_yaml_string(content)
                 file_path.parent.mkdir(parents=True, exist_ok=True)
                 write_card_atomically(file_path, content)
+                lab_index.add(creator, file_slug, card.identity.display_name)
                 created_ids.append(card.identity.model_id)
                 completeness = loaded.card_completeness
                 total_completeness += completeness
@@ -1090,6 +1197,7 @@ def main() -> None:
     print(f"  Skipped, known identity: {total_skipped_known}")
     print(f"  Skipped, not a model:    {total_skipped_non_models}")
     print(f"  Skipped, creator's page: {total_skipped_creator_page}")
+    print(f"  Skipped, held by lab:    {total_skipped_lab}")
     queued = [r for r in attributor.results if not r.writes_creator]
     print(f"  Creator not established: {len(queued)}")
     print(f"  Possible duplicates:     {len(duplicate_findings)}")
