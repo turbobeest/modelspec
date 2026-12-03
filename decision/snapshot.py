@@ -500,7 +500,11 @@ def _offering_id(o: Mapping[str, Any]) -> str:
 #: how each one's verdict target ids are recorded). A field not named here cannot be narrowed.
 #: Evidence is not narrowable: a hold on a board reading's earlier id is carried by the current
 #: rows of its model and benchmark (``missing_holds``), which a narrowed build would not have.
-NARROWABLE = ("offerings", "subscriptions", "hardware", "hardware_fit_records")
+#: Models are narrowable for the held list (``_Compiler.held_listed``) only: the held-row replay
+#: records nothing for a dropped model (its jurisdiction inheritance is not replayed), so a
+#: failed verdict on one of its facts is still reported missing; a narrowed build is never more
+#: lenient than a whole build (MODEL-601).
+NARROWABLE = ("models", "offerings", "subscriptions", "hardware", "hardware_fit_records")
 
 
 def _row_key(row: Any) -> str:
@@ -509,11 +513,12 @@ def _row_key(row: Any) -> str:
 
 def narrow(inputs: SnapshotInputs, **kept: Sequence[Any]) -> SnapshotInputs:
     """``inputs`` with only the ``kept`` rows of each named field, for a build that serves a part
-    of the data (the premier lineup's). Every row left out joins ``narrowed_rows``, so the
-    held-row check still counts the ids a whole build would record for it as present: a failed
-    verdict on a row the data has is neither reported missing nor released by the narrowing, and
-    one on a row a whole build would not see is still reported (MODEL-601). Raises
-    ``ValueError`` for a field ``narrow`` cannot narrow."""
+    of the data (the premier lineup's, the admission drafter's one-model audit). Every row left
+    out joins ``narrowed_rows``, so the held-row check still counts the ids a whole build would
+    record for it as present: a failed verdict on a row the data has is neither reported missing
+    nor released by the narrowing, and one on a row a whole build would not see is still
+    reported. The held list resolves its listings on dropped cards against the dropped rows, as a
+    whole build would (MODEL-601). Raises ``ValueError`` for a field ``narrow`` cannot narrow."""
     unknown = set(kept) - set(NARROWABLE)
     if unknown:
         raise ValueError(f"narrow cannot drop rows of {sorted(unknown)}")
@@ -1156,13 +1161,29 @@ class _Compiler:
                 from decision.held_list import standing, summary
 
                 facts: dict[tuple[str, str], dict] = {}
-                for raw in [*self.inputs.models, *self.inputs.offerings,
-                            *self.inputs.subscriptions]:
-                    for f in _as_dict(raw).get("facts") or ():
-                        f = _as_dict(f)
-                        subject = (f.get("subject") or {}).get("id")
-                        if isinstance(subject, str):
-                            facts[(subject, str(f.get("facet")))] = f
+
+                def card_facts(rows: Iterable[Any]) -> dict[tuple[str, str], dict]:
+                    found: dict[tuple[str, str], dict] = {}
+                    for raw in rows:
+                        for f in _as_dict(raw).get("facts") or ():
+                            f = _as_dict(f)
+                            subject = (f.get("subject") or {}).get("id")
+                            if isinstance(subject, str):
+                                found[(subject, str(f.get("facet")))] = f
+                    return found
+
+                kept = card_facts([*self.inputs.models, *self.inputs.offerings,
+                                   *self.inputs.subscriptions])
+                # A listing on a card a narrowed build left out (``narrow``) resolves against
+                # that card's rows, as in a whole build; a card this build keeps, even in another
+                # version (a drafted model), resolves only against the kept version (MODEL-601).
+                kept_subjects = {subject for subject, _ in kept}
+                narrowed = self.inputs.narrowed_rows
+                facts.update({key: f for key, f in card_facts(
+                    [*narrowed.get("models", ()), *narrowed.get("offerings", ()),
+                     *narrowed.get("subscriptions", ())]).items()
+                    if key[0] not in kept_subjects})
+                facts.update(kept)
                 listed, problems = standing(
                     self.inputs.held, fact_at=lambda s, fa: facts.get((s, fa)),
                     log=self._clearing_log(), verdicts=self.log,
