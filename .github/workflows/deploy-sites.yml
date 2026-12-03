@@ -501,6 +501,15 @@ jobs:
           name: sites-internal
           path: dist-internal
 
+      # The build's mode picks the production tree below; anything but the two
+      # modes pipeline.holding prints stops the deploy here (MODEL-592).
+      - name: Check the build's site mode
+        if: steps.creds.outputs.ready == 'true'
+        env:
+          BUILD_MODE: ${{ needs.build.outputs.mode }}
+        run: |
+          case "$BUILD_MODE" in live|holding) ;; *) echo "::error::unexpected site mode from the build job"; exit 1 ;; esac
+
       # Production first, so the domains show what SITE_MODE says even if a
       # preview deploy below fails. Production is dist-holding unless SITE_MODE
       # is exactly `live` (the build job's summary names it). The build's mode

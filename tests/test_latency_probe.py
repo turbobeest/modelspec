@@ -132,8 +132,12 @@ def test_the_dispatch_inputs_are_validated_before_the_key_step(count, encoding, 
                                / ".github/workflows/latency-probe.yml").read_text())
     steps = workflow["jobs"]["probe"]["steps"]
     step = next(s for s in steps if s.get("id") == "validate-inputs")
-    assert steps.index(step) < next(
-        i for i, s in enumerate(steps) if "secrets." in json.dumps(s.get("env", {})))
+    key_step = next(s for s in steps if "secrets." in json.dumps(s.get("env", {})))
+    assert steps.index(step) < steps.index(key_step)
+    # The script checks the same variables, from the same inputs, that the key step reads.
+    bound = {"PROBE_COUNT": "${{ inputs.count }}", "PROBE_ENCODING": "${{ inputs.encoding }}"}
+    assert step["env"] == bound
+    assert {k: key_step["env"][k] for k in bound} == bound
     # GitHub runs a step with no shell as `bash -e {0}`.
     result = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True,
                             env={"PATH": "/usr/bin:/bin", "PROBE_COUNT": count,
