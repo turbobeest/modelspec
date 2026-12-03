@@ -343,6 +343,9 @@ MALFORMED_RUNS = {
     "status null": _run("success", 1, status=None),  # type: ignore[arg-type]
     "status padded": _run(None, 1, status="completed "),
     "status unknown": _run(None, 1, status="finished"),
+    "status a list": _run(None, 1, status=["completed"]),  # type: ignore[arg-type]
+    "status an object": _run(None, 1, status={"completed": 1}),  # type: ignore[arg-type]
+    "in progress, with a conclusion": _run("failure", 1, status="in_progress"),
     "completed, conclusion missing": _without(_run("success", 1), "conclusion"),
     "completed, conclusion blank": _run("", 1),
     "completed, conclusion null": _run(None, 1),

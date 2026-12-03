@@ -808,20 +808,24 @@ def _readable_runs(runs: Any) -> bool:
     must be a list, and every run in it a mapping with a known ``status``
     (``RUN_STATUSES``) and a ``created_at`` that reads as a time with a zone. A ``completed`` run must
     also have a ``conclusion``. A queued or in-progress run has none yet; that
-    is normal, not unreadable.
+    is normal, not unreadable. One that does have a conclusion is unreadable:
+    its conclusion would otherwise go unjudged.
     """
     if not isinstance(runs, (list, tuple)):
         return False
     for r in runs:
-        if not isinstance(r, Mapping) or r.get("status") not in RUN_STATUSES \
-                or _blank(r.get("created_at")):
+        if not isinstance(r, Mapping) or not isinstance(r.get("status"), str) \
+                or r["status"] not in RUN_STATUSES or _blank(r.get("created_at")):
             return False
         try:
             if _when(r["created_at"]).tzinfo is None:
                 return False
         except ValueError:
             return False
-        if r["status"] == "completed" and _blank(r.get("conclusion")):
+        if r["status"] == "completed":
+            if _blank(r.get("conclusion")):
+                return False
+        elif r.get("conclusion") is not None:
             return False
     return True
 
