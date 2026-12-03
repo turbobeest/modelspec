@@ -14,6 +14,7 @@ from decision.cited_change import (
 from decision.cited_reader import (
     ATTEMPTS_FILE, MAX_PAGE_CHARS, Reader, build_prompt, facet_definition, sha256,
 )
+from decision.log_segments import read_log
 from scripts import cited_offering as writer
 
 SUBJECT = "openai/openai/gpt-x/global/standard"
@@ -112,8 +113,9 @@ class Data:
         return [json.loads(x) for x in path.read_text().splitlines()] if path.is_file() else []
 
     def events(self):
+        # The whole queue: the frozen legacy file, then its monthly segments (MODEL-599).
         path = self.root / "verification/queue/events.jsonl"
-        return [json.loads(x) for x in path.read_text().splitlines()] if path.is_file() else []
+        return [json.loads(x) for x in read_log(path).splitlines()]
 
 
 @pytest.fixture

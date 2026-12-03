@@ -13,6 +13,7 @@ import yaml
 from typer.testing import CliRunner
 
 from cli.modelspec import legacy as cli_mod
+from decision.log_segments import log_files, read_log, segment_for_write
 from decision.model import SourceRef, TargetRef, VerificationActor
 from decision.sources import CopyStore, FetchResult, Source
 from decision.verify import (
@@ -1381,8 +1382,8 @@ def test_a_current_reading_that_rejects_the_private_correction_keeps_fidelity_re
     assert "fact:" + claim.target.id not in alert
     assert "mismatches 1" in alert
     for text in (markdown.read_text(), payload.read_text(), alert,
-                 Queue(public / "verification").path.read_text(),
-                 VerificationLog(public / "verification").path.read_text()):
+                 read_log(Queue(public / "verification").path),
+                 read_log(VerificationLog(public / "verification").path)):
         assert '"expected": "20"' not in text
         assert value_hash(20) not in text
 
@@ -1574,7 +1575,7 @@ def test_a_draw_retired_in_private_data_is_lag_not_a_shell_failure(
 
 def _append_retired(private: Path, claim: Claim, at: str) -> None:
     events = private / "verification" / "queue" / "events.jsonl"
-    with events.open("a", encoding="utf-8") as handle:
+    with segment_for_write(events).open("a", encoding="utf-8") as handle:  # a later line
         handle.write(json.dumps({"event": "retired", "at": at,
                                  "target": claim.target.model_dump(), "reason": "no_data_row"})
                      + "\n")
@@ -1964,7 +1965,8 @@ def test_a_private_correction_must_match_the_verified_target_value_and_scope(
     if invalid_proof == "unverified":
         log.append(record.model_copy(update={"outcome": "unreachable", "date": date(2026, 10, 11)}))
     elif invalid_proof == "other_target":
-        log.path.unlink()
+        for part in log_files(log.path):  # the whole log: legacy file and segments (MODEL-599)
+            part.unlink()
         _file_verified(private, replace(lag, target=TargetRef(kind="fact", id="lab:other"), value=20),
                        date(2026, 10, 10))
     else:
@@ -2014,7 +2016,8 @@ def test_a_missing_private_verification_checkout_cannot_silently_disable_lag_det
     tmp_path: Path, monkeypatch,
 ) -> None:
     public, private, _ = _public_and_private_fidelity(tmp_path, monkeypatch)
-    (private / "verification" / "log.jsonl").unlink()
+    for part in log_files(private / "verification" / "log.jsonl"):  # the whole log (MODEL-599)
+        part.unlink()
 
     with pytest.raises(ValueError, match="missing verification records"):
         accuracy.data_fidelity(
@@ -2029,6 +2032,8 @@ def test_private_queue_validation_errors_hide_private_claim_content(tmp_path: Pa
     claim["target"]["id"] = "private-sentinel-target"
     claim["names"] = []
     path = private / "verification" / "queue" / "events.jsonl"
+    for part in log_files(path):  # replace the whole queue: legacy file and segments (MODEL-599)
+        part.unlink()
     path.write_text(json.dumps({"event": "collected", "claim": claim}) + "\n")
 
     with pytest.raises(ValueError) as caught:

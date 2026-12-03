@@ -102,8 +102,12 @@ def load(root: Path, *, source_root: Path | None = None, private: bool = False) 
         for path in sorted((root / directory).rglob("*.yaml")):
             if path != source_path:
                 read(path)
-    log = root / "verification/log.jsonl"
-    if log.exists():
+    from decision.log_segments import log_files
+
+    # The legacy file, then its monthly segments in name order (MODEL-599); a finding names the
+    # file it is in.
+    for log in log_files(root / "verification/log.jsonl"):
+        name = log.relative_to(root).as_posix()
         for index, line in enumerate(log.read_text().splitlines(), 1):
             if not line.strip():
                 continue
@@ -119,10 +123,10 @@ def load(root: Path, *, source_root: Path | None = None, private: bool = False) 
                 ):
                     c.verifications[key] = v
             except RepeatedKeyError:
-                c.findings.append(Finding(f"verification/log.jsonl:{index}", "record",
+                c.findings.append(Finding(f"{name}:{index}", "record",
                                           "duplicate_json_key"))
             except (ValueError, KeyError, TypeError):
-                c.findings.append(Finding(f"verification/log.jsonl:{index}", "record", "parse"))
+                c.findings.append(Finding(f"{name}:{index}", "record", "parse"))
 
     def add(table, id_, row):
         if id_ in table:

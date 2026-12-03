@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from decision import verify
+from decision.log_segments import log_exists, read_log
 from decision.excluded import REMOVED_HOSTS
 from scripts import accuracy
 from scripts import refresh_leaderboards as refresh
@@ -338,7 +339,7 @@ benchmarks:
     changed = card.read_text(encoding="utf-8")
     assert "score: 81.5" in changed
     assert "verified_at: '2026-09-25'" in changed
-    log = json.loads((root / "verification" / "log.jsonl").read_text(encoding="utf-8"))
+    log = json.loads(read_log(root / "verification" / "log.jsonl"))
     assert log["outcome"] == "verified"
     assert log["verifier"]["model_family"] == "deterministic"
 
@@ -607,7 +608,7 @@ sources:
     assert report.boards["fixture"]["models_reconfirmed"] == 1
     assert str(row["observed_at"]) == "2026-09-25"
     assert row["sources"][0]["snapshot_ref"] == board.snapshot_ref
-    assert (root / "verification" / "log.jsonl").read_text().count("\n") == 1
+    assert read_log(root / "verification" / "log.jsonl").count("\n") == 1
 
     class Row:
         benchmark_id = "fixture_benchmark"
@@ -722,7 +723,7 @@ benchmarks:
 
     row = refresh._front(card)["benchmarks"]["evidence"][0]
     verification = json.loads(
-        (root / "verification" / "log.jsonl").read_text(encoding="utf-8")
+        read_log(root / "verification" / "log.jsonl")
     )
     assert report.quarantined == []
     assert verification["outcome"] == "verified"
@@ -1808,7 +1809,7 @@ def test_replayed_refresh_reconfirms_every_finance_benchmark_row(
         assert row["sources"][0]["source_id"] == "model-192-finance-benchmark-v2"
         assert row["sources"][0]["snapshot_ref"] != before[model_id]["sources"][0]["snapshot_ref"]
     log = [json.loads(line) for line in
-           (root / "verification" / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+           read_log(root / "verification" / "log.jsonl").splitlines()]
     assert [entry["outcome"] for entry in log] == ["verified"] * 8
 
 
@@ -1927,7 +1928,7 @@ sources:
     assert added[0]["score"] == pytest.approx(expected)
     assert refresh._front(root / "models" / "lab" / "embedder.md")["benchmarks"]["evidence"] == []
     assert (report.added, report.failures, report.quarantined) == (1, [], [])
-    log = json.loads((root / "verification" / "log.jsonl").read_text(encoding="utf-8"))
+    log = json.loads(read_log(root / "verification" / "log.jsonl"))
     assert (log["outcome"], log["verifier"]["model_family"]) == ("verified", "deterministic")
 
 
@@ -2020,7 +2021,7 @@ def test_a_later_matharena_reread_keeps_every_flagged_row_admitted(
     assert (sol["brokenarxiv"]["score"], sol["arxivmath"]["score"]) == (86.98, 91.32)
     assert sol["brokenarxiv"]["quality_flags"] == ["contamination_warning"]
     log = [json.loads(line) for line in
-           (root / "verification" / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+           read_log(root / "verification" / "log.jsonl").splitlines()]
     counted = {(e["target"]["id"], e["target"]["value_hash"]) for e in log
                if e["outcome"] == "verified"}
     reread = [row for model_id in MATHARENA_CARDS
@@ -2436,7 +2437,7 @@ def _arena_skip_classes(report) -> dict:
 
 
 def _verification_log(root: Path) -> dict:
-    return json.loads((root / "verification" / "log.jsonl").read_text(encoding="utf-8"))
+    return json.loads(read_log(root / "verification" / "log.jsonl"))
 
 
 def test_refreshed_arena_row_verifies_against_the_matched_reading(
@@ -2491,7 +2492,7 @@ def test_a_score_only_rewrite_is_refused_before_it_is_written(
     assert report.quarantined == []
     assert any(row.reason.startswith("verifier:") for row in report.failures)
     assert _evidence_row(card)["score"] == 1100.0
-    assert not (root / "verification" / "log.jsonl").exists()
+    assert not log_exists(root / "verification" / "log.jsonl")
 
 
 def test_a_hyphenated_dataset_name_keeps_null_effort(

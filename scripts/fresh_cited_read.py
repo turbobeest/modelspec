@@ -29,7 +29,8 @@ undated (MODEL-411). This tool makes the read that dates it:
   counts it as registered;
 - the engine's ``decision.verify.verify`` must answer ``cited`` for the claim (no bytes read);
 - with ``--write`` the card's one fact block is replaced (every other byte kept) and the claim
-  is appended to ``verification/queue/events.jsonl`` under the fact's own id (its stored
+  is appended to the queue (the month's segment of ``verification/queue/events.jsonl``,
+  MODEL-599) under the fact's own id (its stored
   ``id``, else ``<model_id>#<facet>``): ``collected``, then ``checked`` with outcome ``cited``.
   Under a lock on the queue file the claim is appended first (a failed append is cut back),
   then the card is replaced; a card that then fails to write is ``half_done``, and
@@ -59,9 +60,7 @@ from __future__ import annotations
 
 import argparse
 import copy
-import fcntl
 import json
-import os
 import re
 import sys
 import tempfile
@@ -83,11 +82,12 @@ from decision.cited_change import (
     subject_kind,
 )
 from decision.cited_reader import normalised_text, sha256
+from decision.log_segments import LogChangedError, append_planned, log_lock, read_log_bytes
 from decision.model import DETERMINISTIC, SourceRef, TargetRef, VerificationActor
 from decision.retention import cite_only_status, using_data_dir
 from decision.verify import Claim, Queue, Result, verify
 from scripts.file_owner_ruling import Refused as _OwnerRefused
-from scripts.file_owner_ruling import Snapshot, _front, _same, load_yaml, replace_fact
+from scripts.file_owner_ruling import Snapshot, _front, load_yaml, replace_fact
 from scripts.refile_mixed_citations import QUEUE, event_target, event_time, write_atomic
 
 AGENT = "fresh-cited-read"
@@ -271,7 +271,7 @@ def _queue_lines(claim: Claim, result: Result, at: datetime) -> bytes:
         queue = Queue(scratch)
         queue.file(claim, at=at)
         queue.checked(result, at=at)
-        return queue.path.read_bytes()
+        return read_log_bytes(queue.path)  # the segment Queue wrote (MODEL-599)
 
 
 def _check_queue(snapshot: Snapshot, fact_id: str, at: datetime) -> None:
@@ -398,7 +398,7 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
     if result.outcome != "cited":
         raise Refused("not_cited", f"verify answered {result.outcome}")
 
-    queue = Snapshot.read(data_dir / QUEUE)
+    queue = Snapshot.read_log(data_dir / QUEUE)
     _check_queue(queue, fact_id, read_at)
     fact = new_fact(old, ref)
     try:
@@ -418,17 +418,14 @@ def apply(result: Plan) -> Path:
     replace the card. The queue goes first, as in ``refile_mixed_citations``: if the card write
     then fails, ``half_done`` is raised and a rerun finishes it, because the rerun's claim is
     the fact's latest. The lock binds writers that take it; the byte checks catch the rest."""
-    path = result.queue.path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+b") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with log_lock(result.queue.path):  # the queue's directory: legacy file and segments
         for snapshot in (result.queue, result.card):
-            if not _same(snapshot.path, snapshot.data):
+            if not snapshot.same():
                 raise Refused("changed_since_planning",
                               f"{snapshot.path.name} changed since planning")
         _append(result.queue, result.queue_lines)
         try:
-            if not _same(result.card.path, result.card.data):
+            if not result.card.same():
                 raise OSError("the card changed")
             write_atomic(result.card.path, result.new_text)
         except OSError:
@@ -437,41 +434,17 @@ def apply(result: Plan) -> Path:
     return result.card.path
 
 
-def _write(fd: int, data: bytes) -> None:
-    view = memoryview(data)
-    while view:
-        view = view[os.write(fd, view):]
-    os.fsync(fd)
-
-
-def _read_all(fd: int) -> bytes:
-    size = os.fstat(fd).st_size
-    return os.pread(fd, size, 0) if size else b""
-
-
 def _append(snapshot: Snapshot, ours: bytes) -> None:
-    """Append ``ours`` only to the exact bytes planning read, unbuffered. If the write itself
-    fails, cut the file back to those bytes, and only when what follows them is a strict prefix
-    of ``ours``: a failure before the write, or another writer's line, cuts nothing."""
-    planned = snapshot.data or b""
-    if planned and not planned.endswith(b"\n"):
-        raise Refused("changed_since_planning", "the queue lacks a final newline")
-    fd = os.open(snapshot.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
+    """Append ``ours`` to the queue's segment of the month, only while the whole queue still
+    reads as planning read it, unbuffered (``decision.log_segments.append_planned``, MODEL-599).
+    If the write itself fails, the segment is cut back to its bytes before it, and only when
+    what follows them is a strict prefix of ``ours``: a failure before the write, or another
+    writer's line, cuts nothing."""
     try:
-        if _read_all(fd) != planned:
-            raise Refused("changed_since_planning", "the queue changed since planning")
-        try:
-            _write(fd, ours)
-        except BaseException:
-            current = _read_all(fd)
-            extra = current[len(planned):]
-            if current[:len(planned)] == planned and extra and len(extra) < len(ours) \
-                    and ours.startswith(extra):
-                os.ftruncate(fd, len(planned))
-                os.fsync(fd)
-            raise
-    finally:
-        os.close(fd)
+        append_planned(snapshot.path, snapshot.data, ours)
+    except LogChangedError as error:
+        raise Refused("changed_since_planning", f"the queue changed since planning: {error}") \
+            from None
 
 
 def _check_only_the_block(before: str, after: str) -> None:
@@ -503,7 +476,7 @@ def finish(*, data_dir: str | Path, subject: str, facet: str) -> Path:
             raise Refused("card_not_plain", "the card has carriage returns; it is not edited here")
         front = load_yaml(_front(card.data.decode("utf-8"))[0])
         fact_id = old.get("id") or f"{front.get('model_id') or subject}#{facet}"
-        queue = Snapshot.read(data_dir / QUEUE)
+        queue = Snapshot.read_log(data_dir / QUEUE)
         latest = None
         try:
             events = [json.loads(x) for x in (queue.data or b"").decode("utf-8").splitlines()
@@ -529,9 +502,8 @@ def finish(*, data_dir: str | Path, subject: str, facet: str) -> Path:
         except _OwnerRefused as error:
             raise Refused("changed_since_planning", error.detail) from None
         _check_only_the_block(card.data.decode("utf-8"), new_text)
-        with open(queue.path, "a+b") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            if not _same(queue.path, queue.data) or not _same(card.path, card.data):
+        with log_lock(queue.path):
+            if not queue.same() or not card.same():
                 raise Refused("changed_since_planning", "the queue or the card changed")
             write_atomic(card.path, new_text.encode("utf-8"))
         return card.path

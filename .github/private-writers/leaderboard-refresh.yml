@@ -341,7 +341,9 @@ jobs:
             reports/evidence-reread/**
             verification/cited-reread-requests.jsonl
             verification/log.jsonl
+            verification/log-*.jsonl
             verification/queue/events.jsonl
+            verification/queue/events-*.jsonl
           signoff: true
           commit-message: |-
             data: refresh live-board observations (MODEL-124)

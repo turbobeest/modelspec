@@ -16,6 +16,7 @@ import pytest
 import yaml
 from decision.cited_change import REFUSALS, cited_change, fact_epoch
 from decision.cited_reader import ATTEMPTS_FILE
+from decision.log_segments import read_log
 from decision.reconfirmation import MARK, filed, is_reconfirmation, reconfirmation_problem
 
 from tests import test_cited_change as gate
@@ -285,7 +286,7 @@ def test_the_writer_files_a_card_reconfirmation_and_its_claim(data):
     assert fact["value"] == FILED and problem(data, fact) is None
     assert after.endswith("---\nbody\n") and before != after
     events = [json.loads(x) for x in
-              (data.root / "verification/queue/events.jsonl").read_text().splitlines()]
+              read_log(data.root / "verification/queue/events.jsonl").splitlines()]
     assert [e["event"] for e in events] == ["collected", "checked"]
     assert events[0]["claim"]["target"]["id"] == f"{SUBJECT}#{FACET}"
     assert events[0]["claim"]["sources"] == fact["sources"]
@@ -367,7 +368,7 @@ def test_every_source_the_fact_cited_stays_in_its_provenance(data):
     assert fact["checked_sources"] == ["s2", "s1", "s3"]
     assert problem(data, fact) is None
     events = [json.loads(x) for x in
-              (data.root / "verification/queue/events.jsonl").read_text().splitlines()]
+              read_log(data.root / "verification/queue/events.jsonl").splitlines()]
     assert events[0]["claim"]["sources"] == fact["sources"]
 
 

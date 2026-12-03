@@ -537,7 +537,9 @@ jobs:
           add-paths: |
             offerings/**
             verification/log.jsonl
+            verification/log-*.jsonl
             verification/queue/events.jsonl
+            verification/queue/events-*.jsonl
             verification/final-hosts.json
           signoff: true
           commit-message: |-
@@ -585,7 +587,9 @@ jobs:
           # The guard above allows only reconfirmations and dated citations here.
           add-paths: |
             verification/log.jsonl
+            verification/log-*.jsonl
             verification/queue/events.jsonl
+            verification/queue/events-*.jsonl
             verification/final-hosts.json
             offerings/**
           signoff: true

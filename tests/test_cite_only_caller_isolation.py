@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from decision.log_segments import read_log
 from decision.model import Source, SourceRef
 from decision.retention import (
     canonical_host, cite_only_origin_status, cite_only_status, is_cite_only_restrictive,
@@ -698,13 +699,13 @@ def test_weekly_write_does_not_record_cited_for_malformed_current_record(estate)
     path, record = _current_record(store, fingerprint_bytes(page("api-pricing.html")), API_URL,
                                    "sourceURL")
     queue = Queue(root / "verification")
-    before = len(queue.path.read_text().splitlines())
+    before = len(read_log(queue.path).splitlines())
     fetcher = ReplayFetcher({API_URL: [page("api-pricing.html")], PLANS_URL: [page("plans.html")]})
     report = price_reread.run(root=root, fetcher=fetcher, store=store, today=REREAD_TODAY, at=AT,
                               write=True)
     assert json.loads(path.read_text()) == record
     assert not [f for f in report.facts if f.status is price_reread.Status.CITED]
-    events = [json.loads(line) for line in queue.path.read_text().splitlines()[before:]]
+    events = [json.loads(line) for line in read_log(queue.path).splitlines()[before:]]
     cited = [event for event in events
              if event.get("event") == "checked" and event.get("outcome") == "cited"]
     assert not cited, cited

@@ -45,6 +45,7 @@ sys.path.insert(0, str(ROOT))
 
 from api.classes import class_for_model_type  # noqa: E402
 from decision.excluded import excluded_sources  # noqa: E402
+from decision.log_segments import read_log  # noqa: E402
 from decision.model import value_hash, verification_row_counts  # noqa: E402
 from decision.registry import default as default_registry  # noqa: E402
 from decision.sources import load_sources  # noqa: E402
@@ -557,7 +558,8 @@ def _verification_index(root: Path = ROOT, *,
     """Latest counting verification for each exact record value."""
     latest: dict[tuple[str, str, str], tuple[str, int, dict]] = {}
     path = root / "verification" / "log.jsonl"
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    # The legacy file, then its monthly segments in name order: one line order (MODEL-599).
+    for line_number, line in enumerate(read_log(path).splitlines(), 1):
         if not line.strip():
             continue
         row = json.loads(line)

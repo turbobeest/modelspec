@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 import pytest
 import yaml
 
+from decision.log_segments import log_files, read_log, read_log_bytes
 from decision.sources import CopyStore, FetchResult
 
 TODAY = date(2026, 11, 4)
@@ -359,12 +360,14 @@ def test_redrafting_over_an_old_stateless_queued_claim_appends_nothing(tmp_path)
     events = root / "verification/queue/events.jsonl"
     log = root / "verification/log.jsonl"
     stripped = []
-    for line in events.read_text().splitlines():
+    for line in read_log(events).splitlines():
         event = json.loads(line)
         (event.get("claim") or {}).pop("state", None)
         stripped.append(json.dumps(event, sort_keys=True, ensure_ascii=False))
+    for part in log_files(events):  # an old queue: its lines in the legacy file (MODEL-599)
+        part.unlink()
     events.write_text("\n".join(stripped) + "\n")
     next(root.glob("offerings/*/*/*.yaml")).unlink()
-    before = (events.read_bytes(), log.read_bytes() if log.exists() else b"")
+    before = (read_log_bytes(events), read_log_bytes(log))
     draft(root, tmp_path).write(root)
-    assert (events.read_bytes(), log.read_bytes() if log.exists() else b"") == before
+    assert (read_log_bytes(events), read_log_bytes(log)) == before

@@ -42,6 +42,7 @@ import yaml
 
 from decision.credit import credit_for
 from decision.excluded import excluded_sources
+from decision.log_segments import rotated_log_of
 from decision.model import (
     SourceRef,
     TargetRef,
@@ -4630,10 +4631,12 @@ def _fronts_match_after_refresh(
 
 
 def _appended_log_lines(before: Path, after: Path) -> list[Mapping[str, Any]]:
-    """The verification log lines ``after`` appended to ``before``; [] when it was rewritten."""
+    """The verification log lines ``after`` appended to ``before``; [] when it was rewritten.
+    The log is the legacy file, then its monthly segments in name order (MODEL-599)."""
+    from decision.log_segments import read_log_bytes
+
     rel = "verification/log.jsonl"
-    old = (before / rel).read_bytes() if (before / rel).is_file() else b""
-    new = (after / rel).read_bytes() if (after / rel).is_file() else b""
+    old, new = read_log_bytes(before / rel), read_log_bytes(after / rel)
     if not new.startswith(old):
         return []
     lines = []
@@ -4724,7 +4727,7 @@ def check_score_only(before: Path, after: Path, *, first_rows: bool = False,
     for rel in sorted(new.keys() - old.keys()):
         if rel.startswith("models/") and rel.endswith(".md"):
             errors.append(f"card created: {rel}")
-        elif rel not in {"verification/log.jsonl", "verification/queue/events.jsonl"}:
+        elif rotated_log_of(rel) is None:  # a log or a new monthly segment (MODEL-599)
             errors.append(f"file created outside refresh outputs: {rel}")
     for rel in sorted(old.keys() - new.keys()):
         errors.append(f"file deleted: {rel}")
@@ -4766,7 +4769,7 @@ def check_score_only(before: Path, after: Path, *, first_rows: bool = False,
                 classes["not_published_since"] = classes.get("not_published_since", 0) + only
             if _body(old[rel]) != _body(new[rel]):
                 errors.append(f"card prose changed: {rel}")
-        elif rel in {"verification/log.jsonl", "verification/queue/events.jsonl"}:
+        elif rotated_log_of(rel) is not None:
             if not new[rel].read_bytes().startswith(old[rel].read_bytes()):
                 errors.append(f"append-only file rewritten: {rel}")
         else:

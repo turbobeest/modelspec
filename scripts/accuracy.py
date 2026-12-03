@@ -45,6 +45,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from decision.log_segments import iter_lines, log_exists  # noqa: E402
 from scripts.accuracy_public import (  # noqa: E402
     public_nightly_report,
     public_report_location,
@@ -675,7 +676,7 @@ def check_private_freshness(
     try:
         if not all((root / directory).is_dir() for directory in ("models", "benchmarks")):
             raise ValueError("missing data directories")
-        if not (root / "verification" / "log.jsonl").is_file():
+        if not log_exists(root / "verification" / "log.jsonl"):  # or a segment (MODEL-599)
             raise ValueError("missing verification log")
         sources = load_sources(root / "registry" / "sources.yaml")
         if not sources:
@@ -883,15 +884,12 @@ def _latest_collected_claims(path: Path) -> list[Any]:
     retirement never hides a newer claim."""
     from decision.verify import Claim
 
-    if not path.is_file():
-        return []
-
     def event_time(event: dict[str, Any]) -> datetime:
         at = datetime.fromisoformat(event["at"])
         return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
 
-    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
-              if line.strip()]
+    # The legacy file, then its monthly segments in name order (MODEL-599).
+    events = [json.loads(line) for line in iter_lines(path) if line.strip()]
     events = [e for e in events if e.get("event") in ("collected", "retired")]
     latest: dict[tuple[str, str], Claim] = {}
     for _, event in sorted(enumerate(events), key=lambda pair: (event_time(pair[1]), pair[0])):
@@ -930,7 +928,7 @@ def _private_corrections(
 
     for path in (private / "verification" / "log.jsonl",
                  private / "verification" / "queue" / "events.jsonl"):
-        if not path.is_file():
+        if not log_exists(path):  # the legacy file or a monthly segment (MODEL-599)
             raise ValueError("private correction checkout is missing verification records")
     public_log = VerificationLog(root / "verification").latest()
     try:
@@ -961,7 +959,7 @@ def _private_queue_view(path: Path, as_of: date) -> dict[tuple[str, str], dict[s
     """
     from decision.verify import Claim
 
-    if not path.is_file():
+    if not log_exists(path):
         return {}
     cutoff = datetime.combine(as_of, datetime.max.time(), tzinfo=UTC)
 
@@ -969,8 +967,8 @@ def _private_queue_view(path: Path, as_of: date) -> dict[tuple[str, str], dict[s
         at = datetime.fromisoformat(event["at"])
         return (at if at.tzinfo is not None else at.replace(tzinfo=UTC)).astimezone(UTC)
 
-    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
-              if line.strip()]
+    # The legacy file, then its monthly segments in name order (MODEL-599).
+    events = [json.loads(line) for line in iter_lines(path) if line.strip()]
     events = [e for e in events if e.get("event") in ("collected", "retired", "checked")
               and event_time(e) <= cutoff]
     view: dict[tuple[str, str], dict[str, Any]] = {}

@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 import yaml
 
+from decision.log_segments import read_log
 from decision.registry import default as default_registry
 from decision.retention import is_cite_only_restrictive
 from decision.sources import CopyStore, fingerprint_bytes, load_sources
@@ -511,7 +512,8 @@ def _claims_and_latest() -> tuple[dict[str, dict], dict[str, dict]]:
     frozen_as_of = max(row["retrieved_at"] for row in frozen_payload["excerpts"])
     claims: dict[str, dict] = {}
     queue = ROOT / "verification/queue/events.jsonl"
-    for line in queue.read_text(encoding="utf-8").splitlines():
+    # The legacy files, then their monthly segments in name order (MODEL-599).
+    for line in read_log(queue).splitlines():
         row = json.loads(line)
         if claim := row.get("claim"):
             target = claim["target"]
@@ -526,7 +528,7 @@ def _claims_and_latest() -> tuple[dict[str, dict], dict[str, dict]]:
             if key not in claims or refs <= frozen_refs or not old_refs <= frozen_refs:
                 claims[key] = claim
     latest: dict[str, dict] = {}
-    for line in (ROOT / "verification/log.jsonl").read_text(encoding="utf-8").splitlines():
+    for line in read_log(ROOT / "verification/log.jsonl").splitlines():
         row = json.loads(line)
         if row["date"] > frozen_as_of:
             continue

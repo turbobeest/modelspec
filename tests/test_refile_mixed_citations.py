@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from decision.log_segments import log_files, read_log, read_log_bytes, segment_for_write
 from decision.model import Fact, Source, fact_verification_value, value_hash
 from decision.snapshot import SnapshotInputs, build_snapshot, load_built_snapshot
 from decision.sources import CopyStore
@@ -17,6 +18,21 @@ from decision.verify import Claim, Queue, Result
 from tests.snapshot_records import fact
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/refile_mixed_citations.py"
+QUEUE = "verification/queue/events.jsonl"
+
+
+def seed_legacy(root):
+    """Fold what the fixture filed into the frozen legacy files, as data written before the
+    rotation (MODEL-599): the fixture's lines are history; the script's run appends to the
+    month's segment."""
+    for name in ("verification/log.jsonl", QUEUE):
+        legacy = root / name
+        data = read_log_bytes(legacy)
+        for segment in log_files(legacy):
+            if segment != legacy:
+                segment.unlink()
+        if data:
+            legacy.write_bytes(data)
 
 
 def setup_data(tmp_path, *, retained_value=128000, facet="model.context_window", support="open",
@@ -86,6 +102,7 @@ def setup_data(tmp_path, *, retained_value=128000, facet="model.context_window",
     queue = Queue(root / "verification")
     queue.file(claim, at=datetime(2026, 9, 20, tzinfo=UTC))
     queue.checked(Result(claim.target, "verified"), at=datetime(2026, 9, 20, tzinfo=UTC))
+    seed_legacy(root)
     log = root / "verification/log.jsonl"
     log.write_bytes((json.dumps(row["verification"]) + "\r\n").encode())
     policy = tmp_path / "policy.json"
@@ -180,9 +197,10 @@ def test_write_preserves_values_bytes_and_admission_and_is_idempotent(
     assert card.read_bytes().endswith(b"---\r\nKeep this body and its spacing.  \r\n")
     assert b"\n" not in card.read_bytes().replace(b"\r\n", b"")
     for name in ("verification/log.jsonl", "verification/queue/events.jsonl"):
-        assert (root / name).read_bytes().startswith(before[name])
+        assert (root / name).read_bytes() == before[name]  # the legacy file is frozen
+        assert read_log_bytes(root / name).startswith(before[name])
     records = [
-        json.loads(line) for line in (root / "verification/log.jsonl").read_text().splitlines()
+        json.loads(line) for line in read_log(root / "verification/log.jsonl").splitlines()
     ]
     snapshot = load_built_snapshot(
         build_snapshot(
@@ -394,6 +412,7 @@ def test_verified_dated_price_requires_complete_schedule_and_stays_unchanged(tmp
     at = datetime(2026, 9, 20, tzinfo=UTC)
     queue.file(claim, at=at)
     queue.checked(Result(claim.target, "verified"), at=at)
+    seed_legacy(root)
     (root / "verification/log.jsonl").write_text(json.dumps(row["verification"]) + "\n")
     rewrite_card(card, lambda data: data.update(facts=[]))
     offering = root / "offerings/sambanova/lab/alpha.yaml"
@@ -485,9 +504,10 @@ def test_invalid_input_prevents_all_writes(tmp_path, damage):
     elif damage == "unresolved_source":
         rewrite_card(card, lambda data: data["facts"][0]["sources"][0].update(source_id="missing"))
     else:
-        # A newer mixed claim makes rule 2 file a claim, so the run must append.
+        # A newer mixed claim makes rule 2 file a claim, so the run must append: to the
+        # month's segment, which the damage leaves unterminated (MODEL-599).
         file_later_mixed_claim(root, card, datetime(2026, 10, 1, tzinfo=UTC))
-        path = root / "verification/queue/events.jsonl"
+        path = segment_for_write(root / QUEUE)
         path.write_bytes(path.read_bytes().rstrip(b"\r\n"))
     before = files(root)
     result = invoke(root, cache, policy, "--write")
@@ -537,7 +557,7 @@ def card_claim_disagreements(root):
         return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
     events = [json.loads(line) for line in
-              (root / "verification/queue/events.jsonl").read_text().splitlines() if line.strip()]
+              read_log(root / "verification/queue/events.jsonl").splitlines() if line.strip()]
     claimed = {}
     for event in sorted(events, key=at):
         if event["event"] == "collected" and event["claim"]["target"]["kind"] == "fact":
@@ -674,15 +694,19 @@ def test_queue_original_bytes_are_a_prefix_after_the_write(tmp_path):
     root, cache, policy, card = setup_data(tmp_path, retained_value=64000, support="cite")
     file_later_mixed_claim(root, card, datetime(2026, 10, 1, tzinfo=UTC))
     path = root / "verification/queue/events.jsonl"
-    # CRLF lines must survive untouched: the write appends, it never rewrites.
-    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
-    original = path.read_bytes()
-    inode = path.stat().st_ino
+    # CRLF lines must survive untouched: the write appends, it never rewrites. The queue is
+    # the legacy file and its segments (MODEL-599): every file keeps its bytes and inode.
+    for part in log_files(path):
+        part.write_bytes(part.read_bytes().replace(b"\n", b"\r\n"))
+    parts = {part: (part.read_bytes(), part.stat().st_ino) for part in log_files(path)}
+    original = read_log_bytes(path)
     result = invoke(root, cache, policy, "--write")
     assert result.returncode == 0, result.stderr
-    after = path.read_bytes()
+    after = read_log_bytes(path)
     assert after.startswith(original) and len(after) > len(original)
-    assert path.stat().st_ino == inode
+    for part, (data, inode) in parts.items():
+        assert part.read_bytes().startswith(data) and part.stat().st_ino == inode
+        assert part == segment_for_write(path) or part.read_bytes() == data
     added = [json.loads(line) for line in after[len(original):].decode().splitlines()]
     assert [event["event"] for event in added] == ["collected", "checked"]
 
@@ -703,13 +727,13 @@ def test_card_write_failure_after_the_append_converges_on_rerun(
     assert card.read_bytes() == original_card
     # Half-done: the claim names the cited source, the card still cites both.
     assert card_claim_disagreements(root) == (["lab/alpha#model.context_window"], 1)
-    queue_after_append = (root / "verification/queue/events.jsonl").read_bytes()
+    queue_after_append = read_log_bytes(root / "verification/queue/events.jsonl")
 
     assert script.main(args) == 0
     assert json.loads(capsys.readouterr().out)["counts"] == {"1": 0, "2": 1, "3": 0}
     assert card_claim_disagreements(root) == ([], 1)
     # The rerun finished the card and filed nothing new.
-    assert (root / "verification/queue/events.jsonl").read_bytes() == queue_after_append
+    assert read_log_bytes(root / "verification/queue/events.jsonl") == queue_after_append
     row = yaml.safe_load(card.read_text().split("---")[1])["facts"][0]
     assert [ref["source_id"] for ref in row["sources"]] == ["cite"]
     assert script.main(args) == 0
@@ -754,11 +778,11 @@ def test_rule_2_files_when_the_latest_claim_differs_only_in_value_type(tmp_path,
              "claim": {**first["claim"], "value": filed}}
     with path.open("a") as stream:
         stream.write(json.dumps(later) + "\n")
-    before = path.read_bytes()
+    before = read_log_bytes(path)
     result = invoke(root, cache, policy, "--write")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["counts"] == {"1": 0, "2": 1, "3": 0}
-    added = [json.loads(line) for line in path.read_bytes()[len(before):].decode().splitlines()]
+    added = [json.loads(line) for line in read_log_bytes(path)[len(before):].decode().splitlines()]
     assert [event["event"] for event in added] == ["collected", "checked"]
     assert type(added[0]["claim"]["value"]) is type(value)
     assert card_claim_disagreements(root) == ([], 1)
@@ -784,7 +808,7 @@ def test_rule_1_recovers_on_rerun_after_a_card_write_failure(
     tmp_path, script, monkeypatch, capsys
 ):
     root, cache, policy, card = setup_data(tmp_path, support="open")
-    queue = (root / "verification/queue/events.jsonl").read_bytes()
+    queue = read_log_bytes(root / "verification/queue/events.jsonl")
     args = ["--data-root", str(root), "--source-cache", str(cache), "--policy", str(policy),
             "--as-of", "2026-10-21", "--write"]
     with monkeypatch.context() as patch:
@@ -795,7 +819,7 @@ def test_rule_1_recovers_on_rerun_after_a_card_write_failure(
     assert json.loads(capsys.readouterr().out)["counts"] == {"1": 1, "2": 0, "3": 0}
     row = yaml.safe_load(card.read_text().split("---")[1])["facts"][0]
     assert [ref["source_id"] for ref in row["sources"]] == ["open"]
-    assert (root / "verification/queue/events.jsonl").read_bytes() == queue
+    assert read_log_bytes(root / "verification/queue/events.jsonl") == queue
     assert card_claim_disagreements(root) == ([], 1)
     assert script.main(args) == 0
     assert json.loads(capsys.readouterr().out)["counts"] == {"1": 0, "2": 0, "3": 0}

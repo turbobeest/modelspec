@@ -70,16 +70,42 @@ jobs:
               mkdir -p "$(dirname "$path")"
               if [[ "$path" == *.jsonl ]]; then
                 git show "$ref:$path" > "$RUNNER_TEMP/rendered-restored-stream"
+                case "$path" in
+                  verification/log.jsonl|verification/queue/events.jsonl)
+                    # MODEL-599: the branch's whole log is the legacy file, then its monthly
+                    # segments in name order.
+                    stem="$(basename "$path" .jsonl)"
+                    git ls-tree --name-only "$ref" "$(dirname "$path")/" | LC_ALL=C sort \
+                      | while IFS= read -r segment; do
+                          if [[ "$(basename "$segment")" =~ ^${stem}-[0-9]{4}-(0[1-9]|1[0-2])\.jsonl$ ]]; then
+                            git show "$ref:$segment"
+                          fi
+                        done >> "$RUNNER_TEMP/rendered-restored-stream"
+                    ;;
+                esac
                 python -I - "$path" "$RUNNER_TEMP/rendered-restored-stream" <<'PY'
           import sys
           import json
           import hashlib
+          import re
           from datetime import datetime, timezone
           from pathlib import Path
           destination, pending = (Path(value) for value in sys.argv[1:])
-          original = destination.read_bytes() if destination.exists() else b''
-          if original and not original.endswith(b'\n'):
+          # MODEL-599: the queue and the verification log are rotated. Their legacy files are
+          # frozen; the whole log is the legacy file, then the monthly segments in name order,
+          # and new lines go to the segment of the current UTC month.
+          rotated = destination.as_posix() in ('verification/log.jsonl',
+                                               'verification/queue/events.jsonl')
+          files = [destination] if destination.exists() else []
+          if rotated:
+              stem = destination.name[:-len('.jsonl')]
+              shape = re.compile(re.escape(stem) + r'-[0-9]{4}-(0[1-9]|1[0-2])[.]jsonl')
+              files += sorted((p for p in destination.parent.glob(stem + '-*.jsonl')
+                               if shape.fullmatch(p.name) and p.is_file()), key=lambda p: p.name)
+          parts = [p.read_bytes() for p in files]
+          if any(part and not part.endswith(b'\n') for part in parts):
               raise SystemExit(f'{destination}: refusing an unterminated committed event stream')
+          original = b''.join(parts)
           seen = set(original.splitlines(keepends=True))
           additions = []
           main_claims, main_latest, branch_claims = {}, {}, {}
@@ -153,7 +179,13 @@ jobs:
                   seen.add(record)
                   if is_queue:
                       main_latest[key] = at
-          destination.write_bytes(original + b''.join(additions))
+          if not rotated:
+              destination.write_bytes(original + b''.join(additions))
+          elif additions:
+              now = datetime.now(timezone.utc)
+              target = destination.with_name(f'{stem}-{now.year:04d}-{now.month:02d}.jsonl')
+              before = target.read_bytes() if target.exists() else b''
+              target.write_bytes(before + b''.join(additions))
           if attempt_additions:
               attempts.parent.mkdir(parents=True, exist_ok=True)
               attempts.write_bytes(attempt_bytes + b''.join(attempt_additions))
@@ -381,8 +413,10 @@ jobs:
           add-paths: |
             registry/rendered-reread-state.json
             verification/log.jsonl
+            verification/log-*.jsonl
             verification/rendered-reread-attempts.jsonl
             verification/queue/events.jsonl
+            verification/queue/events-*.jsonl
             docs/evidence/g2-ios/MODEL-336-reread.json
           signoff: true
           commit-message: |-

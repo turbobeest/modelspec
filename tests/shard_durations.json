@@ -225,6 +225,7 @@
   "tests/test_llm_subject_attribution.py": 0.007,
   "tests/test_llms_txt.py": 58.917,
   "tests/test_lockup.py": 0.02,
+  "tests/test_log_rotation.py": 1.4,
   "tests/test_mcp_ci.py": 0.128,
   "tests/test_mcp_contract_version.py": 0.476,
   "tests/test_mcp_schema_compaction.py": 0.022,

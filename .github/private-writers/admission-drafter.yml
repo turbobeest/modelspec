@@ -140,7 +140,9 @@ jobs:
             offerings/*/${{ steps.input.outputs.model_id }}.yaml
             registry/sources.yaml
             verification/queue/events.jsonl
+            verification/queue/events-*.jsonl
             verification/log.jsonl
+            verification/log-*.jsonl
             premier/slice-1.yaml
           signoff: true
           commit-message: |-
