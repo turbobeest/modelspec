@@ -2751,6 +2751,32 @@ def test_higher_effort_rows_compare_within_one_agent() -> None:
         is board.rows[2]
 
 
+def test_higher_effort_rows_need_the_same_identity_and_a_value() -> None:
+    """``Foo+`` is not ``Foo``; an empty or blank cell is no row; an unknown cell level
+    is not ranked; a ``reasoning_effort`` cell is a level even when the card's name
+    holds the word."""
+    def board(*rows):
+        return SimpleNamespace(value_field="rating", rows=list(rows))
+
+    stored = {"model_name": "Foo (xHigh)", "rating": 1}
+    plus = board(stored, {"model_name": "Foo+ (Max)", "rating": 2})
+    assert refresh._higher_effort_row(plus, plus.rows[0], "lab/foo", None) is None
+    blank = board(stored, {"model_name": "Foo (Max)", "rating": ""})
+    assert refresh._higher_effort_row(blank, blank.rows[0], "lab/foo", None) is None
+    unknown = SimpleNamespace(value_field="accuracy", rows=[
+        {"model": "Foo", "reasoning_effort": "turbo", "accuracy": 50},
+        {"model": "Foo", "reasoning_effort": "low", "accuracy": 40},
+    ])
+    assert refresh._higher_effort_row(unknown, unknown.rows[0], "lab/foo", None) is None
+    front = {"model_id": "lab/foo-max", "display_name": "Foo Max", "version": "foo-max"}
+    cell = SimpleNamespace(value_field="accuracy", rows=[
+        {"model": "Foo Max", "reasoning_effort": "high", "accuracy": 50},
+        {"model": "Foo Max", "reasoning_effort": "max", "accuracy": 40},
+    ])
+    assert refresh._higher_effort_row(cell, cell.rows[0], "lab/foo-max", front) \
+        is cell.rows[1]
+
+
 def test_a_parenthesis_that_is_not_an_effort_is_not_written(
     monkeypatch, tmp_path: Path,
 ) -> None:

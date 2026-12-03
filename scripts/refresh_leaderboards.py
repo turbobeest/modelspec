@@ -1873,13 +1873,16 @@ _EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max")
 def _row_effort_rank(row: Mapping[str, Any]) -> tuple[str, int] | None:
     """The row's identity and effort rank; None for a level outside ``_EFFORT_ORDER``.
 
-    The identity is ``split_model_cell``'s: only an effort qualifier is split off,
-    so a compound parenthesis ("High, 32K, 20251101") keeps its tokens and is
-    another identity than the bare name. A ``reasoning_effort`` cell wins.
+    The identity is ``split_model_cell``'s with ``+`` read as ``plus`` (as
+    ``_plus_tokens`` does): only an effort qualifier is split off, so a compound
+    parenthesis ("High, 32K, 20251101") keeps its tokens and is another identity
+    than the bare name, and ``Foo+`` is not ``Foo``. A ``reasoning_effort`` cell wins.
     """
-    identity, named = split_model_cell(_subject(row))
-    level = row.get("reasoning_effort")
-    level = _card_effort_level(level) if level not in (None, "") else named
+    identity, named = split_model_cell(_subject(row).replace("+", " plus "))
+    cell = row.get("reasoning_effort")
+    level = named if cell in (None, "") else _card_effort_level(cell)
+    if cell not in (None, "") and level is None:
+        return None
     if level in (None, "default"):
         return identity, -1
     if level not in _EFFORT_ORDER:
@@ -1893,10 +1896,14 @@ def _higher_effort_row(
 ) -> Mapping[str, Any] | None:
     """A board row for the matched row's model at a strictly higher effort, or None.
 
-    Same identity and the same agent cell; an effort word that is part of the
-    card's own name is a name, not a level (MODEL-568), so it never counts.
+    Same identity, the same agent cell, and a value in the board's value field.
+    An effort word in the name that is part of the card's own name is a name, not
+    a level (MODEL-568), so it never counts; a ``reasoning_effort`` cell is always
+    a level. Only the spellings ``split_model_cell`` reads are compared: a row in
+    another spelling is not refused here (the check reports, it never picks a row).
     """
-    if _effort_word_is_card_name(_subject(match), model_id, front):
+    if match.get("reasoning_effort") in (None, "") \
+            and _effort_word_is_card_name(_subject(match), model_id, front):
         return None
     ranked = _row_effort_rank(match)
     if ranked is None or not ranked[0]:
@@ -1905,12 +1912,13 @@ def _higher_effort_row(
     for row in board.rows:
         if row is match or row.get("agent") != match.get("agent"):
             continue
-        if row.get(board.value_field) is None:
+        if not _cell_numeric(row.get(board.value_field)):
             continue
         other = _row_effort_rank(row)
         if other is not None and other[0] == identity and other[1] > rank:
             return row
     return None
+
 
 _MALFORMED_RULING = object()
 
