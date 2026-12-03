@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -807,9 +808,11 @@ RUN_CONCLUSIONS = frozenset({"success", "failure", "neutral", "cancelled", "skip
 #: that measures (MODEL-594). A run dated later than that is unreadable.
 RUN_CLOCK_SKEW = timedelta(minutes=5)
 
-
-def _blank(value: Any) -> bool:
-    return not isinstance(value, str) or not value.strip()
+#: A run's ``created_at`` as GitHub writes it: an RFC 3339 time with a zone.
+#: ``datetime.fromisoformat`` alone also takes forms GitHub never writes, some
+#: of which shift the time (an offset of ``+00:60``), so they are unreadable.
+RUN_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?"
+                      r"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", re.ASCII)
 
 
 def _count(value: Any) -> bool:
@@ -829,7 +832,7 @@ def _readable_runs(runs: Any, now: datetime) -> bool:
 
     Fails closed, as an unreadable workflow state does (MODEL-574): the listing
     must be a list, and every run in it a mapping with a known ``status``
-    (``RUN_STATUSES``), a ``created_at`` that reads as a time with a zone and
+    (``RUN_STATUSES``), a ``created_at`` in RFC 3339 with a zone (``RUN_TIME``),
     is no later than ``now`` plus ``RUN_CLOCK_SKEW``, and a positive whole
     ``id`` and ``run_number``, the ``id`` unique in the listing (MODEL-594: a
     future-dated run would sort first and hide newer ones; equal times are
@@ -844,7 +847,8 @@ def _readable_runs(runs: Any, now: datetime) -> bool:
     ids = set()
     for r in runs:
         if not isinstance(r, Mapping) or not isinstance(r.get("status"), str) \
-                or r["status"] not in RUN_STATUSES or _blank(r.get("created_at")) \
+                or r["status"] not in RUN_STATUSES or not isinstance(r.get("created_at"), str) \
+                or not RUN_TIME.fullmatch(r["created_at"]) \
                 or not _count(r.get("id")) or not _count(r.get("run_number")) \
                 or r["id"] in ids:
             return False

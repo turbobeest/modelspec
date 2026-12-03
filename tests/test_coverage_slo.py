@@ -360,9 +360,17 @@ MALFORMED_RUNS = {
     "created_at not a time": {**_run("success", 1), "created_at": "yesterday"},
     "created_at without a zone": {**_run("success", 1), "created_at": "2026-09-29T08:00:00"},
     "created_at a date only": {**_run("success", 1), "created_at": "2026-09-29"},
+    "created_at offset minutes out of range":
+        {**_run("success", 1), "created_at": "2026-09-29T09:30:00+00:60"},
+    "created_at offset with seconds":
+        {**_run("success", 1), "created_at": "2026-09-29T09:30:00+23:59:59.999999"},
+    "created_at with a space": {**_run("success", 1), "created_at": "2026-09-29 09:30:00Z"},
+    "created_at in week form": {**_run("success", 1), "created_at": "2026-W40-2T09:30:00Z"},
+    "created_at padded": {**_run("success", 1), "created_at": " 2026-09-29T09:30:00Z"},
     "created_at in the future": _run("success", -1),
     "created_at far in the future": {**_run("success", 1), "created_at": "2099-01-01T00:00:00Z"},
-    "created_at past the skew allowance": {**_run("success", 1), "created_at": "2026-09-29T09:42:01Z"},
+    "created_at past the skew allowance":
+        {**_run("success", 1), "created_at": "2026-09-29T09:42:01Z"},
     "id missing": _without(_run("success", 1), "id"),
     "id a string": {**_run("success", 1), "id": "7"},
     "id a bool": {**_run("success", 1), "id": True},
