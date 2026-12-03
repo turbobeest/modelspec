@@ -7,8 +7,9 @@ in-repo data. Fixtures are synthetic: no card, copy or value from real data.
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -344,3 +345,223 @@ def test_a_linked_folder_outside_the_data_repository_is_refused(repo, tmp_path, 
                       _regions(root, tmp_path), [], today=TODAY)
     assert result.outcome == "skipped"
     assert result.verification is None
+
+
+DEEP = "[" * 3000 + "]" * 3000
+
+
+def test_each_device_file_is_read_once_for_both_the_hash_and_the_parse(repo, tmp_path,
+                                                                        monkeypatch) -> None:
+    root, manifest = repo
+    opened: list[str] = []
+    real_open = os.open
+
+    def counted_open(path, flags, *args, dir_fd=None, **kwargs):
+        if dir_fd is not None and str(path).endswith(".yaml"):
+            opened.append(str(path))
+        return real_open(path, flags, *args, dir_fd=dir_fd, **kwargs)
+
+    monkeypatch.setattr(dr.os, "open", counted_open)
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("read outside one open"))
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "verified", result.reason
+    assert sorted(opened) == sorted(f"{device}.yaml" for device in DEVICES)
+
+
+def _swap_on_open(monkeypatch, name: str, swap) -> None:
+    """Run swap once, just before os.open of name in the reader."""
+    real_open = os.open
+    done: list[bool] = []
+
+    def swapping_open(path, flags, *args, dir_fd=None, **kwargs):
+        if not done and Path(path).name == name:
+            done.append(True)
+            return swap(lambda: real_open(path, flags, *args, dir_fd=dir_fd, **kwargs))
+        return real_open(path, flags, *args, dir_fd=dir_fd, **kwargs)
+
+    monkeypatch.setattr(dr.os, "open", swapping_open)
+
+
+def test_a_device_file_swapped_for_an_outside_link_after_the_check_is_refused(
+        repo, tmp_path, monkeypatch) -> None:
+    root, manifest = repo
+    outside = tmp_path / "outside.yaml"
+    outside.write_text(yaml.safe_dump({"id": "large", "memory": {"capacity_gb": 32}}))
+    target = root / "hardware" / "large.yaml"
+
+    def swap(do_open):
+        target.unlink()
+        target.symlink_to(outside)
+        return do_open()
+
+    _swap_on_open(monkeypatch, "large.yaml", swap)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+    assert "changed while it was read" in result.reason
+
+
+def test_a_folder_swapped_outside_and_back_during_the_open_is_refused(
+        repo, tmp_path, monkeypatch) -> None:
+    root, manifest = repo
+    outside = tmp_path / "outside-hardware"
+    outside.mkdir()
+    for path in (root / "hardware").iterdir():
+        (outside / path.name).write_bytes(path.read_bytes())
+    folder, kept = root / "hardware", root / "hardware-kept"
+
+    def swap(do_open):
+        folder.rename(kept)
+        folder.symlink_to(outside, target_is_directory=True)
+        try:
+            return do_open()
+        finally:
+            folder.unlink()
+            kept.rename(folder)
+
+    _swap_on_open(monkeypatch, "hardware", swap)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+    assert "changed while it was read" in result.reason
+
+
+def test_a_card_folder_swapped_outside_and_back_during_the_open_is_refused(
+        repo, tmp_path, monkeypatch) -> None:
+    root, manifest = repo
+    lab = root / "models" / SUBJECT.split("/")[0]
+    outside = tmp_path / "outside-lab"
+    outside.mkdir()
+    for path in lab.iterdir():
+        (outside / path.name).write_bytes(path.read_bytes())
+    kept = lab.with_name(lab.name + "-kept")
+
+    def swap(do_open):
+        lab.rename(kept)
+        lab.symlink_to(outside, target_is_directory=True)
+        try:
+            return do_open()
+        finally:
+            lab.unlink()
+            kept.rename(lab)
+
+    _swap_on_open(monkeypatch, lab.name, swap)
+    with pytest.raises(dr.RecomputeRefusedError, match="changed while it was read"):
+        dr.card_facts(root, SUBJECT)
+
+
+@pytest.mark.parametrize("body", [b"---\nmodel_id: \xff\xfe\n---\n", b"---\n- a list\n---\n",
+                                  b"---\nmodel_id: lab/open-model\nfacts: [1, 2]\n---\n"])
+def test_a_card_that_is_not_utf8_or_not_a_mapping_is_refused(repo, tmp_path, body) -> None:
+    root, manifest = repo
+    (root / "models" / f"{SUBJECT}.md").write_bytes(body)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+
+
+def test_a_card_swapped_for_an_outside_link_after_the_check_is_refused(
+        repo, tmp_path, monkeypatch) -> None:
+    root, manifest = repo
+    card = root / "models" / f"{SUBJECT}.md"
+    outside = tmp_path / "outside-card.md"
+    outside.write_text(card.read_text())
+
+    def swap(do_open):
+        card.unlink()
+        card.symlink_to(outside)
+        return do_open()
+
+    _swap_on_open(monkeypatch, card.name, swap)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+    assert "changed while it was read" in result.reason
+
+
+def test_a_stale_claim_is_refused_before_a_malformed_device_file_is_parsed(repo, tmp_path) -> None:
+    root, manifest = repo
+    (root / "hardware" / "large.yaml").write_text("id: [unclosed\n")
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert "not the in-repo hardware registry" in result.reason
+    current = dr.hardware_registry_hash(root)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, current, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert "not valid YAML" in result.reason
+
+
+def test_the_snapshot_hash_and_devices_come_from_the_same_bytes(repo) -> None:
+    root, manifest = repo
+    snapshot_hash, devices = dr.hardware_snapshot(root)
+    assert snapshot_hash == manifest == dr.hardware_registry_hash(root)
+    assert devices == dr.hardware_devices(root)
+    assert len(devices) == len(DEVICES)
+
+
+def test_a_card_nested_too_deeply_is_skipped_not_raised(repo, tmp_path) -> None:
+    root, manifest = repo
+    card = root / "models" / f"{SUBJECT}.md"
+    card.write_text("---\nmodel_id: " + DEEP + "\n---\n")
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+    assert "nested too deeply" in result.reason
+
+
+def test_a_device_file_nested_too_deeply_is_skipped_not_raised(repo, tmp_path) -> None:
+    root, _ = repo
+    (root / "hardware" / "large.yaml").write_text("id: " + DEEP + "\n")
+    manifest = dr.hardware_registry_hash(root)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+    assert "nested too deeply" in result.reason
+
+
+def test_a_run_skips_a_deeply_nested_card_and_goes_on(repo, tmp_path) -> None:
+    root, manifest = repo
+    other = "lab/deep-model"
+    (root / "models" / f"{other}.md").write_text("---\nmodel_id: " + DEEP + "\n---\n")
+    directory = tmp_path / "verification"
+    queue, log = v.Queue(directory), v.VerificationLog(directory)
+    at = datetime(2026, 12, 3, 12, tzinfo=UTC)
+    deep = replace(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                   target=TargetRef(kind="fact", id=f"{other}#model.fits_hardware"),
+                   subject=other)
+    queue.file(deep, at=at)
+    queue.file(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"), at=at)
+    report = v.run(queue, log, _regions(root, tmp_path), [], today=TODAY, at=at)
+    outcomes = {r.target.id: r.outcome for r in report.results}
+    assert outcomes == {f"{other}#model.fits_hardware": "skipped",
+                        f"{SUBJECT}#model.fits_hardware": "verified"}
+
+
+def test_the_script_skips_a_refused_card_and_goes_on(tmp_path) -> None:
+    from scripts.model_174_verify_derived import verify_hardware
+
+    root = tmp_path / "data"
+    _write_repo(root, openness="closed_weights", derivation_parameters=None)
+    other = "lab/deep-model"
+    (root / "models" / f"{other}.md").write_text("---\nmodel_id: " + DEEP + "\n---\n")
+    (root / "models" / "lab" / "bad-bytes.md").write_bytes(b"---\nmodel_id: \xff\n---\n")
+    (root / "models" / "lab" / "a-list.md").write_text("---\n- a list\n---\n")
+    (root / "premier").mkdir()
+    (root / "premier" / "slice-1.yaml").write_text(
+        yaml.safe_dump({"models": [{"model_id": other}, {"model_id": "lab/bad-bytes"},
+                                   {"model_id": "lab/a-list"}, {"model_id": SUBJECT}]}))
+    directory = tmp_path / "verification"
+    skipped: list[str] = []
+    count = verify_hardware(CopyStore(tmp_path / "empty-store"), v.VerificationLog(directory),
+                            v.Queue(directory), root=root, today=TODAY, skipped=skipped)
+    assert skipped == [other, "lab/bad-bytes", "lab/a-list"]
+    assert count == 2

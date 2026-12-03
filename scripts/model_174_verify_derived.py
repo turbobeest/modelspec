@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, time
 from pathlib import Path
@@ -125,9 +126,19 @@ def bound_parameters(store: CopyStore, sources: dict, inputs: dict, parameter_fa
     return int(value)
 
 
+def _skip(skipped: list[str] | None, target: str, exc: Exception) -> None:
+    """A refused recompute skips that fact (nothing is recorded); the run goes on."""
+    if skipped is not None:
+        skipped.append(target)
+    print(f"skipped {target}: {exc}", file=sys.stderr)
+
+
 def verify_hardware(store: CopyStore, log: VerificationLog, queue: Queue,
                     only: frozenset[str] | None = None, *, root: Path = ROOT,
-                    today: date) -> int:
+                    today: date, skipped: list[str] | None = None) -> int:
+    """Record each derived fact the recompute verifies. A fact the reader refuses
+    (RecomputeRefusedError, such as a card nested too deeply to parse) is skipped
+    and listed in skipped; a recomputed value that differs still stops the run."""
     sources = load_sources(root / "registry/sources.yaml")
     count = 0
     lineup = yaml.safe_load((root / "premier/slice-1.yaml").read_text())["models"]
@@ -135,7 +146,11 @@ def verify_hardware(store: CopyStore, log: VerificationLog, queue: Queue,
         model_id = row["model_id"]
         if only is not None and model_id not in only:
             continue
-        facts = derived_recompute.card_facts(root, model_id)
+        try:
+            facts = derived_recompute.card_facts(root, model_id)
+        except derived_recompute.RecomputeRefusedError as exc:
+            _skip(skipped, model_id, exc)
+            continue
         fit_fact = facts["model.fits_hardware"]
         inputs = (fit_fact.get("derivation") or {}).get("inputs") or {}
         if facts["model.weights_openness"]["value"] == "open_weights":
@@ -144,11 +159,15 @@ def verify_hardware(store: CopyStore, log: VerificationLog, queue: Queue,
             fact = facts.get(facet)
             if fact is None or fact.get("state") != "known":
                 continue
-            expected = derived_recompute.recompute(
-                root, subject=model_id, facet=facet,
-                sources=[(ref["source_id"], ref["snapshot_ref"]) for ref in fact["sources"]],
-                source_kind=lambda source_id: getattr(sources.get(source_id), "kind", None),
-            )
+            try:
+                expected = derived_recompute.recompute(
+                    root, subject=model_id, facet=facet,
+                    sources=[(ref["source_id"], ref["snapshot_ref"]) for ref in fact["sources"]],
+                    source_kind=lambda source_id: getattr(sources.get(source_id), "kind", None),
+                )
+            except derived_recompute.RecomputeRefusedError as exc:
+                _skip(skipped, f"{model_id}#{facet}", exc)
+                continue
             if tuple(sorted(fact["value"])) != expected:
                 raise ValueError(f"{model_id}: {facet} differs from independent recomputation")
             _record(log, queue, {**fact, "id": f"{model_id}#{facet}"}, today=today,
@@ -189,7 +208,7 @@ def verify_private(store: CopyStore, log: VerificationLog, queue: Queue,
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=ROOT, help="data repository root")
+    parser.add_argument("--root", type=Path, required=True, help="data repository root")
     parser.add_argument("--as-of", type=date.fromisoformat, required=True)
     parser.add_argument("--only", nargs="*", default=None, help="model ids")
     args = parser.parse_args(argv)
@@ -198,9 +217,12 @@ def main(argv: list[str] | None = None) -> None:
     store = CopyStore()
     log = VerificationLog(root / "verification")
     queue = Queue(root / "verification")
-    hardware = verify_hardware(store, log, queue, only, root=root, today=args.as_of)
+    skipped: list[str] = []
+    hardware = verify_hardware(store, log, queue, only, root=root, today=args.as_of,
+                               skipped=skipped)
     private = verify_private(store, log, queue, only, root=root, today=args.as_of)
-    print(f"verified {hardware} hardware facts and {private} private-deployment facts")
+    print(f"verified {hardware} hardware facts and {private} private-deployment facts; "
+          f"skipped {len(skipped)} refused hardware facts")
 
 
 if __name__ == "__main__":

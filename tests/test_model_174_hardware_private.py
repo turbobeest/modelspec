@@ -17,6 +17,7 @@ from decision.snapshot import build_snapshot, collect_repo, load_premier, load_s
 from decision.vocabulary import build_vocabulary
 from pipeline.hardware import WORKING_ALLOWANCE, load_devices
 from scripts.model_174_verify_derived import (
+    main,
     parameter_count_from_primary,
     recompute_hardware,
     verify_private_source,
@@ -338,3 +339,11 @@ def test_hardware_and_private_deployment_reach_the_vocabulary(repo_snapshot) -> 
     )
     assert {value["value"] for value in facets["offering.private_deployment"]["values"]} \
         == {False, True}
+
+
+def test_the_derived_verifier_requires_a_data_root(capsys) -> None:
+    """No default root: the verifier never falls back to the engine checkout."""
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--as-of", "2026-12-03"])
+    assert exit_info.value.code == 2
+    assert "--root" in capsys.readouterr().err
