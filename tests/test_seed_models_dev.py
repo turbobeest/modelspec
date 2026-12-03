@@ -19,7 +19,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 from scripts import seed_models_dev as seeder  # noqa: E402
 from scripts.seed_models_dev import (  # noqa: E402
     KNOWN_IDENTITIES_PATH,
+    LabIndex,
     already_held,
+    held_by_lab,
     load_known_identities,
     models_dev_identity,
     seeder_file_path,
@@ -251,8 +253,11 @@ _DUPLICATE_53 = (
 )
 
 
-def test_glm_5_3_shaped_rehost_is_proposed_and_flagged(tmp_path, monkeypatch, capsys) -> None:
-    """Same display name and release date, different provider and slug, not in the registry."""
+def test_glm_5_3_shaped_rehost_in_the_same_lab_is_held(tmp_path, monkeypatch, capsys) -> None:
+    """Same display name inside zhipu: the card zhipu holds, not a new one (MODEL-604).
+
+    Until MODEL-604 this was proposed and flagged POSSIBLE DUPLICATE (MODEL-122).
+    """
     _rehost_card(tmp_path / "models")
     raw = {
         "id": "zai-org/glm-5-3-rehost",
@@ -268,10 +273,10 @@ def test_glm_5_3_shaped_rehost_is_proposed_and_flagged(tmp_path, monkeypatch, ca
     monkeypatch.setattr(seeder, "fetch_models_dev", lambda: api)
     monkeypatch.setattr(sys, "argv", ["seed_models_dev.py", "--new-only", "--dry-run"])
     seeder.main()
-    new_lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("    NEW")]
-    assert new_lines == [f"    NEW zhipu/zai-org-glm-5-3-rehost  {_DUPLICATE_53}"]
+    out = capsys.readouterr().out
+    assert [ln for ln in out.splitlines() if ln.startswith("    NEW")] == []
+    assert "    SKIP upstage/zai-org/glm-5-3-rehost (already zhipu/glm-5-3)" in out
 
-    # The write step pastes --attribution-report into the pull request body.
     report = tmp_path / "attribution.md"
     monkeypatch.setattr(
         sys,
@@ -279,8 +284,7 @@ def test_glm_5_3_shaped_rehost_is_proposed_and_flagged(tmp_path, monkeypatch, ca
         ["seed_models_dev.py", "--new-only", "--attribution-report", str(report)],
     )
     seeder.main()
-    assert (tmp_path / "models" / "zhipu" / "zai-org-glm-5-3-rehost.md").is_file()
-    assert _DUPLICATE_53 in report.read_text(encoding="utf-8")
+    assert not (tmp_path / "models" / "zhipu" / "zai-org-glm-5-3-rehost.md").exists()
 
 
 def test_glm_5_3_mistral_listing_is_already_held(tmp_path: Path) -> None:
@@ -479,3 +483,205 @@ def test_non_model_skip_requires_a_review_reason(tmp_path, reason) -> None:
     }), encoding="utf-8")
     with pytest.raises(ValueError, match="skip row needs a reason"):
         seeder.load_skipped_listings(path)
+
+
+# MODEL-604: lab-prefixed ids and same-lab display names.
+
+
+def _lab_catalogue(models_dir: Path) -> None:
+    for slug, name in (("glm-5-2", "GLM-5.2"), ("glm-5-3", "GLM-5.3")):
+        path = models_dir / "zhipu" / f"{slug}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\nmodel_id: zhipu/{slug}\ndisplay_name: {name}\nprovider: zhipu\n---\n",
+            encoding="utf-8",
+        )
+
+
+@pytest.mark.parametrize(
+    "file_slug,name,expected",
+    [
+        ("zhipu-glm-5-3", "GLM-5.3", "zhipu/glm-5-3"),
+        ("zhipu-glm-5-2", "GLM-5.2", "zhipu/glm-5-2"),
+        # Either match alone is enough.
+        ("zhipu-glm-5-3", "", "zhipu/glm-5-3"),
+        ("glm-5-3-0814", "glm-5.3", "zhipu/glm-5-3"),
+    ],
+)
+def test_lab_prefixed_ids_map_to_the_existing_card(tmp_path, file_slug, name, expected) -> None:
+    _lab_catalogue(tmp_path)
+    index = LabIndex.from_disk(tmp_path)
+    assert held_by_lab(lab="zhipu", file_slug=file_slug, display_name=name, index=index) == expected
+
+
+@pytest.mark.parametrize(
+    "lab,file_slug,name",
+    [
+        ("zhipu", "zhipu-glm-6", "GLM-6"),  # genuinely new in the same lab
+        ("zhipu", "glm-6", "GLM-6"),
+        ("zhipu", "zhipu-glm-5-3-air", "GLM-5.3 Air"),  # suffix near-name
+        ("zhipu", "glm-5-3-air", "GLM-5.3-Air"),
+        ("zhipu", "zhipu-glm-5", "GLM-5"),  # prefix of an existing slug
+        ("zhipu", "openai-glm-5-3", "GLM 5.3"),  # another lab's prefix only
+        ("zhipu", "zhipu", ""),
+        ("mistral", "zhipu-glm-5-3", "GLM-5.3"),  # same name in another lab
+    ],
+)
+def test_new_and_near_name_models_are_not_held(tmp_path, lab, file_slug, name) -> None:
+    _lab_catalogue(tmp_path)
+    index = LabIndex.from_disk(tmp_path)
+    assert held_by_lab(lab=lab, file_slug=file_slug, display_name=name, index=index) is None
+
+
+def test_lab_prefixed_twins_match_in_either_order(tmp_path) -> None:
+    index = LabIndex.from_disk(tmp_path)
+    assert held_by_lab(lab="zhipu", file_slug="zhipu-glm-6", display_name="", index=index) is None
+    index.add("zhipu", "glm-6", "GLM-6")
+    assert held_by_lab(lab="zhipu", file_slug="zhipu-glm-6", display_name="", index=index) == (
+        "zhipu/glm-6"
+    )
+    index = LabIndex()
+    index.add("zhipu", "zhipu-glm-7", "Zhipu GLM 7")
+    assert held_by_lab(lab="zhipu", file_slug="glm-7", display_name="GLM-7", index=index) == (
+        "zhipu/zhipu-glm-7"
+    )
+
+
+def test_own_path_and_name_only_off_are_not_held(tmp_path) -> None:
+    _lab_catalogue(tmp_path)
+    index = LabIndex.from_disk(tmp_path)
+    # Rewriting zhipu/glm-5-3 itself (a run without --new-only) is not a duplicate.
+    assert held_by_lab(lab="zhipu", file_slug="glm-5-3", display_name="GLM-5.3", index=index) is None
+    # strip_only: the pre-attribution check never matches on a name, and
+    # never adds a prefix to the listing's id.
+    assert (
+        held_by_lab(
+            lab="zhipu", file_slug="glm-5-3-0814", display_name="GLM-5.3", index=index,
+            strip_only=True,
+        )
+        is None
+    )
+    index.add("upstage", "upstage-z-ai-glm-6", "Solar")
+    assert (
+        held_by_lab(
+            lab="upstage", file_slug="z-ai-glm-6", display_name="", index=index, strip_only=True
+        )
+        is None
+    )
+    assert held_by_lab(
+        lab="zhipu", file_slug="zhipu-glm-5-3", display_name="", index=index, strip_only=True
+    ) == "zhipu/glm-5-3"
+
+
+def test_a_rewritten_card_forgets_its_old_name() -> None:
+    index = LabIndex()
+    index.add("zhipu", "glm-6", "Old name")
+    index.add("zhipu", "glm-6", "New name")
+    assert held_by_lab(lab="zhipu", file_slug="glm-6-x", display_name="Old name", index=index) is None
+    assert held_by_lab(lab="zhipu", file_slug="glm-6-x", display_name="New name", index=index) == (
+        "zhipu/glm-6"
+    )
+
+
+def _run_survey(tmp_path, monkeypatch, capsys, api) -> str:
+    """Dry run where every listing's creator is settled as zhipu.
+
+    ZHIPU/GLM-5.3 on another page needs the judge in production; the judge is
+    not called in tests, so the decision is fixed here.
+    """
+    from scripts import attribution
+
+    def settled(self, ev, *, deterministic_only=False):
+        return attribution.Attribution(
+            ev.listing, "zhipu", attribution.DETERMINISTIC, "test", ev.candidates
+        )
+
+    monkeypatch.setattr(attribution.Attributor, "decide", settled)
+    monkeypatch.setattr(seeder, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(seeder, "fetch_models_dev", lambda: api)
+    monkeypatch.setattr(sys, "argv", ["seed_models_dev.py", "--new-only", "--dry-run"])
+    seeder.main()
+    return capsys.readouterr().out
+
+
+def _listing(model_id: str, name: str) -> dict:
+    return {
+        "id": model_id,
+        "name": name,
+        "release_date": "2026-08-14",
+        "modalities": {"input": ["text"], "output": ["text"]},
+    }
+
+
+def _zhipu_rows(*ids_and_names: tuple[str, str]) -> dict:
+    return {model_id: _listing(model_id, name) for model_id, name in ids_and_names}
+
+
+_DATA_168_ROWS = (
+    ("ZHIPU/GLM-5.3", "GLM-5.3"),
+    # A different name: the lab prefix alone holds it.
+    ("ZHIPU/GLM-5.2", "Zhipu GLM 5.2"),
+    ("ZHIPU/GLM-6", "GLM-6"),
+    ("ZHIPU/GLM-5.3-Air", "GLM-5.3 Air"),
+)
+
+
+def _upstage_card_named_glm_6(models_dir: Path) -> None:
+    path = models_dir / "upstage" / "solar-glm-6.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "---\nmodel_id: upstage/solar-glm-6\ndisplay_name: GLM-6\nprovider: upstage\n---\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("rows", [_DATA_168_ROWS, tuple(reversed(_DATA_168_ROWS))])
+def test_zhipu_prefixed_listings_are_not_proposed(tmp_path, monkeypatch, capsys, rows) -> None:
+    """The data#168 shape: ZHIPU/GLM-5.3 slugifies to zhipu-glm-5-3.
+
+    An Upstage card that shares GLM-6's name is another lab: GLM-6 stays new.
+    """
+    _lab_catalogue(tmp_path / "models")
+    _upstage_card_named_glm_6(tmp_path / "models")
+    api = {"upstage": {"models": _zhipu_rows(*rows)}}
+    out = _run_survey(tmp_path, monkeypatch, capsys, api)
+    new_lines = sorted(ln.split()[1] for ln in out.splitlines() if ln.startswith("    NEW"))
+    assert new_lines == ["zhipu/zhipu-glm-5-3-air", "zhipu/zhipu-glm-6"]
+    assert "SKIP upstage/ZHIPU/GLM-5.3 (already zhipu/glm-5-3)" in out
+    assert "SKIP upstage/ZHIPU/GLM-5.2 (already zhipu/glm-5-2)" in out
+
+    monkeypatch.setattr(sys, "argv", ["seed_models_dev.py", "--new-only"])
+    seeder.main()
+    zhipu = sorted(p.stem for p in (tmp_path / "models" / "zhipu").glob("*.md"))
+    assert zhipu == ["glm-5-2", "glm-5-3", "zhipu-glm-5-3-air", "zhipu-glm-6"]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        (("ZHIPU/GLM-8", "GLM-8"), ("glm-8", "GLM 8")),
+        (("glm-8", "GLM 8"), ("ZHIPU/GLM-8", "GLM-8")),
+    ],
+)
+def test_a_lab_prefixed_twin_in_the_same_run_is_proposed_once(
+    tmp_path, monkeypatch, capsys, rows
+) -> None:
+    _lab_catalogue(tmp_path / "models")
+    out = _run_survey(tmp_path, monkeypatch, capsys, {"upstage": {"models": _zhipu_rows(*rows)}})
+    new_lines = [ln for ln in out.splitlines() if ln.startswith("    NEW")]
+    assert len(new_lines) == 1, out
+
+
+def test_a_nameless_listing_matches_on_the_name_its_card_would_get(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    _lab_catalogue(tmp_path / "models")
+    path = tmp_path / "models" / "zhipu" / "glm-6-preview.md"
+    path.write_text(
+        "---\nmodel_id: zhipu/glm-6-preview\ndisplay_name: ZHIPU/GLM-6\nprovider: zhipu\n---\n",
+        encoding="utf-8",
+    )
+    raw = {"id": "ZHIPU/GLM-6", "modalities": {"input": ["text"], "output": ["text"]}}
+    out = _run_survey(tmp_path, monkeypatch, capsys, {"upstage": {"models": {"ZHIPU/GLM-6": raw}}})
+    assert [ln for ln in out.splitlines() if ln.startswith("    NEW")] == []
+    assert "SKIP upstage/ZHIPU/GLM-6 (already zhipu/glm-6-preview)" in out
