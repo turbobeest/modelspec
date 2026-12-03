@@ -480,6 +480,8 @@ def test_draft_job_validates_its_matrix_leg_before_using_it(tmp_path, leg, selec
     workflow = yaml.safe_load((ROOT / ".github/workflows/release-breakdown.yml").read_text())
     steps = workflow["jobs"]["draft"]["steps"]
     step = next(s for s in steps if s.get("id") == "validate-job-outputs")
+    # The script reads exactly these, from exactly these (MODEL-592).
+    assert step["env"] == {"LEG": "${{ toJSON(matrix) }}", "SELECTED": "${{ inputs.signal }}"}
     (tmp_path / "blog/releases").mkdir(parents=True)
     for name in ("a.yaml", "b.yaml"):
         (tmp_path / "blog/releases" / name).write_text("x: 1\n")

@@ -444,6 +444,7 @@ jobs:
           include-hidden-files: true
 
   deploy:
+    # privileged: deploys both sites to Cloudflare Pages (MODEL-584, tests/test_runner_routing.py)
     name: Deploy to Cloudflare Pages
     needs: build
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -500,25 +501,52 @@ jobs:
           name: sites-internal
           path: dist-internal
 
-      # Production first, so the domains show what SITE_MODE says even if a
-      # preview deploy below fails. `production` is dist-holding unless
-      # SITE_MODE is exactly `live` (the build job's summary names it).
-      - name: Deploy modelspec.dev (${{ needs.build.outputs.mode }})
+      # The build's mode picks the production tree below; anything but the two
+      # modes pipeline.holding prints stops the deploy here (MODEL-592).
+      - name: Check the build's site mode
         if: steps.creds.outputs.ready == 'true'
+        env:
+          BUILD_MODE: ${{ needs.build.outputs.mode }}
+        run: |
+          case "$BUILD_MODE" in live|holding) ;; *) echo "::error::unexpected site mode from the build job"; exit 1 ;; esac
+
+      # Production first, so the domains show what SITE_MODE says even if a
+      # preview deploy below fails. Production is dist-holding unless SITE_MODE
+      # is exactly `live` (the build job's summary names it). The build's mode
+      # only chooses between fixed commands here, never enters one
+      # (MODEL-592, tests/test_runner_routing.py).
+      - name: Deploy modelspec.dev (live)
+        if: steps.creds.outputs.ready == 'true' && needs.build.outputs.mode == 'live'
         uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy ${{ needs.build.outputs.production || 'dist-holding' }}/modelspec --project-name=modelspec --branch=main
+          command: pages deploy dist/modelspec --project-name=modelspec --branch=main
+
+      - name: Deploy modelspec.dev (holding)
+        if: steps.creds.outputs.ready == 'true' && needs.build.outputs.mode != 'live'
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist-holding/modelspec --project-name=modelspec --branch=main
 
       # Redirect file in both modes: dist-holding/benchgraph is a copy of dist/benchgraph.
-      - name: Deploy benchgraph.dev (${{ needs.build.outputs.mode }})
-        if: steps.creds.outputs.ready == 'true'
+      - name: Deploy benchgraph.dev (live)
+        if: steps.creds.outputs.ready == 'true' && needs.build.outputs.mode == 'live'
         uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy ${{ needs.build.outputs.production || 'dist-holding' }}/benchgraph --project-name=benchgraph --branch=main
+          command: pages deploy dist/benchgraph --project-name=benchgraph --branch=main
+
+      - name: Deploy benchgraph.dev (holding)
+        if: steps.creds.outputs.ready == 'true' && needs.build.outputs.mode != 'live'
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist-holding/benchgraph --project-name=benchgraph --branch=main
 
       - name: Notify IndexNow after the production blog is live
         if: steps.creds.outputs.ready == 'true' && needs.build.outputs.mode == 'live' && vars.BLOG_ENABLED == 'true'
@@ -604,10 +632,13 @@ jobs:
         # MODEL-214. llms.txt, llms-full.txt, index.md and auth.md were absent
         # from production from the 2026-09-25 flip until MODEL-214, and nothing failed.
         if: ${{ !cancelled() }}
+        env:
+          BUILD_MODE: ${{ needs.build.outputs.mode }}
         run: |
+          case "$BUILD_MODE" in live|holding) ;; *) echo "::error::unexpected site mode from the build job"; exit 1 ;; esac
           status=0
           python -m pipeline.live smoke --origin https://internal.modelspec-ax6.pages.dev || status=1
-          if [ "${{ needs.build.outputs.mode }}" = "live" ]; then
+          if [ "$BUILD_MODE" = "live" ]; then
             python -m pipeline.live smoke --origin https://modelspec.dev || status=1
           fi
           exit $status
@@ -617,10 +648,12 @@ jobs:
         working-directory: web
         env:
           CI: true
+          BUILD_MODE: ${{ needs.build.outputs.mode }}
         run: |
+          case "$BUILD_MODE" in live|holding) ;; *) echo "::error::unexpected site mode from the build job"; exit 1 ;; esac
           npx playwright install --with-deps chromium
           urls="https://internal.modelspec-ax6.pages.dev/decide/"
-          if [ "${{ needs.build.outputs.mode }}" = "live" ]; then urls="$urls https://modelspec.dev/decide/"; fi
+          if [ "$BUILD_MODE" = "live" ]; then urls="$urls https://modelspec.dev/decide/"; fi
           status=0
           for url in $urls; do
             echo "::group::$url"
