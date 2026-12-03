@@ -30,7 +30,7 @@ from decision.registry import default as default_registry
 from decision.retention import (
     canonical_host, cite_only_hosts, cite_only_origin_restrictive, cite_only_origin_status,
 )
-from decision.snapshot import Gap, audit_build, collect_repo
+from decision.snapshot import Gap, audit_build, collect_repo, narrow
 from decision.sources import CopyStore, Fetcher, load_sources
 from decision.units import UNITS, unit_id
 from decision.verify import (
@@ -498,9 +498,12 @@ def draft_packet(*, root: Path, model_id: str, fetcher, store: CopyStore,
     # A one-model draft audit, not a build of the data: it drops every other row and replaces
     # this model's, so the data's held-row check (``held_row_missing``) is not its to run; the
     # whole-data builds run it (MODEL-601).
+    # ``narrow`` keeps the other cards' rows for the held list, whose listings on them still
+    # resolve as in a whole build (MODEL-601).
     audit = audit_build(
-        replace(inputs, models=[model], offerings=offerings, subscriptions=[], evidence=[],
-                hardware=[], hardware_fit_records=[], check_held_rows=False,
+        replace(narrow(inputs, models=[model], offerings=offerings, subscriptions=[],
+                       hardware=[], hardware_fit_records=[]),
+                evidence=[], check_held_rows=False,
                 sources=source_urls,
                 verifications=[*inputs.verifications,
                                *(r.verification for _, r in checks)]),

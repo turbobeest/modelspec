@@ -452,3 +452,93 @@ def test_a_dated_price_split_is_compared_through_the_gates_logged_value(filed, o
     else:
         assert listed == set() and problems == ["the attempt was read against another value of "
                                                 "the fact"]
+
+
+# --- MODEL-601: a narrowed build (the admission drafter's one-model audit) ------------------------
+
+
+def _narrowed(models, kept, held, attempts, *, bare=False):
+    """Compile the build narrowed to ``kept`` (by ``narrow``, or by a bare ``replace``) and
+    resolve its held list; a listing that does not resolve raises."""
+    from dataclasses import replace
+
+    from decision.registry import default
+    from decision.snapshot import narrow
+
+    inputs = SnapshotInputs(models=models, sources={**SOURCES, **CITE}, verifications=[MISMATCH],
+                            cited_attempt_lines=[raw(a) for a in attempts], held=list(held))
+    narrowed = replace(inputs, models=kept) if bare else narrow(inputs, models=kept)
+    return _compile(narrowed, default(), None, AT.date(), False).held_listed()
+
+
+def test_a_listing_on_a_card_a_one_model_draft_leaves_out_still_resolves():
+    split = attempt()
+    alpha, beta = model(MID, facts=[held_fact()]), model("lab/beta")
+    assert (MID, FACET) in _narrowed([alpha, beta], [beta], [listing(split)], [split])
+    # A bare replace loses the card: the drafter's failure.
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _narrowed([alpha, beta], [beta], [listing(split)], [split], bare=True)
+
+
+def test_narrowing_resolves_no_listing_a_whole_build_would_refuse():
+    split = attempt()
+    beta = model("lab/beta")
+    # The listed card is not in the data at all: refused, narrowed or not.
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _narrowed([beta], [beta], [listing(split)], [split])
+    # A drafted version of the listed card that drops the fact: the kept version decides, not
+    # the dropped original.
+    alpha, drafted = model(MID, facts=[held_fact()]), model(MID)
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _narrowed([alpha, beta], [drafted, beta], [listing(split)], [split])
+
+
+def _whole(models, held, attempts):
+    from decision.registry import default
+
+    inputs = SnapshotInputs(models=models, sources={**SOURCES, **CITE}, verifications=[MISMATCH],
+                            cited_attempt_lines=[raw(a) for a in attempts], held=list(held))
+    return _compile(inputs, default(), None, AT.date(), False).held_listed()
+
+
+def test_a_drafted_card_with_no_facts_never_falls_back_to_its_original():
+    split = attempt()
+    alpha, empty, beta = model(MID, facts=[held_fact()]), {**model(MID), "facts": []}, model(
+        "lab/beta")
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _whole([empty, beta], [listing(split)], [split])  # control: the whole build refuses
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _narrowed([alpha, beta], [empty, beta], [listing(split)], [split])
+
+
+def test_a_later_narrowing_does_not_bring_back_a_superseded_version():
+    from dataclasses import replace
+
+    from decision.registry import default
+    from decision.snapshot import narrow
+
+    split = attempt()
+    alpha, beta = model(MID, facts=[held_fact()]), model("lab/beta")
+    drafted = model(MID, facts=[fact("model", MID, OTHER, 8192)])
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _whole([drafted, beta], [listing(split)], [split])  # control
+    inputs = SnapshotInputs(models=[alpha, beta], sources={**SOURCES, **CITE},
+                            verifications=[MISMATCH], cited_attempt_lines=[raw(split)],
+                            held=[listing(split)])
+    once = narrow(inputs, models=[drafted, beta])
+    twice = narrow(once, models=[beta])
+    assert twice.narrowed_rows["models"] == (drafted,)
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _compile(replace(twice), default(), None, AT.date(), False).held_listed()
+
+
+def test_a_dropped_fact_counts_only_on_its_own_card():
+    """A listed fact filed on another card is refused by a whole build; narrowing that card
+    away does not let the listing resolve."""
+    split = attempt()
+    wrong = model("lab/wrong", facts=[held_fact()])  # the fact names lab/alpha as its subject
+    beta = model("lab/beta")
+    with pytest.raises(SnapshotBuildError):
+        _whole([wrong, beta], [listing(split)], [split])  # control
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _narrowed([wrong, beta], [beta], [listing(split)], [split])

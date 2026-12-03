@@ -46,7 +46,7 @@ import warnings
 from array import array
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -500,29 +500,58 @@ def _offering_id(o: Mapping[str, Any]) -> str:
 #: how each one's verdict target ids are recorded). A field not named here cannot be narrowed.
 #: Evidence is not narrowable: a hold on a board reading's earlier id is carried by the current
 #: rows of its model and benchmark (``missing_holds``), which a narrowed build would not have.
-NARROWABLE = ("offerings", "subscriptions", "hardware", "hardware_fit_records")
+#: Models are narrowable for the held list (``_Compiler.held_listed``) only: the held-row replay
+#: records nothing for a dropped model (its jurisdiction inheritance is not replayed), so a
+#: failed verdict on one of its facts is still reported missing; a narrowed build is never more
+#: lenient than a whole build (MODEL-601).
+NARROWABLE = ("models", "offerings", "subscriptions", "hardware", "hardware_fit_records")
 
 
 def _row_key(row: Any) -> str:
     return json.dumps(_as_dict(row), sort_keys=True, default=str)
 
 
+def _card_identity(name: str, row: Any) -> str | None:
+    """The subject a row of input ``name`` files under, or ``None`` when it names none."""
+    try:
+        r = _as_dict(row)
+        if name == "models":
+            return str(r["id"])
+        if name == "offerings":
+            return _offering_id(r)
+        if name == "subscriptions":
+            return f"{r['provider']}/subscription/{r['plan']}"
+        return str(r["id"])
+    except (KeyError, TypeError, SnapshotBuildError):
+        return None
+
+
 def narrow(inputs: SnapshotInputs, **kept: Sequence[Any]) -> SnapshotInputs:
     """``inputs`` with only the ``kept`` rows of each named field, for a build that serves a part
-    of the data (the premier lineup's). Every row left out joins ``narrowed_rows``, so the
-    held-row check still counts the ids a whole build would record for it as present: a failed
-    verdict on a row the data has is neither reported missing nor released by the narrowing, and
-    one on a row a whole build would not see is still reported (MODEL-601). Raises
-    ``ValueError`` for a field ``narrow`` cannot narrow."""
+    of the data (the premier lineup's, the admission drafter's one-model audit). Every row left
+    out joins ``narrowed_rows``, so the held-row check still counts the ids a whole build would
+    record for it as present: a failed verdict on a row the data has is neither reported missing
+    nor released by the narrowing, and one on a row a whole build would not see is still
+    reported. The held list resolves its listings on dropped cards against the dropped rows, as a
+    whole build would (MODEL-601). Raises ``ValueError`` for a field ``narrow`` cannot narrow."""
     unknown = set(kept) - set(NARROWABLE)
     if unknown:
         raise ValueError(f"narrow cannot drop rows of {sorted(unknown)}")
     narrowed = {name: tuple(rows) for name, rows in inputs.narrowed_rows.items()}
     for name, rows in kept.items():
         keep = {_row_key(row) for row in rows}
-        dropped = tuple(row for row in getattr(inputs, name) if _row_key(row) not in keep)
-        if dropped:
-            narrowed[name] = (*narrowed.get(name, ()), *dropped)
+        # A row the build keeps in another version (a drafted card) supersedes every earlier
+        # version of that card: none of them stays behind to be resolved or replayed, now or
+        # after a later narrowing (MODEL-601).
+        superseded = {i for row in rows if (i := _card_identity(name, row)) is not None}
+        dropped = tuple(row for row in getattr(inputs, name) if _row_key(row) not in keep
+                        and _card_identity(name, row) not in superseded)
+        earlier = tuple(row for row in narrowed.get(name, ())
+                        if _card_identity(name, row) not in superseded)
+        if earlier or dropped:
+            narrowed[name] = (*earlier, *dropped)
+        else:
+            narrowed.pop(name, None)
     return replace(inputs, **{name: tuple(rows) for name, rows in kept.items()},
                    narrowed_rows=narrowed)
 
@@ -1156,13 +1185,36 @@ class _Compiler:
                 from decision.held_list import standing, summary
 
                 facts: dict[tuple[str, str], dict] = {}
-                for raw in [*self.inputs.models, *self.inputs.offerings,
-                            *self.inputs.subscriptions]:
-                    for f in _as_dict(raw).get("facts") or ():
-                        f = _as_dict(f)
-                        subject = (f.get("subject") or {}).get("id")
-                        if isinstance(subject, str):
-                            facts[(subject, str(f.get("facet")))] = f
+
+                def card_facts(rows: Iterable[Any], owner: Callable[[Any], str | None] | None = None
+                               ) -> dict[tuple[str, str], dict]:
+                    found: dict[tuple[str, str], dict] = {}
+                    for raw in rows:
+                        card = owner(raw) if owner is not None else None
+                        for f in _as_dict(raw).get("facts") or ():
+                            f = _as_dict(f)
+                            subject = (f.get("subject") or {}).get("id")
+                            # A dropped card's fact counts only on its own card: a whole build
+                            # refuses a fact that names another owner (``_authored_facts``).
+                            if isinstance(subject, str) and (owner is None or subject == card):
+                                found[(subject, str(f.get("facet")))] = f
+                    return found
+
+                kept = card_facts([*self.inputs.models, *self.inputs.offerings,
+                                   *self.inputs.subscriptions])
+                # A listing on a card a narrowed build left out (``narrow``) resolves against
+                # that card's rows, as in a whole build; a card this build keeps, even in another
+                # version (a drafted model), resolves only against the kept version (MODEL-601).
+                kept_subjects = {subject for subject, _ in kept} | {
+                    i for name in ("models", "offerings", "subscriptions")
+                    for row in getattr(self.inputs, name)
+                    if (i := _card_identity(name, row)) is not None}
+                narrowed = self.inputs.narrowed_rows
+                for name in ("models", "offerings", "subscriptions"):
+                    facts.update({key: f for key, f in card_facts(
+                        narrowed.get(name, ()), lambda r, n=name: _card_identity(n, r)).items()
+                        if key[0] not in kept_subjects})
+                facts.update(kept)
                 listed, problems = standing(
                     self.inputs.held, fact_at=lambda s, fa: facts.get((s, fa)),
                     log=self._clearing_log(), verdicts=self.log,
@@ -1266,7 +1318,10 @@ class _Compiler:
                     seen.add(("fact", str(fid)))
 
         # A subject the whole build refuses as a duplicate records nothing the second time.
-        replayed: set[str] = set()
+        # Models are added first: a dropped model's id takes its subject even though the replay
+        # records none of its facts.
+        replayed: set[str] = {i for row in rows.get("models", ())
+                              if (i := _card_identity("models", row)) is not None}
         for raw in rows.get("offerings", ()):
             o = _as_dict(raw)
             try:
@@ -2476,6 +2531,13 @@ def _compile(inputs: SnapshotInputs, registry: Any, guard: ExcludedSources | Non
         c.add_hardware(device)
     for record in inputs.hardware_fit_records:
         c.add_hardware_fit(record)
+    # A card a narrowed build left out (``narrow``) that shares a subject with a kept card stops
+    # the whole build as a duplicate; the narrowed build stops too (MODEL-601).
+    for name in ("models", "offerings", "subscriptions"):
+        for row in inputs.narrowed_rows.get(name, ()):
+            if (i := _card_identity(name, row)) is not None and i in c.subjects:
+                raise SnapshotBuildError(f"a left-out {name[:-1]} shares subject {i} with a kept "
+                                         "card")
     if inputs.check_held_rows:
         missing = c.held_row_missing()
         if missing:

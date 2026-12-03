@@ -152,8 +152,8 @@ def test_a_hold_on_a_falsy_fact_id_stays_missing_after_narrowing():
 
 
 def test_narrow_refuses_a_field_whose_row_ids_it_does_not_know():
-    with pytest.raises(ValueError, match="models"):
-        narrow(_inputs(), models=())
+    with pytest.raises(ValueError, match="sources"):
+        narrow(_inputs(), sources=())
     # Evidence holds are carried by current rows, which a narrowed build would not have.
     with pytest.raises(ValueError, match="evidence"):
         narrow(_inputs(), evidence=())
@@ -167,9 +167,41 @@ def test_the_premier_lineup_narrows_through_narrow():
     assert "replace(inputs" not in source
 
 
-def test_the_admission_draft_audit_does_not_run_the_data_held_row_check():
-    """The drafter's one-model audit drops and replaces rows; the whole-data builds run the
-    held-row check, not it."""
+def test_the_admission_draft_audit_narrows_and_does_not_run_the_data_held_row_check():
+    """The drafter's one-model audit narrows through ``narrow`` (its held list still resolves
+    listings on other cards) and leaves the held-row check to whole-data builds."""
     source = (Path(__file__).resolve().parents[1] / "scripts" / "admission_drafter.py"
               ).read_text(encoding="utf-8")
-    assert "hardware=[], hardware_fit_records=[], check_held_rows=False," in source
+    assert "replace(narrow(inputs, models=[model], offerings=offerings, subscriptions=[]," in source
+    assert "evidence=[], check_held_rows=False," in source
+
+
+def test_a_dropped_model_records_no_held_row_id():
+    """Models narrow for the held list only: a hold on a dropped model's fact is still missing."""
+    alpha, beta = model("lab/alpha"), model("lab/beta")
+    held = verification("fact", "lab/beta#model.context_window", "mismatch", day="2026-10-01")
+    inputs = replace(_inputs(held), models=[alpha, beta], offerings=[], subscriptions=[])
+    build_snapshot(inputs, as_of=TODAY)
+    with pytest.raises(SnapshotBuildError, match="held_row_missing: 1 failed verdict"):
+        build_snapshot(narrow(inputs, models=[alpha]), as_of=TODAY)
+
+
+def test_a_dropped_model_takes_its_subject_before_a_dropped_subscription():
+    """A model whose id collides with a subscription's stops the whole build before the
+    subscription's facts are recorded; narrowing both away does not count them."""
+    clash = model(SID)
+    inputs = replace(_inputs(_held_price()), models=[model("lab/alpha"), clash])
+    with pytest.raises(SnapshotBuildError):
+        build_snapshot(inputs, as_of=TODAY)
+    with pytest.raises(SnapshotBuildError, match="held_row_missing: 1 failed verdict"):
+        build_snapshot(narrow(inputs, models=[model("lab/alpha")], subscriptions=()),
+                       as_of=TODAY)
+
+
+def test_a_dropped_model_sharing_a_kept_subscriptions_subject_stops_the_build():
+    clash = model(SID)
+    inputs = replace(_inputs(_held_price()), models=[model("lab/alpha"), clash])
+    with pytest.raises(SnapshotBuildError):
+        build_snapshot(inputs, as_of=TODAY)  # control: the whole build refuses the duplicate
+    with pytest.raises(SnapshotBuildError, match="shares subject"):
+        build_snapshot(narrow(inputs, models=[model("lab/alpha")]), as_of=TODAY)
