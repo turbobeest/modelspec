@@ -6,6 +6,7 @@ import json
 import shutil
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -2676,6 +2677,78 @@ def test_several_effort_rows_for_one_name_are_left_for_a_person(
     assert row["score"] == 1100.0
     assert row["effort"] == card_effort
     assert row["model_id_as_evaluated"] == "some-model"
+
+
+def test_a_stored_lower_effort_row_is_not_redated_when_the_board_lists_a_higher_one(
+    monkeypatch, tmp_path: Path,
+) -> None:
+    """MODEL-588 anchor. The board lists (xHigh) and (Max) for one model. A stored
+    (xHigh) row is reported, never re-dated: MODEL-123 keeps the highest-effort row."""
+    report, card, _root = _run_arena_effort_refresh(
+        monkeypatch, tmp_path,
+        dataset_name="unused",
+        evaluated="Some Model (xHigh)",
+        display="Some Model",
+        model="lab/some-model",
+        effort="xhigh",
+        dataset_rows=[
+            _renamed_effort_row("Some Model (xHigh)"),
+            _renamed_effort_row(
+                "Some Model (Max)", 1400.0, lower=1380.0, upper=1420.0, votes=3333, rank=1,
+            ),
+        ],
+    )
+
+    assert [row.reason for row in report.failures] == [refresh.HIGHER_EFFORT_ON_BOARD]
+    assert _arena_skip_classes(report) == {"effort": 1}
+    assert report.changes == [] and report.reconfirmed == []
+    row = _evidence_row(card)
+    assert row["score"] == 1100.0
+    assert row["effort"] == "xhigh"
+    assert row["observed_at"] == "2026-10-01"
+
+
+@pytest.mark.parametrize(("evaluated", "effort", "rows"), [
+    ("Some Model (Max)", "max", ["Some Model (Max)", "Some Model (xHigh)"]),
+    ("Some Model (High, 32K, 20251101)", "high",
+     ["Some Model (High, 32K, 20251101)", "Some Model (20251101)"]),
+    ("Some Model (xHigh)", "xhigh", ["Some Model (xHigh)", "Other Model (Max)",
+                                     "Some Model Preview (Max)"]),
+], ids=["highest-stored", "compound-is-its-own-identity", "other-identities"])
+def test_a_stored_highest_effort_row_still_refreshes(
+    monkeypatch, tmp_path: Path, evaluated: str, effort: str, rows: list[str],
+) -> None:
+    """Only a higher level of the same identity refuses; the stored row is first."""
+    report, card, _root = _run_arena_effort_refresh(
+        monkeypatch, tmp_path,
+        dataset_name="unused",
+        evaluated=evaluated,
+        display="Some Model",
+        model="lab/some-model",
+        effort=effort,
+        dataset_rows=[_renamed_effort_row(rows[0])] + [
+            _renamed_effort_row(name, 1400.0, lower=1380.0, upper=1420.0, votes=3333, rank=1)
+            for name in rows[1:]
+        ],
+    )
+
+    assert report.failures == []
+    row = _evidence_row(card)
+    assert row["score"] == 1210.25
+    assert row["effort"] == effort
+
+
+def test_higher_effort_rows_compare_within_one_agent() -> None:
+    """A board with an agent cell (Terminal-Bench): another agent's row is another run."""
+    board = SimpleNamespace(value_field="accuracy", rows=[
+        {"model": "Some Model", "reasoning_effort": "xhigh", "agent": "A", "accuracy": 50},
+        {"model": "Some Model", "reasoning_effort": "max", "agent": "B", "accuracy": 40},
+        {"model": "Some Model", "reasoning_effort": "max", "agent": "A", "accuracy": None},
+    ])
+    assert refresh._higher_effort_row(board, board.rows[0], "lab/some-model", None) is None
+    board.rows[2]["accuracy"] = 45
+    assert refresh._higher_effort_row(board, board.rows[0], "lab/some-model", None) \
+        is board.rows[2]
 
 
 def test_a_parenthesis_that_is_not_an_effort_is_not_written(

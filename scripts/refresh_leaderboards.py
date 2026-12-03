@@ -1394,6 +1394,12 @@ def _plan_observations(
                     RULED_ROW_DIFFERS,
                 ))
             continue
+        if _higher_effort_row(board, match, model_id, front) is not None:
+            failures.append(RowFailure(
+                model_id, str(evidence.get("benchmark_id")), board.source_url,
+                HIGHER_EFFORT_ON_BOARD,
+            ))
+            continue
         old = float(evidence["score"])
         new = _stored_score(raw, evidence)
         score_repair = False
@@ -1851,6 +1857,60 @@ RULED_ROW_TWIN = (
     "row shares its evidence key (benchmark, source, stored name, score) with an "
     "owner-ruled row; not rewritten"
 )
+
+#: MODEL-123 keeps the board's highest-effort row for a model (MODEL-588). A stored
+#: row the board also lists at a higher effort, under the same identity and agent,
+#: is not re-dated: the refresh reports it so a person files the higher row.
+HIGHER_EFFORT_ON_BOARD = (
+    "board lists this model at a higher effort than the stored row; "
+    "not rewritten, MODEL-123 keeps the highest-effort row"
+)
+
+#: Effort levels, lowest first. A row with no level, or ``default``, is below them all.
+_EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def _row_effort_rank(row: Mapping[str, Any]) -> tuple[str, int] | None:
+    """The row's identity and effort rank; None for a level outside ``_EFFORT_ORDER``.
+
+    The identity is ``split_model_cell``'s: only an effort qualifier is split off,
+    so a compound parenthesis ("High, 32K, 20251101") keeps its tokens and is
+    another identity than the bare name. A ``reasoning_effort`` cell wins.
+    """
+    identity, named = split_model_cell(_subject(row))
+    level = row.get("reasoning_effort")
+    level = _card_effort_level(level) if level not in (None, "") else named
+    if level in (None, "default"):
+        return identity, -1
+    if level not in _EFFORT_ORDER:
+        return None
+    return identity, _EFFORT_ORDER.index(level)
+
+
+def _higher_effort_row(
+    board: BoardReading, match: Mapping[str, Any], model_id: str,
+    front: Mapping[str, Any] | None,
+) -> Mapping[str, Any] | None:
+    """A board row for the matched row's model at a strictly higher effort, or None.
+
+    Same identity and the same agent cell; an effort word that is part of the
+    card's own name is a name, not a level (MODEL-568), so it never counts.
+    """
+    if _effort_word_is_card_name(_subject(match), model_id, front):
+        return None
+    ranked = _row_effort_rank(match)
+    if ranked is None or not ranked[0]:
+        return None
+    identity, rank = ranked
+    for row in board.rows:
+        if row is match or row.get("agent") != match.get("agent"):
+            continue
+        if row.get(board.value_field) is None:
+            continue
+        other = _row_effort_rank(row)
+        if other is not None and other[0] == identity and other[1] > rank:
+            return row
+    return None
 
 _MALFORMED_RULING = object()
 
@@ -2320,6 +2380,8 @@ def _skip_class(reason: str, diffs: Sequence[Diff] = (), outcome: str = "") -> s
         return "no-unique-row"
     if text.startswith("empty cell for ") and text.endswith("; not marked"):
         return "empty-cell-not-marked"
+    if text == HIGHER_EFFORT_ON_BOARD.lower():
+        return "effort"
     if text in (RULED_ROW_DIFFERS, RULED_ROW_EMPTY, RULED_ROW_TWIN):
         return "owner-ruling"
     if text.startswith("verifier"):
