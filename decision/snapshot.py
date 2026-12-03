@@ -498,7 +498,9 @@ def _offering_id(o: Mapping[str, Any]) -> str:
 
 #: The row-bearing inputs ``narrow`` may drop rows from (``_Compiler.narrowed_seen_ids`` knows
 #: how each one's verdict target ids are recorded). A field not named here cannot be narrowed.
-NARROWABLE = ("offerings", "subscriptions", "hardware", "hardware_fit_records", "evidence")
+#: Evidence is not narrowable: a hold on a board reading's earlier id is carried by the current
+#: rows of its model and benchmark (``missing_holds``), which a narrowed build would not have.
+NARROWABLE = ("offerings", "subscriptions", "hardware", "hardware_fit_records")
 
 
 def _row_key(row: Any) -> str:
@@ -1251,12 +1253,14 @@ class _Compiler:
         def facts(sid: str, raw: Any) -> None:
             try:
                 resolved = self._resolve_prices(sid, self._authored_facts(sid, "offering", raw))
-            except SnapshotBuildError:
+                # ``_add_facts`` reads a fact's facet and state before it records its ids.
+                ids = [(str(f["facet"]), str(f["state"]), f.get("id")) for f in resolved]
+            except (SnapshotBuildError, KeyError, TypeError):
                 return
-            for f in resolved:
-                seen.add(("fact", f"{sid}#{f['facet']}"))
-                if f.get("id"):
-                    seen.add(("fact", str(f["id"])))
+            for facet_id, _, fid in ids:
+                seen.add(("fact", f"{sid}#{facet_id}"))
+                if fid:
+                    seen.add(("fact", str(fid)))
 
         for raw in rows.get("offerings", ()):
             o = _as_dict(raw)
@@ -1279,9 +1283,6 @@ class _Compiler:
                 seen.add(("fact", str(RECORD_ADAPTER.validate_python(raw).id)))
             except ValidationError:
                 continue
-        for raw in rows.get("evidence", ()):
-            if _as_dict(raw).get("id"):
-                seen.add(("evidence", str(_as_dict(raw)["id"])))
         # Hardware devices record no verdict target id (``add_hardware``).
         return seen
 

@@ -111,9 +111,25 @@ def test_a_hold_on_an_invalid_hardware_fit_record_stays_missing_after_narrowing(
         build_snapshot(narrow(inputs, hardware_fit_records=()), as_of=TODAY)
 
 
+def test_a_hold_on_a_malformed_fact_stays_missing_after_narrowing():
+    """A fact with no state stops a whole build before its ids are recorded; narrowing does not
+    count them as present."""
+    facts = [{k: v for k, v in f.items() if k != "state"}
+             if f["facet"] == "offering.subscription.price" else f
+             for f in subscription()["facts"]]
+    inputs = replace(_inputs(_held_price()), subscriptions=[subscription(facts=facts)])
+    with pytest.raises(KeyError):
+        build_snapshot(inputs, as_of=TODAY)
+    with pytest.raises(SnapshotBuildError, match="held_row_missing: 1 failed verdict"):
+        build_snapshot(narrow(inputs, subscriptions=()), as_of=TODAY)
+
+
 def test_narrow_refuses_a_field_whose_row_ids_it_does_not_know():
     with pytest.raises(ValueError, match="models"):
         narrow(_inputs(), models=())
+    # Evidence holds are carried by current rows, which a narrowed build would not have.
+    with pytest.raises(ValueError, match="evidence"):
+        narrow(_inputs(), evidence=())
 
 
 def test_the_premier_lineup_narrows_through_narrow():
