@@ -116,6 +116,7 @@ jobs:
           python -m pytest -q .github/scripts/tests \
             tests/test_decision_sources.py tests/test_decision_verify.py \
             tests/test_decision_model.py tests/test_decision_snapshot.py \
+            tests/test_decision_vendors.py \
             tests/test_subscription_availability.py \
             tests/test_subscription_availability_reader.py tests/test_slice1_offerings.py
       - name: Load the private merge-base baseline
