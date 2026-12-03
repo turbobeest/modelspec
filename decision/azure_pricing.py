@@ -14,6 +14,7 @@ _SELECTED_PRICES_READY = r"""() => {
         if (tables.length !== 1) return false;
         const prices = tables[0].querySelectorAll('tbody .price-data');
         if (!prices.length) return false;
+        let confirmed = 0;
         for (const price of prices) {
             let amounts;
             try {
@@ -21,7 +22,14 @@ _SELECTED_PRICES_READY = r"""() => {
             } catch {
                 return false;
             }
-            if (!amounts || !Object.hasOwn(amounts, region)) return false;
+            if (!amounts) return false;
+            if (!Object.hasOwn(amounts, region)) {
+                // A deployment not sold in the selected region shows exactly "N/A" and
+                // no price value (MODEL-590). Any other text fails closed.
+                if (price.querySelectorAll('.price-value').length !== 0 ||
+                    price.textContent.trim() !== 'N/A') return false;
+                continue;
+            }
             const expected = amounts[region];
             if (typeof expected !== 'number' || !Number.isFinite(expected) || expected < 0)
                 return false;
@@ -36,7 +44,10 @@ _SELECTED_PRICES_READY = r"""() => {
             const displayed = values[0].textContent.trim();
             if (!/^\$(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(displayed)) return false;
             if (Number(displayed.slice(1).replaceAll(',', '')) !== formatted) return false;
+            confirmed += 1;
         }
+        // A table must still show at least one confirmed price for the region.
+        if (!confirmed) return false;
     }
     return true;
 }"""

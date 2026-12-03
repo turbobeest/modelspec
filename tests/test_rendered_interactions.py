@@ -482,6 +482,35 @@ def test_azure_recipe_uses_declared_display_precision(tmp_path, browser, amount,
     assert result.outcome == "ok", result.error
 
 
+AZURE_PRICED = ('<span class="price-data" data-amount=\'{"regional":{"us-east":4}}\'>'
+                '<span class="price-value">$4</span></span>')
+
+
+def test_azure_recipe_accepts_a_deployment_not_sold_in_the_region(tmp_path, browser):
+    # MODEL-590: a row with no amount for the selected region shows "N/A".
+    not_sold = '<span class="price-data" data-amount=\'{"regional":{"us-west":4}}\'> N/A </span>'
+    sources, html = azure_fixture(tmp_path, cell=AZURE_PRICED + not_sold)
+    result = render_fixture(browser, sources, html)
+    assert result.outcome == "ok", result.error
+
+
+@pytest.mark.parametrize("cells", [
+    # A missing region may only show exactly N/A, never a price value or other text.
+    AZURE_PRICED + '<span class="price-data" data-amount=\'{"regional":{"us-west":4}}\'>'
+    '<span class="price-value">N/A</span></span>',
+    AZURE_PRICED + '<span class="price-data" data-amount=\'{"regional":{"us-west":4}}\'>$4</span>',
+    AZURE_PRICED + '<span class="price-data" data-amount=\'{"regional":{"us-west":4}}\'></span>',
+    AZURE_PRICED + '<span class="price-data" data-amount=\'{}\'>N/A</span>',
+    # Every table needs at least one confirmed price for the region.
+    '<span class="price-data" data-amount=\'{"regional":{"us-west":4}}\'>N/A</span>',
+])
+def test_azure_recipe_refuses_unconfirmed_not_sold_cells(tmp_path, browser, cells):
+    sources, html = azure_fixture(tmp_path, cell=cells)
+    result = render_fixture(browser, sources, html)
+    assert result.outcome == "unreachable"
+    assert result.body == b""
+
+
 @pytest.mark.parametrize("overrides", [{"region": "us-west"}, {"currency": "cad"}])
 def test_azure_recipe_refuses_wrong_table_selection(tmp_path, browser, overrides):
     cell = '<span class="price-data" data-amount=\'{"regional":{"us-east":4,"us-west":4}}\'><span class="price-value">$4</span></span>'

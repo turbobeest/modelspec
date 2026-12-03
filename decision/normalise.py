@@ -161,6 +161,10 @@ NORMALISERS: dict[str, RuleSet] = {
         # MODEL-235: a recipe of its own for the same reason as icon labels.
         RuleSet("html-header-buttons", "html", drop_tags=_HTML_DROP_TAGS,
                 header_buttons=True, data_buttons=True),
+        # MODEL-590: a page that serves its text to a client without scripts only
+        # inside <noscript> reads as a shell under html-default. A recipe of its own
+        # for the same reason as icon labels; every other source's text is unchanged.
+        RuleSet("html-noscript", "html", drop_tags=_HTML_DROP_TAGS - {"noscript"}),
         RuleSet("text-default", "text"),
         RuleSet("json-default", "json", strip_volatile=False, strip_tracking=False),
         RuleSet("pdf-pypdf-6.19.0-v1", "pdf", strip_volatile=False, strip_tracking=False),
