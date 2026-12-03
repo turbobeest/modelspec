@@ -21,12 +21,16 @@ commit SHA, never a branch name (``resolve_base``):
 Two logs are rotated into monthly segments (MODEL-599, ``decision.log_segments``):
 ``verification/log.jsonl`` and ``verification/queue/events.jsonl`` are frozen as segment 0,
 and appends go to ``<stem>-YYYY-MM.jsonl`` beside them, by the UTC month of the write. Each
-segment is a log under the rule above, and three more rules hold, by the UTC month of the check:
+segment is a log under the rule above, and three more rules hold:
 
-- a sealed segment (named for a month before the current one) is byte-identical to the base's,
-  and a sealed segment the base lacks is refused: no write lands in a closed month;
-- a segment named for a month after the current one is refused, as is a name of that shape
-  that names no month (the readers would skip it);
+- a sealed segment (named for a month before the month of the base commit, by its committer
+  date in UTC) is byte-identical to the base's, and a sealed segment the base lacks is refused:
+  no write lands in a month that had closed when the base was made. Sealing follows the base,
+  never the clock, so an append made in the base's month still passes when the check runs
+  after midnight (a run that crosses it, a PR merged on the 1st, a writer's prepare step on
+  the 1st whose base is the last commit of the month before);
+- a segment named for a month after the clock's (UTC, at the check) is refused, as is a name
+  of that shape that names no month (the readers would skip it);
 - once any segment of a log exists in the head, its legacy file is byte-identical to the
   base's (or absent from both): it may no longer grow.
 
@@ -210,12 +214,22 @@ def _kind(old: bytes, new: bytes) -> tuple[str, int]:
     return "edited", moved
 
 
+def commit_month(data: Path, rev: str) -> str:
+    """``YYYY-MM`` of a commit's committer date, in UTC."""
+    stamp = int(_git(data, "show", "-s", "--format=%ct", rev).decode().strip())
+    return month_of(datetime.fromtimestamp(stamp, UTC))
+
+
 def rotation_problems(old_tree: dict[str, tuple[str, str]], new_tree: dict[str, tuple[str, str]],
-                      now: datetime | None = None) -> list[str]:
-    """MODEL-599's rules for the rotated logs, by the UTC month of ``now`` (default the clock):
-    sealed segments byte-identical, no future or malformed segment, a frozen legacy file once
-    any segment exists. Object ids compare bytes: equal ids are equal bytes."""
+                      now: datetime | None = None, *, base_month: str | None = None
+                      ) -> list[str]:
+    """MODEL-599's rules for the rotated logs: a segment named for a month before
+    ``base_month`` (the base commit's month, UTC) is sealed and byte-identical; none is named
+    for a month after the clock's (``now``, default the clock) or for no month; the legacy file
+    is frozen once any segment exists. Without ``base_month`` the clock's month seals. Object
+    ids compare bytes: equal ids are equal bytes."""
     current = month_of(now)
+    sealed_before = base_month or current
     out: list[str] = []
     for legacy in ROTATED:
         directory, _, name = legacy.rpartition("/")
@@ -248,9 +262,10 @@ def rotation_problems(old_tree: dict[str, tuple[str, str]], new_tree: dict[str, 
             found = True
             if month > current:
                 out.append(f"{path}: a segment named for a future month ({current} now)")
-            elif month < current and old_tree.get(path) != new_tree[path]:
+            elif month < sealed_before and old_tree.get(path) != new_tree[path]:
                 change = "added" if path not in old_tree else "changed"
-                out.append(f"{path}: a sealed segment {change} (its month has ended)")
+                out.append(f"{path}: a sealed segment {change} "
+                           "(its month ended before the base commit)")
         if found and old_tree.get(legacy, ("", ""))[1] != new_tree.get(legacy, ("", ""))[1]:
             out.append(f"{legacy}: the legacy log is frozen once a segment exists; it changed")
     return out
@@ -261,7 +276,8 @@ def problems(data: Path, base: str, head: str, now: datetime | None = None) -> l
     counts. Raw git objects on both sides; a symlink or a mode change is a break. The rotated
     logs' rules (``rotation_problems``) are judged by the UTC month of ``now``."""
     old_tree, new_tree = _tree(data, base), _tree(data, head)
-    out: list[str] = rotation_problems(old_tree, new_tree, now)
+    out: list[str] = rotation_problems(old_tree, new_tree, now,
+                                       base_month=commit_month(data, base))
     for path in sorted(p for p in set(old_tree) | set(new_tree) if is_log(p)):
         if _symlinked(path, new_tree) or (path in old_tree and old_tree[path][0] == SYMLINK):
             out.append(f"{path}: a symlink at the log or a directory above it")

@@ -260,18 +260,23 @@ def test_leaderboard_refresh_reads_appended_lines_across_segments(tmp_path):
 # --- the guard ---------------------------------------------------------------------------------
 
 
-def git(root: Path, *args: str) -> str:
+def git(root: Path, *args: str, when: datetime | None = None) -> str:
+    import os
+
+    env = dict(os.environ)
+    if when is not None:  # the commit's dates: the guard seals by the base commit's month
+        env["GIT_COMMITTER_DATE"] = env["GIT_AUTHOR_DATE"] = when.isoformat()
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
-                          text=True).stdout.strip()
+                          text=True, env=env).stdout.strip()
 
 
-def commit(root: Path, files: dict[str, str]) -> str:
+def commit(root: Path, files: dict[str, str], when: datetime = DEC) -> str:
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text)
     git(root, "add", "-A")
     git(root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
-        "--allow-empty", "-m", "c")
+        "--allow-empty", "-m", "c", when=when)
     return git(root, "rev-parse", "HEAD")
 
 
@@ -305,9 +310,8 @@ def test_the_guard_refuses_an_edited_or_grown_sealed_segment(data):
     root, base = data
     head = commit(root, {"verification/queue/events-2026-11.jsonl": '{"n": 2}\n{"n": 3}\n'})
     assert found(root, base, head) == [
-        "verification/queue/events-2026-11.jsonl: a sealed segment changed (its month has ended)"]
-    # In November itself the same append is an append to the open segment.
-    assert found(root, base, head, NOV) == []
+        "verification/queue/events-2026-11.jsonl: a sealed segment changed (its month ended "
+        "before the base commit)"]
     edited = commit(root, {"verification/queue/events-2026-11.jsonl": '{"n": 9}\n{"n": 3}\n'})
     assert any("a sealed segment changed" in p for p in found(root, base, edited))
     assert any("edited" in p for p in found(root, base, edited))
@@ -317,7 +321,8 @@ def test_the_guard_refuses_a_new_sealed_segment(data):
     root, base = data
     head = commit(root, {"verification/log-2026-10.jsonl": '{"n": 2}\n'})
     assert found(root, base, head) == [
-        "verification/log-2026-10.jsonl: a sealed segment added (its month has ended)"]
+        "verification/log-2026-10.jsonl: a sealed segment added (its month ended before the "
+        "base commit)"]
 
 
 def test_the_guard_refuses_a_future_or_malformed_segment(data):
@@ -588,7 +593,8 @@ def test_the_guard_requires_regular_files_and_real_directories_in_the_head(data)
     # A submodule where the open segment would be, and a symlink where the queue's directory is.
     git(root, "update-index", "--add", "--cacheinfo",
         f"160000,{sha},verification/log-2026-12.jsonl")
-    git(root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "s")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "s",
+        when=DEC)
     head = git(root, "rev-parse", "HEAD")
     assert found(root, base, head) == [
         "verification/log-2026-12.jsonl: a segment that is not a regular file"]
@@ -618,3 +624,99 @@ def test_refile_refuses_when_the_verification_log_changed_since_planning(tmp_pat
     with pytest.raises(ValueError, match="verification log changed"):
         apply(plan)
     assert read_log(queue) == '{"n": 1}\n'
+
+
+# --- sealing follows the base commit's month (independent review) -----------------------------
+
+NOV_30_NOON = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+NOV_30_2359 = datetime(2026, 11, 30, 23, 59, tzinfo=UTC)
+DEC_31 = datetime(2026, 12, 31, 18, 0, tzinfo=UTC)
+JAN_1 = datetime(2027, 1, 1, 0, 30, tzinfo=UTC)
+
+
+@pytest.fixture
+def november(tmp_path):
+    """A data checkout whose main was last written in November."""
+    root = tmp_path / "data"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    commit(root, {"verification/queue/events.jsonl": '{"n": 0}\n',
+                  "verification/queue/events-2026-10.jsonl": '{"n": 1}\n'},
+           datetime(2026, 10, 20, tzinfo=UTC))
+    commit(root, {"verification/queue/events-2026-11.jsonl": '{"n": 2}\n'},
+           datetime(2026, 11, 25, tzinfo=UTC))
+    return root
+
+
+def edit_october(root: Path, base: str, when: datetime) -> list[str]:
+    """Edit the October segment on top of ``base``: sealed relative to a November base."""
+    return edit_segment(root, base, "verification/queue/events-2026-10.jsonl", when)
+
+
+def test_main_appended_in_november_passes_on_the_1st(november, monkeypatch):
+    """The reviewer's replay: two November commits append to November's segment. A writer's
+    prepare step (no base: main against its parent) passes on 30 November and on 1 December."""
+    root = november
+    head = commit(root, {"verification/queue/events-2026-11.jsonl": '{"n": 2}\n{"n": 3}\n'},
+                  NOV_30_NOON)
+    git(root, "update-ref", "refs/remotes/origin/main", head)
+    for name in ("GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "GITHUB_BASE_REF",
+                 "MODELSPEC_APPEND_ONLY_BASE"):
+        monkeypatch.delenv(name, raising=False)
+    assert guard.check(root, head=head, now=NOV_30_NOON) == []
+    assert guard.check(root, head=head, now=DEC) == []
+    parent = git(root, "rev-parse", f"{head}^1")
+    assert any("a sealed segment changed" in p
+               for p in edit_october(root, parent, DEC))
+
+
+def test_a_run_that_crosses_midnight(november):
+    """A run starts at 23:59 on 30 November (its base is main then) and writes on both sides of
+    midnight: an append to November's segment and December's first lines. Checked before and
+    after midnight, it passes; December's segment before midnight is a future month."""
+    root = november
+    base = git(root, "rev-parse", "HEAD")
+    head = commit(root, {"verification/queue/events-2026-11.jsonl": '{"n": 2}\n{"n": 3}\n'},
+                  NOV_30_2359)
+    assert guard.problems(root, base, head, NOV_30_2359) == []
+    assert guard.problems(root, base, head, DEC) == []
+    later = commit(root, {"verification/queue/events-2026-12.jsonl": '{"n": 4}\n'}, DEC)
+    assert guard.problems(root, base, later, DEC) == []
+    assert guard.problems(root, base, later, NOV_30_2359) == [
+        "verification/queue/events-2026-12.jsonl: a segment named for a future month "
+        "(2026-11 now)"]
+    assert any("a sealed segment changed" in p for p in edit_october(root, base, DEC))
+
+
+def test_a_pull_request_green_on_the_31st_and_merged_on_the_1st(tmp_path):
+    root = tmp_path / "data"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    commit(root, {"verification/queue/events.jsonl": '{"n": 0}\n',
+                  "verification/queue/events-2026-11.jsonl": '{"n": 1}\n'},
+           datetime(2026, 11, 20, tzinfo=UTC))
+    base = commit(root, {"verification/queue/events-2026-12.jsonl": '{"n": 2}\n'},
+                  datetime(2026, 12, 30, tzinfo=UTC))
+    git(root, "checkout", "-q", "-b", "pr")
+    pr = commit(root, {"verification/queue/events-2026-12.jsonl": '{"n": 2}\n{"n": 3}\n'},
+                DEC_31)
+    assert guard.problems(root, base, pr, DEC_31) == []  # green on the 31st
+    git(root, "checkout", "-q", "main")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "--no-ff",
+        "-m", "merge", "pr", when=JAN_1)
+    merged = git(root, "rev-parse", "HEAD")
+    assert guard.problems(root, base, merged, JAN_1) == []  # the push: before -> after
+    assert guard.problems(root, base, pr, JAN_1) == []  # the PR re-checked on the 1st
+    # The 1st's own prepare step: the merge against its first parent.
+    assert guard.problems(root, git(root, "rev-parse", f"{merged}^1"), merged, JAN_1) == []
+    # Still refused: November's segment is sealed relative to the December base.
+    assert any("a sealed segment changed" in p
+               for p in edit_segment(root, base, "verification/queue/events-2026-11.jsonl", JAN_1))
+
+
+def edit_segment(root: Path, base: str, path: str, when: datetime) -> list[str]:
+    """Rewrite a segment's line on top of ``base``, committed at ``when``; the guard's lines."""
+    git(root, "checkout", "-q", "-B", "edit", base)
+    head = commit(root, {path: '{"n": 9}\n'}, when)
+    git(root, "checkout", "-q", "main")
+    return guard.problems(root, base, head, when)
