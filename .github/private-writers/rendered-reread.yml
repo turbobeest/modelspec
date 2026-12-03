@@ -434,9 +434,32 @@ jobs:
           path: ${{ runner.temp }}/source-copies
           retention-days: 35
           if-no-files-found: ignore
+      - name: List the paths this run wrote
+        id: written
+        if: always()
+        working-directory: ${{ github.workspace }}/data
+        run: |
+          set -euo pipefail
+          # MODEL-599: create-pull-request runs one git add over every add-paths
+          # entry, and an entry that matches no file fails the whole add (a log
+          # segment before its first write, an offering a draft did not write).
+          # Pass only the files this run changed or created under the patterns.
+          written="$(git status --porcelain --untracked-files=all -- \
+            'registry/rendered-reread-state.json' \
+            'verification/log.jsonl' \
+            'verification/log-*.jsonl' \
+            'verification/rendered-reread-attempts.jsonl' \
+            'verification/queue/events.jsonl' \
+            'verification/queue/events-*.jsonl' \
+            'docs/evidence/g2-ios/MODEL-336-reread.json' | cut -c4-)"
+          {
+            echo 'paths<<WRITTEN_PATHS_EOF'
+            if [ -n "$written" ]; then echo "$written"; fi
+            echo 'WRITTEN_PATHS_EOF'
+          } >> "$GITHUB_OUTPUT"
       - name: Open the private rendered re-read report pull request
         id: pr
-        if: always()
+        if: (always()) && steps.written.outputs.paths != ''
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -444,14 +467,7 @@ jobs:
           branch: data/weekly-rendered-reread
           delete-branch: true
           draft: true
-          add-paths: |
-            registry/rendered-reread-state.json
-            verification/log.jsonl
-            verification/log-*.jsonl
-            verification/rendered-reread-attempts.jsonl
-            verification/queue/events.jsonl
-            verification/queue/events-*.jsonl
-            docs/evidence/g2-ios/MODEL-336-reread.json
+          add-paths: ${{ steps.written.outputs.paths }}
           signoff: true
           commit-message: |-
             data: weekly rendered-source re-verification (MODEL-336)

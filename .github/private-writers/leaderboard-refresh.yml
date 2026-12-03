@@ -335,23 +335,38 @@ jobs:
               fit_pull_request_body(opening + report + closing), encoding="utf-8",
           )
           PY
+      - name: List the paths this run wrote
+        id: written
+        working-directory: ${{ github.workspace }}/data
+        run: |
+          set -euo pipefail
+          # MODEL-599: create-pull-request runs one git add over every add-paths
+          # entry, and an entry that matches no file fails the whole add (a log
+          # segment before its first write, an offering a draft did not write).
+          # Pass only the files this run changed or created under the patterns.
+          written="$(git status --porcelain --untracked-files=all -- \
+            'models/**' \
+            'registry/source-redirects.json' \
+            'reports/evidence-reread/**' \
+            'verification/cited-reread-requests.jsonl' \
+            'verification/log.jsonl' \
+            'verification/log-*.jsonl' \
+            'verification/queue/events.jsonl' \
+            'verification/queue/events-*.jsonl' | cut -c4-)"
+          {
+            echo 'paths<<WRITTEN_PATHS_EOF'
+            if [ -n "$written" ]; then echo "$written"; fi
+            echo 'WRITTEN_PATHS_EOF'
+          } >> "$GITHUB_OUTPUT"
       - name: Open the score-only pull request
         id: pr
-        if: inputs.dry_run != true && (steps.result.outputs.updates != '0' || steps.records.outputs.changed == 'true')
+        if: (inputs.dry_run != true && (steps.result.outputs.updates != '0' || steps.records.outputs.changed == 'true')) && steps.written.outputs.paths != ''
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           branch: data/weekly-leaderboard-refresh
           delete-branch: true
-          add-paths: |
-            models/**
-            registry/source-redirects.json
-            reports/evidence-reread/**
-            verification/cited-reread-requests.jsonl
-            verification/log.jsonl
-            verification/log-*.jsonl
-            verification/queue/events.jsonl
-            verification/queue/events-*.jsonl
+          add-paths: ${{ steps.written.outputs.paths }}
           signoff: true
           commit-message: |-
             data: refresh live-board observations (MODEL-124)

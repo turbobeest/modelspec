@@ -550,21 +550,36 @@ jobs:
             echo "::warning::${last}"
             printf 'Run: %s\n\nprice-reread-report\n' "$RUN_URL" > "$RUNNER_TEMP/pr-body.md"
           fi
+      - name: List the paths this run wrote
+        id: written
+        working-directory: ${{ github.workspace }}/data
+        run: |
+          set -euo pipefail
+          # MODEL-599: create-pull-request runs one git add over every add-paths
+          # entry, and an entry that matches no file fails the whole add (a log
+          # segment before its first write, an offering a draft did not write).
+          # Pass only the files this run changed or created under the patterns.
+          written="$(git status --porcelain --untracked-files=all -- \
+            'offerings/**' \
+            'verification/log.jsonl' \
+            'verification/log-*.jsonl' \
+            'verification/queue/events.jsonl' \
+            'verification/queue/events-*.jsonl' \
+            'verification/final-hosts.json' | cut -c4-)"
+          {
+            echo 'paths<<WRITTEN_PATHS_EOF'
+            if [ -n "$written" ]; then echo "$written"; fi
+            echo 'WRITTEN_PATHS_EOF'
+          } >> "$GITHUB_OUTPUT"
       - name: Open the re-read pull request
         id: pr
-        if: inputs.dry_run != true && steps.result.outputs.changes != '0'
+        if: (inputs.dry_run != true && steps.result.outputs.changes != '0') && steps.written.outputs.paths != ''
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           branch: data/weekly-price-reread
           delete-branch: true
-          add-paths: |
-            offerings/**
-            verification/log.jsonl
-            verification/log-*.jsonl
-            verification/queue/events.jsonl
-            verification/queue/events-*.jsonl
-            verification/final-hosts.json
+          add-paths: ${{ steps.written.outputs.paths }}
           signoff: true
           commit-message: |-
             data: re-read prices and plans (MODEL-217)
@@ -600,22 +615,37 @@ jobs:
             echo "::warning::${last}"
             printf 'Run: %s\n\nprice-reread-report\n' "$RUN_URL" > "$RUNNER_TEMP/reconfirm-body.md"
           fi
+      - name: List the paths this run wrote
+        id: written_reconfirm
+        working-directory: ${{ github.workspace }}/data
+        run: |
+          set -euo pipefail
+          # MODEL-599: create-pull-request runs one git add over every add-paths
+          # entry, and an entry that matches no file fails the whole add (a log
+          # segment before its first write, an offering a draft did not write).
+          # Pass only the files this run changed or created under the patterns.
+          written="$(git status --porcelain --untracked-files=all -- \
+            'verification/log.jsonl' \
+            'verification/log-*.jsonl' \
+            'verification/queue/events.jsonl' \
+            'verification/queue/events-*.jsonl' \
+            'verification/final-hosts.json' \
+            'offerings/**' | cut -c4-)"
+          {
+            echo 'paths<<WRITTEN_PATHS_EOF'
+            if [ -n "$written" ]; then echo "$written"; fi
+            echo 'WRITTEN_PATHS_EOF'
+          } >> "$GITHUB_OUTPUT"
       - name: Open the reconfirmation pull request
         id: pr_reconfirm
-        if: steps.reconfirm.outputs.log_only == 'true'
+        if: (steps.reconfirm.outputs.log_only == 'true') && steps.written_reconfirm.outputs.paths != ''
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           branch: data/weekly-price-reconfirm
           delete-branch: true
           # The guard above allows only reconfirmations and dated citations here.
-          add-paths: |
-            verification/log.jsonl
-            verification/log-*.jsonl
-            verification/queue/events.jsonl
-            verification/queue/events-*.jsonl
-            verification/final-hosts.json
-            offerings/**
+          add-paths: ${{ steps.written_reconfirm.outputs.paths }}
           signoff: true
           commit-message: |-
             data: reconfirm prices and plans (MODEL-217)
