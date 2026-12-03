@@ -508,11 +508,37 @@ jobs:
           # runs under GitHub's default `bash -e`; `set -uo pipefail` above does
           # not turn that off, so any unguarded non-zero exit — including one
           # inside `x=$(...)` — ends the run on the spot with no annotation.
+          #
+          # MODEL-597: a request that got no HTTP response at all (curl failed
+          # and reported code 000: refused, reset, DNS, TLS or connect timeout)
+          # is tried again, up to `probe_tries` tries with a short backoff, and
+          # each retry is logged. Any HTTP response, right or wrong, is final:
+          # the checks below see it on the first try. The health poll sets
+          # probe_tries=1 because it is already a retry loop with a deadline.
+          # probe_retries_left caps retries for the whole step, so stalls on many
+          # requests cannot add more than a few minutes before a rollback.
+          probe_tries=3
+          probe_retries_left=3
           probe() {
             probe_path="$1"; shift
-            : > body.json
-            status=$(curl -sS -o body.json -w '%{http_code}' --max-time 60 \
-              "https://${host}${probe_path}" "${auth[@]}" "$@") || status=000
+            local try=1 code rc
+            while :; do
+              : > body.json
+              rc=0
+              code=$(curl -sS -o body.json -w '%{http_code}' --max-time 60 \
+                "https://${host}${probe_path}" "${auth[@]}" "$@") || rc=$?
+              if [ "$rc" = 0 ]; then status="$code"; return 0; fi
+              status=000
+              # Retry only curl's no-response exits: DNS (6), connect (7), timeout
+              # (28), TLS (35), empty reply (52), send or receive failure (55, 56).
+              case "$rc" in 6|7|28|35|52|55|56) ;; *) return 0 ;; esac
+              if [ "${code:-000}" != 000 ] || [ "$try" -ge "$probe_tries" ] \
+                || [ "$probe_retries_left" -le 0 ]; then return 0; fi
+              probe_retries_left=$((probe_retries_left - 1))
+              echo "::warning::transport retry ${try}/$((probe_tries - 1)): ${probe_path} got no HTTP response (curl exit ${rc}); trying again in $((try * 3))s"
+              sleep $((try * 3))
+              try=$((try + 1))
+            done
           }
 
           # What the last response actually was, on one line: status, the
@@ -555,6 +581,7 @@ jobs:
           #    not a reason to abort: parsing it as JSON is what failed the
           #    deploy of e0265a5 on a Worker that was already live and correct.
           deadline=$((SECONDS + 300)); commit=""
+          probe_tries=1
           while [ "$SECONDS" -lt "$deadline" ]; do
             probe /v1/health
             commit=$(field service_commit)
@@ -573,6 +600,7 @@ jobs:
             fail "the deployed Worker cannot read the published export (export_loaded=${loaded:-none}). Read last_error in the digest."
           fi
           echo "fresh deployment on ${GITHUB_SHA}, export loaded"
+          probe_tries=3
 
           # 2. The bare root answers honestly. It used to 522, which reads like an
           #    outage; the route now covers the whole host and the Worker 404s
