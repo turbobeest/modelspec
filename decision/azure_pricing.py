@@ -22,7 +22,7 @@ _SELECTED_PRICES_READY = r"""() => {
             } catch {
                 return false;
             }
-            if (!amounts) return false;
+            if (!amounts || typeof amounts !== 'object' || Array.isArray(amounts)) return false;
             if (!Object.hasOwn(amounts, region)) {
                 // A deployment not sold in the selected region shows exactly "N/A" and
                 // no price value (MODEL-590). Any other text fails closed.

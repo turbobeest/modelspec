@@ -501,6 +501,9 @@ def test_azure_recipe_accepts_a_deployment_not_sold_in_the_region(tmp_path, brow
     AZURE_PRICED + '<span class="price-data" data-amount=\'{"regional":{"us-west":4}}\'>$4</span>',
     AZURE_PRICED + '<span class="price-data" data-amount=\'{"regional":{"us-west":4}}\'></span>',
     AZURE_PRICED + '<span class="price-data" data-amount=\'{}\'>N/A</span>',
+    AZURE_PRICED + '<span class="price-data" data-amount=\'{"regional":[4]}\'>N/A</span>',
+    AZURE_PRICED + '<span class="price-data" data-amount=\'{"regional":"us-west"}\'>N/A</span>',
+    AZURE_PRICED + '<span class="price-data" data-amount=\'{"regional":true}\'>N/A</span>',
     # Every table needs at least one confirmed price for the region.
     '<span class="price-data" data-amount=\'{"regional":{"us-west":4}}\'>N/A</span>',
 ])

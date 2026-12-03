@@ -10,7 +10,9 @@ TEXT = "Gemini pricing: input $1.00 per 1M tokens, output $4.00 per 1M tokens."
 PAGE = (
     "<html><head><title>Pricing</title><script>app()</script></head><body>"
     "<div id='root'></div>"
-    f"<noscript><main><h2>gemini-x</h2><p>{TEXT}</p></main></noscript>"
+    "<noscript><main><h2>gemini-x</h2>"
+    + "".join(f"<p>Row {n}: {TEXT}</p>" for n in range(40))
+    + "</main></noscript>"
     "</body></html>"
 ).encode()
 
@@ -35,3 +37,19 @@ def test_shell_check_follows_the_source_recipe(tmp_path):
     with pytest.raises(ShellPageError):
         store.check_shell(PAGE, fingerprint_bytes(PAGE), url, (), ShellCheck("html-default"))
     store.check_shell(PAGE, fingerprint_bytes(PAGE), url, (), ShellCheck("html-noscript"))
+
+
+@pytest.mark.parametrize("notice", [
+    "You need to enable JavaScript to run this app. Please turn it on and reload.",
+    "This page requires JavaScript. " * 40,
+])
+def test_a_noscript_notice_is_still_a_shell(tmp_path, notice):
+    page = f"<html><body><div id='root'></div><noscript>{notice}</noscript></body></html>".encode()
+    store = CopyStore(tmp_path)
+    with pytest.raises(ShellPageError, match="text_below_2000_chars"):
+        store.check_shell(page, fingerprint_bytes(page), "https://example.com/app", (),
+                          ShellCheck("html-noscript"))
+
+
+def test_html_default_keeps_its_forty_character_floor():
+    assert NORMALISERS["html-default"].shell_min_chars is None
