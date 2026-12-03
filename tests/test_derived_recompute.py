@@ -7,6 +7,7 @@ in-repo data. Fixtures are synthetic: no card, copy or value from real data.
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -353,25 +354,42 @@ def test_each_device_file_is_read_once_for_both_the_hash_and_the_parse(repo, tmp
                                                                         monkeypatch) -> None:
     root, manifest = repo
     hardware = (root / "hardware").resolve()
-    reads: list[str] = []
-    read_bytes, read_text = Path.read_bytes, Path.read_text
+    opened: list[str] = []
+    real_open = os.open
 
-    def counted_bytes(self: Path) -> bytes:
-        if self.resolve().parent == hardware:
-            reads.append(self.name)
-        return read_bytes(self)
+    def counted_open(path, *args, **kwargs):
+        if Path(path).parent == hardware:
+            opened.append(Path(path).name)
+        return real_open(path, *args, **kwargs)
 
-    def counted_text(self: Path, *args, **kwargs) -> str:
-        if self.resolve().parent == hardware:
-            reads.append(self.name)
-        return read_text(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "read_bytes", counted_bytes)
-    monkeypatch.setattr(Path, "read_text", counted_text)
+    monkeypatch.setattr(dr.os, "open", counted_open)
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("read outside one open"))
     result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
                       _regions(root, tmp_path), [], today=TODAY)
     assert result.outcome == "verified", result.reason
-    assert sorted(reads) == sorted(f"{device}.yaml" for device in DEVICES)
+    assert sorted(opened) == sorted(f"{device}.yaml" for device in DEVICES)
+
+
+def test_a_device_file_swapped_for_an_outside_link_after_the_check_is_refused(
+        repo, tmp_path, monkeypatch) -> None:
+    root, manifest = repo
+    outside = tmp_path / "outside.yaml"
+    outside.write_text(yaml.safe_dump({"id": "large", "memory": {"capacity_gb": 32}}))
+    target = (root / "hardware" / "large.yaml").resolve()
+    real_open = os.open
+
+    def swapping_open(path, *args, **kwargs):
+        if Path(path) == target and not target.is_symlink():
+            target.unlink()
+            target.symlink_to(outside)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(dr.os, "open", swapping_open)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+    assert "changed while it was read" in result.reason
 
 
 def test_the_snapshot_hash_and_devices_come_from_the_same_bytes(repo) -> None:
@@ -420,3 +438,21 @@ def test_a_run_skips_a_deeply_nested_card_and_goes_on(repo, tmp_path) -> None:
     outcomes = {r.target.id: r.outcome for r in report.results}
     assert outcomes == {f"{other}#model.fits_hardware": "skipped",
                         f"{SUBJECT}#model.fits_hardware": "verified"}
+
+
+def test_the_script_skips_a_refused_card_and_goes_on(tmp_path) -> None:
+    from scripts.model_174_verify_derived import verify_hardware
+
+    root = tmp_path / "data"
+    _write_repo(root, openness="closed_weights", derivation_parameters=None)
+    other = "lab/deep-model"
+    (root / "models" / f"{other}.md").write_text("---\nmodel_id: " + DEEP + "\n---\n")
+    (root / "premier").mkdir()
+    (root / "premier" / "slice-1.yaml").write_text(
+        yaml.safe_dump({"models": [{"model_id": other}, {"model_id": SUBJECT}]}))
+    directory = tmp_path / "verification"
+    skipped: list[str] = []
+    count = verify_hardware(CopyStore(tmp_path / "empty-store"), v.VerificationLog(directory),
+                            v.Queue(directory), root=root, today=TODAY, skipped=skipped)
+    assert skipped == [other]
+    assert count == 2

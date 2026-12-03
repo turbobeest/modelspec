@@ -29,7 +29,9 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
 import re
+import stat
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -96,15 +98,39 @@ def _inside(base: Path, relative: Path) -> Path | None:
     return path if path.is_relative_to(resolved_base) else None
 
 
-def _hardware_files(root: Path) -> list[Path]:
-    """The device files under ``root/hardware``; one that resolves outside it is refused."""
+def _read_inside(root: Path, relative: Path) -> bytes:
+    """The bytes of ``root / relative``, read through one descriptor that is checked to be
+    the in-repo file. The resolved path is opened without following a final link, and the
+    open file must still be the file that path resolves to, so a file swapped for a link
+    outside the data root between the check and the read is refused, not read."""
+    resolved = _inside(root, relative)
+    if resolved is None:
+        raise RecomputeRefusedError("a device file resolves outside the data repository")
+    try:
+        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        raise RecomputeRefusedError("a device file changed while it was read") from None
+    with os.fdopen(fd, "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        try:
+            now = os.stat(resolved, follow_symlinks=False)
+        except OSError:
+            now = None
+        if (not stat.S_ISREG(opened.st_mode) or now is None
+                or _inside(root, relative) != resolved
+                or (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino)):
+            raise RecomputeRefusedError("a device file changed while it was read")
+        return handle.read()
+
+
+def _hardware_files(root: Path) -> list[tuple[str, bytes]]:
+    """The device files under ``root/hardware``, each read once; one that resolves
+    outside the data root is refused."""
     files = []
     for path in sorted((root / "hardware").glob("*.yaml")):
         if path.name == "_schema.yaml":
             continue
-        if _inside(root, Path("hardware") / path.name) is None:
-            raise RecomputeRefusedError("a device file resolves outside the data repository")
-        files.append(path)
+        files.append((path.name, _read_inside(root, Path("hardware") / path.name)))
     return files
 
 
@@ -148,17 +174,17 @@ def hardware_snapshot(root: Path) -> tuple[str, tuple[DeviceInput, ...]]:
     The hash and the device parse use the same bytes, so a file that changes
     between the two can never be hashed in one state and parsed in another.
     """
-    files = [(path.name, path.read_bytes()) for path in _hardware_files(root)]
+    files = _hardware_files(root)
     return _manifest_of(files), _devices_from(files)
 
 
 def hardware_registry_hash(root: Path) -> str:
     """The manifest hash of ``root/hardware`` that a derived fact cites."""
-    return _manifest_of((path.name, path.read_bytes()) for path in _hardware_files(root))
+    return _manifest_of(_hardware_files(root))
 
 
 def hardware_devices(root: Path) -> tuple[DeviceInput, ...]:
-    return _devices_from((path.name, path.read_bytes()) for path in _hardware_files(root))
+    return _devices_from(_hardware_files(root))
 
 
 def recompute_fit(
