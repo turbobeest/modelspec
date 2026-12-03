@@ -28,19 +28,21 @@ from __future__ import annotations
 
 import argparse
 import html
+import http.client
 import os
 import subprocess
 import re
 import shutil
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import date
 from pathlib import Path
 
 from pipeline import (agent_ready, brand, entity, landing, landing_chrome, public_data, security_headers,
-                      social_cards, structured_data)
+                      social_cards, structured_data, transport_retry)
 
 BASE = "https://modelspec.dev"
 
@@ -455,10 +457,16 @@ def smoke(origin: str, fetch=None) -> list[str]:
     def get(url: str) -> tuple[int, dict[str, str], bytes]:
         request = urllib.request.Request(url, headers={"User-Agent": "modelspec-smoke"})
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            # MODEL-597: retried only when no HTTP response arrived.
+            with transport_retry.open_with_retry(
+                    lambda: urllib.request.urlopen(request, timeout=30),
+                    urllib.parse.urlsplit(url).path or "/") as response:
                 return response.status, {k.lower(): v for k, v in response.headers.items()}, response.read()
         except urllib.error.HTTPError as error:
             return error.code, {}, b""
+        except (OSError, http.client.HTTPException):
+            # Reported as status 0, never as exception text in a public log.
+            return 0, {}, b""
 
     fetch = fetch or get
     failed: list[str] = []

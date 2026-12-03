@@ -5,8 +5,11 @@ import json
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
+
+from pipeline.transport_retry import open_with_retry
 
 # Deny new exports by default. Class-fit examples use only the frozen image.
 KEEP_API = {"build.json", "coverage.json", "rank/profiles.json", "rank/class-fit.json", "feedback/v1.schema.json"}
@@ -90,7 +93,9 @@ def smoke(origin: str, fetch=None) -> list[str]:
     def get(url):
         request = urllib.request.Request(url, headers={"User-Agent": "modelspec-smoke"})
         try:
-            response = urllib.request.urlopen(request, timeout=30)
+            # MODEL-597: retried only when no HTTP response arrived.
+            response = open_with_retry(lambda: urllib.request.urlopen(request, timeout=30),
+                                       urllib.parse.urlsplit(url).path or "/")
         except urllib.error.HTTPError as error:
             response = error
         with response:

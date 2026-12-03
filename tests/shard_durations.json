@@ -389,6 +389,7 @@
   "tests/test_subscription_sources.py": 0.165,
   "tests/test_surface_lint.py": 103.278,
   "tests/test_tier_policy_bundle.py": 0.013,
+  "tests/test_transport_retry.py": 2.5,
   "tests/test_tui_auth_grok.py": 0.011,
   "tests/test_tui_harness.py": 15.973,
   "tests/test_tui_judge_panel.py": 0.29,
