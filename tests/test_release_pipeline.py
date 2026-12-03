@@ -455,3 +455,34 @@ elif args != ['auth', 'setup-git']:
     receipt = json.loads((scratch / "receipt.json").read_text())
     assert "--draft" in receipt and receipt[receipt.index("--head") + 1] == draft.branch
     assert git(second, "ls-remote", "origin", draft.branch).split()[0] == pushed
+
+
+@pytest.mark.parametrize(
+    ("leg", "selected", "ok"),
+    [
+        ({"signal": "blog/releases/a.yaml"}, "", True),
+        ({"signal": "blog/releases/a.yaml"}, "blog/releases/a.yaml", True),
+        ({"signal": "blog/releases/b.yaml"}, "blog/releases/a.yaml", False),
+        ({"signal": "blog/releases/missing.yaml"}, "", False),
+        ({"signal": "blog/releases/../a.yaml"}, "", False),
+        ({"signal": "blog/releases/a.yaml", "extra": "x"}, "", False),
+        ({"signal": ["blog/releases/a.yaml"]}, "", False),
+        ({}, "", False),
+        ({"signal": "blog/releases/a.yaml"}, "blog/releases/$(x).yaml", False),
+        ({"signal": "blog/releases/" + "a" * 2000 + ".yaml"}, "", False),
+    ],
+)
+def test_draft_job_validates_its_matrix_leg_before_using_it(tmp_path, leg, selected, ok):
+    """MODEL-583: the secret-holding job recomputes the signal list and fails closed."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release-breakdown.yml").read_text())
+    steps = workflow["jobs"]["draft"]["steps"]
+    step = next(s for s in steps if s.get("id") == "validate-job-outputs")
+    (tmp_path / "blog/releases").mkdir(parents=True)
+    for name in ("a.yaml", "b.yaml"):
+        (tmp_path / "blog/releases" / name).write_text("x: 1\n")
+    path = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
+    env = {"PATH": path, "LEG": json.dumps(leg), "SELECTED": selected}
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True
+    )
+    assert (result.returncode == 0) is ok, result.stderr
