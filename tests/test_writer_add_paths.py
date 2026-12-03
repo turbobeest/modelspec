@@ -215,3 +215,13 @@ def test_a_path_add_paths_cannot_pass_literally_fails_the_step(checkout: Path, t
     result = _run_listing(checkout, listing, tmp_path)
     assert result.returncode != 0
     assert "cannot pass to add-paths literally" in result.stdout
+
+
+def test_a_newline_in_a_name_cannot_forge_a_second_record(checkout: Path,
+                                                          tmp_path: Path) -> None:
+    (checkout / "unrelated.txt").write_text("x\n")
+    (checkout / "offerings/p/lab/first.yaml\n?? unrelated.txt").write_text("x\n")
+    listing, _pr = _pull_request_steps("price-reread")[0]
+    result = _run_listing(checkout, listing, tmp_path)
+    assert result.returncode != 0
+    assert "cannot pass to add-paths literally" in result.stdout
