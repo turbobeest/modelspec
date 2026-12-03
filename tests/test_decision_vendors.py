@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import schema
 from decision import contract as c
 from decision.contract import SpecError, parse_spec
 from decision.engine import decide
@@ -22,6 +23,8 @@ from decision.snapshot import build_snapshot, load_snapshot_bytes
 from tests.plan_records import CONTEXT, CURSOR_COVERS, CURSOR_PRO, MAX, OPUS, vendor_inputs
 
 ROOT = Path(__file__).parents[1]
+# Read before the autouse fixture below pins private_data to False for registry errors.
+CURATED_DATA = schema.private_data(ROOT)
 KEY = b"model-205-test-key"
 CURSOR = {"kind": "coding_tool", "harness": "cursor"}
 
@@ -88,8 +91,9 @@ def _without_provider_labs(root: Path) -> str:
     must not depend on which of the two the test runs against.
     """
     path = root / "providers.yaml"
-    text = re.sub(r"(?m)^    lab: \S+\n", "", path.read_text(encoding="utf-8"))
+    text = re.sub(r"(?m)^[ \t]+lab:[^\n]*\n", "", path.read_text(encoding="utf-8"))
     path.write_text(text, encoding="utf-8")
+    assert all(p.lab is None for p in load(root).providers()), "a provider still names a lab"
     return text
 
 
@@ -253,13 +257,14 @@ def test_the_repository_records_each_vendors_plans_through_its_own_tool() -> Non
     pro = plans["cursor/subscription/pro"]
     assert pro["offering.subscription.price"].value == 20
     assert "anthropic/claude-opus-5-5" in pro["offering.subscription.models_covered"].value
-    # The Premium seat is relative to the Standard seat, 5x. Curated data may hold
-    # the pair unknown when its reader cannot return the sentence (MODEL-600); then
-    # both are unknown, with no value. Never one without the other, never another plan.
+    # The Premium seat is relative to the Standard seat, 5x. The public image holds
+    # both known. Curated data may hold the pair unknown when its reader cannot
+    # return the sentence (MODEL-600): then both unknown with no value, never one
+    # without the other, never another plan.
     premium = plans["cursor/subscription/teams-premium"]
     relative = premium["offering.subscription.allowance.relative_to"]
     multiplier = premium["offering.subscription.allowance.multiplier"]
-    if relative.state == "known" or multiplier.state == "known":
+    if not CURATED_DATA or relative.state == "known" or multiplier.state == "known":
         assert relative.value == "cursor/subscription/teams-standard"
         assert multiplier.value == 5
     else:
