@@ -7,6 +7,7 @@ in-repo data. Fixtures are synthetic: no card, copy or value from real data.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -14,14 +15,18 @@ import pytest
 import yaml
 
 from decision import derived_recompute as dr
+from decision import registry
 from decision import verify as v
 from decision.model import (
     DETERMINISTIC,
     SourceRef,
     TargetRef,
     VerificationActor,
+    value_hash,
     verification_row_counts,
 )
+from decision.hardware import FORMULA
+from decision.snapshot import SnapshotInputs, _Compiler
 from decision.sources import CopyStore
 
 TODAY = date(2026, 12, 3)
@@ -30,6 +35,8 @@ ESTIMATE = "modelspec-estimate-hardware-fit"
 PAGE = "lab-model-page"
 SUBJECT = "lab/open-model"
 PARAMETERS = 1_000_000_000
+QUANT_BYTES = str(dict(sorted({"bf16": 2.0, "fp16": 2.0, "fp8": 1.0, "int4": 0.5, "int8": 1.0,
+                               "q4": 0.5, "q5": 0.625, "q6": 0.75}.items())))
 
 DEVICES = {
     "small": {"memory": {"capacity_gb": 0.5}},
@@ -51,7 +58,8 @@ def _sources_yaml() -> list[dict]:
 
 
 def _write_repo(root: Path, *, openness: str = "open_weights", parameters: int = PARAMETERS,
-                derivation_parameters: int | None = PARAMETERS) -> str:
+                derivation_parameters: int | None = PARAMETERS,
+                quant_bytes: str = QUANT_BYTES) -> str:
     (root / "hardware").mkdir(parents=True)
     (root / "hardware" / "_schema.yaml").write_text("{}\n")
     for device_id, body in DEVICES.items():
@@ -63,10 +71,13 @@ def _write_repo(root: Path, *, openness: str = "open_weights", parameters: int =
     manifest = dr.hardware_registry_hash(root)
     derivation = {
         "method": dr.DERIVATION_METHOD,
+        "formula": FORMULA,
         "inputs": {
             "weights_openness": openness,
-            "parameters_total": derivation_parameters if openness == "open_weights" else None,
+            "parameters_total": derivation_parameters,
             "working_allowance": 0.25,
+            "quant_bytes": quant_bytes,
+            "has_device_unknowns": "true" if openness == "open_weights" else "false",
             "model_snapshot_ref": "sha256:" + "a" * 64,
             "hardware_registry_sha256": manifest,
             "hardware_device_count": len(DEVICES),
@@ -142,7 +153,7 @@ def test_a_wrong_derived_value_is_a_mismatch(repo, tmp_path) -> None:
 
 def test_closed_weights_recompute_to_no_device(tmp_path) -> None:
     root = tmp_path / "data"
-    manifest = _write_repo(root, openness="closed_weights")
+    manifest = _write_repo(root, openness="closed_weights", derivation_parameters=None)
     result = v.verify(_claim("model.fits_hardware", [], ESTIMATE, manifest, "method"),
                       _regions(root, tmp_path), [], today=TODAY)
     assert result.outcome == "verified", result.reason
@@ -235,3 +246,55 @@ def test_the_derivations_snapshot_ref_is_provenance_not_a_copy_read(repo, tmp_pa
                       _regions(root, tmp_path), [], today=TODAY)
     assert result.outcome == "verified"
     assert not any((tmp_path / "empty-store").glob("**/*"))
+
+
+def test_a_closed_weights_derivation_naming_a_parameter_count_is_refused(tmp_path) -> None:
+    root = tmp_path / "data"
+    manifest = _write_repo(root, openness="closed_weights")
+    result = v.verify(_claim("model.fits_hardware", [], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+
+
+def test_a_derivation_with_other_quantisation_widths_is_refused(tmp_path) -> None:
+    root = tmp_path / "data"
+    manifest = _write_repo(root, quant_bytes=str({"fp4": 0.25}))
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert "quantisation widths" in result.reason
+
+
+def test_a_claim_whose_target_is_not_its_subject_and_facet_is_refused(repo, tmp_path) -> None:
+    root, manifest = repo
+    claim = _claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method")
+    lying = replace(claim, target=TargetRef(kind="fact", id=f"{SUBJECT}#model.parameters_total"))
+    result = v.verify(lying, _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+
+
+def _recompute_row(target_id: str, kind: str = "fact", value=None) -> dict:
+    return {
+        "target": {"kind": kind, "id": target_id, "value_hash": value_hash(value)},
+        "collector": COLLECTOR.model_dump(),
+        "verifier": dr.RECOMPUTE.model_dump(),
+        "method": dr.RECOMPUTE_METHOD,
+        "outcome": "verified",
+        "date": TODAY.isoformat(),
+    }
+
+
+def test_a_recompute_row_on_an_evidence_target_never_counts() -> None:
+    row = _recompute_row(f"{SUBJECT}#model.fits_hardware", kind="evidence")
+    assert not verification_row_counts(row, retire=True)
+
+
+def test_snapshot_admission_checks_the_facts_own_facet_not_its_id() -> None:
+    # A page fact whose id merely ends in a derived facet is not decided by a recompute row.
+    rid = f"{SUBJECT}#model.fits_hardware"
+    row = _recompute_row(rid, value=PARAMETERS)
+    compiler = _Compiler(SnapshotInputs(sources={}, verifications=[row], retire_rsp=True),
+                         registry.default(), None, TODAY)
+    assert compiler._verdicts("fact", rid, None, PARAMETERS, "model.parameters_total")[0] is None
+    assert compiler._verdicts("fact", rid, None, PARAMETERS, "model.fits_hardware")[0] == row

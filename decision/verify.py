@@ -8394,6 +8394,9 @@ def _verify_derived(claim: Claim, regions: Regions, today: date) -> Result:
     No page is read and no reader runs. Anything ``derived_recompute.recompute``
     refuses is skipped, never verified: a recompute is not a page reading.
     """
+    if claim.target.kind != "fact" or claim.target.id != f"{claim.subject}#{claim.field}":
+        return Result(claim.target, "skipped", reason="derived recompute refused: the target "
+                      "is not this subject's fact for this facet")
     kind_of = getattr(regions, "source_kind", None)
     try:
         expected = recompute(

@@ -27,6 +27,7 @@ The rule that matters most: a recompute is never a reading of a page fact.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -57,6 +58,10 @@ RECOMPUTE = VerificationActor(
 _QUANT_BYTES = (2.0, 2.0, 1.0, 1.0, 0.75, 0.625, 0.5)
 _WORKING_ALLOWANCE = 0.25
 _SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
+_FORMULA = (
+    "parameters_total * bytes_per_parameter <= "
+    "memory_capacity_gb * (1 - working_allowance) * 1e9"
+)
 
 
 class RecomputeRefusedError(ValueError):
@@ -199,6 +204,14 @@ def recompute(
         raise RecomputeRefusedError("the derivation's device count differs from the in-repo registry")
     if inputs.get("working_allowance") != _WORKING_ALLOWANCE:
         raise RecomputeRefusedError("the derivation names another working allowance")
+    if derivation.get("formula") != _FORMULA:
+        raise RecomputeRefusedError("the derivation names another formula")
+    try:
+        widths = ast.literal_eval(str(inputs.get("quant_bytes")))
+    except (ValueError, SyntaxError):
+        widths = None
+    if not isinstance(widths, dict) or {float(w) for w in widths.values()} != set(_QUANT_BYTES):
+        raise RecomputeRefusedError("the derivation names other quantisation widths")
     snapshot = inputs.get("model_snapshot_ref")
     if not isinstance(snapshot, str) or not _SHA256.fullmatch(snapshot):
         raise RecomputeRefusedError("the derivation records no model_snapshot_ref")
@@ -215,9 +228,13 @@ def recompute(
         parameters = value
     elif openness != "closed_weights":
         raise RecomputeRefusedError("the card's weights openness leaves the fit unknown")
+    elif inputs.get("parameters_total") is not None:
+        raise RecomputeRefusedError("a closed-weights derivation names a parameter count")
     fits, indeterminate = recompute_fit(openness, parameters, devices)
     if fits is None:
         raise RecomputeRefusedError("the in-repo inputs leave every device unknown")
+    if inputs.get("has_device_unknowns") != str(bool(indeterminate)).lower():
+        raise RecomputeRefusedError("the derivation's has_device_unknowns differs from the inputs")
     return fits if facet == "model.fits_hardware" else indeterminate
 
 
