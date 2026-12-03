@@ -1866,6 +1866,10 @@ HIGHER_EFFORT_ON_BOARD = (
     "not rewritten, MODEL-123 keeps the highest-effort row"
 )
 
+#: Row cells that make two same-name rows different runs, not effort levels of one:
+#: the agent or harness, and the board's own release or version of the benchmark.
+_RUN_CELLS = ("agent", "harness", "version")
+
 #: Effort levels, lowest first. A row with no level, or ``default``, is below them all.
 _EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max")
 
@@ -1896,7 +1900,8 @@ def _higher_effort_row(
 ) -> Mapping[str, Any] | None:
     """A board row for the matched row's model at a strictly higher effort, or None.
 
-    Same identity, the same agent cell, and a value in the board's value field.
+    Same identity, the same run cells (``_RUN_CELLS``: agent, harness, board
+    version), and a value in the board's value field.
     An effort word in the name that is part of the card's own name is a name, not
     a level (MODEL-568), so it never counts; a ``reasoning_effort`` cell is always
     a level. Only the spellings ``split_model_cell`` reads are compared: a row in
@@ -1910,7 +1915,7 @@ def _higher_effort_row(
         return None
     identity, rank = ranked
     for row in board.rows:
-        if row is match or row.get("agent") != match.get("agent"):
+        if row is match or any(row.get(key) != match.get(key) for key in _RUN_CELLS):
             continue
         if not _cell_numeric(row.get(board.value_field)):
             continue

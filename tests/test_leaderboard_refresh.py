@@ -2775,6 +2775,11 @@ def test_higher_effort_rows_need_the_same_identity_and_a_value() -> None:
     ])
     assert refresh._higher_effort_row(cell, cell.rows[0], "lab/foo-max", front) \
         is cell.rows[1]
+    versions = SimpleNamespace(value_field="binary_reward", rows=[
+        {"model": "Foo", "reasoning_effort": "high", "version": "v2", "binary_reward": "50%"},
+        {"model": "Foo", "reasoning_effort": "max", "version": "v1", "binary_reward": "40%"},
+    ])
+    assert refresh._higher_effort_row(versions, versions.rows[0], "lab/foo", None) is None
 
 
 def test_a_parenthesis_that_is_not_an_effort_is_not_written(
