@@ -838,7 +838,7 @@ _PRIVATE_JOB_TAILS = {
         (
             ('env_sha256', '973f661e5b10b052db946ba89c40d9e1601a9a08b85c7bf03339d8b5efc4e76b'),
             ('name', 'Smoke-test api.modelspec.dev'),
-            ('run_sha256', 'c5c855a7647f13a4a8ee408b01567c1b1cb4c16bbb520a6aa117d33a8ac16da7'),
+            ('run_sha256', '4cb924dfc329dbb2e556f20caf6a9becbdcd6564eb44401a93727fcbbc4dbe75'),
         ),
         (
             ('name', 'Decision latency smoke (warning only)'),
@@ -1273,7 +1273,7 @@ _STEP_PINS = {
     ("rank-api.yml", "deploy-staging"):
         "de6510f8f6a8324cfd67bfbed3aa0945d49580ce79229dd9438e0ec55f62e733",
     ("rank-api.yml", "deploy"):
-        "0b6fde568e278210ce7fdafdf991d2e32c78356ac866cbbfc0524d6a2ae91bbc",
+        "21ed6149d7c85e5c2d738f169ebdc42971d9947be99c6d99d0da3c9afe28cbdb",
 }
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 _DOCKER_PIN = re.compile(r"^docker://[^@\s]+@sha256:[0-9a-f]{64}$")
