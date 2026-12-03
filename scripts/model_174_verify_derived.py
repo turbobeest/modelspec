@@ -1,21 +1,29 @@
 #!/usr/bin/env python3
-"""Independently verify MODEL-174 facts from retained primary inputs."""
+"""Independently verify MODEL-174 facts from retained primary inputs.
+
+The hardware-fit facts are recomputed from in-repo data by
+``decision.derived_recompute`` (MODEL-577): the card's inputs and ``hardware/``
+under ``--root``. The parameter input is bound to the copy the derivation names
+itself (``model_snapshot_ref``), not to the parameter fact's own copy. The
+parameter fact is never recorded here: a recompute is not a reading of a page.
+
+    python -m scripts.model_174_verify_derived --root DATA --as-of YYYY-MM-DD [--only ID ...]
+"""
 
 from __future__ import annotations
 
-import hashlib
+import argparse
 import json
 import re
-import sys
 from collections.abc import Iterable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 
 import yaml
 
+from decision import derived_recompute
 from decision.hardware import DeviceInput
 from decision.model import (
-    DETERMINISTIC,
     TargetRef,
     Verification,
     VerificationActor,
@@ -26,21 +34,17 @@ from decision.sources import CopyStore, load_sources
 from decision.verify import Queue, Result, VerificationLog
 
 ROOT = Path(__file__).resolve().parents[1]
-TODAY = date(2026, 9, 28)
-CHECKED_AT = datetime(2026, 9, 28, 23, 0, tzinfo=UTC)
 COLLECTOR = VerificationActor(
     agent="codex-model-174",
     model_family="openai",
     method="retained-primary-inputs@2",
 )
+#: The private-deployment reader; the hardware-fit facts use ``derived_recompute.RECOMPUTE``.
 VERIFIER = VerificationActor(
     agent="model-174-derived-verifier",
-    model_family=DETERMINISTIC,
+    model_family="deterministic",
     method="independent-derived-recompute@1",
 )
-
-_QUANT_BYTES = (2.0, 2.0, 1.0, 1.0, 0.75, 0.625, 0.5)
-_WORKING_ALLOWANCE = 0.25
 
 
 def parameter_count_from_primary(body: bytes) -> int:
@@ -58,22 +62,7 @@ def recompute_hardware(
     devices: Iterable[DeviceInput],
 ) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
     """Recompute membership without calling the collector's fit implementation."""
-    device_rows = tuple(devices)
-    if weights_openness == "closed_weights":
-        return (), ()
-    if weights_openness != "open_weights" or parameters_total is None:
-        return None, tuple(sorted(device.id for device in device_rows))
-
-    fits: list[str] = []
-    indeterminate: list[str] = []
-    for device in device_rows:
-        if not device.single_device_fit:
-            indeterminate.append(device.id)
-            continue
-        usable_bytes = device.memory_capacity_gb * (1 - _WORKING_ALLOWANCE) * 1e9
-        if any(parameters_total * byte_width <= usable_bytes for byte_width in _QUANT_BYTES):
-            fits.append(device.id)
-    return tuple(sorted(fits)), tuple(sorted(indeterminate))
+    return derived_recompute.recompute_fit(weights_openness, parameters_total, devices)
 
 
 def verify_private_source(body: bytes, *, expected: bool, proof: str) -> None:
@@ -87,33 +76,7 @@ def verify_private_source(body: bytes, *, expected: bool, proof: str) -> None:
 
 
 def hardware_registry_hash(root: Path = ROOT) -> str:
-    digest = hashlib.sha256()
-    for path in sorted((root / "hardware").glob("*.yaml")):
-        if path.name == "_schema.yaml":
-            continue
-        digest.update(path.name.encode())
-        digest.update(b"\0")
-        digest.update(path.read_bytes())
-        digest.update(b"\0")
-    return "sha256:" + digest.hexdigest()
-
-
-def _devices() -> tuple[DeviceInput, ...]:
-    rows = []
-    for path in sorted((ROOT / "hardware").glob("*.yaml")):
-        if path.name == "_schema.yaml":
-            continue
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        capacity = raw.get("memory", {}).get("capacity_gb")
-        if capacity is None:
-            continue
-        rows.append(DeviceInput(
-            raw["id"],
-            float(capacity),
-            raw.get("single_device_fit", True),
-            raw.get("single_device_fit_reason"),
-        ))
-    return tuple(rows)
+    return derived_recompute.hardware_registry_hash(root)
 
 
 def _front(path: Path) -> dict:
@@ -125,6 +88,8 @@ def _record(
     queue: Queue,
     fact: dict,
     *,
+    today: date,
+    verifier: VerificationActor = VERIFIER,
     collector: VerificationActor = COLLECTOR,
 ) -> None:
     target = TargetRef(kind="fact", id=fact["id"])
@@ -133,78 +98,70 @@ def _record(
             kind="fact", id=fact["id"], value_hash=value_hash(fact["value"])
         ),
         collector=collector,
-        verifier=VERIFIER,
-        method=VERIFIER.method,
+        verifier=verifier,
+        method=verifier.method,
         outcome="verified",
-        date=TODAY,
+        date=today,
     )
     log.append(verification)
-    queue.checked(Result(target, "verified", verification), at=CHECKED_AT)
+    checked_at = datetime.combine(today, time(23, 0), tzinfo=UTC)
+    queue.checked(Result(target, "verified", verification), at=checked_at)
+
+
+def bound_parameters(store: CopyStore, sources: dict, inputs: dict, parameter_fact: dict) -> int:
+    """The parameter input, bound to the copy the derivation itself names.
+
+    The derivation's ``model_snapshot_ref`` is the copy its count was taken
+    from. The parameter fact may cite a later copy of the same source, so the
+    binding reads the derivation's own copy and requires its census to equal
+    both the derivation's input and the card's value.
+    """
+    value = parameter_fact["value"]
+    source_id = parameter_fact["sources"][0]["source_id"]
+    census = parameter_count_from_primary(store.get(
+        inputs["model_snapshot_ref"], source_url=str(sources[source_id].url)))
+    if not census == inputs.get("parameters_total") == value:
+        raise ValueError("parameter input is not bound to the derivation's own copy")
+    return int(value)
 
 
 def verify_hardware(store: CopyStore, log: VerificationLog, queue: Queue,
-                    only: frozenset[str] | None = None) -> int:
-    devices = _devices()
-    manifest_hash = hardware_registry_hash()
+                    only: frozenset[str] | None = None, *, root: Path = ROOT,
+                    today: date) -> int:
+    sources = load_sources(root / "registry/sources.yaml")
     count = 0
-    lineup = yaml.safe_load((ROOT / "premier/slice-1.yaml").read_text())["models"]
+    lineup = yaml.safe_load((root / "premier/slice-1.yaml").read_text())["models"]
     for row in lineup:
         model_id = row["model_id"]
         if only is not None and model_id not in only:
             continue
-        data = _front(ROOT / "models" / f"{model_id}.md")
-        facts = {fact["facet"]: fact for fact in data.get("facts", [])}
-        openness = facts["model.weights_openness"]["value"]
-        parameter_fact = facts.get("model.parameters_total")
-        parameters = None if parameter_fact is None else int(parameter_fact["value"])
+        facts = derived_recompute.card_facts(root, model_id)
         fit_fact = facts["model.fits_hardware"]
-        derivation = fit_fact.get("derivation") or {}
-        inputs = derivation.get("inputs") or {}
-        if inputs.get("hardware_registry_sha256") != manifest_hash:
-            raise ValueError(f"{model_id}: hardware input snapshot is not bound")
-        if inputs.get("hardware_device_count") != len(devices):
-            raise ValueError(f"{model_id}: hardware input count differs")
-
-        if openness == "open_weights":
-            source_ref = parameter_fact["sources"][0]
-            if inputs.get("model_snapshot_ref") != source_ref["snapshot_ref"]:
-                raise ValueError(f"{model_id}: parameter input snapshot is not bound")
-            retained_parameters = parameter_count_from_primary(
-                store.get(source_ref["snapshot_ref"], source_url=str(
-                    load_sources(ROOT / "registry/sources.yaml")[source_ref["source_id"]].url))
+        inputs = (fit_fact.get("derivation") or {}).get("inputs") or {}
+        if facts["model.weights_openness"]["value"] == "open_weights":
+            bound_parameters(store, sources, inputs, facts["model.parameters_total"])
+        for facet in sorted(derived_recompute.DERIVED_FACETS):
+            fact = facts.get(facet)
+            if fact is None or fact.get("state") != "known":
+                continue
+            expected = derived_recompute.recompute(
+                root, subject=model_id, facet=facet,
+                sources=[(ref["source_id"], ref["snapshot_ref"]) for ref in fact["sources"]],
+                source_kind=lambda source_id: getattr(sources.get(source_id), "kind", None),
             )
-            if retained_parameters != parameters:
-                raise ValueError(
-                    f"{model_id}: retained primary count {retained_parameters} != {parameters}"
-                )
-            _record(log, queue, parameter_fact)
-            count += 1
-
-        expected_fit, expected_indeterminate = recompute_hardware(
-            openness, parameters, devices
-        )
-        actual_fit = None if fit_fact["value"] is None else tuple(fit_fact["value"])
-        if actual_fit != expected_fit:
-            raise ValueError(f"{model_id}: hardware fit differs from independent recomputation")
-        if fit_fact["state"] == "known":
-            _record(log, queue, fit_fact)
-            count += 1
-
-        indeterminate = facts.get("model.hardware_fit_indeterminate")
-        if expected_fit is not None and expected_indeterminate:
-            if indeterminate is None or tuple(indeterminate["value"]) != expected_indeterminate:
-                raise ValueError(f"{model_id}: indeterminate device set differs")
-            if indeterminate.get("derivation") != derivation:
-                raise ValueError(f"{model_id}: indeterminate set has different inputs")
-            _record(log, queue, indeterminate)
+            if tuple(sorted(fact["value"])) != expected:
+                raise ValueError(f"{model_id}: {facet} differs from independent recomputation")
+            _record(log, queue, {**fact, "id": f"{model_id}#{facet}"}, today=today,
+                    verifier=derived_recompute.RECOMPUTE)
             count += 1
     return count
 
 
 def verify_private(store: CopyStore, log: VerificationLog, queue: Queue,
-                   only: frozenset[str] | None = None) -> int:
+                   only: frozenset[str] | None = None, *, root: Path = ROOT,
+                   today: date) -> int:
     count = 0
-    for path in sorted((ROOT / "offerings").glob("*/*/*.yaml")):
+    for path in sorted((root / "offerings").glob("*/*/*.yaml")):
         for offering in yaml.safe_load(path.read_text(encoding="utf-8")):
             if only is not None and offering["model"] not in only:
                 continue
@@ -213,7 +170,7 @@ def verify_private(store: CopyStore, log: VerificationLog, queue: Queue,
                     continue
                 ref = fact["sources"][0]
                 body = store.get(ref["snapshot_ref"], source_url=str(
-                    load_sources(ROOT / "registry/sources.yaml")[ref["source_id"]].url))
+                    load_sources(root / "registry/sources.yaml")[ref["source_id"]].url))
                 provider = offering["provider"]
                 if fact["value"]:
                     proof = {
@@ -225,18 +182,24 @@ def verify_private(store: CopyStore, log: VerificationLog, queue: Queue,
                 else:
                     proof = offering["model"].rsplit("/", 1)[-1]
                 verify_private_source(body, expected=fact["value"], proof=proof)
-                _record(log, queue, fact)
+                _record(log, queue, fact, today=today)
                 count += 1
     return count
 
 
-def main() -> None:
-    only = frozenset(sys.argv[2:]) if sys.argv[1:2] == ["--only"] else None
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT, help="data repository root")
+    parser.add_argument("--as-of", type=date.fromisoformat, required=True)
+    parser.add_argument("--only", nargs="*", default=None, help="model ids")
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    only = frozenset(args.only) if args.only is not None else None
     store = CopyStore()
-    log = VerificationLog(ROOT / "verification")
-    queue = Queue(ROOT / "verification")
-    hardware = verify_hardware(store, log, queue, only)
-    private = verify_private(store, log, queue, only)
+    log = VerificationLog(root / "verification")
+    queue = Queue(root / "verification")
+    hardware = verify_hardware(store, log, queue, only, root=root, today=args.as_of)
+    private = verify_private(store, log, queue, only, root=root, today=args.as_of)
     print(f"verified {hardware} hardware facts and {private} private-deployment facts")
 
 

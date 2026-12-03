@@ -1,0 +1,228 @@
+"""The derived-recompute reader for hardware-fit facts (MODEL-577).
+
+A ``model.fits_hardware`` or ``model.hardware_fit_indeterminate`` fact is not
+read from a page. ModelSpec derives it (``decision.hardware.compute_fit@1``)
+from three inputs that live in the data repository itself: the card's
+``model.weights_openness``, the card's ``model.parameters_total`` and the
+device files in ``hardware/``. The fact cites the ``modelspec_estimate``
+source, and its ``snapshot_ref`` is the hash of ``hardware/``, not a stored
+page copy. So ``StoredRegions`` never finds it and ``verify`` cannot read it.
+
+This reader checks such a fact by recomputing it from those in-repo inputs,
+with its own arithmetic (it does not call the collector's ``compute_fit``).
+
+The rule that matters most: a recompute is never a reading of a page fact.
+
+- It refuses every facet but the two derived ones. ``model.parameters_total``,
+  ``model.weights_openness`` and every other page fact are refused, whatever
+  their source.
+- It refuses a derived fact unless its one source is a ``modelspec_estimate``
+  whose ``snapshot_ref`` is the hash of the ``hardware/`` it reads, and unless
+  each input the card's derivation names is the in-repo value. It reads no
+  retained copy: the derivation's ``model_snapshot_ref`` is provenance, checked
+  for form only.
+- ``counts_for`` keeps a logged recompute row from deciding any other facet,
+  so a recompute row on a page fact never counts as its second key.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from decision.hardware import DeviceInput
+from decision.model import (
+    DERIVED_FACETS,
+    DERIVED_RECOMPUTE_METHOD,
+    DETERMINISTIC,
+    VerificationActor,
+    verification_row_counts,
+)
+
+#: The one source kind a derived fact may cite (``permitted_source_kinds``).
+SOURCE_KIND = "modelspec_estimate"
+#: The derivation this reader knows how to recompute.
+DERIVATION_METHOD = "decision.hardware.compute_fit@1"
+RECOMPUTE_METHOD = DERIVED_RECOMPUTE_METHOD
+RECOMPUTE = VerificationActor(
+    agent="modelspec-derived-recompute", model_family=DETERMINISTIC, method=RECOMPUTE_METHOD,
+)
+
+# Recomputed here, not imported from the collector's implementation.
+_QUANT_BYTES = (2.0, 2.0, 1.0, 1.0, 0.75, 0.625, 0.5)
+_WORKING_ALLOWANCE = 0.25
+_SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+class RecomputeRefusedError(ValueError):
+    """The fact is not one this reader may recompute; nothing is verified."""
+
+
+def is_derived_facet(facet: object) -> bool:
+    return facet in DERIVED_FACETS
+
+
+def counts_for(method: object, target_id: object) -> bool:
+    """Whether a logged row of ``method`` may decide the fact ``target_id``.
+
+    A derived-recompute row decides only a derived facet. On any other fact it
+    never counts, verified or not: a recompute is not a reading of a page. The
+    rule itself is in ``verification_row_counts``; this asks it.
+    """
+    row = {"outcome": "verified", "method": method,
+           "collector": {"model_family": "openai"},
+           "verifier": {"model_family": DETERMINISTIC, "method": method},
+           "target": {"id": target_id}}
+    return verification_row_counts(row)
+
+
+def hardware_registry_hash(root: Path) -> str:
+    """The manifest hash of ``root/hardware`` that a derived fact cites."""
+    digest = hashlib.sha256()
+    for path in sorted((root / "hardware").glob("*.yaml")):
+        if path.name == "_schema.yaml":
+            continue
+        digest.update(path.name.encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return "sha256:" + digest.hexdigest()
+
+
+def hardware_devices(root: Path) -> tuple[DeviceInput, ...]:
+    rows = []
+    for path in sorted((root / "hardware").glob("*.yaml")):
+        if path.name == "_schema.yaml":
+            continue
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        capacity = (raw.get("memory") or {}).get("capacity_gb")
+        if capacity is None:
+            continue
+        rows.append(DeviceInput(
+            raw["id"],
+            float(capacity),
+            raw.get("single_device_fit", True),
+            raw.get("single_device_fit_reason"),
+        ))
+    return tuple(rows)
+
+
+def recompute_fit(
+    weights_openness: str | None,
+    parameters_total: int | None,
+    devices: Iterable[DeviceInput],
+) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
+    """Membership and indeterminate devices, without the collector's fit implementation."""
+    rows = tuple(devices)
+    if weights_openness == "closed_weights":
+        return (), ()
+    if weights_openness != "open_weights" or parameters_total is None:
+        return None, tuple(sorted(device.id for device in rows))
+    fits: list[str] = []
+    indeterminate: list[str] = []
+    for device in rows:
+        if not device.single_device_fit:
+            indeterminate.append(device.id)
+            continue
+        usable_bytes = device.memory_capacity_gb * (1 - _WORKING_ALLOWANCE) * 1e9
+        if any(parameters_total * width <= usable_bytes for width in _QUANT_BYTES):
+            fits.append(device.id)
+    return tuple(sorted(fits)), tuple(sorted(indeterminate))
+
+
+def card_facts(root: Path, subject: str) -> dict[str, Mapping[str, Any]]:
+    """The card's facts by facet, read from ``root/models/<subject>.md``."""
+    path = root / "models" / f"{subject}.md"
+    if ".." in Path(subject).parts or not path.is_file():
+        raise RecomputeRefusedError("no card in this data repository for the subject")
+    text = path.read_text(encoding="utf-8")
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        raise RecomputeRefusedError("the card has no front matter")
+    front = yaml.safe_load(parts[1]) or {}
+    if front.get("model_id") != subject:
+        raise RecomputeRefusedError("the card names another model")
+    return {str(fact.get("facet")): fact for fact in front.get("facts") or []}
+
+
+def _known(facts: Mapping[str, Mapping[str, Any]], facet: str) -> Mapping[str, Any]:
+    fact = facts.get(facet)
+    if fact is None or fact.get("state") != "known":
+        raise RecomputeRefusedError(f"input {facet} is not a known fact on the card")
+    return fact
+
+
+def recompute(
+    root: Path | None,
+    *,
+    subject: str,
+    facet: str,
+    sources: Sequence[tuple[str, str]],
+    source_kind: Callable[[str], str | None],
+) -> tuple[str, ...]:
+    """The value of a derived fact, recomputed from in-repo inputs.
+
+    ``sources`` are the claim's ``(source_id, snapshot_ref)`` pairs. Raises
+    ``RecomputeRefusedError`` for anything that is not a derived fact on in-repo inputs.
+    """
+    if not is_derived_facet(facet):
+        raise RecomputeRefusedError(
+            f"{facet} is not a derived fact: a recompute is never a reading of a page fact")
+    if root is None:
+        raise RecomputeRefusedError("no data root: a derived recompute reads only in-repo data")
+    if len(sources) != 1 or source_kind(sources[0][0]) != SOURCE_KIND:
+        raise RecomputeRefusedError(f"a derived fact cites exactly one {SOURCE_KIND} source")
+    source_id, snapshot_ref = sources[0]
+    manifest = hardware_registry_hash(root)
+    if snapshot_ref != manifest:
+        raise RecomputeRefusedError("the cited snapshot is not the in-repo hardware registry")
+    devices = hardware_devices(root)
+    facts = card_facts(root, subject)
+    fact = facts.get(facet)
+    if fact is None:
+        raise RecomputeRefusedError(f"the card files no {facet}")
+    cited = [(ref.get("source_id"), ref.get("snapshot_ref")) for ref in fact.get("sources") or []]
+    if cited != [(source_id, snapshot_ref)]:
+        raise RecomputeRefusedError("the card's fact cites other sources than the claim")
+    derivation = fact.get("derivation") or {}
+    inputs = derivation.get("inputs") if isinstance(derivation, Mapping) else None
+    if derivation.get("method") != DERIVATION_METHOD or not isinstance(inputs, Mapping):
+        raise RecomputeRefusedError(f"the card's fact is not derived by {DERIVATION_METHOD}")
+    if inputs.get("hardware_registry_sha256") != manifest:
+        raise RecomputeRefusedError("the derivation is not bound to the in-repo hardware registry")
+    if inputs.get("hardware_device_count") != len(devices):
+        raise RecomputeRefusedError("the derivation's device count differs from the in-repo registry")
+    if inputs.get("working_allowance") != _WORKING_ALLOWANCE:
+        raise RecomputeRefusedError("the derivation names another working allowance")
+    snapshot = inputs.get("model_snapshot_ref")
+    if not isinstance(snapshot, str) or not _SHA256.fullmatch(snapshot):
+        raise RecomputeRefusedError("the derivation records no model_snapshot_ref")
+    openness = _known(facts, "model.weights_openness").get("value")
+    if inputs.get("weights_openness") != openness:
+        raise RecomputeRefusedError("the derivation's weights_openness is not the card's")
+    parameters: int | None = None
+    if openness == "open_weights":
+        value = _known(facts, "model.parameters_total").get("value")
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise RecomputeRefusedError("the card's model.parameters_total is not a whole number")
+        if inputs.get("parameters_total") != value:
+            raise RecomputeRefusedError("the derivation's parameters_total is not the card's")
+        parameters = value
+    elif openness != "closed_weights":
+        raise RecomputeRefusedError("the card's weights openness leaves the fit unknown")
+    fits, indeterminate = recompute_fit(openness, parameters, devices)
+    if fits is None:
+        raise RecomputeRefusedError("the in-repo inputs leave every device unknown")
+    return fits if facet == "model.fits_hardware" else indeterminate
+
+
+__all__ = [
+    "DERIVATION_METHOD", "DERIVED_FACETS", "RECOMPUTE", "RECOMPUTE_METHOD", "RecomputeRefusedError",
+    "SOURCE_KIND", "card_facts", "counts_for", "hardware_devices", "hardware_registry_hash",
+    "is_derived_facet", "recompute", "recompute_fit",
+]

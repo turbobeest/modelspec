@@ -3,7 +3,9 @@
 Reads the queue in ``verification/queue/events.jsonl``, re-reads each claim from
 its retained source copy with the deterministic extractors, appends verification
 records to ``verification/log.jsonl`` and prints a summary. Cite-only sources
-are marked checked without reading a copy or logging a verification. Pass
+are marked checked without reading a copy or logging a verification. A derived
+hardware-fit fact is recomputed from the data under ``--root`` (its card inputs
+and ``hardware/``), never read from a page (MODEL-577). Pass
 ``--llm-reader claude`` (Claude Sonnet) or ``--llm-reader mistral`` (Mistral
 Large on the local ollama host) to add a prose reader after the deterministic
 readers, and a licence reader for ``licence.*`` claims cited to a licence or
@@ -80,6 +82,7 @@ def verify(
         v.StoredRegions(
             CopyStore(), v.load_sources(root / "registry" / "sources.yaml"),
             skip_absent_copies=skip_absent_copies,
+            data_root=root,
         ),
         extractors,
         today=datetime.now(UTC).date(),

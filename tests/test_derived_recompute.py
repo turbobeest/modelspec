@@ -1,0 +1,237 @@
+"""MODEL-577: the derived-recompute reader for hardware-fit facts.
+
+A recompute checks a derived fact from in-repo data only. It is never a second
+reading of a page fact, and it never applies to a fact whose inputs are not
+in-repo data. Fixtures are synthetic: no card, copy or value from real data.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+import pytest
+import yaml
+
+from decision import derived_recompute as dr
+from decision import verify as v
+from decision.model import (
+    DETERMINISTIC,
+    SourceRef,
+    TargetRef,
+    VerificationActor,
+    verification_row_counts,
+)
+from decision.sources import CopyStore
+
+TODAY = date(2026, 12, 3)
+COLLECTOR = VerificationActor(agent="collector", model_family="openai", method="m@1")
+ESTIMATE = "modelspec-estimate-hardware-fit"
+PAGE = "lab-model-page"
+SUBJECT = "lab/open-model"
+PARAMETERS = 1_000_000_000
+
+DEVICES = {
+    "small": {"memory": {"capacity_gb": 0.5}},
+    "large": {"memory": {"capacity_gb": 32}},
+    "pooled": {"memory": {"capacity_gb": 44}, "single_device_fit": False,
+               "single_device_fit_reason": "not one memory pool"},
+}
+
+
+def _sources_yaml() -> list[dict]:
+    return [
+        {"id": ESTIMATE, "url": "https://example.com/estimate/hardware.py", "fetch": "http",
+         "normaliser": "text-default", "kind": "modelspec_estimate", "publisher": "modelspec",
+         "cited_regions": [{"id": "method", "locator": {"kind": "page", "value": ""}}]},
+        {"id": PAGE, "url": "https://example.com/lab/model", "fetch": "http",
+         "normaliser": "html-default", "kind": "provider_documentation",
+         "cited_regions": [{"id": "page", "locator": {"kind": "page", "value": ""}}]},
+    ]
+
+
+def _write_repo(root: Path, *, openness: str = "open_weights", parameters: int = PARAMETERS,
+                derivation_parameters: int | None = PARAMETERS) -> str:
+    (root / "hardware").mkdir(parents=True)
+    (root / "hardware" / "_schema.yaml").write_text("{}\n")
+    for device_id, body in DEVICES.items():
+        (root / "hardware" / f"{device_id}.yaml").write_text(
+            yaml.safe_dump({"id": device_id, **body}))
+    (root / "registry").mkdir()
+    (root / "registry" / "sources.yaml").write_text(
+        yaml.safe_dump({"schema_version": 1, "sources": _sources_yaml()}))
+    manifest = dr.hardware_registry_hash(root)
+    derivation = {
+        "method": dr.DERIVATION_METHOD,
+        "inputs": {
+            "weights_openness": openness,
+            "parameters_total": derivation_parameters if openness == "open_weights" else None,
+            "working_allowance": 0.25,
+            "model_snapshot_ref": "sha256:" + "a" * 64,
+            "hardware_registry_sha256": manifest,
+            "hardware_device_count": len(DEVICES),
+        },
+    }
+    estimate = [{"source_id": ESTIMATE, "snapshot_ref": manifest, "cited_regions": ["method"]}]
+    page = [{"source_id": PAGE, "snapshot_ref": "sha256:" + "b" * 64, "cited_regions": ["page"]}]
+    fits = ["large"] if openness == "open_weights" else []
+    indeterminate = ["pooled"] if openness == "open_weights" else []
+    facts = [
+        {"facet": "model.weights_openness", "value": openness, "state": "known",
+         "sources": page},
+        {"facet": "model.fits_hardware", "value": fits, "state": "known",
+         "sources": estimate, "derivation": derivation},
+        {"facet": "model.hardware_fit_indeterminate", "value": indeterminate,
+         "state": "known", "sources": estimate, "derivation": derivation},
+    ]
+    if openness == "open_weights":
+        facts.insert(1, {"facet": "model.parameters_total", "value": parameters,
+                         "state": "known", "sources": page})
+    card = root / "models" / f"{SUBJECT}.md"
+    card.parent.mkdir(parents=True)
+    card.write_text("---\n" + yaml.safe_dump({"model_id": SUBJECT, "facts": facts}) + "---\n")
+    return manifest
+
+
+def _regions(root: Path, tmp_path: Path, *, data_root: Path | None = None) -> v.StoredRegions:
+    return v.StoredRegions(
+        CopyStore(tmp_path / "empty-store"), v.load_sources(root / "registry" / "sources.yaml"),
+        data_root=root if data_root is None else data_root,
+    )
+
+
+def _claim(facet: str, value, source_id: str, snapshot_ref: str, region: str) -> v.Claim:
+    return v.Claim(
+        target=TargetRef(kind="fact", id=f"{SUBJECT}#{facet}"),
+        subject=SUBJECT,
+        names=(SUBJECT, "open-model"),
+        field=facet,
+        value=value,
+        collector=COLLECTOR,
+        sources=(SourceRef(source_id=source_id, snapshot_ref=snapshot_ref,
+                           cited_regions=[region]),),
+    )
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> tuple[Path, str]:
+    root = tmp_path / "data"
+    return root, _write_repo(root)
+
+
+def test_a_derived_fact_on_in_repo_inputs_is_recomputed(repo, tmp_path) -> None:
+    root, manifest = repo
+    regions = _regions(root, tmp_path)
+    for facet, value in (("model.fits_hardware", ["large"]),
+                         ("model.hardware_fit_indeterminate", ["pooled"])):
+        result = v.verify(_claim(facet, value, ESTIMATE, manifest, "method"), regions, [],
+                          today=TODAY)
+        assert result.outcome == "verified", result.reason
+        assert result.verification.verifier == dr.RECOMPUTE
+        assert result.verification.verifier.model_family == DETERMINISTIC
+        assert verification_row_counts(result.verification.model_dump(mode="json"), retire=True)
+
+
+def test_a_wrong_derived_value_is_a_mismatch(repo, tmp_path) -> None:
+    root, manifest = repo
+    result = v.verify(_claim("model.fits_hardware", ["large", "small"], ESTIMATE, manifest,
+                             "method"), _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "mismatch"
+    assert [d.field for d in result.diffs] == ["value"]
+
+
+def test_closed_weights_recompute_to_no_device(tmp_path) -> None:
+    root = tmp_path / "data"
+    manifest = _write_repo(root, openness="closed_weights")
+    result = v.verify(_claim("model.fits_hardware", [], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "verified", result.reason
+
+
+@pytest.mark.parametrize("facet,value", [
+    ("model.parameters_total", PARAMETERS),
+    ("model.weights_openness", "open_weights"),
+])
+def test_a_recompute_is_refused_as_a_reading_of_a_page_fact(repo, tmp_path, facet, value) -> None:
+    root, manifest = repo
+    with pytest.raises(dr.RecomputeRefusedError, match="never a reading of a page fact"):
+        dr.recompute(root, subject=SUBJECT, facet=facet,
+                     sources=[(ESTIMATE, manifest)], source_kind=lambda _: dr.SOURCE_KIND)
+    # Through verify: the page fact is read from its page or not at all, never recomputed.
+    result = v.verify(_claim(facet, value, PAGE, "sha256:" + "b" * 64, "page"),
+                      _regions(root, tmp_path), v.deterministic_extractors(), today=TODAY)
+    assert result.outcome != "verified"
+    assert result.verification is None or result.verification.verifier != dr.RECOMPUTE
+
+
+@pytest.mark.parametrize("facet", ["model.parameters_total", "model.weights_openness",
+                                   "model.context_window"])
+def test_a_recompute_row_never_counts_as_a_page_facts_second_key(facet) -> None:
+    row = {
+        "target": {"kind": "fact", "id": f"{SUBJECT}#{facet}", "value_hash": "sha256:" + "c" * 64},
+        "collector": COLLECTOR.model_dump(),
+        "verifier": dr.RECOMPUTE.model_dump(),
+        "method": dr.RECOMPUTE_METHOD,
+        "outcome": "verified",
+        "date": TODAY.isoformat(),
+    }
+    assert not verification_row_counts(row, retire=True)
+    assert not verification_row_counts(row, retire=False)
+    assert not dr.counts_for(dr.RECOMPUTE_METHOD, row["target"]["id"])
+    derived = {**row, "target": {**row["target"], "id": f"{SUBJECT}#model.fits_hardware"}}
+    assert verification_row_counts(derived, retire=True)
+
+
+def test_a_derived_fact_citing_a_page_is_refused(repo, tmp_path) -> None:
+    root, _ = repo
+    result = v.verify(_claim("model.fits_hardware", ["large"], PAGE, "sha256:" + "b" * 64,
+                             "page"), _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert "derived recompute refused" in result.reason
+    assert result.verification is None
+
+
+def test_a_snapshot_that_is_not_the_in_repo_registry_is_refused(repo, tmp_path) -> None:
+    root, _ = repo
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, "sha256:" + "d" * 64,
+                             "method"), _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert "not the in-repo hardware registry" in result.reason
+
+
+def test_a_changed_device_file_unbinds_the_derivation(repo, tmp_path) -> None:
+    root, manifest = repo
+    (root / "hardware" / "large.yaml").write_text(
+        yaml.safe_dump({"id": "large", "memory": {"capacity_gb": 0.5}}))
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+
+
+def test_no_data_root_means_no_recompute(repo, tmp_path) -> None:
+    root, manifest = repo
+    regions = v.StoredRegions(CopyStore(tmp_path / "empty-store"),
+                              v.load_sources(root / "registry" / "sources.yaml"))
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      regions, [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert "in-repo data" in result.reason
+
+
+def test_a_parameter_input_that_is_not_the_cards_value_is_refused(tmp_path) -> None:
+    root = tmp_path / "data"
+    manifest = _write_repo(root, derivation_parameters=PARAMETERS + 1)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert "parameters_total is not the card's" in result.reason
+
+
+def test_the_derivations_snapshot_ref_is_provenance_not_a_copy_read(repo, tmp_path) -> None:
+    # The derivation's model_snapshot_ref names a copy the empty store does not hold,
+    # and the parameter fact cites another copy: the recompute still binds on in-repo values.
+    root, manifest = repo
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "verified"
+    assert not any((tmp_path / "empty-store").glob("**/*"))
