@@ -44,7 +44,7 @@ def test_a_failed_verdict_on_a_dropped_row_does_not_fail_a_narrowed_build():
         build_snapshot(replace(inputs, subscriptions=()), as_of=TODAY)
     narrowed = narrow(inputs, subscriptions=())
     assert narrowed.subscriptions == ()
-    assert ("fact", PRICE_ID) in narrowed.narrowed_row_ids
+    assert narrowed.narrowed_rows == {"subscriptions": tuple(inputs.subscriptions)}
     build_snapshot(narrowed, as_of=TODAY)
 
 
@@ -59,14 +59,56 @@ def test_narrow_records_only_the_rows_it_drops():
     kept, dropped = offering("lab/alpha"), offering("lab/alpha", provider="groq")
     inputs = replace(_inputs(), offerings=[kept, dropped])
     narrowed = narrow(inputs, offerings=[kept], hardware_fit_records=())
-    kept_id = "sambanova/lab/alpha/global/standard#offering.price.input"
-    dropped_id = "groq/lab/alpha/global/standard#offering.price.input"
-    assert ("fact", dropped_id) in narrowed.narrowed_row_ids
-    assert ("fact", kept_id) not in narrowed.narrowed_row_ids
-    assert ("fact", PRICE_ID) not in narrowed.narrowed_row_ids  # subscriptions not narrowed
+    assert narrowed.narrowed_rows == {"offerings": (dropped,)}
     # A second narrowing adds to the first.
     again = narrow(narrowed, subscriptions=())
-    assert {("fact", dropped_id), ("fact", PRICE_ID)} <= again.narrowed_row_ids
+    assert again.narrowed_rows == {"offerings": (dropped,), "subscriptions": (subscription(),)}
+
+
+OID = "groq/lab/alpha/global/standard"
+
+
+def _price(fid, value, **window):
+    row = {"id": fid, "subject": {"kind": "offering", "id": OID},
+           "facet": "offering.price.input", "value": value, "state": "known",
+           "sources": [{"source_id": "src-pricing", "snapshot_ref": "sha256:" + "0" * 64,
+                        "cited_regions": ["r1"]}]}
+    return {**row, **window}
+
+
+def test_a_hold_on_a_price_entry_not_in_force_stays_missing_after_narrowing():
+    """A whole build records only the schedule entry in force at ``as_of``; a hold on another
+    entry's own id is missing there, and narrowing must not hide it."""
+    now = _price(f"{OID}#price-now", 3.0, effective_until="2026-12-31")
+    later = _price(f"{OID}#price-later", 4.0, effective_from="2027-01-01")
+    base = offering("lab/alpha", provider="groq")
+    facts = [f for f in base["facts"] if f["facet"] != "offering.price.input"]
+    groq = {**base, "facts": [*facts, now, later]}
+    inputs = replace(_inputs(verification("fact", later["id"], "mismatch", day="2026-10-01",
+                                          value=4.0)),
+                     offerings=[offering("lab/alpha"), groq])
+    kept = [offering("lab/alpha")]
+    with pytest.raises(SnapshotBuildError, match="held_row_missing: 1 failed verdict"):
+        build_snapshot(inputs, as_of=TODAY)
+    with pytest.raises(SnapshotBuildError, match="held_row_missing: 1 failed verdict"):
+        build_snapshot(narrow(inputs, offerings=kept), as_of=TODAY)
+    # The entry in force is recorded, so a hold on it is no orphan either way.
+    held_now = replace(inputs, verifications=[
+        verification("fact", now["id"], "mismatch", day="2026-10-01", value=3.0)])
+    build_snapshot(held_now, as_of=TODAY)
+    build_snapshot(narrow(held_now, offerings=kept), as_of=TODAY)
+
+
+def test_a_hold_on_an_invalid_hardware_fit_record_stays_missing_after_narrowing():
+    """An invalid hardware-fit record is quarantined before its id is recorded; with no ``id``
+    at all narrowing does not fail on it."""
+    invalid = {"id": "lab/alpha#fit-broken", "model": "lab/alpha"}
+    held = verification("fact", invalid["id"], "mismatch", day="2026-10-01")
+    inputs = replace(_inputs(held), hardware_fit_records=[invalid, {"model": "lab/alpha"}])
+    with pytest.raises(SnapshotBuildError, match="held_row_missing: 1 failed verdict"):
+        build_snapshot(inputs, as_of=TODAY)
+    with pytest.raises(SnapshotBuildError, match="held_row_missing: 1 failed verdict"):
+        build_snapshot(narrow(inputs, hardware_fit_records=()), as_of=TODAY)
 
 
 def test_narrow_refuses_a_field_whose_row_ids_it_does_not_know():
@@ -80,3 +122,11 @@ def test_the_premier_lineup_narrows_through_narrow():
         encoding="utf-8")
     assert "narrow(inputs, offerings=offerings, subscriptions=()" in source
     assert "replace(inputs" not in source
+
+
+def test_the_admission_draft_audit_does_not_run_the_data_held_row_check():
+    """The drafter's one-model audit drops and replaces rows; the whole-data builds run the
+    held-row check, not it."""
+    source = (Path(__file__).resolve().parents[1] / "scripts" / "admission_drafter.py"
+              ).read_text(encoding="utf-8")
+    assert "hardware=[], hardware_fit_records=[], check_held_rows=False," in source
