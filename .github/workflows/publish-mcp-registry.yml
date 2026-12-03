@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   publish:
+    # privileged: publishes to the MCP registry (MODEL-584, tests/test_runner_routing.py)
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10

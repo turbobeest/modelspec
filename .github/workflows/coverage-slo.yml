@@ -112,6 +112,7 @@ jobs:
         run: python -m scripts.slo release-counts --github-output
 
   report:
+    # privileged: deploys the coverage report to Cloudflare Pages (MODEL-584, tests/test_runner_routing.py)
     name: Measure the coverage targets
     needs: [private-health, release-counts]
     # Runs whatever the private check concluded; its result is an input.

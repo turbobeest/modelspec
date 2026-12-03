@@ -10,6 +10,7 @@ on:
 
 jobs:
   publish:
+    # privileged: publishes the CLI to PyPI (MODEL-584, tests/test_runner_routing.py)
     name: Build and publish
     runs-on: ubuntu-latest
     environment: pypi

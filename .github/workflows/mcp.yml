@@ -59,6 +59,7 @@ jobs:
         run: npx --yes "$WRANGLER" deploy --dry-run --outdir ../dist/mcp-worker
 
   deploy:
+    # privileged: deploys the MCP Worker (MODEL-584, tests/test_runner_routing.py)
     name: Deploy the MCP Worker
     needs: test
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || vars.DATA_SPLIT_ENABLED == 'true' && github.event_name == 'workflow_dispatch')

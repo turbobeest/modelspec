@@ -21,6 +21,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # The dispatch inputs reach the step that holds the smoke key below, so
+      # they are checked first and the job stops on anything else
+      # (MODEL-592, tests/test_runner_routing.py).
+      - name: Validate dispatch inputs
+        id: validate-inputs
+        env:
+          PROBE_COUNT: ${{ inputs.count }}
+          PROBE_ENCODING: ${{ inputs.encoding }}
+        run: |
+          if ! [[ "$PROBE_COUNT" =~ ^[1-9][0-9]{0,2}$ ]] || [ "$PROBE_COUNT" -gt 100 ]; then
+            echo "count must be a whole number from 1 to 100" >&2
+            exit 2
+          fi
+          case "$PROBE_ENCODING" in
+            'br, gzip'|gzip|identity) ;;
+            *) echo "encoding must be one of the listed options" >&2; exit 2 ;;
+          esac
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
@@ -33,7 +50,6 @@ jobs:
           PROBE_ENCODING: ${{ inputs.encoding }}
         run: |
           # The optional smoke key enables measurements; without it the probe skips.
-          if [ "$PROBE_COUNT" -gt 100 ]; then echo "count must be at most 100" >&2; exit 2; fi
           python qa/latency_probe.py --count "$PROBE_COUNT" \
             --encoding "$PROBE_ENCODING" --output "$RUNNER_TEMP/latency.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

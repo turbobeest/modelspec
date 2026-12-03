@@ -225,6 +225,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   deploy-staging:
+    # privileged: deploys the staging Worker (MODEL-584, tests/test_runner_routing.py)
     name: Deploy the staging rank Worker
     needs: bundle
     if: github.event_name == 'workflow_dispatch' && (vars.DATA_SPLIT_ENABLED != 'true' || github.ref == 'refs/heads/main')
@@ -335,6 +336,7 @@ jobs:
           fi
 
   deploy:
+    # privileged: deploys the production Worker (MODEL-584, tests/test_runner_routing.py)
     name: Deploy the rank Worker
     needs: bundle
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' || vars.DATA_SPLIT_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'

@@ -42,11 +42,31 @@ another job's outputs only in one of two ways, and fails closed otherwise.
 OUTPUT_EXCEPTIONS lists the other reads, each with its reason. An exception
 may only name a source job that itself holds a privilege: a job without one
 never feeds a privileged job except through the two forms above.
+
+Rule 4 also covers the cache service reached without a cache action
+(MODEL-584): no job step names the runtime cache token, URL or client, and no
+tracked file outside this test does, so no script run by a step can.
+
+Rule 5 also covers dispatch and call inputs (MODEL-592). A privileged job reads
+`inputs.*` or `github.event.inputs.*` only as a gate, or as a step `env` value
+that is exactly `${{ inputs.<name> }}` at or after the step
+`id: validate-inputs`, which takes them the same way and fails closed. Steps
+after it that read inputs never run on its failure. INPUT_EXCEPTIONS lists
+job-level reads with their reasons. In a privileged job, no job output and no
+input appears in `run:` or `with:` text: no exception covers those fields.
+A validation step has no `shell:`; its job and workflow set no
+`defaults.run.shell` and no shell start-up variable, and no `run` step comes
+before it. Each validation step names a test that executes it.
+
+Rule 6 (MODEL-584): a job that looks like it deploys or publishes carries a
+`# privileged` comment inside its block, which makes it privileged for rules 4
+and 5, or is listed in NOT_DEPLOYING with the reason it does not deploy.
 """
 
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -103,18 +123,86 @@ SECRETS = re.compile(r"\bsecrets\b", re.I)
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 # Any use of the `needs` context except `needs.<job>.result` reads job data.
 NEEDS_DATA = re.compile(r"\bneeds\b(?!\.[A-Za-z0-9_-]+\.result\b)", re.I)
+# The cache service without a cache action: its runtime variables, its clients
+# and its endpoints (MODEL-584). Matched in every string of a step.
+CACHE_API = re.compile(
+    r"ACTIONS_RUNTIME_TOKEN|ACTIONS_CACHE_URL|ACTIONS_RESULTS_URL|ACTIONS_CACHE_SERVICE"
+    r"|@actions/cache|\bactions/cache\b|artifactcache|CacheService|restoreCache"
+    r"|ghaction-github-runtime|type\s*=\s*gha\b|\bgh\s+cache\b|actions/caches"
+    r"|\bcache\s+(?:restore|load)\b",
+    re.I,
+)
+# The same names, searched in every tracked file: a script a step runs is code too.
+CACHE_RUNTIME = re.compile(
+    r"ACTIONS_RUNTIME_TOKEN|ACTIONS_CACHE_URL|ACTIONS_RESULTS_URL|ACTIONS_CACHE_SERVICE"
+    r"|@actions/cache|artifactcache|CacheService|restoreCache|ghaction-github-runtime"
+)
+# Rule 6. A job that looks like it deploys: wide on purpose, since a reviewed
+# entry in NOT_DEPLOYING is cheap and a missed deploy is not.
+PRIVILEGED_MARK = "# privileged"
+MARKER_LINE = re.compile(r"#\s*privileged\b")
+DEPLOY_LIKE = re.compile(
+    r"\b(deploy|publish)\b|wrangler|\btwine\b|\bgh\s+release\b|\b(docker|git)\s+push\b"
+    r"|\bkubectl\b|\bterraform\b|\bhelm\b|\bflyctl\b|\bvercel\b|\bnetlify\b"
+    r"|\bfirebase\b|\bgcloud\b|\baws\b|\brsync\b|\bscp\b",
+    re.I,
+)
+DEPLOY_ACTION_NAME = re.compile(r"deploy|publish|wrangler|release|pages|push", re.I)
+# (workflow, job): why a job that matches DEPLOY_LIKE does not deploy. A job
+# that deploys carries the marker instead.
+NOT_DEPLOYING = {
+    ("automerge.yml", "enable"): "the word is in an error message; it enables auto-merge only",
+    ("data-lag.yml", "lag"): "the word is in a commit message; it opens a pull request",
+    ("deploy-sites.yml", "build"): "the words are in messages; it builds and uploads artifacts",
+    ("mcp.yml", "test"): "wrangler runs with --dry-run into a local directory",
+    ("rank-api.yml", "bundle"): "installs wrangler and bundles with --dry-run",
+    ("rank-api.yml", "deploy-alert"): "the word is in an issue title; it files an alert",
+}
 CROSS_RUN_DOWNLOAD = re.compile(
     r"\bgh\s+run\s+download\b|actions/artifacts|actions/runs/.*?/artifacts"
     r"|listWorkflowRunArtifacts|downloadArtifact|getArtifact"
 )
 
 
+def _marked_jobs(text: str) -> set[str]:
+    """Jobs with a `# privileged` comment inside their own block (rule 6).
+
+    A comment is invisible to the YAML loader, so the text is read. A job key
+    this scan cannot find has no marker: it fails closed.
+    """
+    marked, indent, job = set(), None, None
+    lines = text.splitlines()
+    try:
+        start = next(i for i, line in enumerate(lines) if re.match(r"jobs:\s*(#.*)?$", line))
+    except StopIteration:
+        return marked
+    for line in lines[start + 1 :]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        depth = len(line) - len(line.lstrip(" "))
+        if depth == 0 and not stripped.startswith("#"):
+            break
+        key = re.match(r"""\s*["']?([A-Za-z0-9_-]+)["']?\s*:\s*(#.*)?$""", line)
+        if key and not stripped.startswith("#") and (indent is None or depth == indent):
+            indent, job = depth, key.group(1)
+        elif job and indent is not None and depth > indent and MARKER_LINE.match(stripped):
+            marked.add(job)
+    return marked
+
+
 def _workflows() -> dict[str, dict]:
-    return {
-        path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
-        for path in sorted(WORKFLOWS.iterdir())
-        if path.suffix in {".yml", ".yaml"}
-    }
+    workflows = {}
+    for path in sorted(WORKFLOWS.iterdir()):
+        if path.suffix not in {".yml", ".yaml"}:
+            continue
+        text = path.read_text(encoding="utf-8")
+        workflow = yaml.safe_load(text)
+        for job_name in _marked_jobs(text):
+            if isinstance(_jobs(workflow).get(job_name), dict):
+                workflow["jobs"][job_name][PRIVILEGED_MARK] = True
+        workflows[path.name] = workflow
+    return workflows
 
 
 def _triggers(workflow: dict) -> set[str]:
@@ -172,6 +260,8 @@ def _deploy_steps(job: dict) -> list[str]:
 
 def _restores_cache(job: dict) -> bool:
     for step in job.get("steps", []):
+        if any(CACHE_API.search(text) for text in _raw(step)):
+            return True
         uses = step.get("uses", "").split("@", 1)[0]
         with_ = step.get("with") or {}
         if CACHE_ACTION_NAME.search(uses):
@@ -252,7 +342,37 @@ def _holds_privilege(workflow: dict, job: dict) -> bool:
         or "uses" in job
         or _grants_write(permissions)
         or bool(_deploy_steps(job))
+        or job.get(PRIVILEGED_MARK) is True
     )
+
+
+def _deploy_like(job: dict) -> list[str]:
+    found = []
+    for step in job.get("steps", []):
+        uses = str(step.get("uses", "")).split("@", 1)[0]
+        if DEPLOY_ACTION_NAME.search(uses) and not uses.startswith("actions/"):
+            found.append(uses)
+        texts = [str(step.get("run", ""))] + _raw(step.get("with") or {})
+        for text in texts:
+            for line in text.splitlines():
+                if not line.lstrip().startswith("#") and DEPLOY_LIKE.search(line):
+                    found.append(line.strip())
+    return found
+
+
+def marker_failures(name: str, workflow: dict, not_deploying=None) -> list[str]:
+    """Rule 6: a job that looks like a deploy is marked privileged or reviewed."""
+    not_deploying = NOT_DEPLOYING if not_deploying is None else not_deploying
+    failures = []
+    for job_name, job in _jobs(workflow).items():
+        if job.get(PRIVILEGED_MARK) is True or (name, job_name) in not_deploying:
+            continue
+        for line in _deploy_like(job)[:1]:
+            failures.append(
+                f"{name}:{job_name}: looks like a deploy ({line[:60]}): mark it"
+                f" `{PRIVILEGED_MARK}` or list it in NOT_DEPLOYING"
+            )
+    return failures
 
 
 def cache_failures(name: str, workflow: dict) -> list[str]:
@@ -289,28 +409,41 @@ OUTPUT_EXCEPTIONS = {
         " dispatched run of main; its only output is the counts JSON its CLI"
         " validated, and report parses it again with scripts.slo read_counts"
     ),
-    ("deploy-sites.yml", "deploy", "build", "mode"): (
-        "deploy runs only for main outside pull_request, so build ran main's code"
-        " in the same run with a secret and no cache; pipeline.holding prints mode"
-    ),
-    ("deploy-sites.yml", "deploy", "build", "production"): (
-        "as for mode: build derives it from mode as dist or dist-holding"
-    ),
     ("deploy-sites.yml", "smoke", "build", "mode"): (
-        "smoke runs only after a real deploy for main, from the same run's build"
+        "smoke runs only after a real deploy for main, from the same run's build;"
+        " each step takes mode through env and fails unless it is live or holding"
+    ),
+}
+# (workflow, privileged job, input): reason. Only for a job-level or step `env`
+# value that is exactly ${{ inputs.<name> }}; tests check each is still used.
+INPUT_EXCEPTIONS = {
+    ("accuracy-nightly.yml", "accuracy", "stage_failure"): (
+        "a boolean dispatch input; the one step that uses it compares it with the"
+        " literal true and passes only a fixed flag"
+    ),
+    ("coverage-slo.yml", "report", "stage_breach"): (
+        "passed quoted as one argument; scripts.slo exits before it writes"
+        " anything unless the value is a known target or release stage"
     ),
 }
 
 VALIDATOR_ID = "validate-job-outputs"
-# The structure guard cannot read what a validator's script checks. Each job
-# behind one names the test that runs that script against bad legs, so a
+INPUT_VALIDATOR_ID = "validate-inputs"
+# The structure guard cannot read what a validator's script checks. Each
+# validation step names the test that runs its script against bad values, so a
 # validator emptied to a no-op fails that test.
 VALIDATOR_TESTS = {
-    ("release-breakdown.yml", "draft"): (
+    ("release-breakdown.yml", "draft", VALIDATOR_ID): (
         "tests/test_release_pipeline.py",
         "test_draft_job_validates_its_matrix_leg_before_using_it",
     ),
+    ("latency-probe.yml", "probe", INPUT_VALIDATOR_ID): (
+        "tests/test_latency_probe.py",
+        "test_the_dispatch_inputs_are_validated_before_the_key_step",
+    ),
 }
+# Variables that make bash run other code before a validation script.
+SHELL_STARTUP = re.compile(r"^(BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|BASH_FUNC_.*)$", re.I)
 NAME = r"[A-Za-z0-9_-]+"
 # Context and function names are case-insensitive in expressions.
 OUTPUT_REF = re.compile(
@@ -325,6 +458,20 @@ MATRIX_FROM_OUTPUT = re.compile(
 STATUS_FUNCTION = re.compile(r"\b(always|failure|cancelled|success)\s*\(", re.I)
 MATRIX_READ = re.compile(r"\bmatrix\b", re.I)
 WHOLE_LEG = re.compile(r"\$\{\{\s*toJSON\(\s*matrix\s*\)\s*\}\}", re.I)
+INPUT_WORD = re.compile(r"\binputs\b", re.I)
+INPUT_REF = re.compile(
+    rf"(?:github\s*\.\s*event\s*\.\s*)?inputs(?:\s*\.\s*({NAME})|\s*\[\s*'({NAME})'\s*\])",
+    re.I,
+)
+INPUT_ENV = re.compile(
+    rf"\$\{{\{{\s*(?:github\.event\.)?inputs\.({NAME})\s*\}}\}}", re.I
+)
+# The event payload or the github context taken whole carries the inputs too.
+WHOLE_EVENT = re.compile(
+    r"\bgithub\s*(?:\.\s*event\b|\[\s*'event'\s*\])(?!\s*(?:\.\s*[A-Za-z_]|\[\s*'))"
+    r"|\bgithub\b(?!\s*[.\[])",
+    re.I,
+)
 
 
 def _strings(value):
@@ -344,55 +491,132 @@ def _raw(value) -> list[str]:
     return list(_strings(value))
 
 
+def _expressions(text: str, bare: bool = False) -> list[str]:
+    """The bodies of the ${{ }} expressions in text, read past quoted strings.
+
+    An `if:` may omit the wrapper (bare). An unterminated expression runs to the
+    end of the text, so nothing is skipped.
+    """
+    if bare and "${{" not in text:
+        return [text]
+    found, at = [], text.find("${{")
+    while at != -1:
+        i, quoted = at + 3, False
+        while i < len(text):
+            if text[i] == "'":
+                quoted = not quoted  # '' inside a string toggles twice
+            elif not quoted and text.startswith("}}", i):
+                break
+            i += 1
+        found.append(text[at + 3 : i])
+        at = text.find("${{", i + 2)
+    return found
+
+
+def _places(job: dict):
+    """Yield (kind, step index or None, field text) for every string in a job.
+
+    kind is "if" for a condition, "matrix" for a string strategy.matrix, "run"
+    and "with" for a step's code and action inputs, "env" for a job or step env
+    value and "other" for anything else.
+    """
+    for key, value in job.items():
+        if key in {"needs", PRIVILEGED_MARK}:
+            continue
+        if key == "if":
+            yield "if", None, str(value)
+        elif key == "steps":
+            for index, step in enumerate(value or []):
+                for skey, svalue in step.items():
+                    if skey == "if":
+                        yield "if", index, str(svalue)
+                    elif skey in {"run", "with"}:
+                        for text in _raw(svalue):
+                            yield skey, index, text
+                    elif skey == "env" and isinstance(svalue, dict):
+                        for ekey, evalue in svalue.items():
+                            yield "other", index, str(ekey)
+                            for text in _raw(evalue):
+                                yield "env", index, text
+                    else:
+                        for text in _raw({skey: svalue}):
+                            yield "other", index, text
+        elif key == "strategy" and isinstance(value, dict):
+            for skey, svalue in value.items():
+                if skey == "matrix" and isinstance(svalue, str):
+                    yield "matrix", None, svalue
+                else:
+                    for text in _raw({skey: svalue}):
+                        yield "other", None, text
+        elif key == "env" and isinstance(value, dict):
+            for ekey, evalue in value.items():
+                yield "other", None, str(ekey)
+                for text in _raw(evalue):
+                    yield "env", None, text
+        else:
+            for text in _raw({key: value}):
+                yield "other", None, text
+
+
 def _output_reads(job: dict):
     """Yield (kind, text, match) for each read of `needs` data in a job.
 
-    kind is "if" for a job or step condition, "matrix" for strategy.matrix and
-    "other" for anything else. match is None for a read that is not a plain
+    kind is as in _places. match is None for a read that is not a plain
     `needs.<job>.outputs.<name>` (toJSON(needs), needs[expr], ...).
     """
-    places = []
-    for key, value in job.items():
-        if key == "needs":
-            continue
-        if key == "if":
-            places.append(("if", [str(value)]))
-        elif key == "steps":
-            for step in value or []:
-                for skey, svalue in step.items():
-                    if skey == "if":
-                        places.append(("if", [str(svalue)]))
-                    else:
-                        places.append(("other", _raw(svalue)))
-        elif key == "strategy" and isinstance(value, dict):
-            for skey, svalue in value.items():
-                kind = "matrix" if skey == "matrix" and isinstance(svalue, str) else "other"
-                places.append((kind, [svalue] if kind == "matrix" else _raw(svalue)))
-        else:
-            places.append(("other", _raw(value)))
-    for kind, texts in places:
-        for text in texts:
-            for found in NEEDS_DATA.finditer(text):
-                yield kind, text, OUTPUT_REF.match(text, found.start())
+    for kind, _, text in _places(job):
+        for found in NEEDS_DATA.finditer(text):
+            yield kind, text, OUTPUT_REF.match(text, found.start())
 
 
-def _gate(text: str, match: re.Match) -> bool:
+def _gate(text: str, match) -> bool:
     after = re.match(LITERAL_COMPARE, text[match.end():])
     before = re.search(r"'[^']*'\s*[!=]=\s*$", text[: match.start()])
     return bool(after or before)
 
 
-def _validator_failures(where: str, job: dict) -> list[str]:
+def _validator_index(job: dict, step_id: str) -> int | None:
+    at = [i for i, step in enumerate(job.get("steps") or []) if step.get("id") == step_id]
+    return at[0] if len(at) == 1 else None
+
+
+def _validator_structure(where: str, workflow: dict, job: dict, step_id: str) -> list[str]:
+    """What every validation step needs: it runs, as written, in plain bash, first."""
     failures = []
     steps = job.get("steps") or []
-    at = [i for i, step in enumerate(steps) if step.get("id") == VALIDATOR_ID]
-    if len(at) != 1:
-        return [f"{where}: matrix from another job's output without one {VALIDATOR_ID} step"]
-    validator = steps[at[0]]
+    at = _validator_index(job, step_id)
+    validator = steps[at]
     if "if" in validator or "continue-on-error" in validator:
-        failures.append(f"{where}: {VALIDATOR_ID} may be skipped or ignored")
-    if "${{" in str(validator.get("run", "")) or "uses" in validator:
-        failures.append(f"{where}: {VALIDATOR_ID} must be a run step without expressions")
+        failures.append(f"{where}: {step_id} may be skipped or ignored")
+    if "${{" in str(validator.get("run", "")) or "uses" in validator or "run" not in validator:
+        failures.append(f"{where}: {step_id} must be a run step without expressions")
+    if "shell" in validator:
+        failures.append(f"{where}: {step_id} sets its own shell")
+    for scope, holder in (("job", job), ("workflow", workflow)):
+        run_defaults = ((holder.get("defaults") or {}).get("run") or {})
+        if not isinstance(run_defaults, dict) or "shell" in run_defaults:
+            failures.append(f"{where}: {scope} defaults.run.shell in a job with {step_id}")
+    for scope, env in (("workflow", workflow.get("env")), ("job", job.get("env")),
+                       ("step", validator.get("env"))):
+        if env is not None and not isinstance(env, dict):
+            failures.append(f"{where}: {scope} env is not a mapping in a job with {step_id}")
+        elif any(SHELL_STARTUP.match(str(key)) for key in env or {}):
+            failures.append(f"{where}: {scope} env sets a shell start-up variable")
+    if any("run" in step or "uses" not in step for step in steps[:at]):
+        failures.append(f"{where}: a run step comes before {step_id}")
+    if "continue-on-error" in job:
+        failures.append(f"{where}: continue-on-error on a job behind {step_id}")
+    return failures
+
+
+def _validator_failures(where: str, workflow: dict, job: dict) -> list[str]:
+    steps = job.get("steps") or []
+    at = _validator_index(job, VALIDATOR_ID)
+    if at is None:
+        return [f"{where}: matrix from another job's output without one {VALIDATOR_ID} step"]
+    validator = steps[at]
+    failures = _validator_structure(where, workflow, job, VALIDATOR_ID)
+    at = [at]
     env = validator.get("env") or {}
     if sum(bool(WHOLE_LEG.fullmatch(str(value))) for value in env.values()) != 1:
         failures.append(f"{where}: {VALIDATOR_ID} must take the whole leg as one toJSON(matrix)")
@@ -413,8 +637,6 @@ def _validator_failures(where: str, job: dict) -> list[str]:
             MATRIX_READ.search(text) for text in _raw(value)
         ):
             failures.append(f"{where}: job-level {key} reads the matrix")
-    if "continue-on-error" in job:
-        failures.append(f"{where}: continue-on-error on a job behind {VALIDATOR_ID}")
     return failures
 
 
@@ -442,14 +664,83 @@ def output_failures(
             if kind == "matrix" and MATRIX_FROM_OUTPUT.fullmatch(text.strip()):
                 validated_matrix = True
                 continue
+            if kind in {"run", "with"}:
+                # No exception covers code or action inputs.
+                failures.append(f"{where}: needs.{source}.outputs.{output} in {kind}: text")
+                continue
             key = (name, job_name, source, output)
             if key in exceptions and source in jobs and _holds_privilege(workflow, jobs[source]):
                 continue
             failures.append(f"{where}: uses needs.{source}.outputs.{output} without validation")
         if validated_matrix:
-            failures.extend(_validator_failures(where, job))
-            if (name, job_name) not in validator_tests:
+            failures.extend(_validator_failures(where, workflow, job))
+            if (name, job_name, VALIDATOR_ID) not in validator_tests:
                 failures.append(f"{where}: {VALIDATOR_ID} has no executing test in VALIDATOR_TESTS")
+    return failures
+
+
+def _input_reads(job: dict):
+    """Yield (kind, step index, field text, expression) for each expression in a
+    job that reads an input or takes the event payload or github context whole."""
+    for kind, index, text in _places(job):
+        for expression in _expressions(text, bare=kind == "if"):
+            if INPUT_WORD.search(expression) or WHOLE_EVENT.search(expression):
+                yield kind, index, text, expression
+
+
+def _input_gate(expression: str) -> bool:
+    """Every input in the expression is compared with a quoted literal, and
+    nothing takes the event or github context whole."""
+    if WHOLE_EVENT.search(expression):
+        return False
+    for found in INPUT_WORD.finditer(expression):
+        prefix = re.search(r"github\s*\.\s*event\s*\.\s*$", expression[: found.start()])
+        start = prefix.start() if prefix else found.start()
+        match = INPUT_REF.match(expression, start)
+        if not match or not _gate(expression, match):
+            return False
+    return True
+
+
+def input_failures(name: str, workflow: dict, exceptions=None, validator_tests=None) -> list[str]:
+    """Rule 5 for inputs: a privileged job reads them as a gate or behind validate-inputs."""
+    exceptions = INPUT_EXCEPTIONS if exceptions is None else exceptions
+    validator_tests = VALIDATOR_TESTS if validator_tests is None else validator_tests
+    failures = []
+    jobs = _jobs(workflow)
+    privileged = {n for n, job in jobs.items() if _holds_privilege(workflow, job)}
+    if privileged:
+        for text in _raw(workflow.get("env") or {}):
+            if any(INPUT_WORD.search(e) or WHOLE_EVENT.search(e) for e in _expressions(text)):
+                failures.append(f"{name}: workflow env reads inputs beside a privileged job")
+    for job_name in sorted(privileged):
+        job = jobs[job_name]
+        where = f"{name}:{job_name}"
+        steps = job.get("steps") or []
+        # Either validation step may check inputs; the first one present counts.
+        found = {i: v for v in (INPUT_VALIDATOR_ID, VALIDATOR_ID)
+                 if (i := _validator_index(job, v)) is not None}
+        at = min(found) if found else None
+        step_id = found.get(at, INPUT_VALIDATOR_ID)
+        validated = False
+        for kind, index, text, expression in _input_reads(job):
+            if kind == "if" and _input_gate(expression):
+                continue
+            plain = INPUT_ENV.fullmatch(text.strip()) if kind == "env" else None
+            if plain and index is not None and at is not None and index >= at:
+                validated = True
+                if index > at and STATUS_FUNCTION.search(str(steps[index].get("if", ""))):
+                    failures.append(f"{where}: a step reading inputs runs when {step_id} fails")
+                continue
+            if plain and (name, job_name, plain.group(1)) in exceptions:
+                continue
+            failures.append(f"{where}: reads inputs in {kind} without {INPUT_VALIDATOR_ID}")
+        if step_id == INPUT_VALIDATOR_ID and at is not None and not validated:
+            failures.append(f"{where}: {INPUT_VALIDATOR_ID} takes no input")
+        if validated:
+            failures.extend(_validator_structure(where, workflow, job, step_id))
+            if (name, job_name, step_id) not in validator_tests:
+                failures.append(f"{where}: {step_id} has no executing test in VALIDATOR_TESTS")
     return failures
 
 
@@ -507,6 +798,8 @@ def routing_failures(workflows: dict[str, dict], moved: frozenset[str]) -> list[
                 failures.append(f"{name}:{job_name}: downloads artifacts from another run")
         failures.extend(cache_failures(name, workflow))
         failures.extend(output_failures(name, workflow))
+        failures.extend(input_failures(name, workflow))
+        failures.extend(marker_failures(name, workflow))
     return failures
 
 
@@ -839,7 +1132,7 @@ def test_the_guard_accepts_a_matrix_behind_the_validation_step() -> None:
         _validator(),
         {"run": "go", "env": {"S": "${{ matrix.signal }}"}},
     )
-    registered = {("o.yml", "use"): ("tests/t.py", "test_v")}
+    registered = {("o.yml", "use", VALIDATOR_ID): ("tests/t.py", "test_v")}
     assert output_failures("o.yml", _plan_and(job), validator_tests=registered) == []
     assert cache_failures("o.yml", _plan_and(job)) == []
     # Unregistered, the validator has no test that runs its script.
@@ -906,7 +1199,7 @@ def test_the_guard_ignores_outputs_read_by_an_unprivileged_job() -> None:
 
 
 def test_an_exception_never_covers_an_unprivileged_source() -> None:
-    job = _job({"run": "echo ${{ needs.plan.outputs.count }}"}, needs="plan", **_SECRET)
+    job = _job({"run": "echo \"$C\"", "env": {"C": _COUNT}}, needs="plan", **_SECRET)
     workflow = _plan_and(job)
     exception = {("o.yml", "use", "plan", "count"): "reason"}
     assert output_failures("o.yml", workflow, exception)
@@ -935,3 +1228,313 @@ def test_release_breakdown_validates_its_matrix_inside_the_secret_job() -> None:
     draft = workflow["jobs"]["draft"]
     del draft["steps"][[s.get("id") for s in draft["steps"]].index(VALIDATOR_ID)]
     assert output_failures("release-breakdown.yml", workflow)
+
+
+def test_every_input_exception_is_reasoned_and_used() -> None:
+    workflows = _workflows()
+    for (name, job_name, input_name), reason in INPUT_EXCEPTIONS.items():
+        assert reason.strip(), (name, job_name)
+        workflow = workflows[name]
+        job = _jobs(workflow)[job_name]
+        assert _holds_privilege(workflow, job), (name, job_name)
+        used = {
+            plain.group(1)
+            for kind, _, text, _ in _input_reads(job)
+            if kind == "env" and (plain := INPUT_ENV.fullmatch(text.strip()))
+        }
+        assert input_name in used, (name, job_name, input_name)
+        assert input_failures(name, workflow, exceptions={})
+
+
+# Rule 4 without a cache action (MODEL-584).
+
+CACHE_API_STEPS = [
+    {"run": "node restore.js", "env": {"T": "${{ env.ACTIONS_RUNTIME_TOKEN }}"}},
+    {"run": 'curl -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" "$ACTIONS_CACHE_URL"'},
+    {"run": "curl \"$ACTIONS_RESULTS_URL/twirp/github.actions.results.api.v1.CacheService/GetCacheEntryDownloadURL\""},
+    {"run": "npx -y @actions/cache restore"},
+    {"run": "docker buildx build --cache-from type=gha ."},
+    {"run": "gh cache list"},
+    {"run": "gh api repos/o/r/actions/caches"},
+    {"uses": "actions/github-script@x", "with": {"script": "require('@actions/cache').restoreCache(['p'], 'k')"}},
+    {"uses": "crazy-max/ghaction-github-runtime@x"},
+    {"run": "make cache restore"},
+]
+
+
+@pytest.mark.parametrize("privilege", PRIVILEGES)
+@pytest.mark.parametrize("step", CACHE_API_STEPS)
+def test_the_guard_rejects_a_privileged_job_reaching_the_cache_service(privilege, step) -> None:
+    job = _job(step, **privilege)
+    assert _restores_cache(job)
+    assert any("restores a cache" in f for f in cache_failures("o.yml", _other(j=job)))
+
+
+@pytest.mark.parametrize("step", CACHE_API_STEPS[:4])
+def test_the_guard_rejects_a_cache_service_call_upstream_of_a_privileged_reader(step) -> None:
+    build = _job(step, outputs={"v": "x"})
+    deploy = _job({"run": "x", "env": {"V": "${{ needs.build.outputs.v }}"}}, needs="build", environment="production")
+    assert any("built under a cache" in f for f in cache_failures("o.yml", _other(build=build, deploy=deploy)))
+
+
+def _tracked_files() -> list[Path]:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "ls-files", "-z"], check=True, capture_output=True, text=True
+        ).stdout
+        return [REPO_ROOT / name for name in out.split("\0") if name]
+    except (OSError, subprocess.CalledProcessError):
+        skip = {".git", "node_modules", ".venv", "dist"}
+        return [p for p in REPO_ROOT.rglob("*") if p.is_file() and not skip & set(p.parts)]
+
+
+def test_no_tracked_file_reaches_the_cache_service() -> None:
+    """A step that runs a script runs whatever the script calls."""
+    found = []
+    for path in _tracked_files():
+        if path == Path(__file__).resolve() or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        if CACHE_RUNTIME.search(text):
+            found.append(str(path.relative_to(REPO_ROOT)))
+    assert not found, found
+
+
+# Rule 6: a job that looks like a deploy is marked or reviewed (MODEL-584).
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"run": "make deploy"},
+        {"run": "npm run deploy"},
+        {"run": "./scripts/deploy.sh"},
+        {"run": "./tool publish"},
+        {"run": "npx wrangler versions upload"},
+        {"run": "twine upload dist/*"},
+        {"run": "gh release create v1"},
+        {"run": "git push origin HEAD:main"},
+        {"run": "docker push ghcr.io/o/i"},
+        {"run": "aws s3 sync site s3://b"},
+        {"run": "rsync -a site/ host:/srv"},
+        {"run": "kubectl rollout restart deploy/x"},
+        {"uses": "someone/pages-deploy-action@x"},
+        {"uses": "some/thing@x", "with": {"command": "pages deploy dist"}},
+    ],
+)
+def test_the_guard_rejects_an_unmarked_deploy_like_job(step) -> None:
+    workflow = _other(j=_job(step))
+    assert marker_failures("o.yml", workflow)
+    assert routing_failures({"o.yml": workflow}, frozenset())
+    assert marker_failures("o.yml", workflow, {("o.yml", "j"): "reviewed"}) == []
+    workflow["jobs"]["j"][PRIVILEGED_MARK] = True
+    assert marker_failures("o.yml", workflow) == []
+
+
+def test_a_marked_job_is_privileged() -> None:
+    job = _job({"run": "./ship.sh"}, {"uses": "actions/setup-python@x", "with": {"cache": "pip"}})
+    assert cache_failures("o.yml", _other(j=job)) == []
+    job[PRIVILEGED_MARK] = True
+    assert cache_failures("o.yml", _other(j=job))
+
+
+MARKED = """
+on: push
+jobs:
+  # privileged: a comment above a job is not inside it
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make
+  "deploy":
+    # privileged: deploys
+    runs-on: ubuntu-latest
+    steps:
+      - run: make deploy
+  other: {runs-on: ubuntu-latest}
+# privileged
+"""
+
+
+def test_only_a_marker_inside_a_job_block_counts() -> None:
+    assert _marked_jobs(MARKED) == {"deploy"}
+    assert _marked_jobs(MARKED.replace("    # privileged: deploys\n", "")) == set()
+    assert _marked_jobs("jobs:\n  a:\n    # not privileged\n    runs-on: x\n") == set()
+
+
+def test_every_not_deploying_entry_is_reasoned_used_and_unmarked() -> None:
+    workflows = _workflows()
+    for (name, job_name), reason in NOT_DEPLOYING.items():
+        assert reason.strip(), (name, job_name)
+        job = _jobs(workflows[name])[job_name]
+        assert _deploy_like(job), (name, job_name)
+        assert PRIVILEGED_MARK not in job, (name, job_name)
+
+
+def test_the_known_deploy_jobs_carry_the_marker() -> None:
+    workflows = _workflows()
+    for name, job_name in [
+        ("deploy-sites.yml", "deploy"),
+        ("rank-api.yml", "deploy"),
+        ("rank-api.yml", "deploy-staging"),
+        ("mcp.yml", "deploy"),
+        ("release-pypi.yml", "publish"),
+        ("publish-mcp-registry.yml", "publish"),
+        ("coverage-slo.yml", "report"),
+    ]:
+        assert _jobs(workflows[name])[job_name].get(PRIVILEGED_MARK) is True, (name, job_name)
+
+
+# Rule 5 for outputs in code, and for inputs (MODEL-592).
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"run": "echo " + _COUNT},
+        {"run": "echo ${{ needs['plan'].outputs['count'] }}"},
+        {"uses": "some/action@x", "with": {"command": "go " + _COUNT}},
+        {"uses": "actions/github-script@x", "with": {"script": "run(`" + _COUNT + "`)"}},
+    ],
+)
+def test_no_exception_covers_an_output_in_run_or_with_text(step) -> None:
+    workflow = _plan_and(_job(step, needs="plan", **_SECRET))
+    workflow["jobs"]["plan"].update(_SECRET)
+    exception = {("o.yml", "use", "plan", "count"): "reason"}
+    assert any("text" in f for f in output_failures("o.yml", workflow, exception))
+
+
+_DISPATCH = {"on": {"workflow_dispatch": {"inputs": {"n": {"default": "1"}}}}, "permissions": {"contents": "read"}}
+
+
+def _dispatch(job: dict, **extra) -> dict:
+    return {**_DISPATCH, "jobs": {"use": job}, **extra}
+
+
+def _input_validator(**extra) -> dict:
+    return {"id": INPUT_VALIDATOR_ID, "env": {"N": "${{ inputs.n }}"}, "run": "check", **extra}
+
+
+_REGISTERED = {("o.yml", "use", INPUT_VALIDATOR_ID): ("tests/t.py", "test_v")}
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        _job({"run": "x", "if": "inputs.n == '1'"}, **_SECRET, **{"if": "${{ github.event.inputs.n != '' }}"}),
+        _job(_input_validator(), {"run": "go", "env": {"N": "${{ inputs.n }}"}}, **_SECRET),
+        _job(_input_validator(), {"run": "go", "env": {"N": "${{ github.event.inputs.n }}"}}, **_SECRET),
+        _job({"uses": "actions/checkout@x"}, _input_validator(), {"run": "go", "if": "always()"}, **_SECRET),
+        # An unprivileged job may read inputs as it likes.
+        _job({"run": "echo ${{ inputs.n }}"}, matrix={"x": "${{ fromJSON(inputs.n) }}"}),
+    ],
+)
+def test_the_guard_accepts_inputs_gated_or_behind_the_validation_step(job) -> None:
+    assert input_failures("o.yml", _dispatch(job), validator_tests=_REGISTERED) == []
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        _job({"run": "go", "env": {"N": "${{ inputs.n }}"}}, **_SECRET),
+        _job({"run": "go ${{ inputs.n }}"}, **_SECRET),
+        _job({"run": "go ${{ github.event.inputs.n }}"}, **_SECRET),
+        _job({"run": "go ${{ INPUTS['n'] }}"}, **_SECRET),
+        _job({"run": "go ${{ toJSON(inputs) }}"}, **_SECRET),
+        _job({"run": "go ${{ toJSON(github.event) }}"}, **_SECRET),
+        _job({"run": "go ${{ github.event[format('{0}', 'inputs')].n }}"}, **_SECRET),
+        _job({"run": "go ${{ toJSON(github) }}"}, **_SECRET),
+        _job({"run": "go ${{ format('}}') }} ${{ inputs.n }}"}, **_SECRET),
+        _job({"uses": "some/action@x", "with": {"n": "${{ inputs.n }}"}}, **_SECRET),
+        _job({"run": "go", "env": {"N": "x-${{ inputs.n }}"}}, **_SECRET),
+        _job({"run": "go", "working-directory": "${{ inputs.n }}"}, **_SECRET),
+        _job({"run": "go"}, env={"N": "${{ inputs.n }}", "K": "${{ secrets.K }}"}),
+        _job({"run": "go"}, **_SECRET, **{"runs-on": "${{ inputs.n }}"}),
+        _job({"run": "go"}, **_SECRET, strategy={"matrix": "${{ fromJSON(inputs.n) }}"}),
+        _job({"run": "go"}, **_SECRET, strategy={"matrix": {"x": "${{ fromJSON(inputs.n) }}"}}),
+        _job({"run": "go"}, **_SECRET, **{"if": "inputs.n"}),
+        _job({"run": "go"}, **_SECRET, **{"if": "contains(inputs.n, 'x')"}),
+        # Behind the validation step, but not in the plain env form, or around it.
+        _job(_input_validator(), {"run": "go ${{ inputs.n }}"}, **_SECRET),
+        _job({"run": "go", "env": {"N": "${{ inputs.n }}"}}, _input_validator(), **_SECRET),
+        _job(_input_validator(), {"run": "go", "if": "always()", "env": {"N": "${{ inputs.n }}"}}, **_SECRET),
+        _job(_input_validator(), {"run": "go", "if": "${{ failure() }}", "env": {"N": "${{ inputs.n }}"}}, **_SECRET),
+        _job(_input_validator(**{"if": "github.ref == 'refs/heads/main'"}), **_SECRET),
+        _job(_input_validator(**{"continue-on-error": True}), **_SECRET),
+        _job(_input_validator(run="check '${{ inputs.n }}'"), **_SECRET),
+        _job(_input_validator(**{"shell": "sh"}), **_SECRET),
+        _job(_input_validator(**{"shell": "python {0}"}), **_SECRET),
+        _job(_input_validator(), defaults={"run": {"shell": "sh"}}, **_SECRET),
+        _job(_input_validator(), env={"BASH_ENV": "./x", "K": "${{ secrets.K }}"}),
+        _job(_input_validator(env={"N": "${{ inputs.n }}", "BASH_ENV": "./x"}), **_SECRET),
+        _job({"run": "echo PATH=. >> $GITHUB_ENV"}, _input_validator(), **_SECRET),
+        _job(_input_validator(), **_SECRET, **{"continue-on-error": True}),
+        _job({"run": "go", "id": INPUT_VALIDATOR_ID}, **_SECRET),
+        _job(_input_validator(), _input_validator(), **_SECRET),
+    ],
+)
+def test_the_guard_rejects_inputs_reaching_a_privileged_job_unvalidated(job) -> None:
+    assert input_failures("o.yml", _dispatch(job), validator_tests=_REGISTERED)
+    assert routing_failures({"o.yml": _dispatch(job)}, frozenset())
+
+
+def test_the_guard_rejects_inputs_in_workflow_env_or_shell_defaults() -> None:
+    job = _job(_input_validator(), **_SECRET)
+    assert input_failures("o.yml", _dispatch(job), validator_tests=_REGISTERED) == []
+    for extra in ({"env": {"N": "${{ inputs.n }}"}}, {"defaults": {"run": {"shell": "sh"}}},
+                  {"env": {"BASH_ENV": "./x"}}):
+        assert input_failures("o.yml", _dispatch(job, **extra), validator_tests=_REGISTERED), extra
+    # Unregistered, the validation step has no test that runs it.
+    assert input_failures("o.yml", _dispatch(job))
+
+
+def test_an_input_exception_covers_only_the_plain_env_form() -> None:
+    exception = {("o.yml", "use", "n"): "reason"}
+    plain = _job({"run": "go"}, env={"N": "${{ inputs.n }}", "K": "${{ secrets.K }}"})
+    assert input_failures("o.yml", _dispatch(plain), exceptions=exception) == []
+    for job in (_job({"run": "go ${{ inputs.n }}"}, **_SECRET),
+                _job({"uses": "a/b@x", "with": {"n": "${{ inputs.n }}"}}, **_SECRET)):
+        assert input_failures("o.yml", _dispatch(job), exceptions=exception)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"shell": "sh"},
+        {"shell": "bash"},
+    ],
+)
+def test_the_guard_rejects_a_shell_override_on_the_matrix_validation_step(extra) -> None:
+    job = _matrix_job({"uses": "actions/checkout@x"}, _validator(**extra))
+    registered = {("o.yml", "use", VALIDATOR_ID): ("tests/t.py", "test_v")}
+    assert output_failures("o.yml", _plan_and(job), validator_tests=registered)
+
+
+@pytest.mark.parametrize(
+    "job_extra, workflow_extra",
+    [
+        ({"defaults": {"run": {"shell": "sh"}}}, {}),
+        ({}, {"defaults": {"run": {"shell": "sh"}}}),
+        ({"env": {"BASH_ENV": "x", "K": "${{ secrets.K }}"}}, {}),
+        ({}, {"env": {"SHELLOPTS": "x"}}),
+    ],
+)
+def test_the_guard_rejects_shell_defaults_around_the_matrix_validation_step(job_extra, workflow_extra) -> None:
+    job = _matrix_job(_validator(), **job_extra)
+    registered = {("o.yml", "use", VALIDATOR_ID): ("tests/t.py", "test_v")}
+    assert output_failures("o.yml", {**_plan_and(job), **workflow_extra}, validator_tests=registered)
+
+
+def test_a_run_step_before_the_matrix_validation_step_fails() -> None:
+    job = _matrix_job({"run": "echo PATH=. >> $GITHUB_PATH"}, _validator())
+    registered = {("o.yml", "use", VALIDATOR_ID): ("tests/t.py", "test_v")}
+    assert output_failures("o.yml", _plan_and(job), validator_tests=registered)
+
+
+def test_expressions_are_read_past_quoted_braces() -> None:
+    assert _expressions("a ${{ format('}}') }} b ${{ x }}") == [" format('}}') ", " x "]
+    assert _expressions("a ${{ never closed") == [" never closed"]
+    assert _expressions("inputs.n == 'x'", bare=True) == ["inputs.n == 'x'"]
