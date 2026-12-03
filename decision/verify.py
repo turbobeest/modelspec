@@ -8408,6 +8408,10 @@ def _verify_derived(claim: Claim, regions: Regions, today: date) -> Result:
         )
     except RecomputeRefusedError as exc:
         return Result(claim.target, "skipped", reason=f"derived recompute refused: {exc}")
+    except (KeyError, TypeError, ValueError, AttributeError, OSError, yaml.YAMLError):
+        # Malformed in-repo data is skipped, never verified, and never stops the run.
+        return Result(claim.target, "skipped",
+                      reason="derived recompute refused: malformed in-repo input")
     value = claim.value
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         diffs: tuple[Diff, ...] = (Diff("value", value, list(expected)),)

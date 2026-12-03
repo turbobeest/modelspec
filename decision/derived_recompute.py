@@ -82,16 +82,35 @@ def counts_for(method: object, target_id: object) -> bool:
     row = {"outcome": "verified", "method": method,
            "collector": {"model_family": "openai"},
            "verifier": {"model_family": DETERMINISTIC, "method": method},
-           "target": {"id": target_id}}
+           "target": {"kind": "fact", "id": target_id}}
     return verification_row_counts(row)
+
+
+def _inside(base: Path, relative: Path) -> Path | None:
+    """``base / relative`` when it stays inside ``base`` after symlinks, else ``None``."""
+    if relative.is_absolute() or ".." in relative.parts:
+        return None
+    resolved_base = base.resolve()
+    path = (base / relative).resolve()
+    return path if path.is_relative_to(resolved_base) else None
+
+
+def _hardware_files(root: Path) -> list[Path]:
+    """The device files under ``root/hardware``; one that resolves outside it is refused."""
+    files = []
+    for path in sorted((root / "hardware").glob("*.yaml")):
+        if path.name == "_schema.yaml":
+            continue
+        if _inside(root / "hardware", Path(path.name)) is None:
+            raise RecomputeRefusedError("a device file resolves outside the data repository")
+        files.append(path)
+    return files
 
 
 def hardware_registry_hash(root: Path) -> str:
     """The manifest hash of ``root/hardware`` that a derived fact cites."""
     digest = hashlib.sha256()
-    for path in sorted((root / "hardware").glob("*.yaml")):
-        if path.name == "_schema.yaml":
-            continue
+    for path in _hardware_files(root):
         digest.update(path.name.encode())
         digest.update(b"\0")
         digest.update(path.read_bytes())
@@ -101,9 +120,7 @@ def hardware_registry_hash(root: Path) -> str:
 
 def hardware_devices(root: Path) -> tuple[DeviceInput, ...]:
     rows = []
-    for path in sorted((root / "hardware").glob("*.yaml")):
-        if path.name == "_schema.yaml":
-            continue
+    for path in _hardware_files(root):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         capacity = (raw.get("memory") or {}).get("capacity_gb")
         if capacity is None:
@@ -142,8 +159,8 @@ def recompute_fit(
 
 def card_facts(root: Path, subject: str) -> dict[str, Mapping[str, Any]]:
     """The card's facts by facet, read from ``root/models/<subject>.md``."""
-    path = root / "models" / f"{subject}.md"
-    if ".." in Path(subject).parts or not path.is_file():
+    path = _inside(root / "models", Path(f"{subject}.md"))
+    if path is None or not path.is_file():
         raise RecomputeRefusedError("no card in this data repository for the subject")
     text = path.read_text(encoding="utf-8")
     parts = text.split("---", 2)
@@ -208,9 +225,10 @@ def recompute(
         raise RecomputeRefusedError("the derivation names another formula")
     try:
         widths = ast.literal_eval(str(inputs.get("quant_bytes")))
-    except (ValueError, SyntaxError):
-        widths = None
-    if not isinstance(widths, dict) or {float(w) for w in widths.values()} != set(_QUANT_BYTES):
+        named = {float(w) for w in widths.values()} if isinstance(widths, dict) else None
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        named = None
+    if named != set(_QUANT_BYTES):
         raise RecomputeRefusedError("the derivation names other quantisation widths")
     snapshot = inputs.get("model_snapshot_ref")
     if not isinstance(snapshot, str) or not _SHA256.fullmatch(snapshot):

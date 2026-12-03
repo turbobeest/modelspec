@@ -191,6 +191,7 @@ def test_a_recompute_row_never_counts_as_a_page_facts_second_key(facet) -> None:
     assert not dr.counts_for(dr.RECOMPUTE_METHOD, row["target"]["id"])
     derived = {**row, "target": {**row["target"], "id": f"{SUBJECT}#model.fits_hardware"}}
     assert verification_row_counts(derived, retire=True)
+    assert dr.counts_for(dr.RECOMPUTE_METHOD, derived["target"]["id"])
 
 
 def test_a_derived_fact_citing_a_page_is_refused(repo, tmp_path) -> None:
@@ -298,3 +299,35 @@ def test_snapshot_admission_checks_the_facts_own_facet_not_its_id() -> None:
                          registry.default(), None, TODAY)
     assert compiler._verdicts("fact", rid, None, PARAMETERS, "model.parameters_total")[0] is None
     assert compiler._verdicts("fact", rid, None, PARAMETERS, "model.fits_hardware")[0] == row
+
+
+@pytest.mark.parametrize("quant_bytes", ["{'bf16': 'x'}", "{'bf16': None}", "[1, 2]", "not python"])
+def test_malformed_quantisation_widths_are_refused_not_raised(tmp_path, quant_bytes) -> None:
+    root = tmp_path / "data"
+    manifest = _write_repo(root, quant_bytes=quant_bytes)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+
+
+def test_a_card_outside_the_data_repository_is_refused(repo, tmp_path) -> None:
+    root, manifest = repo
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "card.md").write_text((root / "models" / f"{SUBJECT}.md").read_text())
+    for subject in (str(outside / "card"), "../elsewhere/card"):
+        with pytest.raises(dr.RecomputeRefusedError, match="no card"):
+            dr.card_facts(root, subject)
+    link = root / "models" / "lab" / "linked.md"
+    link.symlink_to(outside / "card.md")
+    with pytest.raises(dr.RecomputeRefusedError, match="no card"):
+        dr.card_facts(root, "lab/linked")
+
+
+def test_a_device_file_outside_the_data_repository_is_refused(repo, tmp_path) -> None:
+    root, _ = repo
+    target = tmp_path / "device.yaml"
+    target.write_text(yaml.safe_dump({"id": "far", "memory": {"capacity_gb": 8}}))
+    (root / "hardware" / "far.yaml").symlink_to(target)
+    with pytest.raises(dr.RecomputeRefusedError, match="outside the data repository"):
+        dr.hardware_registry_hash(root)
