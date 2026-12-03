@@ -18,6 +18,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -153,13 +154,23 @@ def test_the_workflow_sends_the_holding_trees_to_production_unless_live():
     assert ('if [ "$mode" = "live" ]; then production=dist; '
             'else production=dist-holding; fi') in text
     deploys = re.findall(r"command: pages deploy (.+?) --project-name=(\w+) --branch=(\w+)", text)
-    production = "${{ needs.build.outputs.production || 'dist-holding' }}"
     assert sorted(deploys) == sorted([
-        (f"{production}/modelspec", "modelspec", "main"),
-        (f"{production}/benchgraph", "benchgraph", "main"),
+        ("dist/modelspec", "modelspec", "main"),
+        ("dist-holding/modelspec", "modelspec", "main"),
+        ("dist/benchgraph", "benchgraph", "main"),
+        ("dist-holding/benchgraph", "benchgraph", "main"),
         ("dist-internal/modelspec", "modelspec", "internal"),
         ("dist/benchgraph", "benchgraph", "internal"),
     ])
+    # Production gets dist only when the build's mode is exactly live (MODEL-592).
+    steps = yaml.safe_load(text)["jobs"]["deploy"]["steps"]
+    ready = "steps.creds.outputs.ready == 'true'"
+    for step in steps:
+        command = step.get("with", {}).get("command", "")
+        if "--branch=main" in command:
+            tree = command.split()[2].split("/")[0]
+            gate = "== 'live'" if tree == "dist" else "!= 'live'"
+            assert step["if"] == f"{ready} && needs.build.outputs.mode {gate}", step["name"]
 
 
 # ── the holding trees ────────────────────────────────────────────────────────
