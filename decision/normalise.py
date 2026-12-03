@@ -126,6 +126,10 @@ class RuleSet:
     #: Skip footnote reference marks (``<sup><a data-footnote-ref>2</a></sup>``), which
     #: otherwise run into the text they annotate ("Claude Fable 5.12").
     drop_footnote_refs: bool = False
+    #: The fewest characters of text a page needs before it is not a shell; ``None`` is
+    #: the shared default. A recipe that keeps fallback text sets a higher floor, so a
+    #: short "enable JavaScript" notice still reads as a shell (MODEL-590).
+    shell_min_chars: int | None = None
 
 
 _HTML_DROP_TAGS = frozenset(
@@ -161,6 +165,11 @@ NORMALISERS: dict[str, RuleSet] = {
         # MODEL-235: a recipe of its own for the same reason as icon labels.
         RuleSet("html-header-buttons", "html", drop_tags=_HTML_DROP_TAGS,
                 header_buttons=True, data_buttons=True),
+        # MODEL-590: a page that serves its text to a client without scripts only
+        # inside <noscript> reads as a shell under html-default. A recipe of its own
+        # for the same reason as icon labels; every other source's text is unchanged.
+        RuleSet("html-noscript", "html", drop_tags=_HTML_DROP_TAGS - {"noscript"},
+                shell_min_chars=2000),
         RuleSet("text-default", "text"),
         RuleSet("json-default", "json", strip_volatile=False, strip_tracking=False),
         RuleSet("pdf-pypdf-6.19.0-v1", "pdf", strip_volatile=False, strip_tracking=False),

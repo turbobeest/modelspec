@@ -415,8 +415,9 @@ def _shell_verdict(body: bytes, normaliser: str) -> str | None:
         text = normalise_document(body, rules).text
     except UnsupportedContentError:
         return f"{SHELL_PAGE}:unreadable_html"
-    if len(text.strip()) < MIN_PAGE_TEXT_CHARS:
-        return f"{SHELL_PAGE}:text_below_{MIN_PAGE_TEXT_CHARS}_chars"
+    minimum = rules.shell_min_chars or MIN_PAGE_TEXT_CHARS
+    if len(text.strip()) < minimum:
+        return f"{SHELL_PAGE}:text_below_{minimum}_chars"
     return None
 
 
