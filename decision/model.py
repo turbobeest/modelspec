@@ -141,6 +141,11 @@ RETIRED_METHODS = frozenset({"retained-source-proof@1"})
 LABEL_MATCHERS = frozenset({"model-page-label-match@1", "key-value-match@1",
                             "table-header-match@1"})
 ROUND_ONE = ("codex-model-143", "2026-09-25")
+#: The derived-recompute reader (MODEL-577, ``decision.derived_recompute``) and the only facets
+#: its rows may decide. On any other fact a recompute row never counts: it is not a reading of a
+#: page, so it is never a page fact's second key.
+DERIVED_RECOMPUTE_METHOD = "derived-recompute@1"
+DERIVED_FACETS = frozenset({"model.fits_hardware", "model.hardware_fit_indeterminate"})
 _NULL_HASH = "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
 
 
@@ -156,6 +161,9 @@ def verification_row_counts(row: Any, *, retire: bool = False) -> bool:
       only whether the page named the model: a "verified" shows nothing about a value the page
       does not state, and a "mismatch" nothing against one it does. Later absence readings by
       the same readers are not affected.
+    - A derived-recompute row (``DERIVED_RECOMPUTE_METHOD``, MODEL-577) counts only on a fact
+      target whose id names a ``DERIVED_FACETS`` facet, with either ``retire``: on a page fact
+      it is never a second key. The snapshot also checks the fact's own facet (``_verdicts``).
 
     ``retire=False`` keeps the rule before MODEL-491 (the same-family rule only). That is for the
     engine's frozen public data image alone, which is frozen as filed and reproduced byte for
@@ -176,12 +184,21 @@ def verification_row_counts(row: Any, *, retire: bool = False) -> bool:
     if not verification_counts(outcome, field(collector, "model_family"),
                                field(verifier, "model_family")):
         return False
+    methods = {str(get("method") or ""), field(verifier, "method")}
+    target = get("target")
+    if DERIVED_RECOMPUTE_METHOD in methods:
+        def part(name: str) -> str:
+            got = target.get(name) if isinstance(target, Mapping) else getattr(target, name, None)
+            return str(got or "")
+
+        target_id = part("id")
+        if part("kind") != "fact" or "#" not in target_id \
+                or target_id.rsplit("#", 1)[-1] not in DERIVED_FACETS:
+            return False
     if not retire:
         return True
-    methods = {str(get("method") or ""), field(verifier, "method")}
     if methods & RETIRED_METHODS:
         return False
-    target = get("target")
     value_hash_ = target.get("value_hash") if isinstance(target, Mapping) \
         else getattr(target, "value_hash", None)
     if methods & LABEL_MATCHERS and str(value_hash_ or "") == _NULL_HASH \

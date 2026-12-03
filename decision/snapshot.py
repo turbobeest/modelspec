@@ -63,6 +63,8 @@ from decision.excluded import (
 from decision.json_stream import JSONStreamReader
 from decision.citation import fact_citation, ref_states
 from decision.model import (
+    DERIVED_FACETS,
+    DERIVED_RECOMPUTE_METHOD,
     Fact,
     Measurement,
     SourceRef,
@@ -455,6 +457,13 @@ class RankedLog(dict):
     from its caller, never by looking the switch up (MODEL-491)."""
 
     retire: bool = False
+
+
+def _recompute_row(v: Mapping[str, Any]) -> bool:
+    """Whether a logged row is a derived recompute (MODEL-577), by its method or verifier's."""
+    verifier = v.get("verifier")
+    methods = {v.get("method"), verifier.get("method") if isinstance(verifier, Mapping) else None}
+    return DERIVED_RECOMPUTE_METHOD in methods
 
 
 def _counts(v: Mapping[str, Any], *, retire: bool = False) -> bool:
@@ -981,6 +990,10 @@ class _Compiler:
         entries = [] if inline_record is None else [
             (str(inline_record["date"]), 0, inline_record, inline_hash in bound)]
         entries += [(*self.log[(kind, str(rid), h)], h in bound) for h in logged]
+        # MODEL-577: a derived-recompute row decides only a derived facet, by the fact's own
+        # facet, not only its id: on a page fact it is never a second key, whatever the id says.
+        entries = [entry for entry in entries
+                   if not _recompute_row(entry[2]) or (kind == "fact" and facet in DERIVED_FACETS)]
         best = None
         for entry in entries:
             if entry[3] and (best is None or entry[:2] >= best[:2]):

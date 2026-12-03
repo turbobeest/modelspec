@@ -90,6 +90,12 @@ from pydantic import JsonValue, ValidationError
 from decision.cited_change import (  # noqa: F401  (the cite-only value-change gate, MODEL-531)
     CitedChange, cited_change, reread, reread_required,
 )
+from decision.derived_recompute import (
+    RECOMPUTE,
+    RecomputeRefusedError,
+    is_derived_facet,
+    recompute,
+)
 from decision.licence_rules import (
     LICENCE_CONDITION_RULE,
     LICENCE_READING_RULES,
@@ -7169,10 +7175,13 @@ class StoredRegions:
 
     def __init__(self, store: CopyStore, sources: Mapping[str, Source], *,
                  cache_documents: bool = False,
-                 skip_absent_copies: bool = False) -> None:
+                 skip_absent_copies: bool = False,
+                 data_root: Path | None = None) -> None:
         self.store = store
         self.sources = sources
         self.skip_absent_copies = skip_absent_copies
+        #: The data repository a derived fact's inputs are read from (MODEL-577).
+        self.data_root = data_root
         self._pdf_copies: dict[str, bool] = {}
         self._documents: dict[tuple[str, RuleSet], Document] | None = \
             {} if cache_documents else None
@@ -8379,6 +8388,46 @@ def _verify_xai_matrix(claim: Claim, regions: Regions, extractors: Sequence[Extr
     return Result(claim.target, outcome, _verification(claim, actor, outcome, today, diffs), diffs)
 
 
+def _verify_derived(claim: Claim, regions: Regions, today: date) -> Result:
+    """Recompute a derived hardware-fit fact from in-repo data (MODEL-577).
+
+    No page is read and no reader runs. Anything ``derived_recompute.recompute``
+    refuses is skipped, never verified: a recompute is not a page reading.
+    """
+    if claim.target.kind != "fact" or claim.target.id != f"{claim.subject}#{claim.field}":
+        return Result(claim.target, "skipped", reason="derived recompute refused: the target "
+                      "is not this subject's fact for this facet")
+    kind_of = getattr(regions, "source_kind", None)
+    try:
+        expected = recompute(
+            getattr(regions, "data_root", None),
+            subject=claim.subject,
+            facet=claim.field,
+            sources=[(source.source_id, source.snapshot_ref) for source in claim.sources],
+            source_kind=kind_of if callable(kind_of) else (lambda _source_id: None),
+        )
+    except RecomputeRefusedError as exc:
+        return Result(claim.target, "skipped", reason=f"derived recompute refused: {exc}")
+    except (KeyError, TypeError, ValueError, AttributeError, OSError, OverflowError,
+            yaml.YAMLError):
+        # Malformed in-repo data is skipped, never verified, and never stops the run.
+        return Result(claim.target, "skipped",
+                      reason="derived recompute refused: malformed in-repo input")
+    value = claim.value
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        diffs: tuple[Diff, ...] = (Diff("value", value, list(expected)),)
+    elif tuple(sorted(value)) != expected or len(set(value)) != len(value):
+        diffs = (Diff("value", sorted(value), list(expected)),)
+    else:
+        diffs = ()
+    outcome = "mismatch" if diffs else "verified"
+    try:
+        verification = _verification(claim, RECOMPUTE, outcome, today, diffs)
+    except ValidationError:
+        return Result(claim.target, "skipped", reason="derived recompute is not independent")
+    return Result(claim.target, outcome, verification, diffs)
+
+
 def verify(claim: Claim, regions: Regions, extractors: Sequence[Extractor], *,
            today: date) -> Result:
     """Re-read ``claim`` from each cited region of its sources and compare.
@@ -8428,6 +8477,8 @@ def verify(claim: Claim, regions: Regions, extractors: Sequence[Extractor], *,
                       reason="malformed source URL or citation record; not verified")
     if any(statuses):
         return Result(claim.target, "cited", reason="cite-only retention policy; not machine-verified")
+    if is_derived_facet(claim.field):
+        return _verify_derived(claim, regions, today)
     if isinstance(regions, StoredRegions) and any(
         regions.is_pdf(source.source_id, source.snapshot_ref) for source in claim.sources
     ):
