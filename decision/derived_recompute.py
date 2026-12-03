@@ -98,28 +98,47 @@ def _inside(base: Path, relative: Path) -> Path | None:
     return path if path.is_relative_to(resolved_base) else None
 
 
-def _read_inside(root: Path, relative: Path) -> bytes:
-    """The bytes of ``root / relative``, read through one descriptor that is checked to be
-    the in-repo file. The resolved path is opened without following a final link, and the
-    open file must still be the file that path resolves to, so a file swapped for a link
-    outside the data root between the check and the read is refused, not read."""
+def _read_inside(root: Path, relative: Path, refused: str) -> bytes:
+    """The bytes of ``root / relative``, read so that a path swapped during the read
+    cannot lead outside the data root.
+
+    The folder is opened once at its resolved in-repo path, and that open folder must
+    still be the one the path resolves to inside the root (same device and inode, after
+    a fresh resolve). The file is then opened inside that open folder by name, without
+    following a link, and must be a regular file. A path that resolves outside, or a
+    folder or file that changes while it is read, is refused (``refused``, or "changed
+    while it was read"), never read.
+    """
     resolved = _inside(root, relative)
-    if resolved is None:
-        raise RecomputeRefusedError("a device file resolves outside the data repository")
+    folder = _inside(root, relative.parent)
+    if resolved is None or folder is None or resolved.parent != folder:
+        raise RecomputeRefusedError(refused)
+    changed = RecomputeRefusedError(f"{refused}: it changed while it was read")
     try:
-        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        dir_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
     except OSError:
-        raise RecomputeRefusedError("a device file changed while it was read") from None
-    with os.fdopen(fd, "rb") as handle:
-        opened = os.fstat(handle.fileno())
+        raise RecomputeRefusedError(refused) from None
+    try:
+        opened = os.fstat(dir_fd)
         try:
-            now = os.stat(resolved, follow_symlinks=False)
+            now = os.stat(folder)
         except OSError:
-            now = None
-        if (not stat.S_ISREG(opened.st_mode) or now is None
-                or _inside(root, relative) != resolved
-                or (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino)):
-            raise RecomputeRefusedError("a device file changed while it was read")
+            raise changed from None
+        if (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino) \
+                or _inside(root, relative.parent) != folder:
+            raise changed
+        try:
+            fd = os.open(resolved.name, os.O_RDONLY | os.O_NOFOLLOW
+                         | getattr(os, "O_CLOEXEC", 0), dir_fd=dir_fd)
+        except FileNotFoundError:
+            raise RecomputeRefusedError(refused) from None
+        except OSError:
+            raise changed from None
+    finally:
+        os.close(dir_fd)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise RecomputeRefusedError(refused)
         return handle.read()
 
 
@@ -130,22 +149,28 @@ def _hardware_files(root: Path) -> list[tuple[str, bytes]]:
     for path in sorted((root / "hardware").glob("*.yaml")):
         if path.name == "_schema.yaml":
             continue
-        files.append((path.name, _read_inside(root, Path("hardware") / path.name)))
+        files.append((path.name, _read_inside(
+            root, Path("hardware") / path.name,
+            "a device file resolves outside the data repository")))
     return files
 
 
 def _safe_load(text: str, what: str) -> Any:
-    """``yaml.safe_load``, with a nesting too deep to parse refused rather than raised."""
+    """``yaml.safe_load``, with a file it cannot parse refused rather than raised."""
     try:
         return yaml.safe_load(text)
     except RecursionError:
         raise RecomputeRefusedError(f"{what} is nested too deeply to parse") from None
+    except yaml.YAMLError:
+        raise RecomputeRefusedError(f"{what} is not valid YAML") from None
 
 
 def _devices_from(files: Iterable[tuple[str, bytes]]) -> tuple[DeviceInput, ...]:
     rows = []
     for _name, body in files:
-        raw = _safe_load(body.decode("utf-8"), "a device file")
+        raw = _safe_load(body.decode("utf-8", errors="replace"), "a device file")
+        if not isinstance(raw, Mapping):
+            raise RecomputeRefusedError("a device file is not a mapping")
         capacity = (raw.get("memory") or {}).get("capacity_gb")
         if capacity is None:
             continue
@@ -174,8 +199,14 @@ def hardware_snapshot(root: Path) -> tuple[str, tuple[DeviceInput, ...]]:
     The hash and the device parse use the same bytes, so a file that changes
     between the two can never be hashed in one state and parsed in another.
     """
+    manifest, files = _hardware_manifest(root)
+    return manifest, _devices_from(files)
+
+
+def _hardware_manifest(root: Path) -> tuple[str, list[tuple[str, bytes]]]:
+    """The manifest hash of ``root/hardware`` and the bytes it was taken from."""
     files = _hardware_files(root)
-    return _manifest_of(files), _devices_from(files)
+    return _manifest_of(files), files
 
 
 def hardware_registry_hash(root: Path) -> str:
@@ -212,10 +243,11 @@ def recompute_fit(
 
 def card_facts(root: Path, subject: str) -> dict[str, Mapping[str, Any]]:
     """The card's facts by facet, read from ``root/models/<subject>.md``."""
-    path = _inside(root, Path("models") / f"{subject}.md")
-    if path is None or not path.is_file():
+    relative = Path("models") / f"{subject}.md"
+    if relative.is_absolute() or ".." in relative.parts:
         raise RecomputeRefusedError("no card in this data repository for the subject")
-    text = path.read_text(encoding="utf-8")
+    text = _read_inside(root, relative, "no card in this data repository for the subject") \
+        .decode("utf-8")
     parts = text.split("---", 2)
     if len(parts) < 3:
         raise RecomputeRefusedError("the card has no front matter")
@@ -253,9 +285,11 @@ def recompute(
     if len(sources) != 1 or source_kind(sources[0][0]) != SOURCE_KIND:
         raise RecomputeRefusedError(f"a derived fact cites exactly one {SOURCE_KIND} source")
     source_id, snapshot_ref = sources[0]
-    manifest, devices = hardware_snapshot(root)
+    # Hash first, then parse the same bytes: a stale claim is refused before any parse.
+    manifest, files = _hardware_manifest(root)
     if snapshot_ref != manifest:
         raise RecomputeRefusedError("the cited snapshot is not the in-repo hardware registry")
+    devices = _devices_from(files)
     facts = card_facts(root, subject)
     fact = facts.get(facet)
     if fact is None:

@@ -353,14 +353,13 @@ DEEP = "[" * 3000 + "]" * 3000
 def test_each_device_file_is_read_once_for_both_the_hash_and_the_parse(repo, tmp_path,
                                                                         monkeypatch) -> None:
     root, manifest = repo
-    hardware = (root / "hardware").resolve()
     opened: list[str] = []
     real_open = os.open
 
-    def counted_open(path, *args, **kwargs):
-        if Path(path).parent == hardware:
-            opened.append(Path(path).name)
-        return real_open(path, *args, **kwargs)
+    def counted_open(path, flags, *args, dir_fd=None, **kwargs):
+        if dir_fd is not None and str(path).endswith(".yaml"):
+            opened.append(str(path))
+        return real_open(path, flags, *args, dir_fd=dir_fd, **kwargs)
 
     monkeypatch.setattr(dr.os, "open", counted_open)
     monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("read outside one open"))
@@ -370,26 +369,98 @@ def test_each_device_file_is_read_once_for_both_the_hash_and_the_parse(repo, tmp
     assert sorted(opened) == sorted(f"{device}.yaml" for device in DEVICES)
 
 
+def _swap_on_open(monkeypatch, name: str, swap) -> None:
+    """Run swap once, just before os.open of name in the reader."""
+    real_open = os.open
+    done: list[bool] = []
+
+    def swapping_open(path, flags, *args, dir_fd=None, **kwargs):
+        if not done and Path(path).name == name:
+            done.append(True)
+            return swap(lambda: real_open(path, flags, *args, dir_fd=dir_fd, **kwargs))
+        return real_open(path, flags, *args, dir_fd=dir_fd, **kwargs)
+
+    monkeypatch.setattr(dr.os, "open", swapping_open)
+
+
 def test_a_device_file_swapped_for_an_outside_link_after_the_check_is_refused(
         repo, tmp_path, monkeypatch) -> None:
     root, manifest = repo
     outside = tmp_path / "outside.yaml"
     outside.write_text(yaml.safe_dump({"id": "large", "memory": {"capacity_gb": 32}}))
-    target = (root / "hardware" / "large.yaml").resolve()
-    real_open = os.open
+    target = root / "hardware" / "large.yaml"
 
-    def swapping_open(path, *args, **kwargs):
-        if Path(path) == target and not target.is_symlink():
-            target.unlink()
-            target.symlink_to(outside)
-        return real_open(path, *args, **kwargs)
+    def swap(do_open):
+        target.unlink()
+        target.symlink_to(outside)
+        return do_open()
 
-    monkeypatch.setattr(dr.os, "open", swapping_open)
+    _swap_on_open(monkeypatch, "large.yaml", swap)
     result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
                       _regions(root, tmp_path), [], today=TODAY)
     assert result.outcome == "skipped"
     assert result.verification is None
     assert "changed while it was read" in result.reason
+
+
+def test_a_folder_swapped_outside_and_back_during_the_open_is_refused(
+        repo, tmp_path, monkeypatch) -> None:
+    root, manifest = repo
+    outside = tmp_path / "outside-hardware"
+    outside.mkdir()
+    for path in (root / "hardware").iterdir():
+        (outside / path.name).write_bytes(path.read_bytes())
+    folder, kept = root / "hardware", root / "hardware-kept"
+
+    def swap(do_open):
+        folder.rename(kept)
+        folder.symlink_to(outside, target_is_directory=True)
+        try:
+            return do_open()
+        finally:
+            folder.unlink()
+            kept.rename(folder)
+
+    _swap_on_open(monkeypatch, "hardware", swap)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+    assert "changed while it was read" in result.reason
+
+
+def test_a_card_swapped_for_an_outside_link_after_the_check_is_refused(
+        repo, tmp_path, monkeypatch) -> None:
+    root, manifest = repo
+    card = root / "models" / f"{SUBJECT}.md"
+    outside = tmp_path / "outside-card.md"
+    outside.write_text(card.read_text())
+
+    def swap(do_open):
+        card.unlink()
+        card.symlink_to(outside)
+        return do_open()
+
+    _swap_on_open(monkeypatch, card.name, swap)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert result.verification is None
+    assert "changed while it was read" in result.reason
+
+
+def test_a_stale_claim_is_refused_before_a_malformed_device_file_is_parsed(repo, tmp_path) -> None:
+    root, manifest = repo
+    (root / "hardware" / "large.yaml").write_text("id: [unclosed\n")
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, manifest, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert "not the in-repo hardware registry" in result.reason
+    current = dr.hardware_registry_hash(root)
+    result = v.verify(_claim("model.fits_hardware", ["large"], ESTIMATE, current, "method"),
+                      _regions(root, tmp_path), [], today=TODAY)
+    assert result.outcome == "skipped"
+    assert "not valid YAML" in result.reason
 
 
 def test_the_snapshot_hash_and_devices_come_from_the_same_bytes(repo) -> None:
