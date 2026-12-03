@@ -121,8 +121,8 @@ before, which is what public pull requests and forks get.
 `deploy-sites.yml` and `rank-api.yml` gain a checkout step for
 `turbobeest/modelspec-data` into `modelspec-data/`, using
 `secrets.MODELSPEC_DATA_TOKEN`, then build with `--data-dir modelspec-data`.
-The build fails, and does not deploy, if the secret is empty. Only the
-`main`-branch deploy jobs get the token. Pull-request builds and fork builds
+The build fails, and does not deploy, if the secret is empty. Of the site and Worker
+builds, only the `main`-branch deploy jobs get the token. Pull-request builds and fork builds
 do not; they build from the frozen public image.
 
 `MODELSPEC_DATA_TOKEN` is a fine-grained token with **read-only Contents and
@@ -130,7 +130,7 @@ Actions access to `turbobeest/modelspec-data` and nothing else** (Metadata is
 read-only too, as GitHub requires). Actions is needed by the daily coverage
 check (`docs/method/coverage-slo.md`): its `private-health` job reads the
 private workflow files (Contents) and their states and runs (Actions), and its
-`release-counts` job reads the private release-counts artifact (Actions). The report job holds no token. It is created by Jamie. The
+`release-counts` job reads the private release-counts artifact (Actions). The coverage report job holds no private-data token. It is created by Jamie. The
 lag job and the writers need a *write* path to the private repository; that is
 a separate credential (or the private repository's own `GITHUB_TOKEN`, once the
 writers run there).
