@@ -125,8 +125,11 @@ The build fails, and does not deploy, if the secret is empty. Only the
 `main`-branch deploy jobs get the token. Pull-request builds and fork builds
 do not; they build from the frozen public image.
 
-`MODELSPEC_DATA_TOKEN` is a fine-grained token with **read-only Contents access
-to `turbobeest/modelspec-data` and nothing else**. It is created by Jamie. The
+`MODELSPEC_DATA_TOKEN` is a fine-grained token with **read-only Contents and
+Actions access to `turbobeest/modelspec-data` and nothing else** (Metadata is
+read-only too, as GitHub requires). Contents is for the builds; Actions is for
+the coverage job's private scheduled-workflow check, which reads workflow states
+and runs (`docs/method/coverage-slo.md`). It is created by Jamie. The
 lag job and the writers need a *write* path to the private repository; that is
 a separate credential (or the private repository's own `GITHUB_TOKEN`, once the
 writers run there).
