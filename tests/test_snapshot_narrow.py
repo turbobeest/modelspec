@@ -138,6 +138,19 @@ def test_a_hold_on_a_subscription_the_whole_build_refuses_stays_missing_after_na
             build_snapshot(narrow(inputs, subscriptions=()), as_of=TODAY)
 
 
+def test_a_hold_on_a_falsy_fact_id_stays_missing_after_narrowing():
+    """A fact whose id is falsy (``0``) and that never reaches ``_admit`` (state unknown) has no
+    such id recorded by a whole build; narrowing does not count it as present."""
+    zero = {**subscription()["facts"][0], "id": 0, "state": "unknown", "value": None}
+    facts = [zero, *subscription()["facts"][1:]]
+    held = verification("fact", "0", "mismatch", day="2026-10-01", value=None)
+    inputs = replace(_inputs(held), subscriptions=[subscription(facts=facts)])
+    with pytest.raises(SnapshotBuildError, match="held_row_missing: 1 failed verdict"):
+        build_snapshot(inputs, as_of=TODAY)
+    with pytest.raises(SnapshotBuildError, match="held_row_missing: 1 failed verdict"):
+        build_snapshot(narrow(inputs, subscriptions=()), as_of=TODAY)
+
+
 def test_narrow_refuses_a_field_whose_row_ids_it_does_not_know():
     with pytest.raises(ValueError, match="models"):
         narrow(_inputs(), models=())

@@ -1259,7 +1259,10 @@ class _Compiler:
                 return
             for facet_id, _, fid in ids:
                 seen.add(("fact", f"{sid}#{facet_id}"))
-                if fid is not None:  # ``_admit`` records every id that is not None
+                # Only what ``_add_facts`` records for every fact, before any path that skips
+                # ``_admit``: a falsy id is recorded only if ``_admit`` is reached, so it is not
+                # counted here (a narrowed build is never more lenient than a whole build).
+                if fid:
                     seen.add(("fact", str(fid)))
 
         # A subject the whole build refuses as a duplicate records nothing the second time.
