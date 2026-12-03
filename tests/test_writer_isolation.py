@@ -94,7 +94,7 @@ PRICE_RECONFIRM_GUARD = {
     "id": "reconfirm",
     "if": (
         "inputs.dry_run != true && steps.result.outputs.changes == '0' && "
-        "steps.result.outputs.reconfirmed != '0'"
+        "steps.written_reconfirm.outputs.paths != ''"
     ),
     "run": r"""# MODEL-423: appended log and queue lines, and dated citations on references
 # whose registered source is cite-only. Anything else fails.

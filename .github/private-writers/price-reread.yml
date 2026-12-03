@@ -550,21 +550,60 @@ jobs:
             echo "::warning::${last}"
             printf 'Run: %s\n\nprice-reread-report\n' "$RUN_URL" > "$RUNNER_TEMP/pr-body.md"
           fi
+      - name: List the paths this run wrote
+        id: written
+        working-directory: ${{ github.workspace }}/data
+        run: |
+          set -euo pipefail
+          # MODEL-599: create-pull-request runs one git add over every add-paths
+          # entry, and an entry that matches no file fails the whole add (a log
+          # segment before its first write, an offering a draft did not write).
+          # Pass only the files this run changed or created under the patterns.
+          # -z, no renames: one "XY path" record per file, never quoted. Every path must
+          # be plain (no glob, comma or space) so add-paths passes it literally.
+          status="$(git status --porcelain=v1 -z --no-renames --untracked-files=all -- \
+            'offerings/**' \
+            'verification/log.jsonl' \
+            'verification/log-*.jsonl' \
+            'verification/queue/events.jsonl' \
+            'verification/queue/events-*.jsonl' \
+            'verification/final-hosts.json' \
+            | tr '\0' '\n')"
+          # A newline inside a file name would forge a second record: refuse it.
+          newlines="$(git status --porcelain=v1 -z --no-renames --untracked-files=all -- \
+            'offerings/**' \
+            'verification/log.jsonl' \
+            'verification/log-*.jsonl' \
+            'verification/queue/events.jsonl' \
+            'verification/queue/events-*.jsonl' \
+            'verification/final-hosts.json' \
+            | tr -d '\0' | tr -cd '\n' | wc -c)"
+          if [ "$newlines" -ne 0 ]; then
+            echo "::error::a written path cannot pass to add-paths literally; nothing is staged"
+            exit 1
+          fi
+          if [ -n "$status" ]; then
+            bad="$(printf '%s\n' "$status" | grep -v '^[ MADTU?][ MADTU?] [A-Za-z0-9._/@+-]*$' || true)"
+            if [ -n "$bad" ]; then
+              echo "::error::a written path cannot pass to add-paths literally; nothing is staged"
+              exit 1
+            fi
+          fi
+          written="$(printf '%s\n' "$status" | cut -c4-)"
+          {
+            echo 'paths<<WRITTEN_PATHS_EOF'
+            if [ -n "$written" ]; then echo "$written"; fi
+            echo 'WRITTEN_PATHS_EOF'
+          } >> "$GITHUB_OUTPUT"
       - name: Open the re-read pull request
         id: pr
-        if: inputs.dry_run != true && steps.result.outputs.changes != '0'
+        if: (inputs.dry_run != true && steps.result.outputs.changes != '0') && steps.written.outputs.paths != ''
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           branch: data/weekly-price-reread
           delete-branch: true
-          add-paths: |
-            offerings/**
-            verification/log.jsonl
-            verification/log-*.jsonl
-            verification/queue/events.jsonl
-            verification/queue/events-*.jsonl
-            verification/final-hosts.json
+          add-paths: ${{ steps.written.outputs.paths }}
           signoff: true
           commit-message: |-
             data: re-read prices and plans (MODEL-217)
@@ -573,9 +612,57 @@ jobs:
           title: 'data: re-read prices and plans (MODEL-217)'
           body-path: ${{ runner.temp }}/pr-body.md
           path: data
+      - name: List the paths this run wrote
+        id: written_reconfirm
+        working-directory: ${{ github.workspace }}/data
+        run: |
+          set -euo pipefail
+          # MODEL-599: create-pull-request runs one git add over every add-paths
+          # entry, and an entry that matches no file fails the whole add (a log
+          # segment before its first write, an offering a draft did not write).
+          # Pass only the files this run changed or created under the patterns. With no
+          # value change, a run that wrote anything here (reconfirmations, or cite-only
+          # queue lines alone) must pass the guard below and open the reconfirmation pull
+          # request: a written log line is never left unstaged.
+          # -z, no renames: one "XY path" record per file, never quoted. Every path must
+          # be plain (no glob, comma or space) so add-paths passes it literally.
+          status="$(git status --porcelain=v1 -z --no-renames --untracked-files=all -- \
+            'verification/log.jsonl' \
+            'verification/log-*.jsonl' \
+            'verification/queue/events.jsonl' \
+            'verification/queue/events-*.jsonl' \
+            'verification/final-hosts.json' \
+            'offerings/**' \
+            | tr '\0' '\n')"
+          # A newline inside a file name would forge a second record: refuse it.
+          newlines="$(git status --porcelain=v1 -z --no-renames --untracked-files=all -- \
+            'verification/log.jsonl' \
+            'verification/log-*.jsonl' \
+            'verification/queue/events.jsonl' \
+            'verification/queue/events-*.jsonl' \
+            'verification/final-hosts.json' \
+            'offerings/**' \
+            | tr -d '\0' | tr -cd '\n' | wc -c)"
+          if [ "$newlines" -ne 0 ]; then
+            echo "::error::a written path cannot pass to add-paths literally; nothing is staged"
+            exit 1
+          fi
+          if [ -n "$status" ]; then
+            bad="$(printf '%s\n' "$status" | grep -v '^[ MADTU?][ MADTU?] [A-Za-z0-9._/@+-]*$' || true)"
+            if [ -n "$bad" ]; then
+              echo "::error::a written path cannot pass to add-paths literally; nothing is staged"
+              exit 1
+            fi
+          fi
+          written="$(printf '%s\n' "$status" | cut -c4-)"
+          {
+            echo 'paths<<WRITTEN_PATHS_EOF'
+            if [ -n "$written" ]; then echo "$written"; fi
+            echo 'WRITTEN_PATHS_EOF'
+          } >> "$GITHUB_OUTPUT"
       - name: Prove a no-change run wrote only reconfirmations and dated citations
         id: reconfirm
-        if: inputs.dry_run != true && steps.result.outputs.changes == '0' && steps.result.outputs.reconfirmed != '0'
+        if: inputs.dry_run != true && steps.result.outputs.changes == '0' && steps.written_reconfirm.outputs.paths != ''
         run: |
           # MODEL-423: appended log and queue lines, and dated citations on references
           # whose registered source is cite-only. Anything else fails.
@@ -602,20 +689,14 @@ jobs:
           fi
       - name: Open the reconfirmation pull request
         id: pr_reconfirm
-        if: steps.reconfirm.outputs.log_only == 'true'
+        if: (steps.reconfirm.outputs.log_only == 'true') && steps.written_reconfirm.outputs.paths != ''
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           branch: data/weekly-price-reconfirm
           delete-branch: true
           # The guard above allows only reconfirmations and dated citations here.
-          add-paths: |
-            verification/log.jsonl
-            verification/log-*.jsonl
-            verification/queue/events.jsonl
-            verification/queue/events-*.jsonl
-            verification/final-hosts.json
-            offerings/**
+          add-paths: ${{ steps.written_reconfirm.outputs.paths }}
           signoff: true
           commit-message: |-
             data: reconfirm prices and plans (MODEL-217)

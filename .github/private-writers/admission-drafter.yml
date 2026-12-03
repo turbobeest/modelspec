@@ -131,8 +131,66 @@ jobs:
             ${{ github.workspace }}/data/reports/admission/${{ steps.input.outputs.model_id }}.manifest.json
           retention-days: 35
           if-no-files-found: ignore
+      - name: List the paths this run wrote
+        id: written
+        working-directory: ${{ github.workspace }}/data
+        env:
+          MODEL_ID: ${{ steps.input.outputs.model_id }}
+        run: |
+          set -euo pipefail
+          # MODEL-599: create-pull-request runs one git add over every add-paths
+          # entry, and an entry that matches no file fails the whole add (a log
+          # segment before its first write, an offering a draft did not write).
+          # Pass only the files this run changed or created under the patterns.
+          # -z, no renames: one "XY path" record per file, never quoted. Every path must
+          # be plain (no glob, comma or space) so add-paths passes it literally.
+          status="$(git status --porcelain=v1 -z --no-renames --untracked-files=all -- \
+            "reports/admission/${MODEL_ID}.json" \
+            "reports/admission/${MODEL_ID}.md" \
+            "reports/admission/${MODEL_ID}.manifest.json" \
+            "models/${MODEL_ID}.md" \
+            "offerings/*/${MODEL_ID}.yaml" \
+            'registry/sources.yaml' \
+            'verification/queue/events.jsonl' \
+            'verification/queue/events-*.jsonl' \
+            'verification/log.jsonl' \
+            'verification/log-*.jsonl' \
+            'premier/slice-1.yaml' \
+            | tr '\0' '\n')"
+          # A newline inside a file name would forge a second record: refuse it.
+          newlines="$(git status --porcelain=v1 -z --no-renames --untracked-files=all -- \
+            "reports/admission/${MODEL_ID}.json" \
+            "reports/admission/${MODEL_ID}.md" \
+            "reports/admission/${MODEL_ID}.manifest.json" \
+            "models/${MODEL_ID}.md" \
+            "offerings/*/${MODEL_ID}.yaml" \
+            'registry/sources.yaml' \
+            'verification/queue/events.jsonl' \
+            'verification/queue/events-*.jsonl' \
+            'verification/log.jsonl' \
+            'verification/log-*.jsonl' \
+            'premier/slice-1.yaml' \
+            | tr -d '\0' | tr -cd '\n' | wc -c)"
+          if [ "$newlines" -ne 0 ]; then
+            echo "::error::a written path cannot pass to add-paths literally; nothing is staged"
+            exit 1
+          fi
+          if [ -n "$status" ]; then
+            bad="$(printf '%s\n' "$status" | grep -v '^[ MADTU?][ MADTU?] [A-Za-z0-9._/@+-]*$' || true)"
+            if [ -n "$bad" ]; then
+              echo "::error::a written path cannot pass to add-paths literally; nothing is staged"
+              exit 1
+            fi
+          fi
+          written="$(printf '%s\n' "$status" | cut -c4-)"
+          {
+            echo 'paths<<WRITTEN_PATHS_EOF'
+            if [ -n "$written" ]; then echo "$written"; fi
+            echo 'WRITTEN_PATHS_EOF'
+          } >> "$GITHUB_OUTPUT"
       - name: Open the admission draft pull request
         id: pr
+        if: steps.written.outputs.paths != ''
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ github.token }}
@@ -140,18 +198,7 @@ jobs:
           base: main
           branch: admission/${{ steps.input.outputs.model_id }}
           draft: true
-          add-paths: |
-            reports/admission/${{ steps.input.outputs.model_id }}.json
-            reports/admission/${{ steps.input.outputs.model_id }}.md
-            reports/admission/${{ steps.input.outputs.model_id }}.manifest.json
-            models/${{ steps.input.outputs.model_id }}.md
-            offerings/*/${{ steps.input.outputs.model_id }}.yaml
-            registry/sources.yaml
-            verification/queue/events.jsonl
-            verification/queue/events-*.jsonl
-            verification/log.jsonl
-            verification/log-*.jsonl
-            premier/slice-1.yaml
+          add-paths: ${{ steps.written.outputs.paths }}
           signoff: true
           commit-message: |-
             data: draft ${{ steps.input.outputs.model_id }} admission (MODEL-428)

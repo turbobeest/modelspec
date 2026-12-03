@@ -411,6 +411,7 @@
   "tests/test_worker_memory_compaction.py": 0.439,
   "tests/test_worker_vendor_imports.py": 1.453,
   "tests/test_workflow_dependencies.py": 9.351,
+  "tests/test_writer_add_paths.py": 2.7,
   "tests/test_writer_artifacts.py": 0.271,
   "tests/test_writer_isolation.py": 30.819,
   "tests/test_x402.py": 0.616,
