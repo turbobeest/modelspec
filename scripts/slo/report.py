@@ -802,16 +802,38 @@ RUN_CONCLUSIONS = frozenset({"success", "failure", "neutral", "cancelled", "skip
                              "timed_out", "action_required", "stale", "startup_failure"})
 
 
+#: How far past ``now`` a run's ``created_at`` may be and still read as a time
+#: GitHub gave it: allowance for the clock skew between GitHub and the runner
+#: that measures (MODEL-594). A run dated later than that is unreadable.
+RUN_CLOCK_SKEW = timedelta(minutes=5)
+
+
 def _blank(value: Any) -> bool:
     return not isinstance(value, str) or not value.strip()
 
 
-def _readable_runs(runs: Any) -> bool:
+def _count(value: Any) -> bool:
+    """A positive whole number: a run's ``id`` or ``run_number``, never a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _newest_first(runs: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Runs by ``created_at``, newest first; ties go to the higher ``run_number``,
+    then the higher ``id`` (MODEL-594), so input order never decides."""
+    return sorted(runs, key=lambda r: (_when(r["created_at"]), r["run_number"], r["id"]),
+                  reverse=True)
+
+
+def _readable_runs(runs: Any, now: datetime) -> bool:
     """Whether a run listing can be judged at all (MODEL-576).
 
     Fails closed, as an unreadable workflow state does (MODEL-574): the listing
     must be a list, and every run in it a mapping with a known ``status``
-    (``RUN_STATUSES``) and a ``created_at`` that reads as a time with a zone.
+    (``RUN_STATUSES``), a ``created_at`` that reads as a time with a zone and
+    is no later than ``now`` plus ``RUN_CLOCK_SKEW``, and a positive whole
+    ``id`` and ``run_number``, the ``id`` unique in the listing (MODEL-594: a
+    future-dated run would sort first and hide newer ones; equal times are
+    ordered by ``run_number``, then ``id``).
     A ``completed`` run must also have a known ``conclusion``
     (``RUN_CONCLUSIONS``). A queued or in-progress run has none yet; that is
     normal, not unreadable. One that does have a conclusion is unreadable: its
@@ -819,14 +841,19 @@ def _readable_runs(runs: Any) -> bool:
     """
     if not isinstance(runs, (list, tuple)):
         return False
+    ids = set()
     for r in runs:
         if not isinstance(r, Mapping) or not isinstance(r.get("status"), str) \
-                or r["status"] not in RUN_STATUSES or _blank(r.get("created_at")):
+                or r["status"] not in RUN_STATUSES or _blank(r.get("created_at")) \
+                or not _count(r.get("id")) or not _count(r.get("run_number")) \
+                or r["id"] in ids:
             return False
+        ids.add(r["id"])
         try:
-            if _when(r["created_at"]).tzinfo is None:
+            created = _when(r["created_at"])
+            if created.tzinfo is None or created > now + RUN_CLOCK_SKEW:
                 return False
-        except ValueError:
+        except (ValueError, OverflowError):
             return False
         if r["status"] == "completed":
             if not isinstance(r.get("conclusion"), str) or r["conclusion"] not in RUN_CONCLUSIONS:
@@ -846,7 +873,7 @@ def _red(w: WatchedWorkflow, runs: Sequence[Mapping[str, Any]], now: datetime) -
     if not w.enabled:
         return []
     why = []
-    newest_first = sorted(runs, key=lambda r: _when(r["created_at"]), reverse=True)
+    newest_first = _newest_first(runs)
     done = [r for r in newest_first if r.get("status") == "completed"]
     if done and done[0].get("conclusion") not in GREEN:
         latest = done[0]
@@ -884,7 +911,9 @@ def check_workflows(runs: Mapping[str, Sequence[Mapping[str, Any]] | str],
     Each finding names the run and links to it.
 
     A run listing that is not readable (MODEL-576: a run with no ``status``, a
-    completed run with no ``conclusion``) is an error, never a pass.
+    completed run with no ``conclusion``; MODEL-594: a run dated in the
+    future, or one with no ``run_number`` or ``id`` to order it by) is an
+    error, never a pass.
 
     A repository in ``private`` is reported only as counts: how many of its
     scheduled workflows are red and how many could not be read. The names,
@@ -911,7 +940,7 @@ def check_workflows(runs: Mapping[str, Sequence[Mapping[str, Any]] | str],
     for w in watched:
         total[w.repo] += 1
         got = runs.get(w.key)
-        if got is None or isinstance(got, str) or not _readable_runs(got):
+        if got is None or isinstance(got, str) or not _readable_runs(got, now):
             if w.repo in private:
                 unread[w.repo] += 1
             elif got is None or isinstance(got, str):
