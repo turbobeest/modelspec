@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -13,7 +12,7 @@ import yaml
 from decision.excluded import excluded_sources
 from decision.registry import default as default_registry
 from decision.snapshot import (
-    LoadedSnapshot, SnapshotBuildError, audit_build, build_snapshot, collect_repo,
+    LoadedSnapshot, SnapshotBuildError, audit_build, build_snapshot, collect_repo, narrow,
 )
 from pipeline.data_source import check_private
 from scripts.premier_inputs import require_inputs
@@ -106,8 +105,10 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
         )
     # Only model and metered-offering records participate in these clauses.
     # Historical invalid offering identities cannot supply a provider or price.
-    inputs = replace(inputs, offerings=offerings, subscriptions=(), hardware=(),
-                     hardware_fit_records=())
+    # ``narrow`` keeps the dropped rows' ids for the held-row check: their failed
+    # verdicts still hold rows the data has (MODEL-601).
+    inputs = narrow(inputs, offerings=offerings, subscriptions=(), hardware=(),
+                    hardware_fit_records=())
     snapshot = build_snapshot(
         inputs, registry=registry, guard=excluded_sources(), as_of=as_of,
     )

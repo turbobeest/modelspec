@@ -363,6 +363,7 @@
   "tests/test_site_merge.py": 185.674,
   "tests/test_sitemap.py": 0.013,
   "tests/test_slice1_offerings.py": 1.533,
+  "tests/test_snapshot_narrow.py": 1.07,
   "tests/test_snapshot_provenance.py": 0.112,
   "tests/test_snapshot_response_headers.py": 0.191,
   "tests/test_snapshot_streaming.py": 0.069,

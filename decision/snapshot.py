@@ -46,8 +46,8 @@ import warnings
 from array import array
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -421,6 +421,10 @@ class SnapshotInputs:
     #: private; the engine's frozen public image and hand-built test inputs that name only a few
     #: records leave it off.
     check_held_rows: bool = False
+    #: Rows the data has that a narrowed build leaves out on purpose (``narrow``), as
+    #: ``(kind, id)`` pairs: ``held_row_missing`` counts them as present, so a narrowed build
+    #: neither refuses a hold on a row that still exists nor treats it as gone (MODEL-601).
+    narrowed_row_ids: frozenset[tuple[str, str]] = frozenset()
     #: Whether ``retained-source-proof@1`` rows and a round-1 label matcher's rows on a null value
     #: stop counting (MODEL-491, ``decision.model.verification_row_counts``): on for every build
     #: from the private data, off for the engine's frozen public image, which builds as it was
@@ -489,6 +493,52 @@ HELD_LISTED = "held (listed)"
 
 def _offering_id(o: Mapping[str, Any]) -> str:
     return f"{o['provider']}/{o['model']}/{o['region']}/{o['tier']}"
+
+
+def _subscription_id(s: Mapping[str, Any]) -> str:
+    return f"{s['provider']}/subscription/{s['plan']}"
+
+
+def _fact_row_ids(sid: str, facts: Iterable[Any] | None) -> set[tuple[str, str]]:
+    """The verdict target ids a subject's authored facts are recorded under (``_add_facts``)."""
+    ids: set[tuple[str, str]] = set()
+    for raw in facts or ():
+        f = _as_dict(raw)
+        ids.add(("fact", f"{sid}#{f['facet']}"))
+        if f.get("id"):
+            ids.add(("fact", str(f["id"])))
+    return ids
+
+
+#: The row-bearing inputs ``narrow`` may drop rows from, and the verdict target ids each row is
+#: recorded under when it is compiled. A field not named here cannot be narrowed.
+_NARROWABLE: dict[str, Callable[[Mapping[str, Any]], set[tuple[str, str]]]] = {
+    "offerings": lambda o: _fact_row_ids(_offering_id(o), o.get("facts")),
+    "subscriptions": lambda s: _fact_row_ids(_subscription_id(s), s.get("facts")),
+    "hardware_fit_records": lambda r: {("fact", str(r["id"]))},
+    "evidence": lambda e: {("evidence", str(e["id"]))} if e.get("id") else set(),
+    # Hardware devices carry no verdict target id (``add_hardware``).
+    "hardware": lambda d: set(),
+}
+
+
+def narrow(inputs: SnapshotInputs, **kept: Sequence[Any]) -> SnapshotInputs:
+    """``inputs`` with only the ``kept`` rows of each named field, for a build that serves a part
+    of the data (the premier lineup's). The ids of every row left out join
+    ``narrowed_row_ids``, so the held-row check still sees them as present: a failed verdict on
+    a row the data has is neither reported missing nor released by the narrowing (MODEL-601).
+    Raises ``ValueError`` for a field ``narrow`` does not know the row ids of."""
+    unknown = set(kept) - set(_NARROWABLE)
+    if unknown:
+        raise ValueError(f"narrow cannot drop rows of {sorted(unknown)}")
+    dropped: set[tuple[str, str]] = set()
+    for name, rows in kept.items():
+        ids_of = _NARROWABLE[name]
+        kept_ids = {i for row in rows for i in ids_of(_as_dict(row))}
+        for row in getattr(inputs, name):
+            dropped |= ids_of(_as_dict(row)) - kept_ids
+    return replace(inputs, **{name: tuple(rows) for name, rows in kept.items()},
+                   narrowed_row_ids=inputs.narrowed_row_ids | frozenset(dropped))
 
 
 def check_identity_region(region: str) -> None:
@@ -1190,7 +1240,8 @@ class _Compiler:
         for key, (_, _, row) in self.log.items():
             kind, rid = key[0], key[1]
             if kind not in ("fact", "evidence") or row.get("outcome") == "verified" \
-                    or (kind, rid) in self.seen_ids:
+                    or (kind, rid) in self.seen_ids \
+                    or (kind, rid) in self.inputs.narrowed_row_ids:
                 continue
             sha = verdict_sha256(row)
             if sha in self.cleared_verdicts or sha in grandfather.get(kind, ()):
