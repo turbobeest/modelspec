@@ -302,6 +302,15 @@ OUTPUT_EXCEPTIONS = {
 }
 
 VALIDATOR_ID = "validate-job-outputs"
+# The structure guard cannot read what a validator's script checks. Each job
+# behind one names the test that runs that script against bad legs, so a
+# validator emptied to a no-op fails that test.
+VALIDATOR_TESTS = {
+    ("release-breakdown.yml", "draft"): (
+        "tests/test_release_pipeline.py",
+        "test_draft_job_validates_its_matrix_leg_before_using_it",
+    ),
+}
 NAME = r"[A-Za-z0-9_-]+"
 # Context and function names are case-insensitive in expressions.
 OUTPUT_REF = re.compile(
@@ -385,8 +394,8 @@ def _validator_failures(where: str, job: dict) -> list[str]:
     if "${{" in str(validator.get("run", "")) or "uses" in validator:
         failures.append(f"{where}: {VALIDATOR_ID} must be a run step without expressions")
     env = validator.get("env") or {}
-    if not any(WHOLE_LEG.fullmatch(str(value)) for value in env.values()):
-        failures.append(f"{where}: {VALIDATOR_ID} does not take the whole leg as toJSON(matrix)")
+    if sum(bool(WHOLE_LEG.fullmatch(str(value))) for value in env.values()) != 1:
+        failures.append(f"{where}: {VALIDATOR_ID} must take the whole leg as one toJSON(matrix)")
     # The runner reads the step's other fields before its script runs.
     elsewhere = [v for v in env.values() if not WHOLE_LEG.fullmatch(str(v))] + [
         value for key, value in validator.items() if key not in {"env", "run"}
@@ -409,9 +418,12 @@ def _validator_failures(where: str, job: dict) -> list[str]:
     return failures
 
 
-def output_failures(name: str, workflow: dict, exceptions=None) -> list[str]:
+def output_failures(
+    name: str, workflow: dict, exceptions=None, validator_tests=None
+) -> list[str]:
     """Rule 5: a privileged job reads job outputs only as a gate or a validated matrix."""
     exceptions = OUTPUT_EXCEPTIONS if exceptions is None else exceptions
+    validator_tests = VALIDATOR_TESTS if validator_tests is None else validator_tests
     failures = []
     jobs = _jobs(workflow)
     for job_name, job in jobs.items():
@@ -436,6 +448,8 @@ def output_failures(name: str, workflow: dict, exceptions=None) -> list[str]:
             failures.append(f"{where}: uses needs.{source}.outputs.{output} without validation")
         if validated_matrix:
             failures.extend(_validator_failures(where, job))
+            if (name, job_name) not in validator_tests:
+                failures.append(f"{where}: {VALIDATOR_ID} has no executing test in VALIDATOR_TESTS")
     return failures
 
 
@@ -825,7 +839,16 @@ def test_the_guard_accepts_a_matrix_behind_the_validation_step() -> None:
         _validator(),
         {"run": "go", "env": {"S": "${{ matrix.signal }}"}},
     )
-    assert routing_failures({"o.yml": _plan_and(job)}, frozenset()) == []
+    registered = {("o.yml", "use"): ("tests/t.py", "test_v")}
+    assert output_failures("o.yml", _plan_and(job), validator_tests=registered) == []
+    assert cache_failures("o.yml", _plan_and(job)) == []
+    # Unregistered, the validator has no test that runs its script.
+    assert routing_failures({"o.yml": _plan_and(job)}, frozenset())
+
+
+def test_every_registered_validator_test_exists() -> None:
+    for path, test in VALIDATOR_TESTS.values():
+        assert f"def {test}(" in (REPO_ROOT / path).read_text(encoding="utf-8"), (path, test)
 
 
 @pytest.mark.parametrize(
@@ -862,6 +885,7 @@ def test_the_guard_accepts_a_matrix_behind_the_validation_step() -> None:
         _matrix_job(_validator(), {"run": "go", "if": "${{ !success() }}"}),
         _matrix_job({"run": "x ${{ MATRIX.signal }}"}, _validator()),
         _matrix_job(_validator(), _validator()),
+        _matrix_job(_validator(env={"A": "${{ toJSON(matrix) }}", "B": "${{ toJSON(matrix) }}"})),
         _matrix_job(_validator(), env={"S": "${{ matrix.signal }}", "K": "${{ secrets.K }}"}),
         _matrix_job(_validator(), **{"continue-on-error": True}),
         _job(
