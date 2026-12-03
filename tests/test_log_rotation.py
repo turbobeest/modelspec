@@ -377,21 +377,25 @@ def _restore_script() -> str:
 
     text = (Path(__file__).resolve().parents[1] / ".github/private-writers/rendered-reread.yml"
             ).read_text(encoding="utf-8")
-    start = text.index('"$RUNNER_TEMP/rendered-restored-stream" <<\'PY\'\n') + len(
-        '"$RUNNER_TEMP/rendered-restored-stream" <<\'PY\'\n')
+    marker = 'python -I - "$path" "${streams[@]}" <<\'PY\'\n'
+    start = text.index(marker) + len(marker)
     end = text.index("\n          PY\n", start)
     return textwrap.dedent(text[start:end])
 
 
-def _run_restore(root: Path, destination: str, pending: bytes) -> None:
+def _run_restore(root: Path, destination: str, *pending: bytes, check: bool = True) -> int:
+    """Run the step's Python with one stream per branch file, as the shell passes them."""
     import sys
 
-    stream = root.parent / "pending.jsonl"
-    stream.write_bytes(pending)
+    streams = []
+    for number, data in enumerate(pending, 1):
+        stream = root.parent / f"pending-{number}.jsonl"
+        stream.write_bytes(data)
+        streams.append(str(stream))
     script = root.parent / "restore.py"
     script.write_text(_restore_script())
-    subprocess.run([sys.executable, "-I", str(script), destination, str(stream)], cwd=root,
-                   check=True, capture_output=True)
+    return subprocess.run([sys.executable, "-I", str(script), destination, *streams], cwd=root,
+                          check=check, capture_output=True).returncode
 
 
 def test_the_restore_step_appends_only_to_the_month_segment(tmp_path):
@@ -401,12 +405,17 @@ def test_the_restore_step_appends_only_to_the_month_segment(tmp_path):
     kept = verification("x", "verified", date(2026, 11, 1)).model_dump_json() + "\n"
     legacy.write_text(kept)
     new = verification("y", "verified", date(2026, 12, 2)).model_dump_json() + "\n"
-    # The branch's whole log: the legacy lines, then its segment's.
-    _run_restore(root, "verification/log.jsonl", (kept + new).encode())
+    # The branch's whole log: its legacy file, then its segment.
+    _run_restore(root, "verification/log.jsonl", kept.encode(), new.encode())
     assert legacy.read_text() == kept
     assert read_log(legacy) == kept + new
-    assert len(log_files(legacy)) == 2  # the segment of the month of the run
-    _run_restore(root, "verification/log.jsonl", (kept + new).encode())  # idempotent
+    # The segment of the month of the run, by segment_for_write's rule.
+    assert [p.name for p in log_files(legacy)] == ["log.jsonl", segment_for_write(legacy).name]
+    _run_restore(root, "verification/log.jsonl", kept.encode(), new.encode())  # idempotent
+    assert read_log(legacy) == kept + new
+    # A branch file without a final newline never runs into the next one: refused.
+    assert _run_restore(root, "verification/log.jsonl", kept.encode().rstrip(b"\n"),
+                        new.encode(), check=False) != 0
     assert read_log(legacy) == kept + new
 
 
@@ -418,3 +427,71 @@ def test_the_restore_step_still_writes_an_unrotated_stream_in_place(tmp_path):
     _run_restore(root, "verification/rendered-reread-attempts.jsonl", b'{"n": 1}\n{"n": 2}\n')
     assert path.read_text() == '{"n": 1}\n{"n": 2}\n'
     assert log_files(path) == [path]
+
+
+# --- review round 1 ---------------------------------------------------------------------------
+
+
+def test_the_precondition_compares_each_files_exact_bytes(tmp_path):
+    legacy = tmp_path / "events.jsonl"
+    legacy.write_bytes(b'{"n": 1}')  # unterminated: readers see it with a newline
+    planned = snapshot(legacy)
+    legacy.write_bytes(b'{"n": 1}\n')  # reads the same, but the bytes changed
+    assert read_log_bytes(legacy) == planned
+    with pytest.raises(LogChangedError):
+        append_planned(legacy, planned, b'{"n": 2}\n', now=DEC)
+    planned = snapshot(legacy)
+    (tmp_path / "events-2026-11.jsonl").write_bytes(b"")  # a new empty segment is a change
+    with pytest.raises(LogChangedError):
+        append_planned(legacy, planned, b'{"n": 2}\n', now=DEC)
+
+
+def test_the_lock_is_reentrant_and_every_write_takes_it(tmp_path, clock):
+    from decision.log_segments import _HELD, log_lock
+
+    legacy = tmp_path / "verification" / "queue" / "events.jsonl"
+    clock(DEC)
+    seen = []
+    original = log_segments.append_planned
+
+    def spy(*args, **kwargs):
+        seen.append(dict(_HELD))
+        return original(*args, **kwargs)
+
+    with log_lock(legacy):
+        log_segments.append_planned = spy
+        try:
+            Queue(tmp_path / "verification").file(claim("a"), at=DEC)  # re-enters the lock
+        finally:
+            log_segments.append_planned = original
+    assert seen and all(count >= 2 for held in seen for count in held.values())
+    assert _HELD == {}
+    assert len(read_log(legacy).splitlines()) == 1
+
+
+def test_the_site_loader_reads_the_segments(tmp_path):
+    from pipeline.load import _correction_inputs
+
+    directory = tmp_path / "verification"
+    directory.mkdir()
+    (directory / "log.jsonl").write_text(
+        verification("x", "verified", date(2026, 11, 1)).model_dump_json() + "\n")
+    (directory / "log-2026-12.jsonl").write_text(
+        verification("x", "unreachable", date(2026, 11, 1)).model_dump_json() + "\n")
+    _log, verdicts, _cutoff = _correction_inputs(tmp_path, None)
+    assert [row["outcome"] for _d, _l, row in verdicts.values()] == ["unreachable"]
+
+
+def test_the_guard_refuses_a_rotated_log_file_the_head_lacks(data):
+    root, base = data
+    head = commit(root, {"verification/queue/events-2026-12.jsonl": '{"n": 3}\n'})
+    assert guard.worktree_problems(root, head) == []
+    (root / "verification/log-2026-11.jsonl").write_text('{"n": 9}\n')  # untracked
+    (root / "verification/queue/events-2027-01.jsonl").write_text('{"n": 9}\n')
+    (root / "verification/other.jsonl").write_text('{"n": 9}\n')  # not a rotated log's file
+    assert guard.worktree_problems(root, head) == [
+        "verification/log-2026-11.jsonl: a file of a rotated log in the working tree that the "
+        "head lacks",
+        "verification/queue/events-2027-01.jsonl: a file of a rotated log in the working tree "
+        "that the head lacks",
+    ]

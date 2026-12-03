@@ -120,9 +120,9 @@ class Snapshot:
     def same(self) -> bool:
         """Whether the file (or the whole rotated log) still holds what planning read."""
         if self.rotated:
-            from decision.log_segments import snapshot
+            from decision.log_segments import unchanged
 
-            return snapshot(self.path) == self.data
+            return unchanged(self.path, self.data)  # each file's exact bytes
         return _same(self.path, self.data)
 
     def lines(self) -> list[dict[str, Any]]:
@@ -704,8 +704,16 @@ def append_exact(snapshot: Snapshot, data: bytes) -> None:
 
 
 def apply(result: Plan) -> None:
-    """Check every file still holds what planning read, then append the ruling, append the
-    claim and replace the fact file."""
+    """Under the queue's lock (``decision.log_segments.log_lock``, MODEL-599), check every file
+    still holds what planning read, then append the ruling, append the claim and replace the
+    fact file."""
+    from decision.log_segments import log_lock
+
+    with log_lock(result.queue.path):
+        _apply(result)
+
+
+def _apply(result: Plan) -> None:
     for snapshot in (result.rulings, result.queue, result.fact_file, result.attempts,
                      result.verifications):
         if snapshot is None:

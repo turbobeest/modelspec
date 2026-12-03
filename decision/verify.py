@@ -8662,12 +8662,11 @@ class VerificationLog:
         return verification_row_counts(record, retire=self.private)
 
     def append(self, verification: Verification) -> None:
-        """Append to the segment of the UTC month (MODEL-599); ``log.jsonl`` is frozen."""
-        from decision.log_segments import segment_for_write
+        """Append to the segment of the UTC month, under the log's lock (MODEL-599,
+        ``decision.log_segments.append_lines``); ``log.jsonl`` is frozen."""
+        from decision.log_segments import append_lines
 
-        self.directory.mkdir(parents=True, exist_ok=True)
-        with segment_for_write(self.path).open("a", encoding="utf-8") as fh:
-            fh.write(verification.model_dump_json() + "\n")
+        append_lines(self.path, (verification.model_dump_json() + "\n").encode("utf-8"))
 
     def records(self) -> list[Verification]:
         """Every record. A line that repeats a key, in any spelling, is refused as the build
@@ -8793,13 +8792,14 @@ class Queue:
         self.path = self.directory / "queue" / "events.jsonl"
 
     def _append(self, events: Iterable[dict[str, Any]]) -> None:
-        """Append to the segment of the UTC month (MODEL-599); ``events.jsonl`` is frozen."""
-        from decision.log_segments import segment_for_write
+        """Append to the segment of the UTC month, under the queue's lock (MODEL-599,
+        ``decision.log_segments.append_lines``); ``events.jsonl`` is frozen."""
+        from decision.log_segments import append_lines
 
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with segment_for_write(self.path).open("a", encoding="utf-8") as fh:
-            for event in events:
-                fh.write(json.dumps(event, sort_keys=True, ensure_ascii=False) + "\n")
+        data = "".join(json.dumps(event, sort_keys=True, ensure_ascii=False) + "\n"
+                       for event in events)
+        if data:
+            append_lines(self.path, data.encode("utf-8"))
 
     def file(self, claim: Claim, *, at: datetime) -> None:
         """A collector files a new or re-collected value: verify it before first use."""

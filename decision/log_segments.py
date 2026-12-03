@@ -115,24 +115,73 @@ class LogChangedError(ValueError):
     """The log no longer reads as the bytes a plan was made from; nothing was appended."""
 
 
-def snapshot(legacy: str | Path) -> bytes | None:
-    """The whole log as ``read_log_bytes`` reads it, or ``None`` when it has no file."""
-    return read_log_bytes(legacy) if log_exists(legacy) else None
+class LogBytes(bytes):
+    """The whole log as readers see it (``read_log_bytes``), with ``parts``: each file's name
+    and exact bytes, in read order. A write's precondition compares ``parts``, so a newline
+    added to an unterminated file, or a new empty segment, is a change."""
+
+    parts: tuple[tuple[str, bytes], ...] = ()
+
+
+def _parts(legacy: str | Path) -> tuple[tuple[str, bytes], ...]:
+    return tuple((path.name, path.read_bytes()) for path in log_files(legacy))
+
+
+def snapshot(legacy: str | Path) -> LogBytes | None:
+    """The whole log as ``read_log_bytes`` reads it, with each file's exact bytes
+    (``LogBytes.parts``), or ``None`` when it has no file."""
+    parts = _parts(legacy)
+    if not parts:
+        return None
+    joined = LogBytes(b"".join(data if not data or data.endswith(b"\n") else data + b"\n"
+                               for _name, data in parts))
+    joined.parts = parts
+    return joined
+
+
+def unchanged(legacy: str | Path, planned: bytes | None) -> bool:
+    """Whether the log still holds exactly what ``planned`` (a ``snapshot``) read: the same
+    files, in the same order, with the same bytes. ``None`` or empty plain bytes: no file, or
+    only empty ones. Other plain bytes compare as ``read_log_bytes``."""
+    current = _parts(legacy)
+    if isinstance(planned, LogBytes):
+        return current == planned.parts
+    if not planned:
+        return all(not data for _name, data in current)
+    return read_log_bytes(legacy) == planned
+
+
+#: Directories this process holds ``log_lock`` on, and how many times (it is re-entrant).
+_HELD: dict[str, int] = {}
 
 
 @contextmanager
 def log_lock(legacy: str | Path) -> Iterator[None]:
     """An exclusive ``flock`` on the log's directory: one lock for the legacy file and every
-    segment, taken without creating any file. It binds writers that take it; the byte checks of
-    ``append_planned`` catch the rest."""
+    segment, taken without creating any file. Re-entrant within a process. Every write through
+    this module takes it (``append_planned``, ``append_lines``), so a writer that compares
+    and then appends cannot interleave with another; a writer outside this module is caught by
+    the byte checks."""
     import fcntl  # POSIX only; the Worker never writes a log
 
     directory = Path(legacy).parent
     directory.mkdir(parents=True, exist_ok=True)
+    key = str(directory.resolve())
+    if _HELD.get(key):
+        _HELD[key] += 1
+        try:
+            yield
+        finally:
+            _HELD[key] -= 1
+        return
     fd = os.open(directory, os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        _HELD[key] = 1
+        try:
+            yield
+        finally:
+            _HELD.pop(key, None)
     finally:
         os.close(fd)
 
@@ -149,41 +198,51 @@ def _write(fd: int, data: bytes) -> None:
     os.fsync(fd)
 
 
+def append_lines(legacy: str | Path, data: bytes, *, now: datetime | None = None) -> Path:
+    """Append ``data`` (whole lines) to the segment of the month, under ``log_lock``, with no
+    precondition on what the log holds: ``Queue`` and ``VerificationLog`` write through this.
+    The segment's own bytes must end in a newline (else ``LogChangedError``)."""
+    with log_lock(legacy):
+        current = snapshot(legacy)
+        return append_planned(legacy, current, data, now=now)
+
+
 def append_planned(legacy: str | Path, planned: bytes | None, ours: bytes, *,
                    now: datetime | None = None) -> Path:
-    """Append ``ours`` to the segment of the month (``segment_for_write``), only while the whole
-    log still reads as ``planned`` (``snapshot`` at planning; ``None`` or ``b""``: no line).
-    Unbuffered and fsynced. The segment's own bytes must end in a newline. If the write itself
-    fails, the segment is cut back to its bytes before it, and only when what follows them is a
-    strict prefix of ``ours``. A segment this call created and left empty is removed again.
-    Returns the segment written. Raises ``LogChangedError``."""
+    """Append ``ours`` to the segment of the month (``segment_for_write``), only while the log
+    still holds exactly what ``planned`` (a ``snapshot`` at planning) read (``unchanged``).
+    The check and the append run under ``log_lock``; a caller that also writes a card holds
+    the lock around both. Unbuffered and fsynced. The segment's own bytes must end in a
+    newline. If the write itself fails, the segment is cut back to its bytes before it, and
+    only when what follows them is a strict prefix of ``ours``. A segment this call created
+    and left empty is removed again. Returns the segment. Raises ``LogChangedError``."""
     target = segment_for_write(legacy, now)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    existed = target.exists()
-    fd = os.open(target, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        own = _read_all(fd)
-        if own and not own.endswith(b"\n"):
-            raise LogChangedError(f"{target.name} lacks a final newline")
-        if (snapshot(legacy) or b"") != (planned or b""):
+    with log_lock(legacy):
+        if not unchanged(legacy, planned):
             raise LogChangedError(f"{Path(legacy).name} changed since planning")
         if not ours:
             return target
+        existed = target.exists()
+        fd = os.open(target, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
         try:
-            _write(fd, ours)
-        except BaseException:
-            current = _read_all(fd)
-            extra = current[len(own):]
-            if current[:len(own)] == own and extra and len(extra) < len(ours) \
-                    and ours.startswith(extra):
-                os.ftruncate(fd, len(own))
-                os.fsync(fd)
-            raise
-    finally:
-        os.close(fd)
-        # A segment this call created and left empty (refused, failed or cut back) goes again.
-        if not existed and target.exists() and target.stat().st_size == 0:
-            target.unlink()
+            own = _read_all(fd)
+            if own and not own.endswith(b"\n"):
+                raise LogChangedError(f"{target.name} lacks a final newline")
+            try:
+                _write(fd, ours)
+            except BaseException:
+                current = _read_all(fd)
+                extra = current[len(own):]
+                if current[:len(own)] == own and extra and len(extra) < len(ours) \
+                        and ours.startswith(extra):
+                    os.ftruncate(fd, len(own))
+                    os.fsync(fd)
+                raise
+        finally:
+            os.close(fd)
+            # A segment this call created and left empty (failed or cut back) goes again.
+            if not existed and target.exists() and target.stat().st_size == 0:
+                target.unlink()
     return target
 
 

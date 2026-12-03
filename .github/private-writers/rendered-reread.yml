@@ -66,31 +66,51 @@ jobs:
             fetch --no-tags --depth=1 origin "$branch:$ref"
           while IFS= read -r path; do
             [ -n "$path" ] || continue
-            if git cat-file -e "$ref:$path" 2>/dev/null; then
-              mkdir -p "$(dirname "$path")"
-              if [[ "$path" == *.jsonl ]]; then
-                git show "$ref:$path" > "$RUNNER_TEMP/rendered-restored-stream"
-                case "$path" in
-                  verification/log.jsonl|verification/queue/events.jsonl)
-                    # MODEL-599: the branch's whole log is the legacy file, then its monthly
-                    # segments in name order.
-                    stem="$(basename "$path" .jsonl)"
-                    git ls-tree --name-only "$ref" "$(dirname "$path")/" | LC_ALL=C sort \
-                      | while IFS= read -r segment; do
-                          if [[ "$(basename "$segment")" =~ ^${stem}-[0-9]{4}-(0[1-9]|1[0-2])\.jsonl$ ]]; then
-                            git show "$ref:$segment"
-                          fi
-                        done >> "$RUNNER_TEMP/rendered-restored-stream"
-                    ;;
-                esac
-                python -I - "$path" "$RUNNER_TEMP/rendered-restored-stream" <<'PY'
+            streams=()
+            case "$path" in
+              verification/log.jsonl|verification/queue/events.jsonl)
+                # MODEL-599: the branch's whole log, one stream per file: its legacy file (when
+                # the branch has it), then its monthly segments in name order.
+                stem="$(basename "$path" .jsonl)"
+                n=0
+                while IFS= read -r part; do
+                  n=$((n + 1))
+                  git show "$ref:$part" > "$RUNNER_TEMP/rendered-restored-stream-$n"
+                  streams+=("$RUNNER_TEMP/rendered-restored-stream-$n")
+                done < <(
+                  if git cat-file -e "$ref:$path" 2>/dev/null; then echo "$path"; fi
+                  git ls-tree --name-only "$ref" "$(dirname "$path")/" | LC_ALL=C sort \
+                    | while IFS= read -r segment; do
+                        if [[ "$(basename "$segment")" =~ ^${stem}-[0-9]{4}-(0[1-9]|1[0-2])\.jsonl$ ]]; then
+                          echo "$segment"
+                        fi
+                      done
+                )
+                [ "${#streams[@]}" -gt 0 ] || continue
+                ;;
+              *)
+                git cat-file -e "$ref:$path" 2>/dev/null || continue
+                if [[ "$path" == *.jsonl ]]; then
+                  git show "$ref:$path" > "$RUNNER_TEMP/rendered-restored-stream"
+                  streams=("$RUNNER_TEMP/rendered-restored-stream")
+                fi
+                ;;
+            esac
+            mkdir -p "$(dirname "$path")"
+            if [ "${#streams[@]}" -gt 0 ]; then
+                python -I - "$path" "${streams[@]}" <<'PY'
           import sys
           import json
           import hashlib
           import re
           from datetime import datetime, timezone
           from pathlib import Path
-          destination, pending = (Path(value) for value in sys.argv[1:])
+          destination = Path(sys.argv[1])
+          # One stream per file on the branch (MODEL-599: a rotated log's legacy file, then its
+          # segments). Each must end in a newline, so no two files run into one line.
+          pending_streams = [Path(value).read_bytes() for value in sys.argv[2:]]
+          if any(data and not data.endswith(b'\n') for data in pending_streams):
+              raise SystemExit(f'{destination}: refusing an unterminated pending event stream')
           # MODEL-599: the queue and the verification log are rotated. Their legacy files are
           # frozen; the whole log is the legacy file, then the monthly segments in name order,
           # and new lines go to the segment of the current UTC month.
@@ -137,7 +157,8 @@ jobs:
                       main_claims[key] = event['claim']
                   main_latest[key] = max(at, main_latest.get(key, at))
 
-          pending_records = pending.read_bytes().splitlines(keepends=True)
+          pending_records = [record for data in pending_streams
+                             for record in data.splitlines(keepends=True)]
           if is_queue:
               pending_records = [record for record in pending_records if record.strip()]
               pending_records.sort(key=lambda line: timestamp(json.loads(line)))
@@ -182,6 +203,8 @@ jobs:
           if not rotated:
               destination.write_bytes(original + b''.join(additions))
           elif additions:
+              # The rule of the engine's segment_for_write (the engine is not checked
+              # out yet at this step; tests/test_log_rotation.py holds the two equal).
               now = datetime.now(timezone.utc)
               target = destination.with_name(f'{stem}-{now.year:04d}-{now.month:02d}.jsonl')
               before = target.read_bytes() if target.exists() else b''
@@ -190,9 +213,8 @@ jobs:
               attempts.parent.mkdir(parents=True, exist_ok=True)
               attempts.write_bytes(attempt_bytes + b''.join(attempt_additions))
           PY
-              else
-                git show "$ref:$path" > "$path"
-              fi
+            else
+              git show "$ref:$path" > "$path"
             fi
           done <<'PATHS'
           registry/rendered-reread-state.json

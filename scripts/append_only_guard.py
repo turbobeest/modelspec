@@ -293,6 +293,22 @@ def worktree_problems(data: Path, head: str) -> list[str]:
             out.append(f"{path}: a symlink in the working tree")
         elif not target.is_file() or target.read_bytes() != _blob(data, oid):
             out.append(f"{path}: the working tree differs from the head")
+    # MODEL-599: the readers take every file of a rotated log on disk, so a legacy file or a
+    # segment the head lacks (untracked or ignored) would be read without any check above.
+    for legacy in ROTATED:
+        directory, _, name = legacy.rpartition("/")
+        folder = data / directory
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        stem = name[:-len(".jsonl")]
+        for entry in sorted(folder.iterdir(), key=lambda p: p.name):
+            shape = SEGMENT_SHAPE.fullmatch(entry.name)
+            if entry.name != name and not (shape and shape["stem"] == stem):
+                continue
+            rel = f"{directory}/{entry.name}"
+            if rel not in tree:
+                out.append(f"{rel}: a file of a rotated log in the working tree that the head "
+                           "lacks")
     return out
 
 

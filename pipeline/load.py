@@ -448,13 +448,13 @@ def _correction_inputs(root: Path, as_of: date | None,
     retained-page correction against (MODEL-573)."""
     from decision.cited_change import VERIFICATION_LOG
     from decision.cited_reader import ATTEMPTS_FILE
-    from decision.owner_ruling import RepeatedKeyError, read_json_lines, ruling_cutoff
+    from decision.owner_ruling import RepeatedKeyError, read_json_log, ruling_cutoff
     from decision.quarantine_clearing import AttemptLog
     from decision.snapshot import _Compiler
 
     try:
         log = AttemptLog.read(root / ATTEMPTS_FILE)
-        verdicts = _Compiler._verification_log(read_json_lines(root / VERIFICATION_LOG),
+        verdicts = _Compiler._verification_log(read_json_log(root / VERIFICATION_LOG),
                                                retire=private)
     except RepeatedKeyError as error:
         raise LoadError(str(error)) from None

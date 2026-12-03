@@ -37,7 +37,13 @@ import yaml
 
 from decision import registry, retention
 from decision.citation import fact_citation, ref_states
-from decision.log_segments import LogChangedError, append_planned, log_exists, read_log
+from decision.log_segments import (
+    LogChangedError,
+    append_planned,
+    log_exists,
+    log_lock,
+    read_log,
+)
 from decision.log_segments import snapshot as log_snapshot
 from decision.model import (
     Fact,
@@ -486,9 +492,16 @@ def write_atomic(path, data):
 
 
 def apply(plan):
-    """Queue first, then cards. Rule 1 also depends on the queue, so it is checked too."""
+    """Queue first, then cards, all under the queue's lock (MODEL-599): no other writer that
+    takes it appends between the check and the card writes. Rule 1 also depends on the queue,
+    so it is checked too."""
     if not plan.cards and not plan.append:
         return
+    with log_lock(plan.queue_path):
+        _apply(plan)
+
+
+def _apply(plan):
     for path, (original, _) in plan.cards.items():
         if path.read_bytes() != original:
             raise ValueError(f"data changed during planning: {path}")
