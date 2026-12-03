@@ -179,3 +179,39 @@ def test_later_months_stage_only_the_open_segment(checkout: Path, tmp_path: Path
     (checkout / "verification/queue/events-2027-01.jsonl").write_text('{"n": 1}\n')
     listing, _pr = _pull_request_steps("price-reread")[0]
     assert _listed(checkout, listing, tmp_path) == ["verification/queue/events-2027-01.jsonl"]
+
+
+def _run_listing(root: Path, listing: dict, tmp_path: Path) -> subprocess.CompletedProcess:
+    output = tmp_path / "github-output"
+    output.write_text("")
+    env = {**os.environ, "GITHUB_OUTPUT": str(output), "MODEL_ID": MODEL}
+    return subprocess.run(["bash", "-c", listing["run"]], cwd=root, env=env,
+                          capture_output=True, text=True)
+
+
+def test_a_deleted_file_is_listed_and_staged(checkout: Path, tmp_path: Path) -> None:
+    (checkout / "offerings/p/lab/other.yaml").unlink()
+    listing, _pr = _pull_request_steps("price-reread")[0]
+    listed = _listed(checkout, listing, tmp_path)
+    assert listed == ["offerings/p/lab/other.yaml"]
+    assert _stage_like_the_action(checkout, listed) == ["offerings/p/lab/other.yaml"]
+
+
+def test_a_moved_file_is_two_plain_records_never_old_arrow_new(checkout: Path,
+                                                              tmp_path: Path) -> None:
+    git(checkout, "mv", "offerings/p/lab/other.yaml", "offerings/p/lab/moved.yaml")
+    listing, _pr = _pull_request_steps("price-reread")[0]
+    listed = _listed(checkout, listing, tmp_path)
+    assert sorted(listed) == ["offerings/p/lab/moved.yaml", "offerings/p/lab/other.yaml"]
+
+
+@pytest.mark.parametrize("name", ["model[1].yaml", "a,b.yaml", "with space.yaml", "q*.yaml"])
+def test_a_path_add_paths_cannot_pass_literally_fails_the_step(checkout: Path, tmp_path: Path,
+                                                               name: str) -> None:
+    """A glob character, a comma (the action splits on it) or a space: the step fails loudly
+    rather than stage something else or nothing."""
+    (checkout / "offerings/p/lab" / name).write_text("x\n")
+    listing, _pr = _pull_request_steps("price-reread")[0]
+    result = _run_listing(checkout, listing, tmp_path)
+    assert result.returncode != 0
+    assert "cannot pass to add-paths literally" in result.stdout
