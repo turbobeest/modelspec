@@ -134,7 +134,7 @@ CACHE_API = re.compile(
 )
 # CACHE_API is searched in every tracked file too: a script a step runs is code.
 # Prose and the tests that quote these names are not run by any step.
-CACHE_SCAN_SKIP = ("docs/", "tests/", ".github/workflows/")
+CACHE_SCAN_SKIP = ("docs/", "tests/test_", ".github/workflows/")
 # Rule 6. A job that looks like it deploys: wide on purpose, since a reviewed
 # entry in NOT_DEPLOYING is cheap and a missed deploy is not.
 PRIVILEGED_MARK = "# privileged"
@@ -326,7 +326,7 @@ def _cross_run_download(job: dict) -> bool:
             "run-id" in with_ or "github-token" in with_
         ):
             return True
-        if CROSS_RUN_DOWNLOAD.search(str(step.get("run", "")) + str(with_.get("script", ""))):
+        if any(CROSS_RUN_DOWNLOAD.search(text) for text in _raw(step)):
             return True
     return False
 
@@ -404,32 +404,38 @@ def cache_failures(name: str, workflow: dict) -> list[str]:
     return failures
 
 
-# (workflow, privileged job, source job, output): reason. Only privileged
+# Where an exception applies: the job's own env, or the env of the step with
+# this exact name. An exception covers an env value and nothing else.
+JOB_ENV = "job env"
+# (workflow, privileged job, where, source job, output): reason. Only privileged
 # sources may appear here; tests check that and that each entry is still used.
 OUTPUT_EXCEPTIONS = {
-    ("deploy-sites.yml", "deploy", "build", "mode"): (
+    ("deploy-sites.yml", "deploy", "Check the build's site mode", "build", "mode"): (
         "deploy runs only for main outside pull_request, from the same run's build;"
         " one step takes mode through env and fails unless it is live or holding,"
         " before any deploy step, which reads it only as a gate"
     ),
-    ("coverage-slo.yml", "report", "release-counts", "counts"): (
+    ("coverage-slo.yml", "report", "Measure every target", "release-counts", "counts"): (
         "release-counts holds the private-data token in the same scheduled or"
         " dispatched run of main; its only output is the counts JSON its CLI"
         " validated, and report parses it again with scripts.slo read_counts"
     ),
-    ("deploy-sites.yml", "smoke", "build", "mode"): (
+    ("deploy-sites.yml", "smoke", "Fetch agent discovery from the deployed sites", "build", "mode"): (
         "smoke runs only after a real deploy for main, from the same run's build;"
-        " each step takes mode through env and fails unless it is live or holding"
+        " the step takes mode through env and fails first unless it is live or holding"
+    ),
+    ("deploy-sites.yml", "smoke", "Load the deployed /decide/ in Chromium", "build", "mode"): (
+        "as for the discovery step: env, then a check for live or holding first"
     ),
 }
-# (workflow, privileged job, input): reason. Only for a job-level or step `env`
-# value that is exactly ${{ inputs.<name> }}; tests check each is still used.
+# (workflow, privileged job, where, input): reason. Only for an env value that
+# is exactly ${{ inputs.<name> }}; tests check each is still used.
 INPUT_EXCEPTIONS = {
-    ("accuracy-nightly.yml", "accuracy", "stage_failure"): (
+    ("accuracy-nightly.yml", "accuracy", JOB_ENV, "stage_failure"): (
         "a boolean dispatch input; the one step that uses it compares it with the"
         " literal true and passes only a fixed flag"
     ),
-    ("coverage-slo.yml", "report", "stage_breach"): (
+    ("coverage-slo.yml", "report", "Measure every target", "stage_breach"): (
         "passed quoted as one argument; scripts.slo exits before it writes"
         " anything unless the value is a known target or release stage"
     ),
@@ -577,15 +583,23 @@ def _places(job: dict):
                 yield "other", None, text
 
 
+def _where(job: dict, index) -> str | None:
+    """JOB_ENV for the job's env, the step's name for a step's env, else None."""
+    if index is None:
+        return JOB_ENV
+    name = (job.get("steps") or [])[index].get("name")
+    return name if isinstance(name, str) and name != JOB_ENV else None
+
+
 def _output_reads(job: dict):
-    """Yield (kind, text, match) for each read of `needs` data in a job.
+    """Yield (kind, step index, text, match) for each read of `needs` data in a job.
 
     kind is as in _places. match is None for a read that is not a plain
     `needs.<job>.outputs.<name>` (toJSON(needs), needs[expr], ...).
     """
-    for kind, _, text in _places(job):
+    for kind, index, text in _places(job):
         for found in NEEDS_DATA.finditer(text):
-            yield kind, text, OUTPUT_REF.match(text, found.start())
+            yield kind, index, text, OUTPUT_REF.match(text, found.start())
 
 
 def _gate(text: str, match) -> bool:
@@ -673,7 +687,7 @@ def output_failures(
             continue
         where = f"{name}:{job_name}"
         validated_matrix = False
-        for kind, text, match in _output_reads(job):
+        for kind, index, text, match in _output_reads(job):
             if match is None:
                 failures.append(f"{where}: reads needs data other than needs.<job>.outputs.<name>")
                 continue
@@ -688,7 +702,7 @@ def output_failures(
                 # No exception covers code or action inputs.
                 failures.append(f"{where}: needs.{source}.outputs.{output} in {kind}: text")
                 continue
-            key = (name, job_name, source, output)
+            key = (name, job_name, _where(job, index), source, output)
             if (
                 kind == "env"
                 and key in exceptions
@@ -753,7 +767,9 @@ def input_failures(name: str, workflow: dict, exceptions=None, validator_tests=N
             if isinstance(value, str) and INPUT_ENV.fullmatch(value.strip())
         }
         validated = False
-        if any(EVENT_FILE.search(text) for _, _, text in _places(job)):
+        if any(EVENT_FILE.search(text) for _, _, text in _places(job)) or any(
+            EVENT_FILE.search(text) for text in _raw(workflow.get("env") or {})
+        ):
             failures.append(f"{where}: reads the event payload file")
         for kind, index, text, expression in _input_reads(job):
             if kind == "if" and _input_gate(expression):
@@ -766,7 +782,7 @@ def input_failures(name: str, workflow: dict, exceptions=None, validator_tests=N
                 if index > at and STATUS_FUNCTION.search(str(steps[index].get("if", ""))):
                     failures.append(f"{where}: a step reading inputs runs when {step_id} fails")
                 continue
-            if plain and index is None and (name, job_name, plain.group(1)) in exceptions:
+            if plain and (name, job_name, _where(job, index), plain.group(1)) in exceptions:
                 continue
             failures.append(f"{where}: reads inputs in {kind} without {INPUT_VALIDATOR_ID}")
         if step_id == INPUT_VALIDATOR_ID and at is not None and not validated:
@@ -1237,9 +1253,9 @@ def test_the_guard_ignores_outputs_read_by_an_unprivileged_job() -> None:
 
 
 def test_an_exception_never_covers_an_unprivileged_source() -> None:
-    job = _job({"run": "echo \"$C\"", "env": {"C": _COUNT}}, needs="plan", **_SECRET)
+    job = _job({"name": "s", "run": "echo \"$C\"", "env": {"C": _COUNT}}, needs="plan", **_SECRET)
     workflow = _plan_and(job)
-    exception = {("o.yml", "use", "plan", "count"): "reason"}
+    exception = {("o.yml", "use", "s", "plan", "count"): "reason"}
     assert output_failures("o.yml", workflow, exception)
     workflow["jobs"]["plan"].update(_SECRET)
     assert output_failures("o.yml", workflow, exception) == []
@@ -1248,16 +1264,16 @@ def test_an_exception_never_covers_an_unprivileged_source() -> None:
 
 def test_every_output_exception_is_reasoned_used_and_privileged() -> None:
     workflows = _workflows()
-    for (name, job_name, source, output), reason in OUTPUT_EXCEPTIONS.items():
+    for (name, job_name, where, source, output), reason in OUTPUT_EXCEPTIONS.items():
         assert reason.strip(), (name, job_name)
         jobs = _jobs(workflows[name])
         assert _holds_privilege(workflows[name], jobs[source]), (name, source)
         reads = {
-            (m.group(1) or m.group(2), m.group(3) or m.group(4))
-            for _, _, m in _output_reads(jobs[job_name])
-            if m
+            (_where(jobs[job_name], index), m.group(1) or m.group(2), m.group(3) or m.group(4))
+            for kind, index, _, m in _output_reads(jobs[job_name])
+            if m and kind == "env"
         }
-        assert (source, output) in reads, (name, job_name, source, output)
+        assert (where, source, output) in reads, (name, job_name, where, source, output)
 
 
 def test_release_breakdown_validates_its_matrix_inside_the_secret_job() -> None:
@@ -1270,17 +1286,17 @@ def test_release_breakdown_validates_its_matrix_inside_the_secret_job() -> None:
 
 def test_every_input_exception_is_reasoned_and_used() -> None:
     workflows = _workflows()
-    for (name, job_name, input_name), reason in INPUT_EXCEPTIONS.items():
+    for (name, job_name, where, input_name), reason in INPUT_EXCEPTIONS.items():
         assert reason.strip(), (name, job_name)
         workflow = workflows[name]
         job = _jobs(workflow)[job_name]
         assert _holds_privilege(workflow, job), (name, job_name)
         used = {
-            plain.group(1)
-            for kind, _, text, _ in _input_reads(job)
+            (_where(job, index), plain.group(1))
+            for kind, index, text, _ in _input_reads(job)
             if kind == "env" and (plain := INPUT_ENV.fullmatch(text.strip()))
         }
-        assert input_name in used, (name, job_name, input_name)
+        assert (where, input_name) in used, (name, job_name, where, input_name)
         assert input_failures(name, workflow, exceptions={})
 
 
@@ -1444,7 +1460,7 @@ def test_the_known_deploy_jobs_carry_the_marker() -> None:
 def test_no_exception_covers_an_output_in_run_or_with_text(step) -> None:
     workflow = _plan_and(_job(step, needs="plan", **_SECRET))
     workflow["jobs"]["plan"].update(_SECRET)
-    exception = {("o.yml", "use", "plan", "count"): "reason"}
+    exception = {("o.yml", "use", None, "plan", "count"): "reason"}
     assert any("text" in f for f in output_failures("o.yml", workflow, exception))
 
 
@@ -1532,7 +1548,7 @@ def test_the_guard_rejects_inputs_in_workflow_env_or_shell_defaults() -> None:
 
 
 def test_an_input_exception_covers_only_the_plain_env_form() -> None:
-    exception = {("o.yml", "use", "n"): "reason"}
+    exception = {("o.yml", "use", JOB_ENV, "n"): "reason"}
     plain = _job({"run": "go"}, env={"N": "${{ inputs.n }}", "K": "${{ secrets.K }}"})
     assert input_failures("o.yml", _dispatch(plain), exceptions=exception) == []
     for job in (_job({"run": "go ${{ inputs.n }}"}, **_SECRET),
@@ -1599,10 +1615,17 @@ def test_the_guard_rejects_unbound_or_indirect_input_reads(job) -> None:
     assert input_failures("o.yml", _dispatch(job), validator_tests=_REGISTERED)
 
 
-def test_an_input_exception_does_not_cover_a_step_env() -> None:
-    exception = {("o.yml", "use", "n"): "reason"}
-    job = _job({"run": "go", "env": {"N": "${{ inputs.n }}"}}, **_SECRET)
-    assert input_failures("o.yml", _dispatch(job), exceptions=exception)
+def test_an_input_exception_covers_only_its_own_step() -> None:
+    exception = {("o.yml", "use", "s", "n"): "reason"}
+    job = _job({"name": "s", "run": "go", "env": {"N": "${{ inputs.n }}"}}, **_SECRET)
+    assert input_failures("o.yml", _dispatch(job), exceptions=exception) == []
+    for other in ({"name": "t"}, {"name": None}, {}):
+        moved = _job({**job["steps"][0], **other} if other else
+                     {k: v for k, v in job["steps"][0].items() if k != "name"}, **_SECRET)
+        assert input_failures("o.yml", _dispatch(moved), exceptions=exception), other
+    # The job's own env is a different place.
+    assert input_failures("o.yml", _dispatch(_job({"run": "go"}, env={"N": "${{ inputs.n }}", **_SECRET["env"]})),
+                          exceptions=exception)
 
 
 @pytest.mark.parametrize(
@@ -1616,10 +1639,15 @@ def test_an_input_exception_does_not_cover_a_step_env() -> None:
 def test_an_output_exception_covers_only_env(job) -> None:
     workflow = _plan_and(job)
     workflow["jobs"]["plan"].update(_SECRET)
-    exception = {("o.yml", "use", "plan", "count"): "reason"}
+    exception = {("o.yml", "use", where, "plan", "count"): "reason" for where in (None, JOB_ENV, _COUNT)}
     assert output_failures("o.yml", workflow, exception)
 
 
 def test_a_marked_job_never_runs_in_the_pr_runner_lane() -> None:
     workflow = _wf(_lane_job(**{PRIVILEGED_MARK: True}))
     assert routing_failures({"m.yml": workflow}, frozenset({"m.yml"}))
+
+
+def test_the_event_file_named_in_workflow_env_counts() -> None:
+    job = _job({"run": "go < \"$E\""}, **_SECRET)
+    assert input_failures("o.yml", _dispatch(job, env={"E": "${{ github.event_path }}"}))

@@ -372,8 +372,10 @@ def test_public_report_waits_for_private_health_and_validated_counts_without_a_t
         "python -m scripts.slo workflows --repo turbobeest/modelspec-data --quiet")
     assert report["needs"] == ["private-health", "release-counts"]
     assert report["if"] == "${{ !cancelled() }}"
-    assert report["env"]["PRIVATE_WORKFLOW_HEALTH"] == "${{ needs.private-health.result }}"
-    assert report["env"]["PRIVATE_RELEASE_COUNTS"] == "${{ needs.release-counts.outputs.counts }}"
+    [measure] = [step for step in report["steps"] if step.get("name") == "Measure every target"]
+    assert measure["env"]["PRIVATE_WORKFLOW_HEALTH"] == "${{ needs.private-health.result }}"
+    assert measure["env"]["PRIVATE_RELEASE_COUNTS"] == "${{ needs.release-counts.outputs.counts }}"
+    assert "env" not in report  # MODEL-592: nothing reaches checkout or install
     assert counts["outputs"] == {"counts": "${{ steps.counts.outputs.counts }}"}
     assert counts["permissions"] == {"contents": "read"}
     assert counts["steps"][0]["with"]["persist-credentials"] is False
