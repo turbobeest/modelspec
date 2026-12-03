@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from datetime import UTC, date, datetime, timedelta
@@ -298,10 +299,14 @@ def test_a_successful_run_and_a_run_in_progress_are_green() -> None:
     assert {"modelspec/accuracy-nightly.yml", "modelspec-data/private-daily.yml"} & red == set()
 
 
+_RUN_IDS = itertools.count(1)
+
+
 def _run(conclusion: str | None, hours_ago: float, status: str = "completed") -> dict:
     created = (NOW - timedelta(hours=hours_ago)).isoformat().replace("+00:00", "Z")
-    return {"status": status, "conclusion": conclusion, "created_at": created,
-            "html_url": f"https://example.test/{hours_ago}"}
+    n = next(_RUN_IDS)
+    return {"id": n, "run_number": n, "status": status, "conclusion": conclusion,
+            "created_at": created, "html_url": f"https://example.test/{hours_ago}"}
 
 
 DAILY = WatchedWorkflow(PUBLIC, "daily.yml", 24, 36)
@@ -354,6 +359,25 @@ MALFORMED_RUNS = {
     "created_at missing": _without(_run("success", 1), "created_at"),
     "created_at not a time": {**_run("success", 1), "created_at": "yesterday"},
     "created_at without a zone": {**_run("success", 1), "created_at": "2026-09-29T08:00:00"},
+    "created_at a date only": {**_run("success", 1), "created_at": "2026-09-29"},
+    "created_at offset minutes out of range":
+        {**_run("success", 1), "created_at": "2026-09-29T09:30:00+00:60"},
+    "created_at offset with seconds":
+        {**_run("success", 1), "created_at": "2026-09-29T09:30:00+23:59:59.999999"},
+    "created_at with a space": {**_run("success", 1), "created_at": "2026-09-29 09:30:00Z"},
+    "created_at in week form": {**_run("success", 1), "created_at": "2026-W40-2T09:30:00Z"},
+    "created_at padded": {**_run("success", 1), "created_at": " 2026-09-29T09:30:00Z"},
+    "created_at in the future": _run("success", -1),
+    "created_at far in the future": {**_run("success", 1), "created_at": "2099-01-01T00:00:00Z"},
+    "created_at past the skew allowance":
+        {**_run("success", 1), "created_at": "2026-09-29T09:42:01Z"},
+    "id missing": _without(_run("success", 1), "id"),
+    "id a string": {**_run("success", 1), "id": "7"},
+    "id a bool": {**_run("success", 1), "id": True},
+    "run_number missing": _without(_run("success", 1), "run_number"),
+    "run_number null": {**_run("success", 1), "run_number": None},
+    "run_number zero": {**_run("success", 1), "run_number": 0},
+    "run_number a float": {**_run("success", 1), "run_number": 3.0},
     "not a mapping": "a run",
 }
 
@@ -379,6 +403,57 @@ def test_a_malformed_run_record_in_a_private_repo_is_counted_unread() -> None:
     assert check.errors == ("modelspec-data: could not read run status of 1 of 1 "
                             "scheduled workflow(s)",)
     assert settle(TARGET, check).status == "error"
+
+
+def test_a_future_dated_success_hides_neither_a_newer_failure_nor_an_overdue() -> None:
+    """MODEL-594: a run dated in the future would sort first; it fails closed."""
+    future = {**_run("success", 1), "created_at": "2099-01-01T00:00:00Z"}
+    for runs in ([future, _run("failure", 1)], [_run("failure", 1), future],
+                 [future, _run("success", 40)]):
+        check = check_workflows({DAILY.key: runs}, [DAILY], NOW)
+        assert settle(TARGET, check).status == "error"
+        assert check.errors == ("modelspec/daily.yml: could not read run status",)
+        assert (check.measured, check.findings) == (0, ())
+
+
+def test_a_run_within_the_clock_skew_allowance_is_readable() -> None:
+    from scripts.slo.report import RUN_CLOCK_SKEW
+
+    at = (NOW + RUN_CLOCK_SKEW).isoformat().replace("+00:00", "Z")
+    check = check_workflows({DAILY.key: [{**_run("success", 1), "created_at": at}]},
+                            [DAILY], NOW)
+    assert (check.measured, check.findings, check.errors) == (1, (), ())
+
+
+def test_a_repeated_run_id_fails_closed() -> None:
+    first = _run("success", 1)
+    check = check_workflows({DAILY.key: [first, {**_run("failure", 2), "id": first["id"]}]},
+                            [DAILY], NOW)
+    assert settle(TARGET, check).status == "error"
+
+
+@pytest.mark.parametrize("tie", ["run_number", "id"])
+def test_runs_with_equal_times_are_ordered_by_run_number_then_id(tie) -> None:
+    """MODEL-594: input order never decides between runs that started together."""
+    at = "2026-09-29T08:37:00Z"
+    passed = {**_run("success", 1), "created_at": at}
+    failed = {**_run("failure", 1), "created_at": at}
+    if tie == "run_number":
+        passed["run_number"], failed["run_number"] = 41, 42
+    else:
+        passed["run_number"] = failed["run_number"] = 42
+        passed["id"], failed["id"] = 9001, 9002
+    for runs in ([passed, failed], [failed, passed]):
+        check = check_workflows({DAILY.key: runs}, [DAILY], NOW)
+        assert settle(TARGET, check).status == "breach"
+        assert [f.detail.split(" on ")[0] for f in check.findings] == [
+            "latest run concluded failure"]
+    # The other way round, the newer success is green in either order.
+    passed["run_number"], failed["run_number"] = failed["run_number"], passed["run_number"]
+    passed["id"], failed["id"] = failed["id"], passed["id"]
+    for runs in ([passed, failed], [failed, passed]):
+        check = check_workflows({DAILY.key: runs}, [DAILY], NOW)
+        assert (check.findings, check.errors) == ((), ())
 
 
 def test_runs_are_ordered_by_time_not_by_text() -> None:
