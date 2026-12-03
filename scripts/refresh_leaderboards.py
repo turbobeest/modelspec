@@ -1870,20 +1870,31 @@ HIGHER_EFFORT_ON_BOARD = (
 #: the agent or harness, and the board's own release or version of the benchmark.
 _RUN_CELLS = ("agent", "harness", "version")
 
+#: Boards whose reader makes the ``reasoning_effort`` cell by cutting a trailing
+#: effort word off the model cell (``readers.project_cursorbench``). That cell may be
+#: part of another model's name ("Codex Max", "Mistral Medium"), so the higher-effort
+#: check never ranks it. The refresh reads FrontierCode from its JSON, where the
+#: effort is the board's own key; the glued-label reader is not used here.
+NAME_SPLIT_EFFORT_BOARDS = frozenset({"cursorbench"})
+
 #: Effort levels, lowest first. A row with no level, or ``default``, is below them all.
 _EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 
-def _row_effort_rank(row: Mapping[str, Any]) -> tuple[str, int] | None:
+def _row_effort_rank(row: Mapping[str, Any], *, trust_cell: bool = True
+                     ) -> tuple[str, int] | None:
     """The row's identity and effort rank; None for a level outside ``_EFFORT_ORDER``.
 
     The identity is ``split_model_cell``'s with ``+`` read as ``plus`` (as
     ``_plus_tokens`` does): only an effort qualifier is split off, so a compound
     parenthesis ("High, 32K, 20251101") keeps its tokens and is another identity
-    than the bare name, and ``Foo+`` is not ``Foo``. A ``reasoning_effort`` cell wins.
+    than the bare name, and ``Foo+`` is not ``Foo``. A ``reasoning_effort`` cell wins;
+    with ``trust_cell`` off (``NAME_SPLIT_EFFORT_BOARDS``) a row with one is not ranked.
     """
     identity, named = split_model_cell(_subject(row).replace("+", " plus "))
     cell = row.get("reasoning_effort")
+    if cell not in (None, "") and not trust_cell:
+        return None
     level = named if cell in (None, "") else _card_effort_level(cell)
     if cell not in (None, "") and level is None:
         return None
@@ -1902,21 +1913,25 @@ def _higher_effort_row(
 
     Same identity, the same run cells (``_RUN_CELLS``: agent, harness, board
     version), and a value in the board's value field.
-    An effort word in the name that is part of the card's own name is a name, not
-    a level (MODEL-568), so it never counts; a ``reasoning_effort`` cell is always
-    a level. Only the spellings ``split_model_cell`` reads are compared: a row in
-    another spelling is not refused here (the check reports, it never picks a row).
+    An effort word that ends the card's own name is a name, not a level (MODEL-568):
+    that row is the bare name, and a parenthesised level of the same name is above
+    it. A ``reasoning_effort`` cell is a level, except on a board whose reader cut it
+    off the name (``NAME_SPLIT_EFFORT_BOARDS``), where it is never ranked. Only the
+    spellings ``split_model_cell`` reads are compared: a row in another spelling is
+    not refused here (the check reports, it never picks a row).
     """
-    if match.get("reasoning_effort") in (None, ""):
-        subject = _subject(match)
-        if _effort_word_is_card_name(subject, model_id, front):
+    trust = board.key not in NAME_SPLIT_EFFORT_BOARDS
+    ranked: tuple[str, int] | None
+    subject = _subject(match)
+    if match.get("reasoning_effort") in (None, "") and split_model_cell(subject)[1] is None \
+            and _stem_without_trailing_effort(subject) != readers.normalise_name(subject):
+        # A bare trailing effort word ("Foo Max"): a name word of this card is the
+        # bare name; any other such word is a level this check does not rank.
+        if not _effort_word_is_card_name(subject, model_id, front):
             return None
-        # A bare trailing effort word ("Foo Max") is a level ``split_model_cell``
-        # leaves in the identity; this check does not rank that spelling.
-        if split_model_cell(subject)[1] is None \
-                and _stem_without_trailing_effort(subject) != readers.normalise_name(subject):
-            return None
-    ranked = _row_effort_rank(match)
+        ranked = split_model_cell(subject.replace("+", " plus "))[0], -1
+    else:
+        ranked = _row_effort_rank(match, trust_cell=trust)
     if ranked is None or not ranked[0]:
         return None
     identity, rank = ranked
@@ -1925,7 +1940,7 @@ def _higher_effort_row(
             continue
         if not _cell_numeric(row.get(board.value_field)):
             continue
-        other = _row_effort_rank(row)
+        other = _row_effort_rank(row, trust_cell=trust)
         if other is not None and other[0] == identity and other[1] > rank:
             return row
     return None
