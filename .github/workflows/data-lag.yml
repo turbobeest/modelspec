@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   lag:
+    # privileged: holds a repository-write token and contents: write (MODEL-596, tests/test_runner_routing.py)
     name: Publish the lagged data image
     if: vars.DATA_SPLIT_ENABLED == 'true'
     runs-on: ubuntu-latest

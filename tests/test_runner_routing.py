@@ -66,9 +66,8 @@ included: it carries the marker, and NOT_DEPLOYING cannot excuse it
 (MODEL-596). A deploy credential is any secret not listed in
 NON_DEPLOY_SECRETS, a secret read the guard cannot name, an OIDC token, or a
 GITHUB_TOKEN scope that can publish (DEPLOY_SCOPES, write-all, or the
-repository default). DEPLOY_CREDENTIAL_EXCEPTIONS lists jobs that hold a
-repository-write credential without deploying, each with its exact credentials;
-none may hold a credential DEPLOY_SECRET names.
+repository default). No list excuses a job that holds one: what it does with
+the credential is not something a text scan can bound.
 
 An exception names a step by its name, so that name is unique among the job's
 steps; a step whose name another step shares is covered by no exception
@@ -175,7 +174,7 @@ NON_DEPLOY_SECRETS = {
 # deployments, and the OIDC token that trusted publishing and cloud deploys use.
 DEPLOY_SCOPES = frozenset({"contents", "packages", "pages", "deployments", "id-token"})
 # Names that always deploy: Cloudflare (Workers, Pages, KV, account), Wrangler,
-# package registries and other hosts. No exception may cover them.
+# package registries and other hosts. NON_DEPLOY_SECRETS may not list them.
 DEPLOY_SECRET = re.compile(
     r"CLOUDFLARE|^CF_|WRANGLER|PAGES|PYPI|TWINE|NPM|DEPLOY|PUBLISH|RELEASE|REGISTRY"
     r"|VERCEL|NETLIFY|FLY_|HEROKU|FIREBASE|GCP|GCLOUD|GOOGLE_|AWS|AZURE|DOCKER|GHCR"
@@ -187,25 +186,7 @@ DEPLOY_ACTION_NAME = re.compile(r"deploy|publish|wrangler|release|pages|push", r
 # (workflow, job): (why a job that matches DEPLOY_LIKE does not deploy, the
 # number of matching lines reviewed). A new matching line fails until reviewed
 # again. A job that deploys carries the marker instead.
-# (workflow, job): (why a job holding a repository-write credential does not
-# deploy, the exact credentials reviewed). A new credential fails until reviewed.
-DEPLOY_CREDENTIAL_EXCEPTIONS = {
-    ("automerge.yml", "enable"): (
-        "enables auto-merge on pull requests; the required checks decide the merge",
-        frozenset({"RESEARCH_PR_TOKEN", "contents: write"}),
-    ),
-    ("data-lag.yml", "lag"): (
-        "opens the data-lag/image pull request, which a human merges",
-        frozenset({"RESEARCH_PR_TOKEN", "contents: write"}),
-    ),
-    ("release-breakdown.yml", "draft"): (
-        "opens a draft pull request for review",
-        frozenset({"RESEARCH_PR_TOKEN"}),
-    ),
-}
 NOT_DEPLOYING = {
-    ("automerge.yml", "enable"): ("the word is in an error message; it enables auto-merge only", 1),
-    ("data-lag.yml", "lag"): ("the word is in commit and PR messages; it opens a pull request", 2),
     ("deploy-sites.yml", "build"): ("the words are in messages; it builds and uploads artifacts", 2),
     ("mcp.yml", "test"): ("wrangler runs with --dry-run into a local directory", 1),
     ("rank-api.yml", "bundle"): ("installs wrangler and bundles with --dry-run", 2),
@@ -449,23 +430,14 @@ def _deploy_credentials(workflow: dict, job: dict) -> set[str]:
     return found
 
 
-def deploy_credential_failures(name: str, workflow: dict, exceptions=None) -> list[str]:
+def deploy_credential_failures(name: str, workflow: dict) -> list[str]:
     """Rule 6 by credential: a job that can deploy is marked, whatever it runs."""
-    exceptions = DEPLOY_CREDENTIAL_EXCEPTIONS if exceptions is None else exceptions
     failures = []
     for job_name, job in _jobs(workflow).items():
         if job.get(PRIVILEGED_MARK) is True:
             continue
         held = _deploy_credentials(workflow, job)
         if not held:
-            continue
-        reviewed = exceptions.get((name, job_name))
-        if (
-            reviewed
-            and set(reviewed[1]) == held
-            and not any(c == "secrets" or DEPLOY_SECRET.search(c) for c in held)
-            and not any(c.startswith(("permissions:", "id-token")) for c in held)
-        ):
             continue
         failures.append(
             f"{name}:{job_name}: holds a deploy credential ({sorted(held)[0]}): mark it"
@@ -1960,42 +1932,17 @@ def test_reviewed_secrets_read_scopes_and_prose_are_not_deploy_credentials(job) 
     assert deploy_credential_failures("o.yml", _other(j=job)) == []
 
 
-def test_a_credential_exception_covers_its_exact_credentials_only() -> None:
-    job = _job({"run": "gh pr create", "env": {"T": "${{ secrets.PR_TOKEN }}"}},
-               permissions={"contents": "write"})
-    workflow = _other(j=job)
-    exact = {("o.yml", "j"): ("reason", frozenset({"PR_TOKEN", "contents: write"}))}
-    assert deploy_credential_failures("o.yml", workflow, exact) == []
-    assert deploy_credential_failures("o.yml", workflow, {("o.yml", "j"): ("r", frozenset({"PR_TOKEN"}))})
-    job["steps"].append({"run": _PLAIN_HTTP, "env": {"C": "${{ secrets.OTHER_TOKEN }}"}})
-    assert deploy_credential_failures("o.yml", workflow, exact)
-
-
-@pytest.mark.parametrize(
-    "held",
-    [
-        {"env": {"T": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}},
-        {"env": {"T": "${{ toJSON(secrets) }}"}},
-        {"permissions": {"id-token": "write"}},
-        {"permissions": "write-all"},
-    ],
-)
-def test_no_credential_exception_covers_a_named_deploy_secret_or_oidc(held) -> None:
-    job = _job({"run": "go"}, **held)
-    workflow = _other(j=job)
-    credentials = frozenset(_deploy_credentials(workflow, job))
-    assert credentials
-    assert deploy_credential_failures("o.yml", workflow, {("o.yml", "j"): ("r", credentials)})
-
-
-def test_every_credential_exception_is_reasoned_used_and_unmarked() -> None:
+def test_the_jobs_holding_a_repository_write_token_carry_the_marker() -> None:
     workflows = _workflows()
-    for (name, job_name), (reason, credentials) in DEPLOY_CREDENTIAL_EXCEPTIONS.items():
-        assert reason.strip(), (name, job_name)
-        workflow = workflows[name]
-        job = _jobs(workflow)[job_name]
-        assert _deploy_credentials(workflow, job) == set(credentials), (name, job_name)
-        assert PRIVILEGED_MARK not in job, (name, job_name)
+    for name, job_name in [
+        ("automerge.yml", "enable"),
+        ("data-lag.yml", "lag"),
+        ("release-breakdown.yml", "draft"),
+    ]:
+        job = _jobs(workflows[name])[job_name]
+        assert job.get(PRIVILEGED_MARK) is True, (name, job_name)
+        del job[PRIVILEGED_MARK]
+        assert deploy_credential_failures(name, workflows[name]), (name, job_name)
 
 
 def test_no_reviewed_non_deploy_secret_has_a_deploy_name() -> None:

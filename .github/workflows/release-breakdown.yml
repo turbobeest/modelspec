@@ -50,6 +50,7 @@ jobs:
               print('count=' + str(len(paths)), file=out)
           PY
   draft:
+    # privileged: holds a repository-write token (MODEL-596, tests/test_runner_routing.py)
     needs: signals
     if: needs.signals.outputs.count != '0' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
