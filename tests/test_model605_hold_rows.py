@@ -259,7 +259,7 @@ def test_the_end_tool_names_the_dated_price_refusal(tmp_path, monkeypatch):
     assert not out["written"]
 
 
-# --- Codex round 1 ---------------------------------------------------------------------------------
+# --- Codex round 1 -----------------------------------------------------------------------------
 
 
 def test_a_future_dated_end_row_never_makes_an_unresolved_listing_stand(data, monkeypatch):
@@ -270,7 +270,7 @@ def test_a_future_dated_end_row_never_makes_an_unresolved_listing_stand(data, mo
     refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
                                     readers=pair(["text", "image"]), correct=True))
     fact = card_fact(data, FACET)
-    future = gate_cutoff() + timedelta(days=5)
+    future = datetime.now(UTC).date() + timedelta(days=1)
     data.log_rows.append(json.loads(end_row(entry=entry, fact=fact, on=future)
                                     .model_dump_json()))
     data.write()

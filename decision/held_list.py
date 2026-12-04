@@ -382,13 +382,13 @@ END_AGENT = "modelspec-held-list"
 
 
 def _known_now() -> date:
-    """The last day any build may know a row on now: the gate's cutoff (today plus its clock
-    skew, ``stale_hold_release.gate_cutoff``). ``standing`` asks whether a listing ends at all
-    against it, so a future-dated end or release row never turns a listing that does not
-    resolve into one that stands (MODEL-605)."""
-    from decision.stale_hold_release import gate_cutoff
+    """The last day any build may know a row on now: today, in UTC (no clock skew: a build's
+    own cutoff, ``owner_ruling.ruling_cutoff``, never reaches past it). ``standing`` asks whether
+    a listing ends at all against it, so a future-dated end or release row never turns a listing
+    that does not resolve into one that stands (MODEL-605)."""
+    from decision.owner_ruling import ruling_cutoff
 
-    return gate_cutoff()
+    return ruling_cutoff(None)
 #: An end row's collector method names the listing it ends: this prefix and the listing's id.
 END_PREFIX = "held-listing:"
 
