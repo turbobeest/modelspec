@@ -204,9 +204,12 @@ def _reconfirmed_fact(record: dict[str, Any], found: Lookup, data_dir: Path, *,
     return fact
 
 
-def apply(outcome: CitedChange, *, data_dir: str | Path, private: bool = False) -> Path:
+def apply(outcome: CitedChange, *, data_dir: str | Path, private: bool = False,
+          report: dict[str, Any] | None = None) -> Path:
     """Write a ``cited_change`` outcome for an offering fact (or a reconfirmation of a card
-    fact): the file, then the claim."""
+    fact): the file, then the claim, then (MODEL-605) the end row of the fact's held listing,
+    if it has one and the re-file ends it (``held_list.end_after_refile``); its outcome goes
+    into ``report["listing"]``."""
     if not outcome.changed or outcome.record is None:
         raise WriteRefused("only a cited_change is written")
     record = {k: v for k, v in outcome.record.items() if k not in {"clearings", "read_against"}}
@@ -243,6 +246,11 @@ def apply(outcome: CitedChange, *, data_dir: str | Path, private: bool = False) 
     from decision.quarantine_clearing import append
 
     append(outcome.record.get("clearings") or (), data_dir)
+    from decision.held_list import end_listing_after_write
+
+    listing = end_listing_after_write(data_dir, record["subject"], record["facet"])
+    if report is not None:
+        report["listing"] = listing
     return found.path
 
 
@@ -284,15 +292,17 @@ def main(argv: list[str] | None = None) -> int:
                            clear_quarantine=args.clear_quarantine,
                            allow_unchanged=args.allow_unchanged, private=args.private_data)
     written = None
+    report: dict[str, Any] = {}
     if outcome.changed and not args.no_write:
-        written = str(apply(outcome, data_dir=args.data_dir, private=args.private_data)
-                      .relative_to(args.data_dir))
+        written = str(apply(outcome, data_dir=args.data_dir, private=args.private_data,
+                            report=report).relative_to(args.data_dir))
     print(json.dumps({"outcome": outcome.outcome, "reason": outcome.reason, "detail": outcome.detail,
                       "readers": _readers_seen(outcome, args.data_dir, args.subject, args.facet),
                       "state": (outcome.record or {}).get("state"),
                       "clearings": len((outcome.record or {}).get("clearings") or ()),
-                      "written": written}))
-    return 0
+                      "written": written,
+                      "listing": report.get("listing")}))
+    return 3 if (report.get("listing") or {}).get("problem") else 0
 
 
 if __name__ == "__main__":

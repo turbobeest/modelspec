@@ -41,7 +41,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +56,15 @@ BLOCK = "hold_release"
 #: Exactly the fields of a release block.
 FIELDS = ("rule", "decided_by", "subject", "target", "verdict_sha256", "verdict_date",
           "agreement")
+#: How far ahead of this host's clock a gate's cutoff reaches (MODEL-605): a release row is dated
+#: by its writer's UTC day, so a writer whose clock runs a little ahead is still known here.
+CLOCK_SKEW = timedelta(minutes=10)
+
+
+def gate_cutoff(now: datetime | None = None) -> date:
+    """The last UTC day a gate may know a release row on (MODEL-605): now plus ``CLOCK_SKEW``.
+    A row dated later (a future-dated row) releases nothing."""
+    return ((now or datetime.now(UTC)) + CLOCK_SKEW).astimezone(UTC).date()
 
 
 @dataclass(frozen=True)
@@ -319,9 +328,12 @@ def unbacked(fact: Mapping[str, Any], ranked: Any,
     return [(key, row or {"outcome": "mismatch", "target": dict(target)})]
 
 
-def gate_inputs(root: str | Path) -> ReleaseInputs | None:
+def gate_inputs(root: str | Path, cutoff: date | None = None, *,
+                now: datetime | None = None) -> ReleaseInputs | None:
     """The inputs the gate checks a release against, from the data directory: the attempt log
-    and the source registry rows. ``None`` when either cannot be read: every hold then stands."""
+    and the source registry rows, bounded by ``cutoff`` (MODEL-605: ``gate_cutoff(now)`` when
+    none is given, so a future-dated release row never releases a hold). ``None`` when either
+    cannot be read: every hold then stands."""
     import yaml
 
     from decision.cited_reader import ATTEMPTS_FILE
@@ -340,7 +352,7 @@ def gate_inputs(root: str | Path) -> ReleaseInputs | None:
             cache.append(AttemptLog.read(root / ATTEMPTS_FILE))
         return cache[0]
 
-    return ReleaseInputs(log, sources)
+    return ReleaseInputs(log, sources, cutoff if cutoff is not None else gate_cutoff(now))
 
 
 # --- the writer ----------------------------------------------------------------------------------
@@ -442,7 +454,7 @@ def prepare(*, subject: str, facet: str, source_id: str, data_dir: str | Path,
     if len(held) != 1 or len(mismatches) != 1:
         return Release(problem=f"{len(held)} held verdict(s); a release takes exactly one mismatch")
     key, verdict = held[0]
-    inputs = gate_inputs(root)
+    inputs = gate_inputs(root, now=now)
     if inputs is None:
         return Release(problem="the source registry or attempt log cannot be read")
     row = inputs.sources.get(source_id)

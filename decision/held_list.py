@@ -56,6 +56,20 @@ _REF = re.compile(r"sha256:[0-9a-f]{64}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
+#: MODEL-605: a dated price's listing binds the price's dates (``model.fact_verification_value``),
+#: which the gate's attempt line does not log (it logs the raw ``filed_value``). Its own evidence
+#: is shown after a re-file only through the dates the fact is filed with now: a re-file that
+#: keeps the listed dates ends it, one that changes them cannot, with this fixed phrase.
+DATED_PRICE = ("a dated price's listing ends only on a re-file that keeps its listed dates "
+               "(MODEL-605)")
+
+
+def dated_price(fact: Mapping[str, Any] | None) -> bool:
+    """Whether a fact is a dated price: it carries an ``effective_from`` or ``effective_until``."""
+    return isinstance(fact, Mapping) and any(
+        fact.get(k) not in (None, "") for k in ("effective_from", "effective_until"))
+
+
 def read(path: Path) -> list[dict[str, Any]]:
     """The listing lines, parsed by the refusing reader (a repeated key refuses)."""
     from decision.owner_ruling import loads
@@ -230,7 +244,8 @@ def _refusal_problem(entry: Mapping[str, Any], fact: Mapping[str, Any], refusals
 
 
 def evidence_problem(entry: Mapping[str, Any], *, log: Any, refusals: Sequence[str] = (),
-                     legacy: Sequence[str] = ()) -> str | None:
+                     legacy: Sequence[str] = (),
+                     dates: Mapping[str, Any] | None = None) -> str | None:
     """Why a listing's own evidence is not a hold the gate logged, or ``None`` (MODEL-603): the
     checks of ``entry_problem`` that do not depend on the fact as filed now, so they still hold
     after the fact is re-filed. The line is exactly one gate-written refusal line, or one
@@ -299,15 +314,24 @@ def evidence_problem(entry: Mapping[str, Any], *, log: Any, refusals: Sequence[s
         return "the attempt line is later than the listing"
     # The value the line was read against: the gate logs ``filed_value`` on every read of a known
     # fact, so a line without it was read against a fact filed with no value. A dated price's
-    # listing binds the price's dates, which the line does not log, so it cannot be shown here
-    # and such a listing does not end this way (it resolves or fails as before).
+    # listing binds the price's dates, which the line does not log: they are shown only through
+    # the dates the fact is filed with now (MODEL-605, ``DATED_PRICE``).
     absent = fact_verification_value({"facet": facet, "value": None, "state": "not_disclosed"})
     listed = str(entry.get("value_hash"))
     if "filed_value" in attempt:
         known = {"facet": facet, "value": attempt["filed_value"], "state": "known"}
-        if not matching_value_hashes(fact_verification_value(known), [listed],
-                                     unordered=_unordered(facet)):
-            return "the attempt was read against another value than the listed one"
+        candidates = [fact_verification_value(known)]
+        if dated_price(dates):
+            # MODEL-605: a dated price's listing binds its dates too; the line logs the raw
+            # price. The dates the fact is filed with now (``dates``) are tried: the listed hash
+            # matches only when they are the listed ones, so nothing is assumed.
+            candidates.append(fact_verification_value(
+                {**known, "effective_from": dates.get("effective_from"),
+                 "effective_until": dates.get("effective_until")}))
+        if not any(matching_value_hashes(c, [listed], unordered=_unordered(facet))
+                   for c in candidates):
+            return DATED_PRICE if dated_price(dates) else \
+                "the attempt was read against another value than the listed one"
     elif "kind" not in attempt or not matching_value_hashes(absent, [listed], unordered=False):
         return "the attempt was not read against the listed value"
     return None
@@ -587,7 +611,8 @@ def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
     from decision.retained_correction import _unordered
 
     if fact is None or not _listing_shape(entry) \
-            or evidence_problem(entry, log=log, refusals=refusals, legacy=legacy) is not None:
+            or evidence_problem(entry, log=log, refusals=refusals, legacy=legacy,
+                                dates=fact) is not None:
         return False
     subject, facet, fact_id = entry.get("subject"), entry.get("facet"), entry.get("fact_id")
     if not isinstance(subject, str) or fact_id != f"{subject}#{facet}" \
@@ -666,6 +691,94 @@ def end_row(*, entry: Mapping[str, Any], fact: Mapping[str, Any], on: Any) -> An
         verifier=VerificationActor(agent=END_AGENT, model_family=DETERMINISTIC,
                                    method=HELD_LISTING_END_METHOD),
         method=HELD_LISTING_END_METHOD, outcome="verified", date=on)
+
+
+def end_after_refile(data_dir: str | Path, subject: str, facet: str, *, write: bool = False,
+                     now: datetime | None = None) -> dict[str, Any]:
+    """End the latest listing of a fact its writer has just re-filed (MODEL-603, MODEL-605).
+
+    Checks, as the build does, that the fact as filed now rests on an admitted record whose
+    agreement is later than the fact's latest listing (``refiled_at``), with the listing's own
+    evidence intact. With ``write`` it appends the end row (``end_row``) to the verification
+    log's segment of the month and checks that the listing then ends. The gate and release
+    writers call this after every re-file, so a re-file of a once-listed fact (whose earlier end
+    row is bound to its earlier value) never brings the listing back. Returns ``{"outcome":
+    "no_listing" | "ended" | "would_end" | "refused", "problem", "written"}``: fixed phrases,
+    never a value or page text. A dated price's listing ends only when the re-file kept its listed
+    dates (``DATED_PRICE``)."""
+    import os
+
+    from decision.cited_change import VERIFICATION_LOG, lookup
+    from decision.cited_reader import ATTEMPTS_FILE
+    from decision.hold_evidence import REFUSALS_FILE, read_legacy, read_refusals
+    from decision.owner_ruling import read_json_log, ruling_cutoff
+    from decision.quarantine_clearing import AttemptLog
+    from decision.retained_correction import clearing_inputs
+    from decision.snapshot import _Compiler
+    from decision.sources import load_sources
+    from decision.stale_hold_release import attach, gate_inputs
+    from decision.verify import VerificationLog
+
+    root = Path(data_dir).resolve()
+    now = now or datetime.now(UTC)
+    out: dict[str, Any] = {"outcome": "refused", "problem": None, "written": False}
+
+    def done(outcome: str, problem: str | None = None) -> dict[str, Any]:
+        out["outcome"], out["problem"] = outcome, problem
+        return out
+
+    listings = [e for e in read(root / HELD_FILE)
+                if (e.get("subject"), e.get("facet")) == (subject, facet)]
+    if not listings:
+        return done("no_listing")
+    entry = listings[-1]
+    os.environ.setdefault("MODELSPEC_DATA_DIR", str(root))
+    fact = dict(lookup(subject, facet, root).fact)
+    cutoff = ruling_cutoff(None)
+
+    def ranked() -> Any:
+        return attach(_Compiler._verification_log(read_json_log(root / VERIFICATION_LOG),
+                                                  retire=True), gate_inputs(root, cutoff))
+
+    log = AttemptLog.read(root / ATTEMPTS_FILE)
+    sources = {sid: str(s.url) for sid, s in load_sources(root / "registry/sources.yaml").items()}
+    clearings, history = clearing_inputs(root)
+    refusals = read_refusals(root / REFUSALS_FILE)
+    legacy = read_legacy(root)
+    problem = evidence_problem(entry, log=log, refusals=refusals, legacy=legacy, dates=fact)
+    if problem is not None:
+        return done("refused", f"the listing's own evidence: {problem}")
+    common = dict(log=log, verdicts=ranked(), sources=sources, cutoff=cutoff,
+                  clearings=clearings, history=history, refusals=refusals, legacy=legacy)
+    if ended(entry, fact, **common):
+        return done("ended")
+    at = refiled_at(fact, subject, **{k: v for k, v in common.items()
+                                      if k not in ("refusals", "legacy")})
+    if at is None:
+        return done("refused", "the fact as filed rests on no admitted record")
+    listed_at = _at(entry.get("recorded_at"))
+    if listed_at is None or at <= listed_at:
+        return done("refused", "the admitted record is not later than the listing")
+    if not write:
+        return done("would_end")
+    row = end_row(entry=entry, fact=fact,
+                  on=max(now.astimezone(UTC).date(), at.astimezone(UTC).date()))
+    VerificationLog(root / "verification", private=True).append(row)
+    out["written"] = True
+    if not ended(entry, fact, **{**common, "verdicts": ranked()}):
+        return done("refused", "the end row was written but the listing does not end")
+    return done("ended")
+
+
+def end_listing_after_write(data_dir: str | Path, subject: str, facet: str) -> dict[str, Any]:
+    """``end_after_refile`` with ``write``, for a writer that has just re-filed the fact: never
+    raises. A failure to read the inputs is reported and writes nothing; the listing then
+    resolves or fails as before (fail closed)."""
+    try:
+        return end_after_refile(data_dir, subject, facet, write=True)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return {"outcome": "refused", "written": False,
+                "problem": f"the listing could not be checked: {type(error).__name__}"}
 
 
 def _released(entry: Mapping[str, Any], fact: Mapping[str, Any], key: tuple[str, str], *,

@@ -461,7 +461,8 @@ def _correction_inputs(root: Path, as_of: date | None,
             # the attempt log and the source rows, as the snapshot build checks it.
             from decision.stale_hold_release import attach, gate_inputs
 
-            attach(verdicts, gate_inputs(root))
+            # MODEL-605: bounded by this load's own cutoff, as the snapshot build bounds it.
+            attach(verdicts, gate_inputs(root, ruling_cutoff(as_of)))
     except RepeatedKeyError as error:
         raise LoadError(str(error)) from None
     except (OSError, ValueError, KeyError, TypeError) as error:
