@@ -484,6 +484,31 @@ Learned expensively during 2026-09-09/10.
     reads past a hold that is only mismatches on the filed value (`mismatch_on`, the build's
     helper); a confirmation of the filed value is still refused (`quarantined`).
 
+    **The verify gate's four changes (MODEL-603, orchestrator 2026-12-03, J11).** (1)
+    `key-value-match@1` abstains unless a section names the model (and, for a claimed value,
+    states the key); under the private rule its old `mismatch` rows whose diff is only "model
+    name not found" no longer count (`decision.model.verification_row_counts`), which releases
+    the holds that bug made. A diff that names anything else still counts. (2) An absence is no
+    reading for the gate: its engine veto skips a `verified` on a null claim (the verifier's
+    scoped absence rules are unchanged), and on a
+    retaining page two readers' agreed absence confirms a fact filed `not_disclosed` (tagged
+    `confirmation`, under `_check_silence`'s conditions and `confirmation_problem`); on a fact
+    filed with a value it still files nothing (`no_value`). (3) A logged split made through the
+    harness is re-read once the reader pair changed (a reader's id, family or version): a split by
+    the very readers asked still blocks, a pair that split once never sets another split aside,
+    a seeded or malformed split always blocks, and a ruled fact's split is the owner's
+    (`quarantine_clearing.split_set_aside`, `stale_splits`, read by the gate and `epoch_problem`).
+    (4) A stale `mismatch` hold is released, and the value filed, on a logged agreement by two
+    distinct known families on a later UTC day than the verdict, read from a permitted,
+    first-party source of the subject's lab on a classed host, with no disagreement logged for
+    the fact since the verdict's day (an agreed absence is none). The record's `cited_change`
+    block carries a `hold_release` block naming the verdict and the agreement's line hash, and
+    the release is recorded in the verification log (a `stale-hold-release@1` row, never a
+    verdict, in the month's segment). `held_rows` sets the verdict aside only when the caller
+    attached the attempt log and source rows (the gate on the private data, the private build)
+    and `stale_hold_release.release_problem` finds nothing. Write one with
+    `scripts/release_stale_hold.py` (dry run by default, `--write`).
+
 Public PR bodies and evidence must not contain private modelspec-data commit SHAs or per-card private values. Private PR numbers, ages and clone URLs are not sensitive.
 
 ## Pytest CI shards

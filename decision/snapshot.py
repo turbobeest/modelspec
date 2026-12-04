@@ -432,6 +432,10 @@ class SnapshotInputs:
     #: filed. Off by default; ``collect_repo(root, private=True)`` and every private-data entry
     #: point turn it on, from their own explicit argument, never from the environment.
     retire_rsp: bool = False
+    #: MODEL-603: the source registry rows (``url``, ``kind``, ``publisher``) a stale-hold
+    #: release is checked against (``decision.stale_hold_release``). Read by ``collect_repo``
+    #: for private data that carries a release; empty: no release is honoured.
+    release_sources: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     #: The listed held facts (``decision.held_list``, ``verification/held.jsonl``): a standing
     #: listing is served as held, never cited, and is not a gap; one that does not resolve fails
     #: the build (MODEL-491).
@@ -462,6 +466,14 @@ class RankedLog(dict):
     from its caller, never by looking the switch up (MODEL-491)."""
 
     retire: bool = False
+    #: MODEL-603: the release records (``decision.stale_hold_release``) in log order. They are
+    #: never verdicts; ``held_rows`` reads them only with ``release_inputs`` attached.
+    releases: tuple[dict[str, Any], ...] = ()
+    release_inputs: Any = None
+    #: MODEL-603: the latest key-value "name not found" mismatch per key that the private rule
+    #: no longer counts (``decision.model.name_not_found_row``). Never a verdict: kept only so a
+    #: held listing read in such a verdict's clearing epoch still resolves (``held_list``).
+    abstained: dict[tuple[str, str, str], dict[str, Any]] = {}
 
 
 def _recompute_row(v: Mapping[str, Any]) -> bool:
@@ -931,6 +943,14 @@ class _Compiler:
         self.rejected: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}
         self.retire = inputs.retire_rsp
         self.log = self._verification_log(inputs.verifications, retire=self.retire)
+        if self.retire and inputs.release_sources:
+            # MODEL-603: on the private data, a stale mismatch a new two-family agreement
+            # released is checked against the attempt log and the source registry rows.
+            from decision.stale_hold_release import ReleaseInputs, attach
+
+            attach(self.log, ReleaseInputs(lambda: self._clearing_log(),
+                                           dict(inputs.release_sources),
+                                           self._clearing_cutoff()))
         #: (subject, facet) of each standing listed held fact (``decision.held_list``), resolved
         #: on first use, once every attempt and clearing input is set.
         self._held_listed: set[tuple[str, str]] | None = None
@@ -989,17 +1009,31 @@ class _Compiler:
     def _verification_log(
         rows: Iterable[Any], *, retire: bool = False,
     ) -> RankedLog:
+        from decision.model import name_not_found_row
+        from decision.stale_hold_release import is_release_row
+
         latest = RankedLog()
         latest.retire = retire
+        releases = []
+        abstained: dict[tuple[str, str, str], tuple[str, int, dict[str, Any]]] = {}
         for i, raw in enumerate(rows):
             v = _as_dict(raw)
+            if is_release_row(v):
+                releases.append(v)  # a release record, never a verdict (MODEL-603)
             if not _counts(v, retire=retire):
+                if retire and name_not_found_row(v):
+                    target = v["target"]
+                    akey = (target["kind"], target["id"], str(target.get("value_hash") or ""))
+                    if akey not in abstained or (str(v["date"]), i + 1) >= abstained[akey][:2]:
+                        abstained[akey] = (str(v["date"]), i + 1, v)
                 continue
             target = v["target"]
             key = (target["kind"], target["id"], str(target.get("value_hash") or ""))
             entry = (str(v["date"]), i + 1, v)
             if key not in latest or entry[:2] >= latest[key][:2]:
                 latest[key] = entry
+        latest.releases = tuple(releases)
+        latest.abstained = {key: row for key, (_, _, row) in abstained.items()}
         return latest
 
     def _unordered(self, kind: str, facet_id: Any) -> bool:
@@ -2802,7 +2836,22 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
 
         held_legacy = read_legacy(root)
         held_refusals = read_refusals(root / REFUSALS_FILE)
-    corrections = bool(held) or any(
+    from decision.stale_hold_release import release_block
+
+    # MODEL-603: a stale-hold release is honoured only on the private data, against the attempt
+    # log and the source registry rows.
+    releases = private and any(release_block(f) is not None
+                               for row in [*models, *offerings, *subscriptions]
+                               for f in row.get("facts") or [] if isinstance(f, Mapping))
+    release_sources: dict[str, dict[str, Any]] = {}
+    if releases:
+        try:
+            rows = yaml.safe_load((root / "registry" / "sources.yaml").read_text("utf-8"))
+            release_sources = {str(r["id"]): dict(r) for r in rows["sources"]
+                               if isinstance(r, dict)}
+        except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
+            raise SnapshotBuildError(f"source registry: {type(exc).__name__}") from None
+    corrections = bool(held) or releases or any(
         is_correction(f) or is_confirmation(f) or is_reconfirmation(f)
         for row in [*models, *offerings, *subscriptions]
         for f in row.get("facts") or [] if isinstance(f, Mapping))
@@ -2868,7 +2917,7 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
                           owner_ruling_history=ruling_history,
                           owner_ruling_reopened=ruling_reopened,
                           owner_ruling_legacy=ruling_legacy,
-                          board_registry=board_registry,
+                          board_registry=board_registry, release_sources=release_sources,
                           quarantine_clearings=quarantine_clearings,
                           held=held, cited_attempt_legacy=held_legacy,
                           cited_refusal_lines=held_refusals,

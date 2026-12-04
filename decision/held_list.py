@@ -177,11 +177,18 @@ def _clearing_read(attempt: Mapping[str, Any], entry: Mapping[str, Any], fact: M
     from decision.retained_correction import _unordered
 
     base, value = fact_epoch(fact), fact_verification_value(fact)
+    unordered = _unordered(str(entry["facet"]))
     try:
         holding = [verdict_sha256(row) for key, row in
                    held_rows(verdicts, (entry["fact_id"],), fact)
-                   if matching_value_hashes(value, [key[2]],
-                                            unordered=_unordered(str(entry["facet"])))]
+                   if matching_value_hashes(value, [key[2]], unordered=unordered)]
+        # MODEL-603: a key-value "name not found" mismatch no longer holds the fact, but a
+        # listing read in its clearing epoch still names a hold the gate read under: it stands,
+        # so the fact stays withheld until it is read again.
+        holding += [verdict_sha256(row) for key, row in
+                    (getattr(verdicts, "abstained", None) or {}).items()
+                    if key[0] == "fact" and key[1] == entry["fact_id"]
+                    and matching_value_hashes(value, [key[2]], unordered=unordered)]
     except (KeyError, TypeError, AttributeError, ValueError):
         return False
     return any(base_epoch(attempt.get("epoch"), h) == base for h in holding)

@@ -238,6 +238,7 @@
   "tests/test_model380_licence_metadata.py": 0.023,
   "tests/test_model380_subscription_quotes.py": 0.012,
   "tests/test_model380_subscription_types.py": 0.069,
+  "tests/test_model603_verify_gate.py": 2.0,
   "tests/test_model_143_facts.py": 20.232,
   "tests/test_model_160_evidence.py": 5.774,
   "tests/test_model_162_audit.py": 0.003,

@@ -1579,7 +1579,14 @@ def _subject_sections(claim: Claim, text: str, *, page_url: str | None = None
 
 class KeyValueExtractor:
     """``Key: value`` lists about one subject, which the region names under a ``Model``
-    (or ``Name``) key. Returns one reading; its value is ``None`` when the key is absent."""
+    (or ``Name``) key.
+
+    It abstains (returns no reading) unless a section names the claim's model (MODEL-603): "the
+    model's name was not found" is not a mismatch. For a claimed value, a named section that
+    does not state the key is no reading either: an absent label is no evidence against a
+    value. An absence claim keeps the named, scoped reading that the absence rules decide
+    (``_absence_block``, unchanged); the rule-15 gate counts it as no reading
+    (``cited_change._engine_reads``), so it never stands in for two readers."""
 
     actor = VerificationActor(agent=VERIFY_AGENT, model_family=DETERMINISTIC,
                               method="key-value-match@1")
@@ -1610,9 +1617,16 @@ class KeyValueExtractor:
                                     unit=pairs.get("unit"),
                                     conditions={"effort": pairs.get("effort"),
                                                 "harness": pairs.get("harness"), "date": date_}))
-        if any(r.subject and r.value is not None for r in readings):
-            readings = [r for r in readings if r.value is not None]
-        return readings
+        # MODEL-603: a section the reader cannot name is no reading, so "the model's name was
+        # not found" never becomes a mismatch. For a claimed value, a named section that does not
+        # state the key is no reading either: an absent label is no evidence against a value.
+        # An absence claim keeps the named, scoped reading the absence rules decide
+        # (``_absence_block``); the rule-15 gate counts it as no reading (``_engine_reads``).
+        # A named section that states a value outranks one that does not, as before.
+        named = [r for r in readings if r.subject]
+        if claim.value is not None or any(r.value is not None for r in named):
+            return [r for r in named if r.value is not None]
+        return named
 
 
 #: Gap stops at a sentence or block break, so a heading cannot take the next block's count.
