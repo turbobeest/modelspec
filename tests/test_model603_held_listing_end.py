@@ -66,9 +66,19 @@ EARLY = "2026-11-01T00:00:00+00:00"
 CUTOFF = date.today() + timedelta(days=1)
 
 
-def listing(facet, *, at=EARLY, fact_id=None):
+def bound(value, facet=FACET, state="known"):
+    from decision.model import fact_verification_value, value_hash
+
+    return value_hash(fact_verification_value({"facet": facet, "value": value, "state": state}))
+
+
+LISTED = {FACET: bound(FILED), RD: bound("2026-08-12", RD)}
+
+
+def listing(facet, *, at=EARLY, fact_id=None, value_hash=None):
     return {"rule": "held-fact@1", "subject": SUBJECT, "facet": facet,
-            "fact_id": fact_id or f"{SUBJECT}#{facet}", "value_hash": "sha256:" + "1" * 64,
+            "fact_id": fact_id or f"{SUBJECT}#{facet}",
+            "value_hash": value_hash or LISTED[facet],
             "reason": "refused", "line": "sha256:" + "2" * 64, "verdicts": [],
             "recorded_at": at}
 
@@ -90,10 +100,9 @@ def check(data, facet, entry=None, fact=None):
                     sources=sources, history={}, cutoff=CUTOFF)
 
 
-def end(data, facet, *, fact_id=None, on=None):
+def end(data, facet, *, entry=None, on=None):
     fact = card_fact(data, facet)
-    row = end_row(fact_id=fact_id or f"{SUBJECT}#{facet}", fact=fact,
-                  on=on or datetime.now(UTC).date())
+    row = end_row(entry=entry or listing(facet), fact=fact, on=on or datetime.now(UTC).date())
     data.log_rows.append(json.loads(row.model_dump_json()))
     data.write()
 
@@ -105,12 +114,12 @@ def refile(data, outcome):
     data.write()
 
 
-def ends_only_with_its_row(data, facet):
+def ends_only_with_its_row(data, facet, entry=None):
     """Before the end row the listing fails as before; with it, the listing has ended."""
-    assert check(data, facet) == (set(), [
-        "the held line names another value of the fact"])
-    end(data, facet)
-    assert check(data, facet) == (set(), [])
+    entry = entry or listing(facet)
+    assert check(data, facet, entry)[1] != []
+    end(data, facet, entry=entry)
+    assert check(data, facet, entry) == (set(), [])
 
 
 # --- each admitted path --------------------------------------------------------------------------
@@ -127,7 +136,8 @@ def test_a_confirmed_absence_ends_the_listing(data):
     data.write()
     refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
                                     readers=pair(None), request=serve(LONG)))
-    ends_only_with_its_row(data, FACET)
+    ends_only_with_its_row(data, FACET, listing(
+        FACET, value_hash=bound(None, state="not_disclosed")))
 
 
 def test_a_correction_ends_the_listing(data, monkeypatch):
@@ -157,7 +167,7 @@ def test_a_stale_hold_release_ends_the_listing(held):
 
 def test_a_forged_end_row_on_a_fact_never_refiled_ends_nothing(data):
     end(data, FACET)
-    assert check(data, FACET) == (set(), ["the held line names another value of the fact"])
+    assert check(data, FACET)[1] != []
 
 
 def test_an_end_row_dated_before_the_agreement_ends_nothing(data):
@@ -178,8 +188,40 @@ def test_a_listing_recorded_after_the_refile_does_not_end(data):
 def test_an_end_row_for_a_different_fact_ends_nothing(data):
     refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
                                     readers=pair(), request=serve()))
-    end(data, FACET, fact_id=f"{SUBJECT}#model.output_modalities")
+    end(data, FACET, entry=listing(FACET, fact_id=f"{SUBJECT}#model.output_modalities"))
     assert check(data, FACET)[1] != []
+
+
+def test_an_end_row_for_another_listing_of_the_fact_ends_nothing(data):
+    """An end names its listing: an older listing's end never ends a later one."""
+    refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
+                                    readers=pair(), request=serve()))
+    end(data, FACET, entry=listing(FACET, at="2026-10-01T00:00:00+00:00"))
+    assert check(data, FACET)[1] != []
+
+
+def test_a_listing_of_an_unrelated_value_or_malformed_does_not_end(data):
+    refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
+                                    readers=pair(), request=serve()))
+    for entry in (listing(FACET, value_hash="sha256:" + "1" * 64),
+                  {**listing(FACET), "reason": "other"}):
+        end(data, FACET, entry=entry)
+        assert check(data, FACET, entry)[1] != []
+
+
+def test_a_hand_written_minimal_gate_block_ends_nothing(data):
+    data.facts = [dict(id=f"{SUBJECT}#{RD}", facet=RD, value="2026-08-12", state="known",
+                       sources=[dict(source_id="note", snapshot_ref="sha256:" + "0" * 64,
+                                     cited_regions=["model-spec"])])]
+    data.write()
+    refile(data, cited_change(subject=SUBJECT, facet=RD, source_id="note",
+                              readers=pair(VALUE), request=serve(LONG, CITE_ONLY)))
+    fact = card_fact(data, RD)
+    block = fact["derivation"]["cited_change"]
+    for r in block["readers"]:
+        r.pop("manifest")
+    end(data, RD)
+    assert check(data, RD, fact=fact)[1] != []
 
 
 def test_a_forged_block_ends_nothing(data):
@@ -202,7 +244,7 @@ def test_a_release_whose_row_is_missing_does_not_end_the_listing(held):
 
 def test_the_end_row_is_never_a_verdict():
     fact = {"facet": FACET, "value": FILED, "state": "known"}
-    row = json.loads(end_row(fact_id=f"{SUBJECT}#{FACET}", fact=fact,
+    row = json.loads(end_row(entry=listing(FACET), fact=fact,
                              on=date(2026, 12, 4)).model_dump_json())
     assert is_end_row(row) and row["verifier"]["agent"] == END_AGENT
     assert not verification_row_counts(row, retire=False)

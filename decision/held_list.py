@@ -264,6 +264,8 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
 
 
 END_AGENT = "modelspec-held-list"
+#: An end row's collector method names the listing it ends: this prefix and the listing's id.
+END_PREFIX = "held-listing:"
 
 
 def is_end_row(row: Any) -> bool:
@@ -298,7 +300,6 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
     """
     from decision import cited_change
     from decision.quarantine_clearing import _at as at_of
-    from decision.quarantine_clearing import _block_is, agreement_problem
     from decision.reconfirmation import is_reconfirmation, reconfirmation_problem
     from decision.retained_correction import (
         _agreement_index,
@@ -354,20 +355,20 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
             if confirmation_problem(fact, subject, clearings=clearings, history=history,
                                     **common) is not None:
                 return None
-            index = _confirmation_index(fact, subject, log=log, sources=sources, history=history)
+            if _confirmation_index(fact, subject, log=log, sources=sources,
+                                   history=history) is None:
+                return None
+            index = _made_on_read_date(fact, block, subject, facet, log, sources,
+                                       kind="confirmation")
         elif is_reconfirmation(fact):
             if reconfirmation_problem(fact, subject, **common) is not None:
                 return None
             index = _first_index(log, block.get("agreement"))
-        elif block.get("rule") == cited_change.RULE and "clearing_epoch" not in block:
-            for n, attempt in enumerate(log.entries):
-                if (attempt.get("subject"), attempt.get("facet")) != (subject, facet):
-                    continue
-                if agreement_problem(attempt, fact.get("value"), facet) is None \
-                        and cite_only_status(attempt.get("url")) is True \
-                        and _block_is(fact, block, attempt, sources=sources):
-                    index = n
-                    break
+        elif block.get("rule") == cited_change.RULE and "clearing_epoch" not in block \
+                and _gate_shaped(block):
+            index = _made_on_read_date(fact, block, subject, facet, log, sources, kind=None)
+            if index is not None and cite_only_status(log.entries[index].get("url")) is not True:
+                return None
     except (KeyError, TypeError, AttributeError, ValueError):
         return None
     if index is None:
@@ -376,6 +377,75 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
     if at is None or (cutoff is not None and at.astimezone(UTC).date() > cutoff):
         return None
     return at
+
+
+#: The fields of a block the rule-15 gate writes (``cited_change._record``).
+_GATE_BLOCK = frozenset({"rule", "decided_by", "read_date", "sha256", "text_sha256", "url",
+                         "previous_value", "previous_sources", "resolved_urls", "readers"})
+
+
+def _gate_shaped(block: Mapping[str, Any]) -> bool:
+    """Whether a cite-only gate block has the whole shape the gate writes: its fields, its rule's
+    decider, and each reader's prompt hash and input manifest."""
+    from decision import cited_change
+
+    readers = block.get("readers")
+    return _GATE_BLOCK <= set(block) and block.get("decided_by") == cited_change.DECIDED_BY \
+        and isinstance(readers, list) and len(readers) == 2 and all(
+            isinstance(r, Mapping) and _HEX64.fullmatch(str(r.get("prompt_sha256") or ""))
+            and isinstance(r.get("manifest"), Mapping) and r.get("manifest") for r in readers)
+
+
+def _made_on_read_date(fact: Mapping[str, Any], block: Mapping[str, Any], subject: str,
+                       facet: str, log: Any, sources: Mapping[str, str], *,
+                       kind: str | None) -> int | None:
+    """The latest logged harness agreement that made ``block`` (``_block_is``) on the filed
+    value, logged on the block's own ``read_date`` (UTC): the read the record rests on, never an
+    older identical read. ``kind``, when given, is the tag the gate wrote into the line."""
+    from decision.quarantine_clearing import _at as at_of
+    from decision.quarantine_clearing import _block_is, agreement_problem, line_kind
+
+    found = None
+    for n, attempt in enumerate(log.entries):
+        if (attempt.get("subject"), attempt.get("facet")) != (subject, facet):
+            continue
+        at = at_of(attempt.get("at"))
+        if at is None or at.astimezone(UTC).date().isoformat() != block.get("read_date"):
+            continue
+        if kind is not None and line_kind(attempt, facet) != kind:
+            continue
+        if agreement_problem(attempt, fact.get("value"), facet) is None \
+                and _block_is(fact, block, attempt, sources=sources):
+            found = n
+    return found
+
+
+def listing_sha256(entry: Mapping[str, Any]) -> str:
+    """A listing's id: the sha256 of its canonical JSON. An end row names the listing it ends."""
+    import hashlib
+
+    return "sha256:" + hashlib.sha256(json.dumps(
+        entry, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def _listing_shape(entry: Mapping[str, Any], fact: Mapping[str, Any]) -> bool:
+    """Whether a listing is well formed (the checks ``entry_problem`` makes that a re-file does
+    not move) and named the fact as it was before its re-file: its value hash binds the fact's
+    current value or the value the re-filing record replaced."""
+    from decision.cited_change import cited_change_block
+    from decision.retained_correction import _binds
+
+    if set(entry) != set(FIELDS) or entry.get("rule") != RULE \
+            or entry.get("reason") not in REASONS or entry.get("verdicts") != [] \
+            or not _REF.fullmatch(str(entry.get("line") or "")) \
+            or not _REF.fullmatch(str(entry.get("value_hash") or "")):
+        return False
+    block = cited_change_block(fact) or {}
+    values = [fact.get("value")]
+    if "previous_value" in block:
+        values.append(block.get("previous_value"))
+    return any(_binds({k: v for k, v in fact.items() if k != "state"}, v, entry["value_hash"])
+               or _binds(fact, v, entry["value_hash"]) for v in values)
 
 
 def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
@@ -394,7 +464,7 @@ def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
     )
     from decision.retained_correction import _unordered
 
-    if fact is None or set(entry) != set(FIELDS):
+    if fact is None or not _listing_shape(entry, fact):
         return False
     subject, facet, fact_id = entry.get("subject"), entry.get("facet"), entry.get("fact_id")
     if not isinstance(subject, str) or fact_id != f"{subject}#{facet}" \
@@ -418,8 +488,11 @@ def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
             day = date.fromisoformat(str(row.get("date")))
         except ValueError:
             continue
+        collector = row.get("collector")
         if target.get("kind") == "fact" and target.get("id") == fact_id \
                 and verifier.get("agent") == END_AGENT \
+                and isinstance(collector, Mapping) \
+                and collector.get("method") == f"{END_PREFIX}{listing_sha256(entry)}" \
                 and row.get("method") == HELD_LISTING_END_METHOD \
                 and row.get("outcome") == "verified" \
                 and day >= at.astimezone(UTC).date() and day >= listed_at.astimezone(UTC).date() \
@@ -430,7 +503,7 @@ def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
     return False
 
 
-def end_row(*, fact_id: str, fact: Mapping[str, Any], on: Any) -> Any:
+def end_row(*, entry: Mapping[str, Any], fact: Mapping[str, Any], on: Any) -> Any:
     """The verification-log row that records a listing's end: never a verdict. Append it with
     ``decision.verify.VerificationLog.append`` (the month's segment, ``decision.log_segments``)."""
     from decision.model import (
@@ -443,12 +516,11 @@ def end_row(*, fact_id: str, fact: Mapping[str, Any], on: Any) -> Any:
         value_hash,
     )
 
-    block = ((fact.get("derivation") or {}).get("cited_change") or {})
     return Verification(
-        target=VerificationTarget(kind="fact", id=fact_id,
+        target=VerificationTarget(kind="fact", id=str(entry["fact_id"]),
                                   value_hash=value_hash(fact_verification_value(fact))),
         collector=VerificationActor(agent="cited-change-gate", model_family=DETERMINISTIC,
-                                    method=str(block.get("rule") or "cited-change")),
+                                    method=f"{END_PREFIX}{listing_sha256(entry)}"),
         verifier=VerificationActor(agent=END_AGENT, model_family=DETERMINISTIC,
                                    method=HELD_LISTING_END_METHOD),
         method=HELD_LISTING_END_METHOD, outcome="verified", date=on)

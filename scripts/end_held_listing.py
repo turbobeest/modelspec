@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
         return done("the fact as filed rests on no admitted record")
     if at <= (_at(entry["recorded_at"]) or at):
         return done("the admitted record is not later than the listing")
-    row = end_row(fact_id=entry["fact_id"], fact=fact,
+    row = end_row(entry=entry, fact=fact,
                   on=max(datetime.now(UTC).date(), at.astimezone(UTC).date()))
     if args.write:
         VerificationLog(root / "verification", private=True).append(row)
