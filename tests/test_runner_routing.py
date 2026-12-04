@@ -60,7 +60,17 @@ before it. Each validation step names a test that executes it.
 
 Rule 6 (MODEL-584): a job that looks like it deploys or publishes carries a
 `# privileged` comment inside its block, which makes it privileged for rules 4
-and 5, or is listed in NOT_DEPLOYING with the reason it does not deploy.
+and 5, or is listed in NOT_DEPLOYING with the reason it does not deploy. A job
+that holds a deploy credential deploys however it does so, plain HTTP
+included: it carries the marker, and NOT_DEPLOYING cannot excuse it
+(MODEL-596). A deploy credential is any secret not listed in
+NON_DEPLOY_SECRETS, a secret read the guard cannot name, an OIDC token, or a
+GITHUB_TOKEN scope above read (write-all or the repository default too). No list excuses a job that holds one: what it does with
+the credential is not something a text scan can bound.
+
+An exception names a step by its name, so that name is unique among the job's
+steps; a step whose name another step shares is covered by no exception
+(MODEL-596).
 """
 
 from __future__ import annotations
@@ -145,17 +155,43 @@ DEPLOY_LIKE = re.compile(
     r"|\bfirebase\b|\bgcloud\b|\baws\b|\brsync\b|\bscp\b",
     re.I,
 )
+# Rule 6 by credential (MODEL-596). Fail closed: a named secret deploys unless it
+# is listed here with what the workflows use it for. Adding one is a reviewed
+# decision; no name DEPLOY_SECRET matches may be added. A token that can start a
+# workflow (a dispatch token) is never listed: what it starts may write or spend.
+# Not covered: a token kept in `vars.*` or fetched at run time is invisible here.
+NON_DEPLOY_SECRETS = {
+    "INDEXNOW_KEY": "the IndexNow site key, sent to search engines after a deploy",
+    "MODELSPEC_DATA_TOKEN": (
+        "a fine-grained token with read-only Contents and Actions on the private data"
+        " repository only (Actions read-only since 2026-12-02; docs/design/data-split.md)"
+    ),
+    "MODELSPEC_SNAPSHOT_ED25519_KEY": (
+        "signs what the public site serves; a signing key cannot deploy or write"
+    ),
+    "MODELSPEC_SNAPSHOT_KEY": "signs what the public site serves; a signing key cannot deploy or write",
+}
+# Every GITHUB_TOKEN scope above read can write, publish or spend (MODEL-596):
+# push and releases, packages, Pages, deployments, OIDC, dispatching workflows,
+# issues, pull requests, checks, statuses, billed requests and any scope GitHub
+# adds later. So any level other than read or none is a deploy credential.
+# Names that always deploy: Cloudflare (Workers, Pages, KV, account), Wrangler,
+# package registries and other hosts. NON_DEPLOY_SECRETS may not list them.
+DEPLOY_SECRET = re.compile(
+    r"CLOUDFLARE|^CF_|WRANGLER|PAGES|PYPI|TWINE|NPM|DEPLOY|PUBLISH|RELEASE|REGISTRY"
+    r"|VERCEL|NETLIFY|FLY_|HEROKU|FIREBASE|GCP|GCLOUD|GOOGLE_|AWS|AZURE|DOCKER|GHCR"
+    r"|KUBE|HELM|TERRAFORM|SSH|DEPLOY_KEY",
+    re.I,
+)
+SECRET_NAME = re.compile(r"secrets\s*(?:\.\s*([A-Za-z0-9_-]+)|\[\s*'([A-Za-z0-9_-]+)'\s*\])", re.I)
 DEPLOY_ACTION_NAME = re.compile(r"deploy|publish|wrangler|release|pages|push", re.I)
 # (workflow, job): (why a job that matches DEPLOY_LIKE does not deploy, the
 # number of matching lines reviewed). A new matching line fails until reviewed
 # again. A job that deploys carries the marker instead.
 NOT_DEPLOYING = {
-    ("automerge.yml", "enable"): ("the word is in an error message; it enables auto-merge only", 1),
-    ("data-lag.yml", "lag"): ("the word is in commit and PR messages; it opens a pull request", 2),
     ("deploy-sites.yml", "build"): ("the words are in messages; it builds and uploads artifacts", 2),
     ("mcp.yml", "test"): ("wrangler runs with --dry-run into a local directory", 1),
     ("rank-api.yml", "bundle"): ("installs wrangler and bundles with --dry-run", 2),
-    ("rank-api.yml", "deploy-alert"): ("the word is in an issue title; it files an alert", 5),
 }
 CROSS_RUN_DOWNLOAD = re.compile(
     r"\bgh\s+run\s+download\b|actions/artifacts|actions/runs/.*?/artifacts"
@@ -362,6 +398,55 @@ def _deploy_like(job: dict) -> list[str]:
     return found
 
 
+def _deploy_credentials(workflow: dict, job: dict) -> set[str]:
+    """The deploy credentials a job holds; "secrets" for a read it cannot name."""
+    found = set()
+    texts = _raw({k: v for k, v in job.items() if k != PRIVILEGED_MARK})
+    texts += _raw(workflow.get("env") or {})
+    for text in texts:
+        for expression in _expressions(text):
+            for word in SECRETS.finditer(expression):
+                named = SECRET_NAME.match(expression, word.start())
+                secret = named and (named.group(1) or named.group(2))
+                if not secret or secret.upper() not in NON_DEPLOY_SECRETS:
+                    found.add(secret.upper() if secret else "secrets")
+    if "secrets" in job:  # a reusable-workflow call passes secrets by key or inherits all
+        passed = job["secrets"]
+        if not isinstance(passed, dict):
+            found.add("secrets")
+        else:
+            found |= {str(k).upper() for k in passed if str(k).upper() not in NON_DEPLOY_SECRETS}
+    permissions = job.get("permissions", workflow.get("permissions"))
+    if permissions is None:
+        found.add("permissions: default")  # the repository default may grant write
+    elif isinstance(permissions, str):
+        if permissions not in {"read-all", ""}:
+            found.add(f"permissions: {permissions}")
+    elif not isinstance(permissions, dict):
+        found.add("permissions: unknown")
+    else:
+        for scope, level in permissions.items():
+            if level not in {"read", "none"}:
+                found.add(f"{scope}: {level}")
+    return found
+
+
+def deploy_credential_failures(name: str, workflow: dict) -> list[str]:
+    """Rule 6 by credential: a job that can deploy is marked, whatever it runs."""
+    failures = []
+    for job_name, job in _jobs(workflow).items():
+        if job.get(PRIVILEGED_MARK) is True:
+            continue
+        held = _deploy_credentials(workflow, job)
+        if not held:
+            continue
+        failures.append(
+            f"{name}:{job_name}: holds a deploy credential ({sorted(held)[0]}): mark it"
+            f" `{PRIVILEGED_MARK}`"
+        )
+    return failures
+
+
 def marker_failures(name: str, workflow: dict, not_deploying=None) -> list[str]:
     """Rule 6: a job that looks like a deploy is marked privileged or reviewed."""
     not_deploying = NOT_DEPLOYING if not_deploying is None else not_deploying
@@ -369,6 +454,8 @@ def marker_failures(name: str, workflow: dict, not_deploying=None) -> list[str]:
     for job_name, job in _jobs(workflow).items():
         if job.get(PRIVILEGED_MARK) is True:
             continue
+        if _deploy_credentials(workflow, job):
+            continue  # deploy_credential_failures judges it; NOT_DEPLOYING cannot
         found = _deploy_like(job)
         reviewed = not_deploying.get((name, job_name))
         if reviewed and len(found) == reviewed[1]:
@@ -587,11 +674,20 @@ def _places(job: dict):
 
 
 def _where(job: dict, index) -> str | None:
-    """JOB_ENV for the job's env, the step's name for a step's env, else None."""
+    """JOB_ENV for the job's env, the step's name for a step's env, else None.
+
+    Only a name no other step in the job shares identifies a step: a copy of an
+    excepted step's name, or a second step renamed to it, is covered by nothing.
+    """
     if index is None:
         return JOB_ENV
-    name = (job.get("steps") or [])[index].get("name")
-    return name if isinstance(name, str) and name != JOB_ENV else None
+    steps = job.get("steps") or []
+    name = steps[index].get("name")
+    if not isinstance(name, str) or name == JOB_ENV:
+        return None
+    if sum(step.get("name") == name for step in steps) != 1:
+        return None
+    return name
 
 
 def _output_reads(job: dict):
@@ -873,6 +969,7 @@ def routing_failures(workflows: dict[str, dict], moved: frozenset[str]) -> list[
         failures.extend(output_failures(name, workflow))
         failures.extend(input_failures(name, workflow))
         failures.extend(marker_failures(name, workflow))
+        failures.extend(deploy_credential_failures(name, workflow))
     return failures
 
 
@@ -979,6 +1076,7 @@ def test_the_guard_rejects_a_workflow_run_trigger() -> None:
     assert routing_failures({"o.yml": workflow}, frozenset())
 
 
+_READ_SECRET = "${{ secrets.MODELSPEC_SNAPSHOT_KEY }}"
 PRIVILEGES = [
     {"permissions": {"pull-requests": "write"}},
     {"permissions": {"issues": "write"}},
@@ -1048,7 +1146,8 @@ def test_the_guard_rejects_a_privileged_job_restoring_a_cache(privilege, cache_s
     ],
 )
 def test_the_guard_accepts_a_privileged_job_without_a_cache(step) -> None:
-    workflow = _other(j=_job(step, environment="production", env={"K": "${{ secrets.K }}"}))
+    # A reviewed non-deploy secret: an unreviewed one needs the marker (MODEL-596).
+    workflow = _other(j=_job(step, environment="production", env={"K": _READ_SECRET}))
     assert routing_failures({"o.yml": workflow}, frozenset()) == []
 
 
@@ -1103,6 +1202,7 @@ def test_the_guard_accepts_a_privileged_job_reading_only_a_result() -> None:
         {"run": "x", "if": "needs.build.result == 'failure'"},
         needs="build",
         permissions={"issues": "write"},
+        **{PRIVILEGED_MARK: True},  # issues: write needs the marker (MODEL-596)
         **{"if": "${{ always() && needs.build.result != 'skipped' }}"},
     )
     assert routing_failures({"o.yml": _other(build=build, alert=alert)}, frozenset()) == []
@@ -1195,7 +1295,7 @@ def _plan_and(job: dict) -> dict:
     ],
 )
 def test_the_guard_accepts_a_privileged_job_gated_on_an_output(condition) -> None:
-    job = _job({"run": "x", "if": condition}, needs="plan", **_SECRET, **{"if": condition})
+    job = _job({"run": "x", "if": condition}, needs="plan", env={"K": _READ_SECRET}, **{"if": condition})
     assert routing_failures({"o.yml": _plan_and(job)}, frozenset()) == []
 
 
@@ -1713,3 +1813,199 @@ def test_cache_names_in_job_or_workflow_env_count(scope) -> None:
     if scope == "workflow":
         workflow["env"] = env
     assert any("restores a cache" in f for f in cache_failures("o.yml", workflow))
+
+
+# Exceptions name a unique step; deploy-scoped credentials need the marker (MODEL-596).
+
+
+def _excepted(*steps) -> dict:
+    workflow = _plan_and(_job(*steps, needs="plan", **_SECRET))
+    workflow["jobs"]["plan"].update(_SECRET)
+    return workflow
+
+
+_EXCEPTED_STEP = {"name": "s", "run": "echo \"$C\"", "env": {"C": _COUNT}}
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"name": "s", "run": "echo \"$C\"", "env": {"C": _COUNT}},  # a copy of the excepted step
+        {"name": "s", "run": "go"},  # a step renamed to the excepted name
+    ],
+)
+def test_an_output_exception_needs_a_unique_step_name(other) -> None:
+    exception = {("o.yml", "use", "s", "plan", "count"): "reason"}
+    assert output_failures("o.yml", _excepted(_EXCEPTED_STEP), exception) == []
+    for steps in ((_EXCEPTED_STEP, other), (other, _EXCEPTED_STEP)):
+        assert output_failures("o.yml", _excepted(*steps), exception), steps
+
+
+def test_an_input_exception_needs_a_unique_step_name() -> None:
+    exception = {("o.yml", "use", "s", "n"): "reason"}
+    step = {"name": "s", "run": "go", "env": {"N": "${{ inputs.n }}"}}
+    assert input_failures("o.yml", _dispatch(_job(step, **_SECRET)), exceptions=exception) == []
+    for other in (step, {"name": "s", "run": "go"}):
+        job = _job(step, other, **_SECRET)
+        assert input_failures("o.yml", _dispatch(job), exceptions=exception), other
+
+
+def test_a_renamed_excepted_step_loses_its_exception() -> None:
+    exception = {("o.yml", "use", "s", "plan", "count"): "reason"}
+    assert output_failures("o.yml", _excepted({**_EXCEPTED_STEP, "name": "t"}), exception)
+
+
+def test_every_excepted_step_name_is_unique_in_its_job() -> None:
+    workflows = _workflows()
+    places = [(n, j, w) for n, j, w, _, _ in OUTPUT_EXCEPTIONS] + [
+        (n, j, w) for n, j, w, _ in INPUT_EXCEPTIONS
+    ]
+    for name, job_name, where in places:
+        if where == JOB_ENV:
+            continue
+        steps = _jobs(workflows[name])[job_name].get("steps") or []
+        assert [s.get("name") for s in steps].count(where) == 1, (name, job_name, where)
+
+
+_PLAIN_HTTP = (
+    'curl -X PUT -H "Authorization: Bearer $T"'
+    ' "https://api.example.invalid/accounts/$A/workers/scripts/x" --data-binary @w.js'
+)
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        _job({"run": _PLAIN_HTTP, "env": {"T": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}}),
+        _job({"run": _PLAIN_HTTP}, env={"T": "${{ secrets['CF_API_TOKEN'] }}"}),
+        _job({"run": _PLAIN_HTTP, "env": {"T": "${{ secrets.PYPI_TOKEN }}"}}),
+        # A name the guard has not reviewed deploys, whatever it is called.
+        _job({"run": _PLAIN_HTTP, "env": {"T": "${{ secrets.PROD_TOKEN }}"}}),
+        _job({"run": _PLAIN_HTTP, "env": {"S": "${{ toJSON(secrets) }}"}}),
+        _job({"run": _PLAIN_HTTP, "env": {"T": "${{ secrets[format('{0}', 'K')] }}"}}),
+        _job({"run": _PLAIN_HTTP, "env": {"T": "${{ Secrets . Wrangler_Key }}"}}),
+        _job({"run": _PLAIN_HTTP}, permissions={"contents": "read", "id-token": "write"}),
+        _job({"run": "curl -X POST -H \"Authorization: Bearer $T\" https://api.github.invalid/repos/o/r/releases",
+              "env": {"T": "${{ github.token }}"}}, permissions={"contents": "write"}),
+        _job({"run": _PLAIN_HTTP}, permissions={"pages": "write"}),
+        _job({"run": _PLAIN_HTTP}, permissions={"packages": "write"}),
+        _job({"run": _PLAIN_HTTP}, permissions={"deployments": "write"}),
+        _job({"run": "curl -X POST -H \"Authorization: Bearer $T\" \"$GITHUB_API_URL/repos/o/r/actions/workflows/w.yml/dispatches\"",
+              "env": {"T": "${{ github.token }}"}}, permissions={"contents": "read", "actions": "write"}),
+        _job({"run": _PLAIN_HTTP}, permissions="write-all"),
+        {"uses": "./.github/workflows/r.yml", "secrets": "inherit", "permissions": {"contents": "read"}},
+        {"uses": "./.github/workflows/r.yml", "permissions": {"contents": "read"},
+         "secrets": {"CLOUDFLARE_API_TOKEN": "${{ secrets.MODELSPEC_SMOKE_API_KEY }}"}},
+    ],
+)
+def test_a_job_holding_a_deploy_credential_needs_the_marker(job) -> None:
+    assert not _deploy_like(job)  # the deploy-word scan alone misses it
+    workflow = _other(j=job)
+    assert deploy_credential_failures("o.yml", workflow)
+    assert routing_failures({"o.yml": workflow}, frozenset())
+    # NOT_DEPLOYING cannot excuse a deploy credential, whatever the count.
+    assert marker_failures("o.yml", workflow, {("o.yml", "j"): ("reviewed", 0)}) == []
+    assert routing_failures({"o.yml": workflow}, frozenset())
+    job[PRIVILEGED_MARK] = True
+    assert deploy_credential_failures("o.yml", workflow) == []
+
+
+def test_the_repository_default_permissions_count_as_a_deploy_credential() -> None:
+    workflow = _other(j=_job({"run": _PLAIN_HTTP}))
+    assert deploy_credential_failures("o.yml", workflow) == []
+    del workflow["permissions"]
+    assert deploy_credential_failures("o.yml", workflow)
+
+
+def test_a_deploy_secret_in_workflow_env_reaches_every_job() -> None:
+    workflow = _other(j=_job({"run": _PLAIN_HTTP}))
+    workflow["env"] = {"T": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}
+    assert deploy_credential_failures("o.yml", workflow)
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        _job({"run": _PLAIN_HTTP, "env": {"K": "${{ secrets.MODELSPEC_SNAPSHOT_KEY }}"}}),
+        _job({"run": "echo the secrets are not read here"}),
+        _job({"run": _PLAIN_HTTP}, permissions={"contents": "read", "id-token": "none", "checks": "read"}),
+        _job({"run": _PLAIN_HTTP}, permissions="read-all"),
+    ],
+)
+def test_reviewed_secrets_read_scopes_and_prose_are_not_deploy_credentials(job) -> None:
+    assert deploy_credential_failures("o.yml", _other(j=job)) == []
+
+
+def test_the_jobs_holding_a_repository_write_or_dispatch_token_carry_the_marker() -> None:
+    workflows = _workflows()
+    for name, job_name in [
+        ("automerge.yml", "enable"),
+        ("data-lag.yml", "lag"),
+        ("release-breakdown.yml", "draft"),
+        ("curation-gate.yml", "dispatch"),
+        ("release-watch.yml", "dispatch"),
+        ("release-signals-gate.yml", "pending"),
+        ("accuracy-nightly.yml", "accuracy"),
+        ("card-stats.yml", "coverage"),
+        ("deploy-sites.yml", "smoke"),
+        ("latency-probe.yml", "probe"),
+        ("rank-api.yml", "deploy-alert"),
+        ("release-watch.yml", "watch"),
+        ("surface-lint-live.yml", "lint"),
+        ("validate-cards.yml", "validate"),
+        ("dco.yml", "dco"),
+    ]:
+        job = _jobs(workflows[name])[job_name]
+        assert job.get(PRIVILEGED_MARK) is True, (name, job_name)
+        del job[PRIVILEGED_MARK]
+        assert deploy_credential_failures(name, workflows[name]), (name, job_name)
+
+
+def test_no_reviewed_non_deploy_secret_has_a_deploy_name() -> None:
+    for secret, reason in NON_DEPLOY_SECRETS.items():
+        assert reason.strip() and secret == secret.upper(), secret
+        assert not DEPLOY_SECRET.search(secret), secret
+
+
+@pytest.mark.parametrize(
+    "secret", ["MODELSPEC_DATA_DISPATCH_TOKEN", "DATA_DISPATCH_TOKEN", "WORKFLOW_TRIGGER_TOKEN"]
+)
+def test_a_dispatch_token_is_a_deploy_credential(secret) -> None:
+    run = "gh workflow run w.yml --repo o/private --ref main"
+    job = _job({"run": run, "env": {"GH_TOKEN": "${{ secrets.%s }}" % secret}})
+    workflow = _other(j=job)
+    assert secret not in NON_DEPLOY_SECRETS
+    assert deploy_credential_failures("o.yml", workflow)
+    assert routing_failures({"o.yml": workflow}, frozenset())
+    job[PRIVILEGED_MARK] = True
+    assert deploy_credential_failures("o.yml", workflow) == []
+    assert _holds_privilege(workflow, job)
+
+
+@pytest.mark.parametrize(
+    "scope",
+    ["issues", "pull-requests", "checks", "statuses", "discussions", "security-events",
+     "attestations", "copilot-requests", "a-scope-github-adds-later"],
+)
+def test_a_repository_write_scope_on_the_built_in_token_needs_the_marker(scope) -> None:
+    run = 'gh issue create --title t --body b'
+    job = _job({"run": run, "env": {"GH_TOKEN": "${{ github.token }}"}},
+               permissions={"contents": "read", scope: "write"})
+    workflow = _other(j=job)
+    assert deploy_credential_failures("o.yml", workflow)
+    assert routing_failures({"o.yml": workflow}, frozenset())
+    job["permissions"][scope] = "read"
+    assert deploy_credential_failures("o.yml", workflow) == []
+    job["permissions"][scope] = "write"
+    job[PRIVILEGED_MARK] = True
+    assert deploy_credential_failures("o.yml", workflow) == []
+
+
+@pytest.mark.parametrize(
+    "secret",
+    ["ACCURACY_ALERT_TOKEN", "MODELSPEC_SIGNALS_READ_KEY", "MODELSPEC_SMOKE_API_KEY", "GITHUB_TOKEN"],
+)
+def test_secrets_that_write_or_spend_are_not_reviewed_as_non_deploying(secret) -> None:
+    assert secret not in NON_DEPLOY_SECRETS
+    job = _job({"run": "go", "env": {"K": "${{ secrets.%s }}" % secret}})
+    assert deploy_credential_failures("o.yml", _other(j=job))

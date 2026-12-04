@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   coverage:
+    # privileged: issues: write (MODEL-596, tests/test_runner_routing.py)
     name: Generate coverage report
     runs-on: ubuntu-latest
 

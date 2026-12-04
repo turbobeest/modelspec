@@ -23,6 +23,7 @@ concurrency:
 
 jobs:
   accuracy:
+    # privileged: holds the private alert token, which writes issues (MODEL-596, tests/test_runner_routing.py)
     name: Freshness, source fidelity and reference agreement
     runs-on: ubuntu-latest
     # Runs take 5-8 minutes; the default limit is six hours.

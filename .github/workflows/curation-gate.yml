@@ -25,6 +25,7 @@ jobs:
           SCHEDULE: ${{ github.event.schedule }}
         run: python scripts/curation/ci.py gate --event schedule --schedule "$SCHEDULE" >> "$GITHUB_OUTPUT"
   dispatch:
+    # privileged: holds the private-workflow dispatch token (MODEL-596, tests/test_runner_routing.py)
     needs: gate
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest

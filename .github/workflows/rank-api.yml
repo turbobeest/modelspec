@@ -708,6 +708,7 @@ jobs:
         run: python3 .github/scripts/check_decide_latency.py --host "$RANK_HOST"
 
   deploy-alert:
+    # privileged: issues: write (MODEL-596, tests/test_runner_routing.py)
     # MODEL-487. A deploy that ends red on main leaves production on the
     # previous commit, and nothing else reads this workflow. This job opens or
     # updates ONE public issue labelled alert, and closes it on the next green

@@ -573,6 +573,7 @@ jobs:
           command: pages deploy dist/benchgraph --project-name=benchgraph --branch=internal
 
   smoke:
+    # privileged: holds the smoke API key, which may draw API credits (MODEL-596, tests/test_runner_routing.py)
     # MODEL-203. After each deploy, what visitors and the CLI get, with nothing
     # stubbed: corpus specs POSTed to api.modelspec.dev and parsed with the page's
     # schema, the deployed /decide/ page drawing an answer in Chromium, and a

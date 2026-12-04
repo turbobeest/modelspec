@@ -9,6 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pending:
+    # privileged: holds the private-workflow dispatch token (MODEL-596, tests/test_runner_routing.py)
     if: vars.SIGNALS_ENABLED == 'true'
     runs-on: ubuntu-latest
     steps:
