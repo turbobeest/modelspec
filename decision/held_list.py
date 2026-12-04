@@ -43,7 +43,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -249,8 +249,15 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
         fact = fact_at(*key)
         # MODEL-603: a listing whose fact was re-filed after it through an admitted record, with
         # the end recorded in the verification log, has ended: it neither stands nor fails.
-        if ended(entry, fact, log=log, verdicts=verdicts, sources=sources or {},
-                 history=history or {}, cutoff=cutoff, clearings=clearings):
+        common = dict(log=log, verdicts=verdicts, sources=sources or {}, history=history or {},
+                      clearings=clearings)
+        if ended(entry, fact, cutoff=cutoff, **common):
+            continue
+        # A listing that ends only after this build's cutoff (its admitted re-file, its end row, or
+        # both come later) stands as of the cutoff: the fact is withheld as held there, and the
+        # build does not fail on a value it cannot know yet. Any other listing is decided below.
+        if cutoff is not None and ended(entry, fact, cutoff=LATEST, **common):
+            out.add(key)
             continue
         problem = entry_problem(entry, fact=fact, log=log, verdicts=verdicts, refusals=refusals,
                                 legacy=legacy)
@@ -264,6 +271,8 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
 
 
 END_AGENT = "modelspec-held-list"
+#: The cutoff that knows every logged line: ``standing`` asks whether a listing ends at all.
+LATEST = date.max
 #: An end row's collector method names the listing it ends: this prefix and the listing's id.
 END_PREFIX = "held-listing:"
 

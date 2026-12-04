@@ -88,7 +88,7 @@ def card_fact(data, facet):
     return next(f for f in yaml.safe_load(front)["facts"] if f["facet"] == facet)
 
 
-def check(data, facet, entry=None, fact=None):
+def check(data, facet, entry=None, fact=None, cutoff=None):
     """``standing`` as the private build calls it, for one listing."""
     entry = entry or listing(facet)
     fact = fact or card_fact(data, facet)
@@ -97,7 +97,7 @@ def check(data, facet, entry=None, fact=None):
     sources = {r["id"]: r["url"] for r in data.sources}
     return standing([entry], fact_at=lambda s, f: fact if f == facet else None,
                     log=AttemptLog.read(data.root / ATTEMPTS_FILE), verdicts=ranked,
-                    sources=sources, history={}, cutoff=CUTOFF)
+                    sources=sources, history={}, cutoff=cutoff or CUTOFF)
 
 
 def end(data, facet, *, entry=None, on=None):
@@ -315,3 +315,48 @@ def test_a_gate_block_missing_a_reader_field_ends_nothing(data):
         for r in forged["derivation"]["cited_change"]["readers"]:
             change(r)
         assert check(data, RD, fact=forged)[1] != []
+
+
+# --- a build dated before the re-file (MODEL-603 round 2c) ---------------------------------------
+
+PAST = date(2026, 11, 27)
+
+
+def test_a_release_after_the_cutoff_leaves_the_listing_standing_not_failing(held):
+    """The deepseek shape: a stale-hold release and its listing's end, both after a past cutoff.
+    That build withholds the fact as held; a build after them sees the listing ended."""
+    file_release(held, prepared(held))
+    entry = listing(RD)
+    end(held, RD, entry=entry)
+    key = (SUBJECT, RD)
+    assert check(held, RD, entry, cutoff=PAST) == ({key}, [])
+    assert check(held, RD, entry) == (set(), [])
+
+
+def test_a_refile_before_the_cutoff_with_its_end_after_it_stands(data):
+    refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
+                                    readers=pair(), request=serve()))
+    today = datetime.now(UTC).date()
+    end(data, FACET, on=today + timedelta(days=5))
+    assert check(data, FACET, cutoff=today) == ({(SUBJECT, FACET)}, [])
+    assert check(data, FACET, cutoff=today + timedelta(days=6)) == (set(), [])
+
+
+def test_an_orphaned_listing_still_fails_a_past_dated_build(data):
+    """No admitted re-file at any time: the listing fails as before, at any cutoff."""
+    end(data, FACET)
+    assert check(data, FACET, cutoff=PAST)[1] != []
+    refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
+                                    readers=pair(), request=serve()))
+    forged = card_fact(data, FACET)
+    forged["derivation"]["cited_change"]["text_sha256"] = "f" * 64
+    end(data, FACET)
+    for cutoff in (PAST, None):
+        assert check(data, FACET, fact=forged, cutoff=cutoff)[1] != []
+
+
+def test_an_end_row_naming_another_listing_still_fails_a_past_dated_build(data):
+    refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
+                                    readers=pair(), request=serve()))
+    end(data, FACET, entry=listing(FACET, at="2026-10-01T00:00:00+00:00"))
+    assert check(data, FACET, cutoff=PAST)[1] != []
