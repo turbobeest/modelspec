@@ -342,3 +342,33 @@ def test_a_section_on_a_cite_only_ruling_is_refused(data):
 def test_section_problem_refuses_a_ruling_both_readers_contradict(data):
     line = ruling_line(data, value=500000)
     assert section_problem(line, resolved(data))[0] == "value_invalid"
+
+
+def test_fabricated_text_with_the_value_is_refused_where_the_copy_is_held(data, tmp_path,
+                                                                          monkeypatch):
+    from decision.sources import CopyStore
+
+    line = ruling_line(data)
+    original = line[SECTION]["text"]
+    fake = "X" * (len(original) - len("1,000,000")) + "1,000,000"
+    assert len(fake.encode()) == len(original.encode())
+    line[SECTION].update(text=fake, sha256=hashlib.sha256(fake.encode()).hexdigest())
+    monkeypatch.setenv("MODELSPEC_SOURCE_CACHE", str(tmp_path / "copies"))
+    store = CopyStore()
+    store.put(COPY, source_url=URL)
+    assert ruling_problem(line, attempts=resolved(data), sources=urls(data),
+                          today=date.today())[0] == "section_invalid"
+    good = ruling_line(data)
+    assert ruling_problem(good, attempts=resolved(data), sources=urls(data),
+                          today=date.today()) is None
+
+
+def test_the_filer_picks_the_latest_split_by_instant_not_by_spelling(data):
+    # Lexically "...T23:00:00-05:00" < "...T23:30:00+00:00", but it is the later instant.
+    day = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
+    newer = COPY + b"More text.\n"
+    data.attempt_lines = [split_line(data.epoch, at=f"{day}T23:30:00+00:00"),
+                          split_line(data.epoch, at=f"{day}T23:00:00-05:00", page=newer)]
+    data.write()
+    refuses(data, "section_invalid")  # the older copy is not the latest by instant
+    file(data, copy=newer)

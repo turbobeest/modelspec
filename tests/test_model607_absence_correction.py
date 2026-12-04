@@ -156,6 +156,25 @@ def test_an_earlier_agreement_on_a_value_blocks_the_absence_correction(data):
 def test_a_short_page_does_not_show_the_absence(data):
     gate_module._http_once = serve(b"Widget 7B.")
     assert run().reason == "page_too_short"
+    # The refused read is logged untagged as a filing: no hand-filed record can reuse it.
+    assert data.attempts()[-1]["kind"] == "silent"
+
+
+def test_a_refused_absence_read_backs_no_correction_in_the_build(data):
+    gate_module._http_once = serve(b"Widget 7B.")
+    run()
+    (line,) = raw_lines(data)
+    entry = json.loads(line)
+    block = {"rule": RULE, "sha256": entry["page_sha256"], "text_sha256": entry["text_sha256"],
+             "url": entry["url"], "previous_value": FILED, "epoch": entry["epoch"],
+             "agreement": line_hash(line), "region_sha256": entry.get("region_sha256"),
+             "readers": [{**r, "prompt_sha256": entry["prompt_sha256"], "finding": "not_stated"}
+                         for r in entry["readers"]]}
+    fact = {**data.fact, "value": None, "state": "not_disclosed",
+            "sources": [{"source_id": "readme", "snapshot_ref": "sha256:" + entry["page_sha256"],
+                         "retrieved_at": entry["at"], "cited_regions": ["model-spec"]}],
+            "derivation": {"cited_change": block}}
+    assert problem(data, fact) is not None
 
 
 def test_a_licence_fact_is_never_corrected_to_absent(data):

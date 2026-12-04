@@ -1401,7 +1401,10 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
                                 own_fetch=own_fetch, filed=found.fact,
                                 kind=_read_kind(found.fact, facet_def, correct=correct,
                                                 clearing=clearing is not None,
-                                                retaining=retaining),
+                                                retaining=retaining,
+                                                silence=retaining and _check_silence(
+                                                    found, facet_def, source_id, page_bytes,
+                                                    history) is None),
                                 filed_kinds=None if retaining else ("split", "silent"))
             break
         except ReaderError:
@@ -1544,14 +1547,16 @@ def _reconfirmed(found: Lookup, record: dict[str, JsonValue], *, subject: str, e
 
 
 def _read_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool, clearing: bool,
-               retaining: bool) -> Callable[[Mapping[str, Any]], str | None]:
+               retaining: bool, silence: bool = False) -> Callable[[Mapping[str, Any]], str | None]:
     """What a fact read shows, written into its attempt line by ``read_page`` (``kind``) under
     the line's hash, so nothing later infers it from the line's other fields (MODEL-491):
     ``refused`` when a reader gave no usable answer (an incomplete attempt), ``split`` when the
     two readers disagreed, ``silent`` when both agreed the page states nothing; on a retaining
     page an agreed value is ``_retained_kind``'s. None of these three moves or serves anything
     (``quarantine_clearing.line_kind`` knows only ``LINE_KINDS``); a held listing will rest on
-    them."""
+    them. ``silence`` says the page can show an absence (``_check_silence`` passed on these
+    bytes before the read, MODEL-607): an agreed absence is tagged a confirmation or a
+    correction only then, so a read the gate refuses never carries a tag that files."""
     retained = _retained_kind(fact, facet_def, correct=correct, clearing=clearing)
 
     def kind(entry: Mapping[str, Any]) -> str | None:
@@ -1563,7 +1568,7 @@ def _read_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool, cleari
             # MODEL-603: on a retaining page, an agreed absence of a fact filed not_disclosed is
             # a confirmation of it; MODEL-607: one asked to correct a filed value is a
             # correction (``_retained_outcome`` decides whether either files).
-            if retaining and retained(entry) in ("confirmation", "correction"):
+            if retaining and silence and retained(entry) in ("confirmation", "correction"):
                 return retained(entry)
             return "silent"
         return retained(entry) if retaining else None

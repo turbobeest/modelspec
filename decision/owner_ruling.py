@@ -622,7 +622,11 @@ def section_problem(ruling: Mapping[str, Any],
       readers, and a reader that stated nothing (``None``) is not the reading it rests on;
     - the section names the copy the latest resolved attempt read (``page_sha256``), a byte range
       whose length is its text's, the text's own hash, at most ``MAX_SECTION_BYTES``;
-    - the ruled value appears verbatim in the text (``value_in_text``)."""
+    - the ruled value appears verbatim in the text (``value_in_text``);
+    - where this run holds the retained copy (``sources.configured_copy_store``), the text is
+      exactly the copy's bytes in the range. The filer always cuts it from the copy itself; a
+      run without the copy relies on the line as the filer appended it, as it relies on the
+      attempt log's hashes."""
     from decision.board_ruling import is_board_facet
 
     facet = str(ruling.get("facet"))
@@ -657,6 +661,17 @@ def section_problem(ruling: Mapping[str, Any],
         return "section_invalid", "the section's hash is not its text's"
     if not value_in_text(ruling["value"], text):
         return "section_invalid", "the ruled value does not appear verbatim in the section"
+    # The filer cut the text from the copy's own bytes (``cut_section``). Where this run holds
+    # the retained copy (the configured copy store), the text must be those bytes again.
+    from decision.sources import configured_copy_store
+
+    store, ref = configured_copy_store(), f"sha256:{section['page_sha256']}"
+    try:
+        held = store is not None and store.has(ref)
+        if held and store.get(ref)[start:end] != encoded:
+            return "section_invalid", "the section is not the retained copy's bytes"
+    except (OSError, ValueError):
+        return "section_invalid", "the retained copy cannot be read"
     return None
 
 

@@ -369,17 +369,23 @@ def plan(*, data_dir: Path, subject: str, facet: str, value: Any, state: str, ru
     urls = {sid: str(row.get("url")) for sid, row in registry.items()}
     from decision.retention import cite_only_status
 
-    if any(cite_only_status(urls.get(sid, "")) is False for sid in source_ids):
+    wanted = set(ruling["resolves"])
+    read = [a for a in attempts if attempt_id(a) in wanted]
+    if source_ids and all(cite_only_status(urls.get(sid, "")) is False for sid in source_ids) \
+            and read and all(cite_only_status(str(a.get("url"))) is False for a in read):
         # MODEL-607: a ruling on a retaining page rests on a section of the retained copy the
-        # latest resolved split read, cut here from the copy's own bytes.
+        # latest resolved split read, cut here from the copy's own bytes. Any other mix of
+        # hosts is left to ``ruling_problem``, which refuses it (``source_mismatch``).
         from decision.owner_ruling import cut_section
 
         if copy is None or section is None:
             raise Refused("section_invalid", "a ruling on a retaining page names the retained "
                           "copy and the section the value is read from")
-        wanted = set(ruling["resolves"])
-        read = [a for a in attempts if attempt_id(a) in wanted]
-        latest = max(read, key=lambda a: str(a.get("at")), default=None)
+        from decision.owner_ruling import _at as zoned
+
+        # The latest by instant, as ``section_problem`` picks it (never by the time's spelling).
+        latest = max(read, key=lambda a: zoned(a) or datetime.min.replace(tzinfo=UTC),
+                     default=None)
         if latest is None or hashlib.sha256(copy).hexdigest() != latest.get("page_sha256"):
             raise Refused("section_invalid", "the copy is not the one the latest resolved split "
                           "read")
