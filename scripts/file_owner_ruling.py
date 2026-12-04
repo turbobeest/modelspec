@@ -35,6 +35,14 @@ if it is unchanged. A rerun after a write that stopped part way finishes it. Not
 written to the verification log or the attempt log. The output is the outcome, the reason
 and counts; never page text.
 
+A ruling on a page whose host retains copies (MODEL-607) names the retained copy the latest
+resolved split read (``--copy``, a file whose sha256 must be that attempt's page hash) and the
+byte range of the section the ruled value is read from (``--section START:END``). The section
+is cut from those bytes (``decision.owner_ruling.cut_section``) and kept in the ruling, which
+``decision.owner_ruling.section_problem`` checks: a split the gate tagged, a reader of it that
+stated the ruled value, and the value verbatim in the section. After a write, the fact's held
+listing, if it has one, ends through ``decision.held_list.end_after_refile`` (MODEL-605).
+
 A benchmark board reading (MODEL-569) is ruled with ``--facet benchmark:<id>``, ``--reading``
 (its settings as JSON) and ``--epoch`` (the row's epoch, a board epoch included). The same
 limits hold, by the build's own test (``decision.board_ruling.row_problem``): the epoch is the
@@ -85,7 +93,7 @@ REFUSALS = (
     "registry_lookup_failed", "unknown_facet", "malformed", "not_owner", "no_ticket",
     "basis_invalid", "bad_ruling_date", "value_invalid", "no_disagreement", "source_mismatch",
     "quarantined", "epoch_not_current", "fact_id_mismatch", "not_cited", "duplicate_ruling",
-    "queue_ahead", "changed_since_planning",
+    "queue_ahead", "changed_since_planning", "section_invalid",
 )
 
 
@@ -281,7 +289,8 @@ def reopened(root: Path, found: Any, subject: str, facet: str, epoch: str,
 def plan(*, data_dir: Path, subject: str, facet: str, value: Any, state: str, ruled_by: str,
          ruled_at: str, ticket: str, source_ids: list[str], basis: str, epoch: str = "initial",
          resolves: list[str] | None = None, now: datetime | None = None,
-         reading: Any = None, private: bool = False) -> Plan:
+         reading: Any = None, private: bool = False, copy: bytes | None = None,
+         section: tuple[int, int] | None = None) -> Plan:
     """``private`` (``--private-data``) says ``data_dir`` is the private data, so verdicts and
     rulings count by MODEL-491's rule; off, the plan is main's."""
     now = now or datetime.now(UTC)
@@ -358,6 +367,27 @@ def plan(*, data_dir: Path, subject: str, facet: str, value: Any, state: str, ru
               "basis": basis}
     assert set(ruling) == set(FIELDS)
     urls = {sid: str(row.get("url")) for sid, row in registry.items()}
+    from decision.retention import cite_only_status
+
+    if any(cite_only_status(urls.get(sid, "")) is False for sid in source_ids):
+        # MODEL-607: a ruling on a retaining page rests on a section of the retained copy the
+        # latest resolved split read, cut here from the copy's own bytes.
+        from decision.owner_ruling import cut_section
+
+        if copy is None or section is None:
+            raise Refused("section_invalid", "a ruling on a retaining page names the retained "
+                          "copy and the section the value is read from")
+        wanted = set(ruling["resolves"])
+        read = [a for a in attempts if attempt_id(a) in wanted]
+        latest = max(read, key=lambda a: str(a.get("at")), default=None)
+        if latest is None or hashlib.sha256(copy).hexdigest() != latest.get("page_sha256"):
+            raise Refused("section_invalid", "the copy is not the one the latest resolved split "
+                          "read")
+        try:
+            ruling["section"] = cut_section(copy, *section)
+        except (ValueError, UnicodeDecodeError):
+            raise Refused("section_invalid", "the section is outside the copy or cuts a "
+                          "character") from None
     # Sources beyond the pages the resolved attempts read: only ones the fact's claim before the
     # ruling cites, at a sha256 copy with a zoned read time, which is the copy the ruled fact
     # keeps. The build checks the same claim (``decision.owner_ruling.prior_claim``).
@@ -401,11 +431,13 @@ def plan(*, data_dir: Path, subject: str, facet: str, value: Any, state: str, ru
             and epoch.split(REOPEN_MARK, 1)[0] != epoch_root(facet, ruled_at):
         raise Refused("epoch_not_current", "the ruling's day is in another first epoch than "
                       "the split's")
-    from decision.retention import cite_only_status
-
-    if any(cite_only_status(urls.get(str(r.get("source_id")), "")) is not True
+    # A ruling on cite-only pages: the fact cites only cite-only hosts; on retaining pages
+    # (MODEL-607, with its section): only hosts that retain copies. Never a mix.
+    want = "section" not in ruling
+    if any(cite_only_status(urls.get(str(r.get("source_id")), "")) is not want
            for r in found.fact.get("sources") or [] if isinstance(r, dict)):
-        raise Refused("not_cited", "the fact cites a source that is not on a cite-only host")
+        raise Refused("not_cited", "the fact cites a source on another kind of host than the "
+                      "ruling's")
     copies = source_copies(ruling, attempts, urls)
     for sid in source_ids:
         if sid not in copies:
@@ -747,6 +779,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reading", default=None,
                     help="for a board reading (facet benchmark:<id>): its settings as JSON, "
                          "model_id_as_evaluated, effort and harness")
+    ap.add_argument("--copy", type=Path, default=None,
+                    help="a retaining page: the retained copy the latest resolved split read")
+    ap.add_argument("--section", default=None,
+                    help="a retaining page: the byte range START:END of the copy's section")
     ap.add_argument("--write", action="store_true", help="file the ruling (default: dry run)")
     ap.add_argument("--private-data", action="store_true",
                     help="--data-dir is the private data: apply MODEL-491's counting rule")
@@ -761,14 +797,30 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError:
         reading = None
     out: dict[str, Any] = {"subject": args.subject, "facet": args.facet, "epoch": args.epoch}
+    copy = args.copy.read_bytes() if args.copy is not None else None
+    section = None
+    if args.section is not None:
+        try:
+            first, _, last = args.section.partition(":")
+            section = (int(first), int(last))
+        except ValueError:
+            out.update(outcome="refused", reason="section_invalid",
+                       detail="the section is START:END, in bytes")
+            print(json.dumps(out, sort_keys=True))
+            return 1
     try:
         result = plan(data_dir=args.data_dir, subject=args.subject, facet=args.facet, value=value,
                       state=args.state, ruled_by=args.ruled_by, ruled_at=args.ruled_at,
                       ticket=args.ticket, source_ids=args.sources, basis=args.basis,
                       epoch=args.epoch, resolves=args.resolves, reading=reading,
-                      private=args.private_data)
+                      private=args.private_data, copy=copy, section=section)
         if args.write:
             apply(result)
+            if reading is None:
+                from decision.held_list import end_listing_after_write
+
+                out["listing"] = end_listing_after_write(args.data_dir, args.subject,
+                                                         args.facet)
     except Refused as refusal:
         out.update(outcome="refused", reason=refusal.reason, detail=refusal.detail)
         print(json.dumps(out, sort_keys=True))

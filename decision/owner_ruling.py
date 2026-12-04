@@ -26,6 +26,19 @@ attempt), with a zoned time and a page hash that pin the copy it read. Every sou
 registered on a cite-only host; every page a resolved attempt read is one of them, and any
 other is a source the fact cited before the ruling (its earlier claim), at that claim's copy.
 
+A ruling on a page whose host retains copies (MODEL-607, orchestrator 2026-12-04, J11) carries
+one more field, ``section`` (``SECTION_FIELDS``): the part of the retained copy the ruled value
+is read from, by the copy's hash (``page_sha256``, the copy the latest resolved attempt read),
+its byte range (``start``, ``end``), the section's own hash (``sha256``) and its ``text``, which
+a retaining host lets us keep. It is checked by ``section_problem``: every source is on a host
+that retains copies; the ruling is of a known value, never an absence (an absence goes through
+the absence correction, ``decision.retained_correction``); each resolved attempt is a split of
+the ruled epoch in which a reader of the split stated the ruled value (a ruling
+never contradicts both readers, and an answer a reader did not give is no reading); and the
+ruled value appears verbatim in the section's text (``value_in_text``). The filer
+(``scripts/file_owner_ruling.py``) cuts the section from the copy itself and checks the copy's
+hash; a ruling on a cite-only page carries no section (no page text is kept for it).
+
 A ruled fact carries the line as ``derivation.owner_ruling`` and cites each source at the
 copy its resolved attempt read (``snapshot_ref``, ``retrieved_at``), or, for a source no
 resolved attempt read, at the copy the fact's claim before the ruling names
@@ -58,6 +71,11 @@ AGENT = "owner-ruling"
 FIELDS = ("subject", "facet", "epoch", "value", "state", "ruled_by", "ruled_at", "ticket",
           "source_ids", "resolves", "basis")
 STATES = frozenset({"known", "not_disclosed"})
+#: The one optional field: a ruling on a page whose host retains copies (MODEL-607).
+SECTION = "section"
+SECTION_FIELDS = ("page_sha256", "start", "end", "sha256", "text")
+#: The longest section a ruling may keep, in bytes of UTF-8.
+MAX_SECTION_BYTES = 2000
 MAX_BASIS = 400
 _TICKET = re.compile(r"MODEL-[1-9][0-9]*")
 _ATTEMPT = re.compile(r"sha256:[0-9a-f]{64}")
@@ -488,8 +506,9 @@ def ruling_problem(ruling: Any, *, attempts: Sequence[Mapping[str, Any]],
     from decision.cited_change import _facet, _value_fits
     from decision.retention import cite_only_status
 
-    if not isinstance(ruling, Mapping) or set(ruling) != set(FIELDS):
-        return "malformed", f"a ruling has exactly {len(FIELDS)} fields"
+    if not isinstance(ruling, Mapping) or set(ruling) not in (set(FIELDS),
+                                                               {*FIELDS, SECTION}):
+        return "malformed", f"a ruling has exactly {len(FIELDS)} fields, and may add a section"
     if not all(isinstance(ruling[k], str) and ruling[k] for k in ("subject", "facet", "epoch")):
         return "malformed", "subject, facet and epoch are text"
     if ruling["ruled_by"] not in OWNERS:
@@ -550,12 +569,16 @@ def ruling_problem(ruling: Any, *, attempts: Sequence[Mapping[str, Any]],
             or len(set(source_ids)) != len(source_ids):
         return "source_mismatch", "source_ids names no source, or repeats one"
     urls = []
+    # MODEL-607: a ruling with a section is on pages whose hosts retain copies; any other ruling
+    # is on cite-only pages, as before. Never a mix: each kind keeps its own evidence.
+    retaining = SECTION in ruling
     for source_id in source_ids:
         url = sources.get(source_id)
         if url is None:
             return "source_mismatch", "a source is not in the source registry"
-        if cite_only_status(url) is not True:
-            return "source_mismatch", "a source is not on a cite-only host"
+        if cite_only_status(url) is not (not retaining):
+            return "source_mismatch", ("a source is not on a host that retains copies"
+                                       if retaining else "a source is not on a cite-only host")
         urls.append(url)
     read = {str(entry.get("url")) for entry in found.values()}
     if not read <= set(urls):
@@ -565,7 +588,88 @@ def ruling_problem(ruling: Any, *, attempts: Sequence[Mapping[str, Any]],
            for source_id, url in zip(source_ids, urls)):
         return "source_mismatch", "a source is neither a page a resolved attempt read nor one " \
             "the fact cites"
+    if retaining:
+        return section_problem(ruling, list(found.values()))
     return None
+
+
+def value_in_text(value: Any, text: str) -> bool:
+    """Whether ``value`` appears verbatim in ``text`` (MODEL-607): a text value as written; a
+    whole number as its digits, plain or grouped by commas in threes (``1000000`` or
+    ``1,000,000``), not inside a longer number. Any other value (a boolean, a list, a fraction)
+    has no verbatim form here, and never appears."""
+    if isinstance(value, bool) or not isinstance(text, str):
+        return False
+    if isinstance(value, str):
+        return bool(value) and value in text
+    if isinstance(value, int):
+        forms = {str(value), f"{value:,}"}
+        return any(re.search(rf"(?<![0-9.,]){re.escape(form)}(?![0-9]|[.,][0-9])", text)
+                   for form in forms)
+    return False
+
+
+def section_problem(ruling: Mapping[str, Any],
+                    resolved: Sequence[Mapping[str, Any]]) -> tuple[str, str] | None:
+    """``(reason, detail)`` when a ruling on a retaining page does not rest on its section and its
+    readers, else ``None`` (MODEL-607). ``resolved`` are the attempts it resolves, each already a
+    split of this key that ``ruling_problem`` checked.
+
+    - the ruling is of a known value: an absence is never ruled here;
+    - each resolved attempt is a split ``ruling_problem`` admits (``is_split``: tagged ``split`` by
+      the gate, or a line of the attempt log's pinned legacy prefix; an untagged later line is no
+      split), and one of its two readers stated the ruled value: a ruling never contradicts both
+      readers, and a reader that stated nothing (``None``) is not the reading it rests on;
+    - the section names the copy the latest resolved attempt read (``page_sha256``), a byte range
+      whose length is its text's, the text's own hash, at most ``MAX_SECTION_BYTES``;
+    - the ruled value appears verbatim in the text (``value_in_text``)."""
+    from decision.board_ruling import is_board_facet
+
+    facet = str(ruling.get("facet"))
+    if is_board_facet(facet):
+        return "section_invalid", "a board reading is not ruled on a retaining page here"
+    if ruling.get("state") != "known" or ruling.get("value") is None:
+        return "value_invalid", "a ruling on a retaining page rules a known value, never an " \
+            "absence"
+    if not resolved:
+        return "no_disagreement", "a ruling on a retaining page resolves a logged split"
+    want = _canonical(ruling["value"], facet)
+    for entry in resolved:
+        stated = [r.get("value") for r in entry.get("readers") or ()
+                  if isinstance(r, Mapping) and r.get("value") is not None]
+        if not any(_canonical(v, facet) == want for v in stated):
+            return "value_invalid", "the ruled value is neither reader's stated value"
+    section = ruling.get(SECTION)
+    if not isinstance(section, Mapping) or set(section) != set(SECTION_FIELDS):
+        return "section_invalid", f"a section has exactly {len(SECTION_FIELDS)} fields"
+    latest = max(resolved, key=lambda a: _at(a) or datetime.min.replace(tzinfo=UTC))
+    text, start, end = section.get("text"), section.get("start"), section.get("end")
+    if section.get("page_sha256") != latest.get("page_sha256") \
+            or not _HEX.fullmatch(str(section.get("page_sha256") or "")):
+        return "section_invalid", "the section is not of the copy the latest resolved attempt read"
+    if not isinstance(text, str) or not text \
+            or any(isinstance(v, bool) or not isinstance(v, int) for v in (start, end)):
+        return "section_invalid", "the section has no text or no byte range"
+    encoded = text.encode("utf-8")
+    if not 0 <= start < end or end - start != len(encoded) or len(encoded) > MAX_SECTION_BYTES:
+        return "section_invalid", "the section's range is not its text's, or is too long"
+    if section.get("sha256") != hashlib.sha256(encoded).hexdigest():
+        return "section_invalid", "the section's hash is not its text's"
+    if not value_in_text(ruling["value"], text):
+        return "section_invalid", "the ruled value does not appear verbatim in the section"
+    return None
+
+
+def cut_section(page: bytes, start: int, end: int) -> dict[str, Any]:
+    """The ``section`` of a ruling, cut from the retained copy's own bytes (the filer's step):
+    the copy's hash, the byte range, the text and its hash. Raises ``ValueError`` on a range
+    outside the copy, or one that does not cut whole UTF-8 characters."""
+    if not 0 <= start < end <= len(page):
+        raise ValueError("the section is outside the copy")
+    raw = page[start:end]
+    text = raw.decode("utf-8")  # strict: a cut inside a character raises
+    return {"page_sha256": hashlib.sha256(page).hexdigest(), "start": start, "end": end,
+            "sha256": hashlib.sha256(raw).hexdigest(), "text": text}
 
 
 def admits(fact: Mapping[str, Any], subject: str, *, rulings: Sequence[Mapping[str, Any]],
@@ -690,6 +794,15 @@ def has_ruling(fact: Mapping[str, Any]) -> bool:
     """The fact claims an owner ruling (``derivation.owner_ruling`` present, well formed or not)."""
     derivation = fact.get("derivation") if isinstance(fact, Mapping) else None
     return isinstance(derivation, Mapping) and "owner_ruling" in derivation
+
+
+def retaining_ruling(fact: Mapping[str, Any]) -> bool:
+    """The fact claims a ruling on a retaining page (its block carries a ``section``, MODEL-607).
+    Its references are cited only through the ruling: the build and the site give it the
+    citation of every reference (``decision.citation.citation_of``) and then ask ``admits``,
+    as for any ruled fact; one that does not stand is withheld."""
+    block = ruling_block(fact)
+    return block is not None and SECTION in block
 
 
 def has_internal(fact: Mapping[str, Any]) -> bool:
