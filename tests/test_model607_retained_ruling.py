@@ -212,6 +212,24 @@ def test_value_in_text_reads_a_whole_number_as_written():
     assert value_in_text("2026-04-24", "released 2026-04-24")
 
 
+@pytest.mark.parametrize("value,text,found", [
+    ("pro", "a proprietary licence", False),
+    ("pro", "the improv tier", False),
+    ("pro", "plan: pro.", True),
+    ("pro", "pro", True),
+    ("Pro", "the pro plan", False),  # as written: case is kept
+    ("C++", "C++ and Rust", True),
+    ("C++", "AC++", False),
+    ("text_v2", "text_v2s", False),
+    ("2026-04-24", "released 2026-04-245", False),
+    ("2026-04-24", "(2026-04-24)", True),
+    ("", "anything", False),
+    (" ", "a b", False),
+])
+def test_value_in_text_matches_a_text_value_as_a_whole_token(value, text, found):
+    assert value_in_text(value, text) is found
+
+
 # --- negatives -----------------------------------------------------------------------------------
 
 

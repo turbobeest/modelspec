@@ -595,14 +595,19 @@ def ruling_problem(ruling: Any, *, attempts: Sequence[Mapping[str, Any]],
 
 
 def value_in_text(value: Any, text: str) -> bool:
-    """Whether ``value`` appears verbatim in ``text`` (MODEL-607): a text value as written; a
-    whole number as its digits, plain or grouped by commas in threes (``1000000`` or
-    ``1,000,000``), not inside a longer number. Any other value (a boolean, a list, a fraction)
-    has no verbatim form here, and never appears."""
+    """Whether ``value`` appears verbatim in ``text`` (MODEL-607): a text value as written, as a
+    whole token (an edge that is a letter, digit or underscore is not next to another one, so
+    ``pro`` is not in ``proprietary``); a whole number as its digits, plain or grouped by commas
+    in threes (``1000000`` or ``1,000,000``), not inside a longer number. Any other value (a
+    boolean, a list, a fraction) has no verbatim form here, and never appears."""
     if isinstance(value, bool) or not isinstance(text, str):
         return False
     if isinstance(value, str):
-        return bool(value) and value in text
+        if not value.strip():
+            return False
+        before = r"(?<!\w)" if re.match(r"\w", value[0]) else ""
+        after = r"(?!\w)" if re.match(r"\w", value[-1]) else ""
+        return re.search(before + re.escape(value) + after, text) is not None
     if isinstance(value, int):
         forms = {str(value), f"{value:,}"}
         return any(re.search(rf"(?<![0-9.,]){re.escape(form)}(?![0-9]|[.,][0-9])", text)
