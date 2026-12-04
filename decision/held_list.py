@@ -297,12 +297,19 @@ def evidence_problem(entry: Mapping[str, Any], *, log: Any, refusals: Sequence[s
     at = _at(attempt.get("at"))
     if at is None or at > listed_at:
         return "the attempt line is later than the listing"
+    # The value the line was read against: the gate logs ``filed_value`` on every read of a known
+    # fact, so a line without it was read against a fact filed with no value. A dated price's
+    # listing binds the price's dates, which the line does not log, so it cannot be shown here
+    # and such a listing does not end this way (it resolves or fails as before).
+    absent = fact_verification_value({"facet": facet, "value": None, "state": "not_disclosed"})
+    listed = str(entry.get("value_hash"))
     if "filed_value" in attempt:
-        known = fact_verification_value({"facet": facet, "value": attempt["filed_value"],
-                                         "state": "known"})
-        if not matching_value_hashes(known, [str(entry.get("value_hash"))],
+        known = {"facet": facet, "value": attempt["filed_value"], "state": "known"}
+        if not matching_value_hashes(fact_verification_value(known), [listed],
                                      unordered=_unordered(facet)):
             return "the attempt was read against another value than the listed one"
+    elif "kind" not in attempt or not matching_value_hashes(absent, [listed], unordered=False):
+        return "the attempt was not read against the listed value"
     return None
 
 

@@ -401,3 +401,27 @@ def test_a_listing_whose_own_evidence_is_forged_never_ends_or_stands(data):
     end(data, FACET, entry=forged)
     for cutoff in (PAST, None):
         assert check(data, FACET, forged, cutoff=cutoff)[1] != []
+
+
+def test_an_untagged_or_valueless_line_is_no_evidence_for_a_known_listing():
+    """A split line logged without the filed value is evidence only for a listing of a fact
+    filed with no value (the gate logs ``filed_value`` on every read of a known fact)."""
+    from decision.held_list import evidence_problem
+    from decision.quarantine_clearing import AttemptLog, line_hash
+
+    line = {"subject": SUBJECT, "facet": FACET, "epoch": "initial", "url": base.URL,
+            "complete": True, "harness": True, "agreed": False, "kind": "split",
+            "prompt_sha256": "a" * 64, "page_sha256": "a" * 64, "text_sha256": "a" * 64,
+            "at": "2026-10-01T00:00:00+00:00",
+            "readers": [{"reader_id": "codex", "family": "gpt-5", "version": "1", "value": ["x"]},
+                        {"reader_id": "claude", "family": "claude-sonnet-5", "version": "1",
+                         "value": ["y"]}]}
+    raw = json.dumps(line, sort_keys=True)
+    log = AttemptLog([raw])
+    entry = {**listing(FACET, line=line_hash(raw)), "reason": "split"}
+    assert evidence_problem(entry, log=log) is not None  # known listed value, no filed_value
+    absent = {**entry, "value_hash": bound(None, state="not_disclosed")}
+    assert evidence_problem(absent, log=log) is None
+    filed = json.dumps({**line, "filed_value": FILED}, sort_keys=True)
+    entry = {**entry, "line": line_hash(filed)}
+    assert evidence_problem(entry, log=AttemptLog([filed])) is None
