@@ -1247,7 +1247,9 @@ def _superseded_detail(
 FIDELITY_OUTCOMES = ("verified", "mismatch", "unreachable", "undetermined", "public_image_lag")
 _FIDELITY_FAILURES = ("mismatch", "unreachable")
 _ASSESSED = ("verified", "mismatch", "unreachable")
-Unread = Literal["source_unchanged", "source_changed", "mismatch", "render_required"]
+Unread = Literal[
+    "source_unchanged", "source_changed", "mismatch", "render_required", "redirect_unclassified",
+]
 
 
 def _oll_projection(url: str, raw: bytes) -> bytes:
@@ -1346,7 +1348,9 @@ def verify_fidelity_sample(
     ``unread`` says what a claim is when no reader finds its value: ``undetermined``
     because its source is unchanged or changed (the default), or a ``mismatch``.
     ``render_required`` turns ``unreachable`` into ``undetermined``: the draw is
-    replaced, and it is not logged, checked, or re-queued.
+    replaced, and it is not logged, checked, or re-queued. So does
+    ``redirect_unclassified``: every failed source was refused at the terms register
+    before any request, so the fetch says nothing about the value (MODEL-608).
     A current reading must support a matching private correction before reporting
     ``public_image_lag``. With no usable current reading the prior private proof
     can replace the draw. Lag never writes a verification or changes the queue.
@@ -1381,8 +1385,9 @@ def verify_fidelity_sample(
                 result = replace(result, outcome="mismatch")
             else:
                 outcome = "undetermined"
-        elif outcome == "unreachable" and unread.get(key) == "render_required":
-            outcome, undetermined = "undetermined", "render_required"
+        elif outcome == "unreachable" and unread.get(key) in (
+                "render_required", "redirect_unclassified"):
+            outcome, undetermined = "undetermined", unread[key]
         if outcome != "cited" and key in (private_corrections or {}):
             correction, public_date, private_date = private_corrections[key]
             same_unit = claim.unit == correction.unit
@@ -1504,7 +1509,10 @@ def _current_copies(
     undetermined with ``source_unchanged``. When every source of the claim failed
     this fetch and each is declared ``FetchMode.RENDERED`` or answered a shell from a
     render-only host (``RENDER_ONLY_HOSTS``), the unread reason is ``render_required``.
-    Such a shell's diagnostic row says ``render_required``, never ``shell_page``.
+    Such a shell's diagnostic row says ``render_required``, never ``shell_page``. When
+    every failed source was refused at the terms register for a host with no class
+    (``redirect_unclassified``, no request made, no bytes kept), the unread reason is
+    ``redirect_unclassified`` (MODEL-608). An unreadable register is never that.
     """
     from decision.model import SourceRef
     from decision.sources import FetchMode, recheck, refusal_reason
@@ -1530,7 +1538,7 @@ def _current_copies(
         response = report.fetches[source_id]
         if (refused := refusal_reason(response)) is not None:
             # Refused at the terms register (MODEL-509): its own category, so the
-            # layer counts it and fails; never a plain transport error.
+            # layer counts it; never a plain transport error.
             return refused.partition(":")[0]
         if response.status is not None and response.status >= 400:
             return "http_error"
@@ -1606,6 +1614,11 @@ def _current_copies(
                 })
             fetch_diagnostics[key] = diagnostics
         if failed and len(failed) == len(claim.sources) and all(
+            error_category(source_id) == "redirect_unclassified" for source_id in failed
+        ):
+            # Checked first, so a refusal is named as one even on a rendered source.
+            unread[key] = "redirect_unclassified"
+        elif failed and len(failed) == len(claim.sources) and all(
             sources[source_id].fetch == FetchMode.RENDERED
             or error_category(source_id) == "render_required"
             for source_id in failed
@@ -1678,6 +1691,9 @@ def data_fidelity(
     verified version cites other sources, or its target is retired there (MODEL-575). A
     source that version still cites, a draw with no failed source, and a terms-register
     refusal are never excused, and a source any kept draw cites still fails the layer.
+    A draw whose every failed source was refused at the terms register for a host with no
+    class is undetermined (``redirect_unclassified``) and replaced; the refused sources are
+    counted and reported but do not fail the layer. An unreadable register does (MODEL-608).
     Those draws count towards the draw budget, but cannot satisfy the assessed
     floor or dilute the undetermined share.
     """
@@ -1738,6 +1754,7 @@ def data_fidelity(
     drawn = 0
     fetched_sources: set[str] = set()
     refused_sources: set[str] = set()
+    unreadable_sources: set[str] = set()
     shell_sources: set[str] = set()
     with tempfile.TemporaryDirectory(prefix="modelspec-accuracy-sources-") as temporary:
         store = CopyStore(Path(temporary) / "public")
@@ -1789,7 +1806,11 @@ def data_fidelity(
             refused_sources.update(
                 row["source_id"] for key, rows in fetch_diagnostics.items()
                 if key not in excused for row in rows
-                if row["error_category"] in _REFUSAL_CATEGORIES)
+                if row["error_category"] == "redirect_unclassified")
+            unreadable_sources.update(
+                row["source_id"] for key, rows in fetch_diagnostics.items()
+                if key not in excused for row in rows
+                if row["error_category"] == "terms_register_unreadable")
             shell_sources.update(
                 row["source_id"] for key, rows in fetch_diagnostics.items()
                 if key not in excused for row in rows
@@ -1823,10 +1844,17 @@ def data_fidelity(
     render_required = sum(row["reason"] == "render_required" for row in sample)
     summary += f" {render_required} draw(s) needed a renderer (render_required)."
     if refused_sources:
-        # A refused hop is loud (MODEL-509): the layer fails, which opens the nightly alert.
-        status = "fail"
+        # A hop to a host with no terms class is refused before any request (MODEL-509). It
+        # says nothing about a value, so it is counted and reported, not failed (MODEL-608):
+        # a draw whose every failed source was refused is undetermined and replaced, and
+        # stays under the undetermined limit; any other failed source still fails the draw.
         summary += (f" {len(refused_sources)} source(s) were refused at the terms register "
                     "(redirect_unclassified).")
+    if unreadable_sources:
+        # An unreadable register refuses every hop: the harness is broken, so the layer fails.
+        status = "fail"
+        summary += (f" {len(unreadable_sources)} source(s) were refused because the terms "
+                    "register could not be read (terms_register_unreadable).")
     if shell_sources:
         # A shell page is loud too (MODEL-519): the layer fails.
         status = "fail"
@@ -1861,10 +1889,11 @@ def data_fidelity(
             "undetermined_reasons": {
                 reason: sum(row["reason"] == reason for row in sample)
                 for reason in ("source_unchanged", "source_changed", "render_required",
-                               "missing_source_metadata")
+                               "redirect_unclassified", "missing_source_metadata")
             },
             "plain_http_sources": len(fetched_sources),
             "redirect_unclassified": len(refused_sources),
+            "terms_register_unreadable": len(unreadable_sources),
             "shell_page": len(shell_sources),
             "firecrawl_credits_used": 0,
             "firecrawl_credit_limit": config.max_firecrawl_credits,
