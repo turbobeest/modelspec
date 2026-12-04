@@ -167,15 +167,38 @@ def split_set_aside(split: Mapping[str, Any], pair: frozenset[tuple[str, str, st
     return own is not None and pair is not None and own != pair
 
 
+def _harness_attempt(entry: Any) -> bool:
+    """A complete attempt made through the harness, with its prompt, page and text hashes, by two
+    readers of distinct known families whose answers it records: the only kind of line that may
+    set a split aside (MODEL-603). A seeded or hand-written line never does."""
+    from types import SimpleNamespace
+
+    from decision.cited_change import _check_identities
+
+    if not (isinstance(entry, Mapping) and entry.get("complete") is True
+            and entry.get("harness") is True
+            and all(_HEX.fullmatch(str(entry.get(k) or ""))
+                    for k in ("prompt_sha256", "page_sha256", "text_sha256"))):
+        return False
+    readers = entry.get("readers")
+    if not isinstance(readers, list) or len(readers) != 2 \
+            or not all(isinstance(r, Mapping) and "value" in r for r in readers):
+        return False
+    return _check_identities([SimpleNamespace(**{k: r.get(k) for k in
+                                                 ("reader_id", "family", "version")})
+                              for r in readers]) is None
+
+
 def stale_splits(entries: Sequence[Mapping[str, Any]]) -> set[int]:
     """The positions in ``entries`` (log order) of the splits a later complete attempt in
-    ``entries`` set aside (MODEL-603): its reader pair is readable and is the pair of no split
-    logged before it (``split_set_aside`` of each). A pair that split once never sets a split
+    ``entries`` set aside (MODEL-603): it is a harness attempt by two distinct known families
+    with its hashes (``_harness_attempt``), and its reader pair is the pair of no split logged
+    before it (``split_set_aside`` of each). A pair that split once never sets a split
     aside, so alternating between two pairs re-reads nothing. That later attempt still counts on
     its own: a split by the new pair blocks, and so does an agreement on another value."""
     out: set[int] = set()
     for m, later in enumerate(entries):
-        if not (isinstance(later, Mapping) and later.get("complete") is True):
+        if not _harness_attempt(later):
             continue
         pair = reader_pair(later.get("readers"))
         before = [n for n in range(m) if isinstance(entries[n], Mapping)

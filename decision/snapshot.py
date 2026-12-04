@@ -432,6 +432,10 @@ class SnapshotInputs:
     #: filed. Off by default; ``collect_repo(root, private=True)`` and every private-data entry
     #: point turn it on, from their own explicit argument, never from the environment.
     retire_rsp: bool = False
+    #: MODEL-603: the source registry rows (``url``, ``kind``, ``publisher``) a stale-hold
+    #: release is checked against (``decision.stale_hold_release``). Read by ``collect_repo``
+    #: for private data that carries a release; empty: no release is honoured.
+    release_sources: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     #: The listed held facts (``decision.held_list``, ``verification/held.jsonl``): a standing
     #: listing is served as held, never cited, and is not a gap; one that does not resolve fails
     #: the build (MODEL-491).
@@ -939,13 +943,13 @@ class _Compiler:
         self.rejected: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}
         self.retire = inputs.retire_rsp
         self.log = self._verification_log(inputs.verifications, retire=self.retire)
-        if self.retire and inputs.board_registry is not None:
+        if self.retire and inputs.release_sources:
             # MODEL-603: on the private data, a stale mismatch a new two-family agreement
             # released is checked against the attempt log and the source registry rows.
             from decision.stale_hold_release import ReleaseInputs, attach
 
             attach(self.log, ReleaseInputs(lambda: self._clearing_log(),
-                                           dict(inputs.board_registry.sources),
+                                           dict(inputs.release_sources),
                                            self._clearing_cutoff()))
         #: (subject, facet) of each standing listed held fact (``decision.held_list``), resolved
         #: on first use, once every attempt and clearing input is set.
@@ -2832,7 +2836,22 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
 
         held_legacy = read_legacy(root)
         held_refusals = read_refusals(root / REFUSALS_FILE)
-    corrections = bool(held) or any(
+    from decision.stale_hold_release import release_block
+
+    # MODEL-603: a stale-hold release is honoured only on the private data, against the attempt
+    # log and the source registry rows.
+    releases = private and any(release_block(f) is not None
+                               for row in [*models, *offerings, *subscriptions]
+                               for f in row.get("facts") or [] if isinstance(f, Mapping))
+    release_sources: dict[str, dict[str, Any]] = {}
+    if releases:
+        try:
+            rows = yaml.safe_load((root / "registry" / "sources.yaml").read_text("utf-8"))
+            release_sources = {str(r["id"]): dict(r) for r in rows["sources"]
+                               if isinstance(r, dict)}
+        except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
+            raise SnapshotBuildError(f"source registry: {type(exc).__name__}") from None
+    corrections = bool(held) or releases or any(
         is_correction(f) or is_confirmation(f) or is_reconfirmation(f)
         for row in [*models, *offerings, *subscriptions]
         for f in row.get("facts") or [] if isinstance(f, Mapping))
@@ -2898,7 +2917,7 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
                           owner_ruling_history=ruling_history,
                           owner_ruling_reopened=ruling_reopened,
                           owner_ruling_legacy=ruling_legacy,
-                          board_registry=board_registry,
+                          board_registry=board_registry, release_sources=release_sources,
                           quarantine_clearings=quarantine_clearings,
                           held=held, cited_attempt_legacy=held_legacy,
                           cited_refusal_lines=held_refusals,

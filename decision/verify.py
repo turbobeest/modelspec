@@ -1581,10 +1581,12 @@ class KeyValueExtractor:
     """``Key: value`` lists about one subject, which the region names under a ``Model``
     (or ``Name``) key.
 
-    It abstains (returns no reading) unless a section names a model and states the claim's
-    key (MODEL-603). A section whose model it cannot name is no reading: "the model's name was
-    not found" is not a mismatch. A key the section does not state is no reading either: "the
-    label was not found" is never evidence, for a value or for ``not_disclosed``."""
+    It abstains (returns no reading) unless a section names the claim's model (MODEL-603): "the
+    model's name was not found" is not a mismatch. For a claimed value, a named section that
+    does not state the key is no reading either: an absent label is no evidence against a
+    value. An absence claim keeps the named, scoped reading that the absence rules decide
+    (``_absence_block``, unchanged); the rule-15 gate counts it as no reading
+    (``cited_change._engine_reads``), so it never stands in for two readers."""
 
     actor = VerificationActor(agent=VERIFY_AGENT, model_family=DETERMINISTIC,
                               method="key-value-match@1")

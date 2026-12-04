@@ -485,11 +485,12 @@ Learned expensively during 2026-09-09/10.
     helper); a confirmation of the filed value is still refused (`quarantined`).
 
     **The verify gate's four changes (MODEL-603, orchestrator 2026-12-03, J11).** (1)
-    `key-value-match@1` abstains unless a section names the model and states the key; under the
-    private rule its old `mismatch` rows whose diff is only "model name not found" no longer
-    count (`decision.model.verification_row_counts`), which releases the holds that bug made. A
-    diff that names anything else still counts. (2) An absence is no reading: an absent key never
-    "verifies" `not_disclosed`, the gate's engine veto skips a `verified` on a null claim, and on a
+    `key-value-match@1` abstains unless a section names the model (and, for a claimed value,
+    states the key); under the private rule its old `mismatch` rows whose diff is only "model
+    name not found" no longer count (`decision.model.verification_row_counts`), which releases
+    the holds that bug made. A diff that names anything else still counts. (2) An absence is no
+    reading for the gate: its engine veto skips a `verified` on a null claim (the verifier's
+    scoped absence rules are unchanged), and on a
     retaining page two readers' agreed absence confirms a fact filed `not_disclosed` (tagged
     `confirmation`, under `_check_silence`'s conditions and `confirmation_problem`); on a fact
     filed with a value it still files nothing (`no_value`). (3) A logged split made through the

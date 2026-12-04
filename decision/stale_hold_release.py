@@ -341,16 +341,19 @@ def append_release(row: Any, data_dir: str | Path) -> None:
     VerificationLog(Path(data_dir) / "verification", private=True).append(row)
 
 
-def _latest_mismatch(root: Path, ids: Sequence[str]) -> list[tuple[tuple[str, str, str], dict]]:
-    """The latest ``mismatch`` row logged on any of ``ids`` (latest day, a later line on a tie),
-    whether or not it counts, as ``[(key, row)]``; empty when there is none."""
+def _latest_abstention(root: Path, ids: Sequence[str]
+                       ) -> list[tuple[tuple[str, str, str], dict]]:
+    """The latest key-value "name not found" ``mismatch`` row logged on any of ``ids`` (latest
+    day, a later line on a tie; ``decision.model.name_not_found_row``), as ``[(key, row)]``;
+    empty when there is none."""
     from decision.cited_change import VERIFICATION_LOG
+    from decision.model import name_not_found_row
     from decision.owner_ruling import read_json_log
 
     best: tuple[tuple[str, int], tuple[tuple[str, str, str], dict]] | None = None
     for n, row in enumerate(read_json_log(root / VERIFICATION_LOG)):
         target = row.get("target") if isinstance(row, Mapping) else None
-        if not isinstance(target, Mapping) or row.get("outcome") != "mismatch" \
+        if not isinstance(target, Mapping) or not name_not_found_row(row) \
                 or target.get("kind") != "fact" or target.get("id") not in ids:
             continue
         rank = (str(row.get("date")), n)
@@ -391,11 +394,12 @@ def prepare(*, subject: str, facet: str, source_id: str, data_dir: str | Path,
             ids = found.fact_ids or (f"{subject}#{facet}",)
             held = quarantine_rows(ids, found.fact, root)
         if not held:
-            # The private rule may already set the stale verdict aside (a key-value reader's
-            # "name not found", MODEL-603 case 1). The release then names the latest mismatch
-            # logged on the fact's ids, counting or not, so the record says which mismatch it
-            # filed past and every condition is still checked against that verdict's day.
-            held = _latest_mismatch(root, ids)
+            # The private rule may already set the stale verdict aside: a key-value reader's
+            # "name not found" (MODEL-603 case 1). The release then names the latest such row
+            # on the fact's ids, so the record says which mismatch it filed past and every
+            # condition is still checked against that verdict's day. No other mismatch is
+            # taken: a fact no verdict holds takes the normal gate paths.
+            held = _latest_abstention(root, ids)
     except LookupFailed as error:
         return Release(problem=f"lookup failed: {error}")
     except (OSError, ValueError) as error:

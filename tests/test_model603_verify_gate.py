@@ -304,6 +304,7 @@ def test_the_build_test_refuses_a_not_disclosed_block_on_a_silent_line(data):
 def split_line(codex="1.0", agreed=False):
     return json.dumps({"subject": SUBJECT, "facet": FACET, "epoch": "initial", "url": URL,
                        "complete": True, "harness": True, "agreed": agreed, "kind": "split",
+                       "prompt_sha256": HEX, "page_sha256": HEX, "text_sha256": HEX,
                        "readers": [{"reader_id": "codex", "family": "gpt-5", "version": codex,
                                     "value": ["text"]},
                                    {"reader_id": "claude", "family": "claude-sonnet-5",
@@ -557,3 +558,38 @@ def test_a_name_not_found_row_is_kept_aside_for_listings_and_clearings_never_ran
     assert key not in private and private.abstained == {key: row}
     public = _Compiler._verification_log([row], retire=False)
     assert key in public and public.abstained == {}
+
+
+def test_a_seeded_or_one_family_line_never_sets_a_split_aside():
+    split = json.loads(split_line())
+    good = {**json.loads(split_line(codex="2.0")), "agreed": True, "agreed_value": FILED,
+            "prompt_sha256": HEX, "page_sha256": HEX, "text_sha256": HEX}
+    good["readers"] = [{**r, "value": FILED} for r in good["readers"]]
+    assert epoch_problem([split, good], FILED, FACET) is None
+    for bad in ({**good, "harness": False, "seeded": True},
+                {**good, "prompt_sha256": None},
+                {**good, "readers": [good["readers"][0],
+                                     {**good["readers"][0], "reader_id": "codex-2"}]}):
+        assert epoch_problem([split, bad], FILED, FACET) is not None
+
+
+def test_the_writer_takes_no_mismatch_but_a_name_not_found_one_when_nothing_holds(held):
+    # A real mismatch a later verified row outranks holds nothing, and is not released here.
+    verified = {**held.log_rows[0], "outcome": "verified", "diff": None, "date": "2026-10-01"}
+    held.log_rows.append(verified)
+    held.write()
+    assert holds(held) == []
+    assert prepared(held).problem is not None
+    held.log_rows = [mismatch_row(NAME_NOT_FOUND, fact_id=f"{SUBJECT}#{RD}",
+                                  value_hash="sha256:" + "f" * 64)]
+    held.write()
+    assert holds(held) == [] and prepared(held).problem is None
+
+
+def test_the_private_build_reads_the_sources_a_release_needs(held):
+    from decision.snapshot import collect_repo
+
+    out = prepared(held)
+    file_release(held, out)
+    assert collect_repo(held.root, private=True).release_sources["note"]["publisher"] == "acme"
+    assert collect_repo(held.root, private=False).release_sources == {}
