@@ -119,6 +119,7 @@ jobs:
             tests/test_decision_vendors.py \
             tests/test_subscription_availability.py \
             tests/test_subscription_availability_reader.py tests/test_slice1_offerings.py
+          python .github/scripts/check_owner_rulings.py --root .
       - name: Load the private merge-base baseline
         if: github.event_name == 'pull_request'
         env:
