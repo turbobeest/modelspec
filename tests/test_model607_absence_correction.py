@@ -247,3 +247,16 @@ def test_a_split_after_the_agreement_in_the_epoch_undoes_it(data):
              "readers": [entry["readers"][0], {**entry["readers"][1], "value": ["text"]}]}
     lines = raw_lines(data) + [json.dumps(split, sort_keys=True)]
     assert problem(data, lines=lines) is not None
+
+
+def test_a_released_facts_read_never_carries_a_correction_tag(data):
+    from decision.cited_change import _facet, _read_kind
+
+    facet_def = _facet(FACET)
+    absence = {"complete": True, "agreed": True, "agreed_value": None}
+    value = {"complete": True, "agreed": True, "agreed_value": ["text"]}
+    common = dict(correct=True, clearing=False, retaining=True, silence=True)
+    assert _read_kind(data.fact, facet_def, **common)(absence) == "correction"
+    assert _read_kind(data.fact, facet_def, **common, released=True)(absence) == "silent"
+    assert _read_kind(data.fact, facet_def, **common, released=True)(value) is None
+    assert _read_kind(data.fact, facet_def, **{**common, "silence": False})(absence) == "silent"

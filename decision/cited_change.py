@@ -1401,7 +1401,7 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
                                 own_fetch=own_fetch, filed=found.fact,
                                 kind=_read_kind(found.fact, facet_def, correct=correct,
                                                 clearing=clearing is not None,
-                                                retaining=retaining,
+                                                retaining=retaining, released=released,
                                                 silence=retaining and _check_silence(
                                                     found, facet_def, source_id, page_bytes,
                                                     history) is None),
@@ -1547,7 +1547,8 @@ def _reconfirmed(found: Lookup, record: dict[str, JsonValue], *, subject: str, e
 
 
 def _read_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool, clearing: bool,
-               retaining: bool, silence: bool = False) -> Callable[[Mapping[str, Any]], str | None]:
+               retaining: bool, silence: bool = False,
+               released: bool = False) -> Callable[[Mapping[str, Any]], str | None]:
     """What a fact read shows, written into its attempt line by ``read_page`` (``kind``) under
     the line's hash, so nothing later infers it from the line's other fields (MODEL-491):
     ``refused`` when a reader gave no usable answer (an incomplete attempt), ``split`` when the
@@ -1557,7 +1558,13 @@ def _read_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool, cleari
     them. ``silence`` says the page can show an absence (``_check_silence`` passed on these
     bytes before the read, MODEL-607): an agreed absence is tagged a confirmation or a
     correction only then, so a read the gate refuses never carries a tag that files."""
-    retained = _retained_kind(fact, facet_def, correct=correct, clearing=clearing)
+    tagged = _retained_kind(fact, facet_def, correct=correct, clearing=clearing)
+
+    def retained(entry: Mapping[str, Any]) -> str | None:
+        # A fact a clearing released is never corrected (``_corrected``), and the build cannot
+        # see the release: its read never carries a correction tag (MODEL-607 review).
+        found = tagged(entry)
+        return None if released and found == "correction" else found
 
     def kind(entry: Mapping[str, Any]) -> str | None:
         if entry.get("complete") is not True:

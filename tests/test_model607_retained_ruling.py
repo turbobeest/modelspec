@@ -372,3 +372,10 @@ def test_the_filer_picks_the_latest_split_by_instant_not_by_spelling(data):
     data.write()
     refuses(data, "section_invalid")  # the older copy is not the latest by instant
     file(data, copy=newer)
+    fact = card_fact(data, CW)  # the fact cites the copy its section is cut from
+    assert fact["sources"][0]["snapshot_ref"] == "sha256:" + hashlib.sha256(newer).hexdigest()
+    from decision.snapshot import build_snapshot, collect_repo, load_built_snapshot
+
+    (data.root / "benchmarks").mkdir(exist_ok=True)
+    index = load_built_snapshot(build_snapshot(collect_repo(data.root, private=True)))
+    assert index.fact(SUBJECT, CW).value == 1000000

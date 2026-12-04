@@ -427,7 +427,8 @@ def source_copies(ruling: Mapping[str, Any], attempts: Sequence[Mapping[str, Any
     that source's URL read. A source no resolved attempt read is absent."""
     by_url: dict[str, Mapping[str, Any]] = {}
     found = resolved_attempts(ruling, attempts).values()
-    for entry in sorted(found, key=lambda a: str(a.get("at"))):
+    # By instant (MODEL-607): two spellings of one zone order as the times they name.
+    for entry in sorted(found, key=lambda a: _at(a) or datetime.min.replace(tzinfo=UTC)):
         by_url[str(entry.get("url"))] = entry
     out = {}
     for source_id in ruling.get("source_ids") or ():
