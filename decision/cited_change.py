@@ -654,8 +654,11 @@ def quarantine_rows(fact_ids: Sequence[str], fact: Mapping[str, Any],
     try:
         rows = read_json_log(path)  # the legacy file, then its monthly segments (MODEL-599)
         # MODEL-491's rule when the gate's caller states the data is private.
-        return held_rows(_Compiler._verification_log(rows, retire=_PRIVATE.get()), fact_ids,
-                         fact, kind=kind, owns=owns)
+        from decision.stale_hold_release import attach, gate_inputs
+
+        ranked = attach(_Compiler._verification_log(rows, retire=_PRIVATE.get()),
+                        gate_inputs(root) if _PRIVATE.get() else None)
+        return held_rows(ranked, fact_ids, fact, kind=kind, owns=owns)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise LookupFailed(f"verification log: {type(error).__name__}") from None
 
@@ -680,6 +683,7 @@ def held_rows(latest: Mapping[tuple[str, str, str], Any], fact_ids: Sequence[str
 
     ids = set(fact_ids)
     retire = bool(getattr(latest, "retire", False))
+    ranked = latest
     latest = dict(latest)
     inline = fact.get("verification")
     if isinstance(inline, Mapping) and isinstance(inline.get("target"), Mapping) \
@@ -689,9 +693,17 @@ def held_rows(latest: Mapping[tuple[str, str, str], Any], fact_ids: Sequence[str
         entry = (str(inline["date"]), 0, dict(inline))
         if key not in latest or entry[:2] >= latest[key][:2]:
             latest[key] = entry
-    return sorted(((key, dict(row)) for key, (_, _, row) in latest.items()
+    held = sorted(((key, dict(row)) for key, (_, _, row) in latest.items()
                    if key[0] == kind and (key[1] in ids or (owns is not None and owns(key[1])))
                    and row.get("outcome") != "verified"), key=lambda item: item[0])
+    if held and kind == "fact" and getattr(ranked, "release_inputs", None) is not None:
+        # MODEL-603: a stale mismatch a new two-family agreement released, by the one test the
+        # gate and the build ask (``stale_hold_release.release_problem``), holds the fact no
+        # more. Only a caller that attached the attempt log and source rows can release one.
+        from decision.stale_hold_release import released
+
+        held = [(key, row) for key, row in held if not released(fact, key, row, ranked)]
+    return held
 
 
 def _check_silence(found: Lookup, facet: Any, source_id: str, page_bytes: bytes,
@@ -782,6 +794,10 @@ def _engine_reads(found: Lookup, subject: str, facet: Any, pages: Mapping[str, b
                 except Exception as error:  # noqa: BLE001  an unrun check is no abstention
                     return f"unrun ({type(error).__name__})"
                 if result.verification is None:
+                    continue
+                # MODEL-603: an absence verdict is no reading. A "verified" not_disclosed says
+                # only that no reader found the label; it does not read the fact.
+                if result.outcome == "verified" and claim.value is None:
                     continue
                 if result.outcome == "verified" or (result.outcome == "mismatch" and any(
                         d.field in {"value", "unit"} and d.found is not None
@@ -1310,13 +1326,20 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
             attempts(subject, facet, base) if clearing is not None else [])
 
     from decision.owner_ruling import blocks_rule_15
+    from decision.quarantine_clearing import reader_pair, split_set_aside
 
     logged = attempts(subject, facet, epoch)
     history = [a for a in recorded() if a.get("complete")]
-    # The one split test the owner-ruling filer uses too (MODEL-491).
-    if any(blocks_rule_15(a) for a in history):
+    # The one split test the owner-ruling filer uses too (MODEL-491). Every split counted here
+    # is set aside only when this read's readers are not the pair that logged it: a reader's
+    # version (or identity) changed since (MODEL-603). A split by these very readers, at any
+    # time in the epoch, still blocks, so alternating between pairs re-reads nothing.
+    # A ruled fact's split is the owner's: it is never set aside (MODEL-551, MODEL-562).
+    pair = None if has_ruling(found.fact) else reader_pair(list(readers))
+    if any(blocks_rule_15(a) and not split_set_aside(a, pair) for a in history):
         return _refuse("prior_attempt_disagreed",
                        "an earlier complete attempt at this fact did not agree")
+    history = [a for a in history if not (blocks_rule_15(a) and split_set_aside(a, pair))]
     # An answer inside an incomplete attempt counts: two that differ, or one that differs from
     # an agreed value, is a disagreement (MODEL-558 review).
     seen = {_canonical(v, facet_def) for v in _incomplete_values(recorded())} | {
@@ -1533,10 +1556,24 @@ def _read_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool, cleari
         if entry.get("agreed") is False:
             return "split"
         if entry.get("agreed") is True and entry.get("agreed_value") is None:
+            # MODEL-603: on a retaining page, an agreed absence of a fact filed not_disclosed is
+            # a confirmation of it (``_retained_outcome`` decides whether it files).
+            if retaining and retained(entry) == "confirmation":
+                return "confirmation"
             return "silent"
         return retained(entry) if retaining else None
 
     return kind
+
+
+def _absence_confirms(fact: Mapping[str, Any]) -> bool:
+    """Whether two readers' agreed absence on a retaining page may confirm ``fact`` (MODEL-603):
+    it is filed ``not_disclosed`` with no value, and no correction filed it. The confirmation is
+    still tested as any other (``retained_correction.confirmation_problem``)."""
+    from decision.retained_correction import is_correction
+
+    return isinstance(fact, Mapping) and fact.get("state") == "not_disclosed" \
+        and fact.get("value") is None and not is_correction(fact)
 
 
 def _retained_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool,
@@ -1551,8 +1588,12 @@ def _retained_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool,
     corrected = is_correction(fact)
 
     def kind(entry: Mapping[str, Any]) -> str | None:
-        if entry.get("agreed") is not True or entry.get("agreed_value") is None:
+        if entry.get("agreed") is not True:
             return None
+        if entry.get("agreed_value") is None:
+            # MODEL-603: an agreed absence confirms only a fact filed not_disclosed, never as a
+            # correction and never in a clearing.
+            return "confirmation" if _absence_confirms(fact) and not clearing else None
         same = fact.get("state") == "known" and _canonical(entry.get("agreed_value"), facet_def) \
             == _canonical(fact.get("value"), facet_def)
         if same and not corrected:
@@ -1577,8 +1618,25 @@ def _retained_outcome(subject: str, facet_def: Any, value: JsonValue, filed: Jso
     ``decision.retained_correction``'s limits (MODEL-573); anything else is ``value_differs``."""
     from decision.retained_correction import is_correction
     if value is None:
-        return _refuse("no_value", "the readers agree the page states nothing; a retaining page "
-                       "confirms a value and files no absence")
+        # MODEL-603: an agreed absence files nothing, except that it confirms a fact filed
+        # not_disclosed, under ``_check_silence``'s conditions and the build's own test.
+        if not _absence_confirms(found.fact) or clearing or replaced_hold:
+            return _refuse("no_value", "the readers agree the page states nothing; a retaining "
+                           "page confirms a value or a filed not_disclosed, and files no other "
+                           "absence")
+        refusal = _check_silence(found, facet_def, source_id, page_bytes, history)
+        if refusal is not None:
+            return refusal
+        record = _record(subject, facet_def.id, None, row, source_id, now, sha256(page_bytes),
+                         text_sha256(page_bytes), answers, filed, found.registered_ids, resolved,
+                         retaining=True)
+        record["state"] = "not_disclosed"
+        for entry in record["derivation"]["cited_change"]["readers"]:
+            entry["finding"] = "not_stated"
+        problem = _confirmation_problem(subject, found, record, now)
+        if problem is not None:
+            return _refuse("confirmation_not_admitted", problem)
+        return CitedChange("cited_change", None, "", record)
     if any(a.get("agreed") and _canonical(a.get("agreed_value"), facet_def)
            != _canonical(value, facet_def) for a in history):
         return _refuse("prior_attempt_disagreed",
@@ -1756,9 +1814,13 @@ def _ranked_verdicts() -> Mapping[tuple[str, str, str], Any]:
     root = os.environ.get(DATA_DIR_ENV, "").strip()
     if not root:
         raise LookupFailed("no data directory is named")
+    from decision.stale_hold_release import attach, gate_inputs
+
     try:
-        return _Compiler._verification_log(read_json_log(Path(root) / VERIFICATION_LOG),
-                                           retire=_PRIVATE.get())  # the caller's statement
+        ranked = _Compiler._verification_log(read_json_log(Path(root) / VERIFICATION_LOG),
+                                             retire=_PRIVATE.get())  # the caller's statement
+        # MODEL-603: a release is checked only on the private data, whose caller states it.
+        return attach(ranked, gate_inputs(root) if _PRIVATE.get() else None)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise LookupFailed(f"verification log: {type(error).__name__}") from None
 

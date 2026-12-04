@@ -164,6 +164,12 @@ def verification_row_counts(row: Any, *, retire: bool = False) -> bool:
     - A derived-recompute row (``DERIVED_RECOMPUTE_METHOD``, MODEL-577) counts only on a fact
       target whose id names a ``DERIVED_FACETS`` facet, with either ``retire``: on a page fact
       it is never a second key. The snapshot also checks the fact's own facet (``_verdicts``).
+    - A release row (``STALE_HOLD_RELEASE_METHOD``, MODEL-603) never counts, on either rule:
+      ``decision.stale_hold_release`` reads it as the record of a release, never as a verdict.
+    - Under the private rule, a ``key-value-match@1`` ``mismatch`` whose diff says only that the
+      model's name was not found never counts (MODEL-603): the reader was abstaining, and now
+      abstains (``KeyValueExtractor``). This is the documented release of the holds that bug
+      made. A diff that names a sibling model or any other field still counts.
 
     ``retire=False`` keeps the rule before MODEL-491 (the same-family rule only). That is for the
     engine's frozen public data image alone, which is frozen as filed and reproduced byte for
@@ -185,6 +191,8 @@ def verification_row_counts(row: Any, *, retire: bool = False) -> bool:
                                field(verifier, "model_family")):
         return False
     methods = {str(get("method") or ""), field(verifier, "method")}
+    if STALE_HOLD_RELEASE_METHOD in methods:
+        return False  # a release record (MODEL-603) is never a verdict, on either rule
     target = get("target")
     if DERIVED_RECOMPUTE_METHOD in methods:
         def part(name: str) -> str:
@@ -204,7 +212,48 @@ def verification_row_counts(row: Any, *, retire: bool = False) -> bool:
     if methods & LABEL_MATCHERS and str(value_hash_ or "") == _NULL_HASH \
             and (field(collector, "agent"), str(get("date") or "")) == ROUND_ONE:
         return False
+    if name_not_found_row(row):
+        return False
     return True
+
+
+def name_not_found_row(row: Any) -> bool:
+    """Whether a logged row is a ``key-value-match@1`` ``mismatch`` whose diff says only that the
+    model's name was not found (MODEL-603): the reader abstaining, logged as a mismatch."""
+    get = row.get if isinstance(row, Mapping) else (lambda k, d=None: getattr(row, k, d))
+    verifier = get("verifier")
+    method = verifier.get("method") if isinstance(verifier, Mapping) \
+        else getattr(verifier, "method", None)
+    return str(get("outcome")) == "mismatch" \
+        and KEY_VALUE_MATCH in {str(get("method") or ""), str(method or "")} \
+        and _name_not_found(get("diff"))
+
+
+#: The key-value reader (``decision.verify.KeyValueExtractor``). Before MODEL-603 it logged a
+#: ``mismatch`` when it only failed to find the model's name on a page.
+KEY_VALUE_MATCH = "key-value-match@1"
+#: A release row (MODEL-603, ``decision.stale_hold_release``): it records that a stale mismatch
+#: was released on a new two-family agreement. It is never a verdict, on any rule.
+STALE_HOLD_RELEASE_METHOD = "stale-hold-release@1"
+
+
+def _name_not_found(diff: Any) -> bool:
+    """Whether a logged diff says only that the reader did not find the model's name: every
+    entry is a ``model`` diff that found nothing (MODEL-603). Such a row was the key-value
+    reader abstaining, so under the private rule it never decides a value (the documented
+    release of the holds that bug made). A diff that cannot be read, or names anything else (a
+    sibling model, a value, a unit, a condition), is a real mismatch and keeps counting."""
+    import json
+
+    if not isinstance(diff, str):
+        return False
+    try:
+        entries = json.loads(diff)
+    except ValueError:
+        return False
+    return isinstance(entries, list) and bool(entries) and all(
+        isinstance(e, dict) and e.get("field") == "model" and "found" in e
+        and e.get("found") is None for e in entries)
 
 
 class Verification(Record):

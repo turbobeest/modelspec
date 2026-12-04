@@ -462,6 +462,14 @@ class RankedLog(dict):
     from its caller, never by looking the switch up (MODEL-491)."""
 
     retire: bool = False
+    #: MODEL-603: the release records (``decision.stale_hold_release``) in log order. They are
+    #: never verdicts; ``held_rows`` reads them only with ``release_inputs`` attached.
+    releases: tuple[dict[str, Any], ...] = ()
+    release_inputs: Any = None
+    #: MODEL-603: the latest key-value "name not found" mismatch per key that the private rule
+    #: no longer counts (``decision.model.name_not_found_row``). Never a verdict: kept only so a
+    #: held listing read in such a verdict's clearing epoch still resolves (``held_list``).
+    abstained: dict[tuple[str, str, str], dict[str, Any]] = {}
 
 
 def _recompute_row(v: Mapping[str, Any]) -> bool:
@@ -931,6 +939,14 @@ class _Compiler:
         self.rejected: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}
         self.retire = inputs.retire_rsp
         self.log = self._verification_log(inputs.verifications, retire=self.retire)
+        if self.retire and inputs.board_registry is not None:
+            # MODEL-603: on the private data, a stale mismatch a new two-family agreement
+            # released is checked against the attempt log and the source registry rows.
+            from decision.stale_hold_release import ReleaseInputs, attach
+
+            attach(self.log, ReleaseInputs(lambda: self._clearing_log(),
+                                           dict(inputs.board_registry.sources),
+                                           self._clearing_cutoff()))
         #: (subject, facet) of each standing listed held fact (``decision.held_list``), resolved
         #: on first use, once every attempt and clearing input is set.
         self._held_listed: set[tuple[str, str]] | None = None
@@ -989,17 +1005,31 @@ class _Compiler:
     def _verification_log(
         rows: Iterable[Any], *, retire: bool = False,
     ) -> RankedLog:
+        from decision.model import name_not_found_row
+        from decision.stale_hold_release import is_release_row
+
         latest = RankedLog()
         latest.retire = retire
+        releases = []
+        abstained: dict[tuple[str, str, str], tuple[str, int, dict[str, Any]]] = {}
         for i, raw in enumerate(rows):
             v = _as_dict(raw)
+            if is_release_row(v):
+                releases.append(v)  # a release record, never a verdict (MODEL-603)
             if not _counts(v, retire=retire):
+                if retire and name_not_found_row(v):
+                    target = v["target"]
+                    akey = (target["kind"], target["id"], str(target.get("value_hash") or ""))
+                    if akey not in abstained or (str(v["date"]), i + 1) >= abstained[akey][:2]:
+                        abstained[akey] = (str(v["date"]), i + 1, v)
                 continue
             target = v["target"]
             key = (target["kind"], target["id"], str(target.get("value_hash") or ""))
             entry = (str(v["date"]), i + 1, v)
             if key not in latest or entry[:2] >= latest[key][:2]:
                 latest[key] = entry
+        latest.releases = tuple(releases)
+        latest.abstained = {key: row for key, (_, _, row) in abstained.items()}
         return latest
 
     def _unordered(self, kind: str, facet_id: Any) -> bool:

@@ -137,9 +137,12 @@ def test_same_family_readers_are_refused_before_any_read(data, readers):
 
 
 def test_a_disagreement_in_the_epoch_blocks_the_correction(data):
+    # The split's readers are the readers asked now (MODEL-603: a split by a changed reader
+    # pair is re-read; ``test_model603_verify_gate`` covers that).
     gate.seed(data, complete=True, agreed=False, readers=[
-        {"reader_id": "codex", "family": "gpt-5", "version": "1", "value": AGREED},
-        {"reader_id": "claude", "family": "claude-sonnet-5", "version": "1", "value": ["text"]}])
+        {"reader_id": "codex", "family": "gpt-5", "version": "1.0", "value": AGREED},
+        {"reader_id": "claude", "family": "claude-sonnet-5", "version": "1.0",
+         "value": ["text"]}])
     refused("prior_attempt_disagreed")
 
 

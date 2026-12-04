@@ -137,11 +137,65 @@ def _canonical(value: Any, facet_id: str) -> str:
     return canonical(value, facet_id)
 
 
+def reader_pair(items: Any) -> frozenset[tuple[str, str, str]] | None:
+    """The ``(reader_id, family, version)`` of exactly two distinct readers (an attempt line's
+    ``readers``, or the gate's ``Reader`` objects), or ``None`` when that cannot be read."""
+    if not isinstance(items, (list, tuple)) or len(items) != 2:
+        return None
+    pair = set()
+    for item in items:
+        get = item.get if isinstance(item, Mapping) else (lambda k, i=item: getattr(i, k, None))
+        ident = tuple(get(k) for k in ("reader_id", "family", "version"))
+        if not all(isinstance(part, str) and part.strip() for part in ident):
+            return None
+        pair.add(ident)
+    return frozenset(pair) if len(pair) == 2 else None
+
+
+def split_set_aside(split: Mapping[str, Any], pair: frozenset[tuple[str, str, str]] | None
+                    ) -> bool:
+    """Whether a re-read by the readers ``pair`` sets the logged ``split`` aside (MODEL-603):
+    ``split`` is a complete attempt made through the harness whose two readers, both recorded,
+    did not agree, and ``pair`` is not the pair that split: a reader's id, family or version
+    changed since. A malformed or incomplete line, a look-alike (``agreed`` not ``False``), a
+    seeded split whose blindness was never proven (``harness`` not ``True``), or a split by the
+    very same readers is never set aside: the same readers re-asked are a retry, not a re-read."""
+    if not (isinstance(split, Mapping) and split.get("complete") is True
+            and split.get("agreed") is False and split.get("harness") is True):
+        return False
+    own = reader_pair(split.get("readers"))
+    return own is not None and pair is not None and own != pair
+
+
+def stale_splits(entries: Sequence[Mapping[str, Any]]) -> set[int]:
+    """The positions in ``entries`` (log order) of the splits a later complete attempt in
+    ``entries`` set aside (MODEL-603): its reader pair is readable and is the pair of no split
+    logged before it (``split_set_aside`` of each). A pair that split once never sets a split
+    aside, so alternating between two pairs re-reads nothing. That later attempt still counts on
+    its own: a split by the new pair blocks, and so does an agreement on another value."""
+    out: set[int] = set()
+    for m, later in enumerate(entries):
+        if not (isinstance(later, Mapping) and later.get("complete") is True):
+            continue
+        pair = reader_pair(later.get("readers"))
+        before = [n for n in range(m) if isinstance(entries[n], Mapping)
+                  and entries[n].get("complete") and not entries[n].get("agreed")]
+        if pair is None or any(reader_pair(entries[n].get("readers")) == pair for n in before):
+            continue
+        out.update(n for n in before if split_set_aside(entries[n], pair))
+    return out
+
+
 def epoch_problem(entries: Sequence[Mapping[str, Any]], value: Any, facet_id: str) -> str | None:
     """A disagreement recorded among ``entries``: a complete attempt that did not agree, or any
-    recorded answer (agreed, or inside an incomplete attempt) that is not ``value``."""
+    recorded answer (agreed, or inside an incomplete attempt) that is not ``value``. A split a
+    later complete attempt by a changed reader pair set aside (``stale_splits``, MODEL-603) is
+    no disagreement; that later attempt counts as any other."""
     want = _canonical(value, facet_id)
-    for entry in entries:
+    stale = stale_splits(entries)
+    for n, entry in enumerate(entries):
+        if n in stale:
+            continue
         if entry.get("complete"):
             if entry.get("agreed") is not True:
                 return "a complete attempt in the epoch did not agree"

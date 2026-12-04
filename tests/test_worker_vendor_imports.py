@@ -52,6 +52,9 @@ BUILD_TIME = {
     ("decision/snapshot.py", "decision.hold_evidence"),
     # Board-reading rulings (MODEL-569) are checked while the snapshot is compiled, as facts' are.
     ("decision/snapshot.py", "decision.board_ruling"),
+    # Stale-hold releases (MODEL-603) are checked while the snapshot is compiled, against the
+    # same attempt log; the Worker never compiles a snapshot.
+    ("decision/snapshot.py", "decision.stale_hold_release"),
     # The v1 graph export and a type annotation; see the comment at the import.
     ("pipeline/ranking.py", "schema.graph"),
     ("pipeline/ranking.py", "schema.card"),
