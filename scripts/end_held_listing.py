@@ -69,12 +69,22 @@ def main(argv: list[str] | None = None) -> int:
     sources = {sid: str(s.url) for sid, s in load_sources(root / "registry/sources.yaml").items()}
     clearings, history = clearing_inputs(root)
     cutoff = ruling_cutoff(None)
+    from decision.hold_evidence import REFUSALS_FILE, read_legacy, read_refusals
+
+    refusals = read_refusals(root / REFUSALS_FILE) if (root / REFUSALS_FILE).is_file() else []
+    legacy = read_legacy(root)
+    from decision.held_list import evidence_problem
+
+    problem = evidence_problem(entry, log=log, refusals=refusals, legacy=legacy)
+    if problem is not None:
+        return done(f"the listing's own evidence: {problem}")
     common = dict(log=log, verdicts=verdicts, sources=sources, cutoff=cutoff,
-                  clearings=clearings, history=history)
+                  clearings=clearings, history=history, refusals=refusals, legacy=legacy)
     if ended(entry, fact, **common):
         out["outcome"] = "ended"
         return done(None)
-    at = refiled_at(fact, args.subject, **common)
+    at = refiled_at(fact, args.subject, **{k: v for k, v in common.items()
+                                           if k not in ("refusals", "legacy")})
     if at is None:
         return done("the fact as filed rests on no admitted record")
     if at <= (_at(entry["recorded_at"]) or at):
