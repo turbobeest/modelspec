@@ -289,8 +289,8 @@ def released(fact: Mapping[str, Any], key: Sequence[str], verdict: Mapping[str, 
 
 
 def unbacked(fact: Mapping[str, Any], ranked: Any,
-             held: Sequence[tuple[Sequence[str], Mapping[str, Any]]]
-             ) -> list[tuple[tuple[str, str, str], dict[str, Any]]]:
+             held: Sequence[tuple[Sequence[str], Mapping[str, Any]]],
+             ids: Any = ()) -> list[tuple[tuple[str, str, str], dict[str, Any]]]:
     """The hold a fact's release block claims to release, when the test does not pass for it: the
     verdict it names, found among the ranked log's verdicts or its set-aside "name not found"
     rows (``RankedLog.abstained``), or the block's own target when none matches. Empty when the
@@ -303,6 +303,11 @@ def unbacked(fact: Mapping[str, Any], ranked: Any,
         key = (str(target["kind"]), str(target["id"]), str(target["value_hash"]))
     except (KeyError, TypeError):
         return [(("fact", "", ""), {"outcome": "mismatch", "target": target})]
+    if key[1] not in set(ids):
+        # A block that names another fact's verdict releases nothing here: it is this fact's
+        # own unbacked claim, and holds it.
+        return [(("fact", next(iter(sorted(ids)), ""), key[2]),
+                 {"outcome": "mismatch", "target": dict(target)})]
     if any(tuple(k) == key for k, _ in held):
         return []
     want = hold.get("verdict_sha256")

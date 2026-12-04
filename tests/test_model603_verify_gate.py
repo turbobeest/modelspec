@@ -622,3 +622,27 @@ def test_a_release_block_is_checked_even_when_its_verdict_no_longer_counts(held)
     forged = json.loads(json.dumps(out.fact))
     forged["derivation"]["cited_change"]["hold_release"]["agreement"] = "sha256:" + "0" * 64
     assert len(holds(held, forged)) == 1
+
+
+def test_a_copied_agreement_line_never_sets_a_split_aside(held):
+    """A byte-identical copy of the agreement, after a split, is the same reading: it does not
+    set the split aside, so the release is refused."""
+    split = json.dumps({**json.loads(agreement_line(at="2026-12-04T01:00:00+00:00",
+                                                    other="2026-05-01", agreed=False)),
+                        "readers": [{"reader_id": "codex", "family": "gpt-5", "version": "2.0",
+                                     "value": VALUE},
+                                    {"reader_id": "claude", "family": "claude-sonnet-5",
+                                     "version": "1.0", "value": "2026-05-01"}]}, sort_keys=True)
+    held.attempt_lines = [agreement_line(), split, agreement_line()]
+    held.write()
+    assert prepared(held).problem is not None
+
+
+def test_a_release_block_for_another_fact_holds_this_one(held):
+    out = prepared(held)
+    file_release(held, out)
+    other = json.loads(json.dumps(out.fact))
+    other["id"] = f"{SUBJECT}#model.lifecycle"
+    other["facet"] = "model.lifecycle"
+    with stating_private(True):
+        assert len(quarantine_rows((f"{SUBJECT}#model.lifecycle",), other, held.root)) == 1

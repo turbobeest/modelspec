@@ -199,8 +199,12 @@ def stale_splits(entries: Sequence[Mapping[str, Any]],
     That later attempt still counts on its own: a split by the new pair blocks, and so does an
     agreement on another value."""
     out: set[int] = set()
+    seen: set[str] = set()
     for m, later in enumerate(entries):
-        if not _harness_attempt(later) or (setter is not None and not setter(later)):
+        spelled = _json(later) if isinstance(later, Mapping) else ""
+        copy = spelled in seen  # a copy of an earlier line is that reading, not a re-read
+        seen.add(spelled)
+        if copy or not _harness_attempt(later) or (setter is not None and not setter(later)):
             continue
         pair = reader_pair(later.get("readers"))
         before = [n for n in range(m) if isinstance(entries[n], Mapping)

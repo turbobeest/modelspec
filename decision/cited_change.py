@@ -706,7 +706,7 @@ def held_rows(latest: Mapping[tuple[str, str, str], Any], fact_ids: Sequence[str
 
         held = [(key, row) for key, row in held if not released(fact, key, row, ranked)]
         if release_block(fact) is not None:
-            held = sorted([*held, *unbacked(fact, ranked, held)], key=lambda item: item[0])
+            held = sorted([*held, *unbacked(fact, ranked, held, ids)], key=lambda item: item[0])
     return held
 
 
