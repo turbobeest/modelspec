@@ -379,3 +379,18 @@ def test_the_filer_picks_the_latest_split_by_instant_not_by_spelling(data):
     (data.root / "benchmarks").mkdir(exist_ok=True)
     index = load_built_snapshot(build_snapshot(collect_repo(data.root, private=True)))
     assert index.fact(SUBJECT, CW).value == 1000000
+
+
+def test_resolved_splits_at_one_instant_must_have_read_one_copy(data):
+    at = (datetime.now(UTC) - timedelta(minutes=30)).replace(microsecond=0)
+    newer = COPY + b"More text.\n"
+    data.attempt_lines = [split_line(data.epoch, at=at.isoformat(), page=newer),
+                          split_line(data.epoch, at=at.astimezone(
+                              __import__("datetime").timezone(timedelta(hours=2))).isoformat())]
+    data.write()
+    refuses(data, "section_invalid")
+    refuses(data, "section_invalid", copy=newer)
+    line = ruling_line(data, resolves=[attempt_id(a) for a in resolved(data)])
+    line[SECTION] = cut_section(newer, START, END)
+    assert ruling_problem(line, attempts=resolved(data), sources=urls(data),
+                          today=date.today())[0] == "section_invalid"

@@ -648,6 +648,10 @@ def section_problem(ruling: Mapping[str, Any],
     if not isinstance(section, Mapping) or set(section) != set(SECTION_FIELDS):
         return "section_invalid", f"a section has exactly {len(SECTION_FIELDS)} fields"
     latest = max(resolved, key=lambda a: _at(a) or datetime.min.replace(tzinfo=UTC))
+    # Attempts at one instant are one "latest": they must have read one copy, so whichever the
+    # fact cites (``source_copies``) is the copy the section is cut from.
+    if len({a.get("page_sha256") for a in resolved if _at(a) == _at(latest)}) != 1:
+        return "section_invalid", "resolved attempts at the latest instant read different copies"
     text, start, end = section.get("text"), section.get("start"), section.get("end")
     if section.get("page_sha256") != latest.get("page_sha256") \
             or not _HEX.fullmatch(str(section.get("page_sha256") or "")):

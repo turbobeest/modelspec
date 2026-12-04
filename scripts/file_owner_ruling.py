@@ -386,7 +386,10 @@ def plan(*, data_dir: Path, subject: str, facet: str, value: Any, state: str, ru
         # The latest by instant, as ``section_problem`` picks it (never by the time's spelling).
         latest = max(read, key=lambda a: zoned(a) or datetime.min.replace(tzinfo=UTC),
                      default=None)
-        if latest is None or hashlib.sha256(copy).hexdigest() != latest.get("page_sha256"):
+        tied = {a.get("page_sha256") for a in read if latest is not None
+                and zoned(a) == zoned(latest)}
+        if latest is None or len(tied) != 1 \
+                or hashlib.sha256(copy).hexdigest() != latest.get("page_sha256"):
             raise Refused("section_invalid", "the copy is not the one the latest resolved split "
                           "read")
         try:
