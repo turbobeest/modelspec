@@ -158,17 +158,23 @@ DEPLOY_LIKE = re.compile(
 )
 # Rule 6 by credential (MODEL-596). Fail closed: a named secret deploys unless it
 # is listed here with what the workflows use it for. Adding one is a reviewed
-# decision; no name DEPLOY_SECRET matches may be added.
+# decision; no name DEPLOY_SECRET matches may be added. A token that can start a
+# workflow (a dispatch token) is never listed: what it starts may write or spend.
+# Not covered: a token kept in `vars.*` or fetched at run time is invisible here.
 NON_DEPLOY_SECRETS = {
     "ACCURACY_ALERT_TOKEN": "writes the private accuracy alert issue",
     "GITHUB_TOKEN": "its scopes are the job's permissions, which DEPLOY_SCOPES checks",
     "INDEXNOW_KEY": "the IndexNow site key, sent to search engines after a deploy",
-    "MODELSPEC_DATA_DISPATCH_TOKEN": "dispatches the private workflows",
-    "MODELSPEC_DATA_TOKEN": "fetches the private data repository",
+    "MODELSPEC_DATA_TOKEN": (
+        "a fine-grained token with read-only Contents and Actions on the private data"
+        " repository only (Actions read-only since 2026-12-02; docs/design/data-split.md)"
+    ),
     "MODELSPEC_SIGNALS_READ_KEY": "reads the signals API",
     "MODELSPEC_SMOKE_API_KEY": "calls the public API as a keyed client",
-    "MODELSPEC_SNAPSHOT_ED25519_KEY": "signs snapshots during the build",
-    "MODELSPEC_SNAPSHOT_KEY": "signs snapshots during the build",
+    "MODELSPEC_SNAPSHOT_ED25519_KEY": (
+        "signs what the public site serves; a signing key cannot deploy or write"
+    ),
+    "MODELSPEC_SNAPSHOT_KEY": "signs what the public site serves; a signing key cannot deploy or write",
 }
 # GITHUB_TOKEN scopes that can publish: push and releases, packages, Pages,
 # deployments, the OIDC token that trusted publishing and cloud deploys use, and
@@ -1935,12 +1941,15 @@ def test_reviewed_secrets_read_scopes_and_prose_are_not_deploy_credentials(job) 
     assert deploy_credential_failures("o.yml", _other(j=job)) == []
 
 
-def test_the_jobs_holding_a_repository_write_token_carry_the_marker() -> None:
+def test_the_jobs_holding_a_repository_write_or_dispatch_token_carry_the_marker() -> None:
     workflows = _workflows()
     for name, job_name in [
         ("automerge.yml", "enable"),
         ("data-lag.yml", "lag"),
         ("release-breakdown.yml", "draft"),
+        ("curation-gate.yml", "dispatch"),
+        ("release-watch.yml", "dispatch"),
+        ("release-signals-gate.yml", "pending"),
     ]:
         job = _jobs(workflows[name])[job_name]
         assert job.get(PRIVILEGED_MARK) is True, (name, job_name)
@@ -1952,3 +1961,18 @@ def test_no_reviewed_non_deploy_secret_has_a_deploy_name() -> None:
     for secret, reason in NON_DEPLOY_SECRETS.items():
         assert reason.strip() and secret == secret.upper(), secret
         assert not DEPLOY_SECRET.search(secret), secret
+
+
+@pytest.mark.parametrize(
+    "secret", ["MODELSPEC_DATA_DISPATCH_TOKEN", "DATA_DISPATCH_TOKEN", "WORKFLOW_TRIGGER_TOKEN"]
+)
+def test_a_dispatch_token_is_a_deploy_credential(secret) -> None:
+    run = "gh workflow run w.yml --repo o/private --ref main"
+    job = _job({"run": run, "env": {"GH_TOKEN": "${{ secrets.%s }}" % secret}})
+    workflow = _other(j=job)
+    assert secret not in NON_DEPLOY_SECRETS
+    assert deploy_credential_failures("o.yml", workflow)
+    assert routing_failures({"o.yml": workflow}, frozenset())
+    job[PRIVILEGED_MARK] = True
+    assert deploy_credential_failures("o.yml", workflow) == []
+    assert _holds_privilege(workflow, job)
