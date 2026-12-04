@@ -696,13 +696,17 @@ def held_rows(latest: Mapping[tuple[str, str, str], Any], fact_ids: Sequence[str
     held = sorted(((key, dict(row)) for key, (_, _, row) in latest.items()
                    if key[0] == kind and (key[1] in ids or (owns is not None and owns(key[1])))
                    and row.get("outcome") != "verified"), key=lambda item: item[0])
-    if held and kind == "fact" and getattr(ranked, "release_inputs", None) is not None:
+    if kind == "fact" and getattr(ranked, "release_inputs", None) is not None:
         # MODEL-603: a stale mismatch a new two-family agreement released, by the one test the
         # gate and the build ask (``stale_hold_release.release_problem``), holds the fact no
-        # more. Only a caller that attached the attempt log and source rows can release one.
-        from decision.stale_hold_release import released
+        # more. Only a caller that attached the attempt log and source rows can release one. A
+        # fact that claims a release is held by the verdict it names unless the test passes,
+        # whether or not that verdict still counts.
+        from decision.stale_hold_release import release_block, released, unbacked
 
         held = [(key, row) for key, row in held if not released(fact, key, row, ranked)]
+        if release_block(fact) is not None:
+            held = sorted([*held, *unbacked(fact, ranked, held)], key=lambda item: item[0])
     return held
 
 

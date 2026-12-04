@@ -189,16 +189,18 @@ def _harness_attempt(entry: Any) -> bool:
                               for r in readers]) is None
 
 
-def stale_splits(entries: Sequence[Mapping[str, Any]]) -> set[int]:
+def stale_splits(entries: Sequence[Mapping[str, Any]],
+                 setter: Callable[[Mapping[str, Any]], bool] | None = None) -> set[int]:
     """The positions in ``entries`` (log order) of the splits a later complete attempt in
     ``entries`` set aside (MODEL-603): it is a harness attempt by two distinct known families
     with its hashes (``_harness_attempt``), and its reader pair is the pair of no split logged
-    before it (``split_set_aside`` of each). A pair that split once never sets a split
-    aside, so alternating between two pairs re-reads nothing. That later attempt still counts on
-    its own: a split by the new pair blocks, and so does an agreement on another value."""
+    before it (``split_set_aside`` of each); ``setter``, when given, must also accept it. A pair
+    that split once never sets a split aside, so alternating between two pairs re-reads nothing.
+    That later attempt still counts on its own: a split by the new pair blocks, and so does an
+    agreement on another value."""
     out: set[int] = set()
     for m, later in enumerate(entries):
-        if not _harness_attempt(later):
+        if not _harness_attempt(later) or (setter is not None and not setter(later)):
             continue
         pair = reader_pair(later.get("readers"))
         before = [n for n in range(m) if isinstance(entries[n], Mapping)

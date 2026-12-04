@@ -593,3 +593,32 @@ def test_the_private_build_reads_the_sources_a_release_needs(held):
     file_release(held, out)
     assert collect_repo(held.root, private=True).release_sources["note"]["publisher"] == "acme"
     assert collect_repo(held.root, private=False).release_sources == {}
+
+
+def test_an_agreed_absence_never_erases_a_split_since_the_hold(held):
+    pair_b = [{"reader_id": "codex", "family": "gpt-5", "version": "2.0", "value": None},
+              {"reader_id": "claude", "family": "claude-sonnet-5", "version": "1.0",
+               "value": None}]
+    split = agreement_line(at="2026-12-04T01:00:00+00:00", other="2026-05-01", agreed=False)
+    absence = json.dumps({**json.loads(agreement_line(at="2026-12-04T02:00:00+00:00")),
+                          "agreed_value": None, "readers": pair_b}, sort_keys=True)
+    held.attempt_lines = [agreement_line(), split, absence]
+    held.write()
+    assert prepared(held).problem is not None
+
+
+def test_a_release_block_is_checked_even_when_its_verdict_no_longer_counts(held):
+    held.log_rows = [mismatch_row(NAME_NOT_FOUND, fact_id=f"{SUBJECT}#{RD}",
+                                  value_hash="sha256:" + "f" * 64)]
+    held.write()
+    out = prepared(held)
+    assert out.problem is None
+    held.facts = [out.fact]  # filed without its release row
+    held.write()
+    assert len(holds(held)) == 1
+    held.log_rows.append(json.loads(out.row.model_dump_json()))
+    held.write()
+    assert holds(held) == []
+    forged = json.loads(json.dumps(out.fact))
+    forged["derivation"]["cited_change"]["hold_release"]["agreement"] = "sha256:" + "0" * 64
+    assert len(holds(held, forged)) == 1

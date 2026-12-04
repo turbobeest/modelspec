@@ -156,7 +156,10 @@ def since_problem(log: Any, subject: str, facet: str, day: date, value: Any,
         at = _at(entry.get("at"))
         if at is None or at.astimezone(UTC).date() >= day:
             entries.append(entry)
-    stale = stale_splits(entries)
+    # A split is set aside only by a later re-read that agreed on the released value: an agreed
+    # absence, which is no reading here, never erases a disagreement.
+    stale = stale_splits(entries, lambda later: later.get("agreed") is True
+                         and _canonical(later.get("agreed_value"), facet) == want)
     for n, entry in enumerate(entries):
         if entry.get("complete") is True:
             if n in stale:
@@ -283,6 +286,32 @@ def released(fact: Mapping[str, Any], key: Sequence[str], verdict: Mapping[str, 
                                cutoff=inputs.cutoff) is None
     except (KeyError, TypeError, ValueError, AttributeError, OSError):
         return False
+
+
+def unbacked(fact: Mapping[str, Any], ranked: Any,
+             held: Sequence[tuple[Sequence[str], Mapping[str, Any]]]
+             ) -> list[tuple[tuple[str, str, str], dict[str, Any]]]:
+    """The hold a fact's release block claims to release, when the test does not pass for it: the
+    verdict it names, found among the ranked log's verdicts or its set-aside "name not found"
+    rows (``RankedLog.abstained``), or the block's own target when none matches. Empty when the
+    release stands, or when that verdict is already in ``held``."""
+    from decision.quarantine_clearing import verdict_sha256
+
+    hold = release_block(fact) or {}
+    target = hold.get("target")
+    try:
+        key = (str(target["kind"]), str(target["id"]), str(target["value_hash"]))
+    except (KeyError, TypeError):
+        return [(("fact", "", ""), {"outcome": "mismatch", "target": target})]
+    if any(tuple(k) == key for k, _ in held):
+        return []
+    want = hold.get("verdict_sha256")
+    candidates = [entry[2] for k, entry in ranked.items() if k == key] \
+        + [row for k, row in (getattr(ranked, "abstained", None) or {}).items() if k == key]
+    row = next((dict(r) for r in candidates if verdict_sha256(r) == want), None)
+    if row is not None and released(fact, key, row, ranked):
+        return []
+    return [(key, row or {"outcome": "mismatch", "target": dict(target)})]
 
 
 def gate_inputs(root: str | Path) -> ReleaseInputs | None:
