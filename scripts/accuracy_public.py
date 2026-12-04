@@ -62,10 +62,11 @@ def _over_undetermined_limit(details: object) -> str:
 def _other_fail_causes(details: object) -> list[str]:
     """Counts for the data-fidelity fail causes that are not failures (MODEL-553).
 
-    A shell page (MODEL-519), a hop refused at the terms register (MODEL-509) and
-    an assessed sample short of N each fail the layer with zero failures. Without
-    their counts the public line reads as a fail with nothing wrong. Each is shown
-    only when it fired, so a line without one is unchanged.
+    A shell page (MODEL-519), an unreadable terms register and an assessed sample
+    short of N each fail the layer with zero failures. Without their counts the public
+    line reads as a fail with nothing wrong. A hop refused at the terms register
+    (MODEL-509) is shown too, though since MODEL-608 it is counted, not failed. Each is
+    shown only when it fired, so a line without one is unchanged.
     """
     if not isinstance(details, Mapping):
         return []
@@ -76,6 +77,9 @@ def _other_fail_causes(details: object) -> list[str]:
     refused = _stored_count(details, "redirect_unclassified")
     if refused:
         parts.append(f"refused at the terms register {refused}")
+    unreadable = _stored_count(details, "terms_register_unreadable")
+    if unreadable:
+        parts.append(f"terms register unreadable {unreadable}")
     assessed = _stored_count(details, "actual_sample_size")
     wanted = _stored_count(details, "requested_sample_size")
     if assessed is not None and wanted is not None and assessed < wanted:

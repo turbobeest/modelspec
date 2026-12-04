@@ -2787,6 +2787,22 @@ def test_the_gate_comparison_wins_at_the_limit(over: bool, word: str) -> None:
     assert f"over the undetermined limit: {word}." in text
 
 
+def test_m608_the_public_line_counts_an_unreadable_register() -> None:
+    from scripts.accuracy_public import _public_summary
+
+    text = _public_summary(
+        "data_fidelity", "fail",
+        {"verified": 12, "mismatch": 0, "unreachable": 0, "undetermined": 1},
+        {"redirect_unclassified": 0, "terms_register_unreadable": 3,
+         "actual_sample_size": 12, "requested_sample_size": 12},
+    )
+
+    assert text == (
+        "failures 0; mismatches 0; unreachable 0; undetermined 1; "
+        "over the undetermined limit: no; terms register unreadable 3."
+    )
+
+
 def test_a_fidelity_line_without_those_causes_is_unchanged() -> None:
     from scripts.accuracy_public import _public_summary
 
@@ -3223,17 +3239,99 @@ def test_compare_approved_answers_rejects_two_report_files(tmp_path: Path, capsy
     assert not paths[3].exists()
 
 
-def test_m509_a_refused_hop_is_its_own_diagnostic_and_fails_the_layer(
-    tmp_path: Path, monkeypatch,
-) -> None:
-    result, _unread, _queue, _log = _run_fidelity_fetch(
+def test_m509_a_refused_hop_is_its_own_diagnostic_and_is_undetermined(tmp_path: Path) -> None:
+    """MODEL-608: a draw whose every failed source was refused at the terms register is
+    undetermined (redirect_unclassified), never unreachable: no request, no reading."""
+    result, unread, queue, log = _run_fidelity_fetch(
         tmp_path, {"plain": _text_source("plain", "http")},
         [_sourced("lab/refused#context", "plain")],
         {"https://example.test/plain": FetchResult(
             "unreachable", error="redirect_unclassified:unknown.example")},
     )
-    assert result.details[0]["sources"][0]["error_category"] == "redirect_unclassified"
+    row = result.details[0]
+    assert row["sources"][0]["error_category"] == "redirect_unclassified"
+    assert row["sources"][0]["copy_ref"] is None
+    assert unread == {("fact", "lab/refused#context"): "redirect_unclassified"}
+    assert (row["outcome"], row["reason"]) == ("undetermined", "redirect_unclassified")
+    assert result.status == "pass"
+    assert result.counts["unreachable"] == 0
+    assert queue.recrawl_requests() == []
+    assert log.latest() == {}
 
+
+@pytest.mark.parametrize("fetch", ["http", "rendered"])
+def test_m608_a_refusal_is_named_before_render_required(tmp_path: Path, fetch: str) -> None:
+    """Every failed source refused: the reason is the refusal, even on rendered sources."""
+    sources = {sid: _text_source(sid, fetch) for sid in ("one", "two")}
+    claim = _sourced("lab/both#context", "one")
+    claim = replace(claim, sources=(*claim.sources, *_sourced(
+        "lab/both#context", "two").sources))
+    refused = FetchResult("unreachable", error="redirect_unclassified:unknown.example")
+    result, unread, _queue, _log = _run_fidelity_fetch(
+        tmp_path, sources, [claim],
+        {"https://example.test/one": refused, "https://example.test/two": refused},
+    )
+    assert unread == {("fact", "lab/both#context"): "redirect_unclassified"}
+    assert (result.details[0]["outcome"], result.details[0]["reason"]) == (
+        "undetermined", "redirect_unclassified")
+
+
+def test_m608_a_refused_source_beside_a_failed_one_still_fails_the_draw(
+    tmp_path: Path,
+) -> None:
+    """A refusal excuses only itself: any other failed source keeps the draw unreachable."""
+    sources = {sid: _text_source(sid, "http") for sid in ("refused", "broken")}
+    claim = _sourced("lab/mixed#context", "refused")
+    claim = replace(claim, sources=(*claim.sources, *_sourced(
+        "lab/mixed#context", "broken").sources))
+    result, unread, _queue, _log = _run_fidelity_fetch(
+        tmp_path, sources, [claim],
+        {"https://example.test/refused": FetchResult(
+            "unreachable", error="redirect_unclassified:unknown.example"),
+         "https://example.test/broken": _FORBIDDEN},
+    )
+    assert unread[("fact", "lab/mixed#context")] != "redirect_unclassified"
+    assert result.details[0]["outcome"] == "unreachable"
+    assert result.status == "fail"
+
+
+def test_m608_a_refused_hop_is_counted_not_failed(tmp_path: Path, monkeypatch) -> None:
+    """MODEL-608: a hop to a host with no class is refused before the request. The layer
+    counts and reports it and replaces the draw, but the refusal alone does not fail it."""
+    public, private, _lag = _public_and_private_fidelity(tmp_path, monkeypatch)
+    from decision import sources as source_module
+
+    registry = public / "registry" / "sources.yaml"
+    data = yaml.safe_load(registry.read_text())
+    data["sources"].append(_text_source("refused", "http").model_dump(mode="json"))
+    registry.write_text(yaml.safe_dump(data))
+    _file_verified(public, _sourced("lab/refused#context", "refused"), date(2026, 10, 6))
+    monkeypatch.setattr(source_module, "Fetcher", lambda: _FetchResults({
+        "https://example.test/refused": FetchResult(
+            "unreachable", error="redirect_unclassified:unknown.example"),
+        "https://example.test/lag": FetchResult(
+            "ok", 200, body=b"Model: Model\ncontext: 20\n", content_type="text/plain"),
+        "https://example.test/plain": FetchResult(
+            "ok", 200, body=_PAGE, content_type="text/plain"),
+    }))
+    layer = accuracy.data_fidelity(
+        public, as_of=date(2026, 10, 13), config=accuracy.load_config().data_fidelity,
+        seed="model335", private_data_root=private)
+    assert layer.status == "pass", layer.summary
+    assert layer.details["redirect_unclassified"] == 1
+    assert layer.details["terms_register_unreadable"] == 0
+    assert layer.details["undetermined_reasons"]["redirect_unclassified"] == 1
+    assert layer.details["actual_sample_size"] == 12
+    assert layer.counts["unreachable"] == 0
+    assert "1 source(s) were refused at the terms register" in layer.summary
+    row = next(row for row in layer.details["sample"]
+               if row["target"] == "fact:lab/refused#context")
+    assert (row["outcome"], row["reason"]) == ("undetermined", "redirect_unclassified")
+
+
+def test_m608_an_unreadable_terms_register_still_fails_the_layer(
+    tmp_path: Path, monkeypatch,
+) -> None:
     public, private, _lag = _public_and_private_fidelity(tmp_path / "layer", monkeypatch)
     from decision import sources as source_module
 
@@ -3247,5 +3345,6 @@ def test_m509_a_refused_hop_is_its_own_diagnostic_and_fails_the_layer(
         public, as_of=date(2026, 10, 13), config=accuracy.load_config().data_fidelity,
         seed="model335", private_data_root=private)
     assert layer.status == "fail"
-    assert layer.details["redirect_unclassified"] == 1
-    assert "refused at the terms register" in layer.summary
+    assert layer.details["terms_register_unreadable"] == 1
+    assert layer.details["redirect_unclassified"] == 0
+    assert "the terms register could not be read" in layer.summary
