@@ -1276,6 +1276,23 @@ class _Compiler:
                 self._held_listed = listed
         return self._held_listed
 
+    def _held_at_cutoff(self, sid: str, facet_id: str) -> bool:
+        """Whether a held listing of this fact stands at this build's cutoff
+        (``held_listed``) and its latest listing, the one ``held_list.standing`` decides on,
+        was recorded on or before that cutoff (UTC day). A listing recorded later is unknown
+        to this build and holds nothing in it (MODEL-610)."""
+        if (sid, facet_id) not in self.held_listed():
+            return False
+        from decision.held_list import _at
+
+        latest = None
+        for entry in self.inputs.held or ():
+            entry = _as_dict(entry)
+            if (str(entry.get("subject")), str(entry.get("facet"))) == (sid, facet_id):
+                latest = entry
+        at = _at((latest or {}).get("recorded_at"))
+        return at is not None and at.astimezone(UTC).date() <= self._clearing_cutoff()
+
     def _clearing_cutoff(self) -> date:
         from decision.owner_ruling import ruling_cutoff
 
@@ -1645,11 +1662,21 @@ class _Compiler:
             self.seen_ids.add(("fact", f"{sid}#{facet_id}"))
             if f.get("id"):
                 self.seen_ids.add(("fact", str(f["id"])))
-            if not self._ruling_known(sid, f) and (sid, facet_id) not in self.held_listed():
+            if not self._ruling_known(sid, f):
+                if self._held_at_cutoff(sid, facet_id):
+                    # A listing recorded by this build's cutoff that stands at it (#1242) wins
+                    # (MODEL-610): the fact is held as of that date, not a gap. Its sources are
+                    # never read, as for the gap below.
+                    self._check_facet(facet_id, kind)
+                    if state not in FACT_STATES:
+                        raise SnapshotBuildError(
+                            f"{sid}: {facet_id} has an unknown state {state!r}")
+                    if facet_id in row or (sid, facet_id) in self.rejected:
+                        raise SnapshotBuildError(f"{sid}: {facet_id} is stated twice")
+                    self._reject((sid, facet_id), HELD_LISTED, [])
+                    continue
                 # A ruled fact this build does not know yet (MODEL-551) is withheld before its
                 # citation is read, so its gap names the facet and a count, never a source.
-                # A listing that stands at this build's cutoff (#1242) wins (MODEL-610): the
-                # fact is held as of that date, by the held branch below, not a gap.
                 self._reject((sid, facet_id), "invalid_citation", [])
                 continue
             if f.get("effective_from") is not None or f.get("effective_until") is not None:

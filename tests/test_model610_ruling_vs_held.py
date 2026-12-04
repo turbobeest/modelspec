@@ -3,8 +3,8 @@
 A ruled fact whose ruling is dated after a build's cutoff is not known to that build
 (``_Compiler._ruling_known``, MODEL-551). When a held listing of that fact stands at the cutoff
 (#1242: its end comes only after it), the fact is served as held as of that date, not as a gap.
-With no standing listing, the later ruling still leaves a gap; a ruling on or before the cutoff
-still files the fact. Every fixture is synthetic.
+With no standing listing, or one recorded after the cutoff, the later ruling still leaves a
+gap; a ruling on or before the cutoff still files the fact. Every fixture is synthetic.
 """
 
 import json
@@ -12,12 +12,12 @@ import socket
 from datetime import UTC, datetime, timedelta
 
 import pytest
+
+import tests.test_model603_verify_gate as base
 from decision.cited_change import fact_epoch
 from decision.held_list import HELD_FILE, end_after_refile
 from decision.quarantine_clearing import line_hash
 from decision.snapshot import HELD_LISTED, _compile, collect_repo
-
-import tests.test_model603_verify_gate as base
 from tests import test_model607_retained_ruling as r607
 from tests.test_model603_held_listing_end import bound, listing
 from tests.test_model603_verify_gate import SUBJECT
@@ -49,8 +49,8 @@ def data(tmp_path, monkeypatch):
     return found
 
 
-def list_held(data):
-    entry = listing(CW, at=LISTED_AT, value_hash=bound(262144, CW),
+def list_held(data, at=LISTED_AT):
+    entry = listing(CW, at=at, value_hash=bound(262144, CW),
                     line=line_hash(data.attempt_lines[0]))
     entry["reason"] = "split"
     (data.root / HELD_FILE).write_text(json.dumps(entry, sort_keys=True) + "\n")
@@ -71,7 +71,7 @@ def test_a_later_ruled_fact_with_a_standing_listing_is_held_at_a_past_cutoff(dat
     list_held(data)
     rule_and_end(data)
     c = compiled(data, PAST)
-    assert c.rejected[(SUBJECT, CW)][0] == HELD_LISTED
+    assert c.rejected[(SUBJECT, CW)] == (HELD_LISTED, ())  # its sources are never read
     assert CW not in c.facts.get(SUBJECT, {})
     assert (SUBJECT, CW) in c.held_listed()
 
@@ -82,6 +82,15 @@ def test_a_later_ruled_fact_with_no_listing_is_still_a_gap(data):
     assert c.rejected[(SUBJECT, CW)] == ("invalid_citation", ())  # no source named
     assert CW not in c.facts.get(SUBJECT, {})
     assert c.held_listed() == set()
+
+
+def test_a_listing_recorded_after_the_cutoff_holds_nothing_there(data):
+    """A listing the past build could not know yet does not hide its gap."""
+    list_held(data, at=(NOW - timedelta(minutes=30)).replace(microsecond=0).isoformat())
+    rule_and_end(data)
+    c = compiled(data, PAST)
+    assert c.rejected[(SUBJECT, CW)] == ("invalid_citation", ())
+    assert CW not in c.facts.get(SUBJECT, {})
 
 
 def test_a_ruling_on_or_before_the_cutoff_still_files(data):
