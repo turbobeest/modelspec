@@ -229,6 +229,83 @@ def _refusal_problem(entry: Mapping[str, Any], fact: Mapping[str, Any], refusals
     return None
 
 
+def evidence_problem(entry: Mapping[str, Any], *, log: Any, refusals: Sequence[str] = (),
+                     legacy: Sequence[str] = ()) -> str | None:
+    """Why a listing's own evidence is not a hold the gate logged, or ``None`` (MODEL-603): the
+    checks of ``entry_problem`` that do not depend on the fact as filed now, so they still hold
+    after the fact is re-filed. The line is exactly one gate-written refusal line, or one
+    attempt line the gate tagged with the listing's reason (or an untagged legacy read), for the
+    listing's fact, on the listing's value, logged no later than the listing."""
+    from types import SimpleNamespace
+
+    from decision.cited_change import _check_identities
+    from decision.hold_evidence import REFUSAL_FIELDS, REFUSAL_RULE, hold_kind
+    from decision.model import fact_verification_value, matching_value_hashes
+    from decision.owner_ruling import loads
+    from decision.quarantine_clearing import _canonical, line_hash
+    from decision.retained_correction import _unordered
+
+    facet = str(entry.get("facet"))
+    listed_at = _at(entry.get("recorded_at"))
+    if listed_at is None:
+        return "the held line has no zoned time"
+    if entry.get("reason") == "refused":
+        raws = [raw for raw in refusals if line_hash(raw) == entry.get("line")]
+        if len(raws) != 1:
+            return "the held line's refusal is not a line of the refusal log"
+        try:
+            refusal = loads(raws[0])
+        except ValueError:
+            return "the refusal line cannot be read"
+        if not isinstance(refusal, Mapping) or set(refusal) != set(REFUSAL_FIELDS) \
+                or refusal.get("rule") != REFUSAL_RULE or refusal.get("kind") != "refusal" \
+                or (refusal.get("subject"), refusal.get("facet"), refusal.get("fact_id")) \
+                != (entry.get("subject"), entry.get("facet"), entry.get("fact_id")) \
+                or refusal.get("value_hash") != entry.get("value_hash"):
+            return "the refusal line is not the gate's refusal of the listed fact and value"
+        at = _at(refusal.get("at"))
+        if not refusal.get("reason") or at is None or at > listed_at:
+            return "the refusal line names no reason, or is later than the listing"
+        return None
+    raws = [raw for raw in log.lines if line_hash(raw) == entry.get("line")]
+    if len(raws) != 1:
+        return "the held line's attempt is not a line of the attempt log"
+    attempt = loads(raws[0])
+    if (attempt.get("subject"), attempt.get("facet")) != (entry.get("subject"), facet):
+        return "the attempt line is for another fact"
+    if hold_kind(log, raws[0], legacy=legacy) != entry.get("reason"):
+        return "the attempt line is not one the gate tagged with this reason, nor a legacy read"
+    if attempt.get("complete") is not True or attempt.get("harness") is not True \
+            or not all(_HEX64.fullmatch(str(attempt.get(k) or ""))
+                       for k in ("prompt_sha256", "page_sha256", "text_sha256")):
+        return "the attempt line is not a complete harness attempt with its hashes"
+    readers = attempt.get("readers")
+    if not isinstance(readers, list) or len(readers) != 2 \
+            or not all(isinstance(r, Mapping) and "value" in r for r in readers) \
+            or _check_identities([SimpleNamespace(**{k: r.get(k) for k in
+                                                     ("reader_id", "family", "version")})
+                                  for r in readers]) is not None:
+        return "the attempt's readers are not two distinct known families"
+    answers = [_canonical(r["value"], facet) for r in readers]
+    if entry.get("reason") == "split" and not (attempt.get("agreed") is False
+                                                and answers[0] != answers[1]):
+        return "a split hold names an attempt whose readers did not disagree"
+    if entry.get("reason") == "silent" and not (attempt.get("agreed") is True
+                                                 and attempt.get("agreed_value") is None
+                                                 and all(r["value"] is None for r in readers)):
+        return "a silent hold names an attempt whose readers did not both find nothing"
+    at = _at(attempt.get("at"))
+    if at is None or at > listed_at:
+        return "the attempt line is later than the listing"
+    if "filed_value" in attempt:
+        known = fact_verification_value({"facet": facet, "value": attempt["filed_value"],
+                                         "state": "known"})
+        if not matching_value_hashes(known, [str(entry.get("value_hash"))],
+                                     unordered=_unordered(facet)):
+            return "the attempt was read against another value than the listed one"
+    return None
+
+
 def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, str], Any],
              log: Any, verdicts: Mapping[tuple[str, str, str], Any],
              clearings: Sequence[Mapping[str, Any]] = (), sources: Mapping[str, str] | None = None,
@@ -250,7 +327,7 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
         # MODEL-603: a listing whose fact was re-filed after it through an admitted record, with
         # the end recorded in the verification log, has ended: it neither stands nor fails.
         common = dict(log=log, verdicts=verdicts, sources=sources or {}, history=history or {},
-                      clearings=clearings)
+                      clearings=clearings, refusals=refusals, legacy=legacy)
         if ended(entry, fact, cutoff=cutoff, **common):
             continue
         # A listing that ends only after this build's cutoff (its admitted re-file, its end row, or
@@ -488,7 +565,8 @@ def _listing_shape(entry: Mapping[str, Any]) -> bool:
 def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
           verdicts: Mapping[tuple[str, str, str], Any], sources: Mapping[str, str],
           history: Mapping[str, Sequence[Mapping[str, Any]]], cutoff: Any,
-          clearings: Sequence[Mapping[str, Any]] = ()) -> bool:
+          clearings: Sequence[Mapping[str, Any]] = (), refusals: Sequence[str] = (),
+          legacy: Sequence[str] = ()) -> bool:
     """Whether a listing has ended (MODEL-603): its fact, at the listing's location, was
     re-filed through an admitted record (``refiled_at``) whose agreement is later than the
     listing, and the verification log records the end (``end_row``): a row on the listing's
@@ -501,7 +579,8 @@ def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
     )
     from decision.retained_correction import _unordered
 
-    if fact is None or not _listing_shape(entry):
+    if fact is None or not _listing_shape(entry) \
+            or evidence_problem(entry, log=log, refusals=refusals, legacy=legacy) is not None:
         return False
     subject, facet, fact_id = entry.get("subject"), entry.get("facet"), entry.get("fact_id")
     if not isinstance(subject, str) or fact_id != f"{subject}#{facet}" \

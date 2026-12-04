@@ -16,6 +16,7 @@ from decision import cited_change as gate_module
 from decision.cited_change import cited_change, lookup, retained_agreement
 from decision.cited_reader import ATTEMPTS_FILE
 from decision.held_list import END_AGENT, end_row, is_end_row, standing
+from decision.hold_evidence import REFUSALS_FILE, read_refusals
 from decision.model import verification_row_counts
 from decision.owner_ruling import read_json_log
 from decision.quarantine_clearing import AttemptLog
@@ -75,11 +76,34 @@ def bound(value, facet=FACET, state="known"):
 LISTED = {FACET: bound(FILED), RD: bound("2026-08-12", RD)}
 
 
-def listing(facet, *, at=EARLY, fact_id=None, value_hash=None):
+def refusal(facet, value_hash, at, fact_id=None):
+    """The gate's own refusal line for the listed fact and value (``hold_evidence``), logged once
+    in the data directory the fixture names, before the listing; its line hash."""
+    import os
+    from pathlib import Path
+
+    from decision.hold_evidence import REFUSALS_FILE, log_refusal, read_refusals, refusal_line
+    from decision.quarantine_clearing import line_hash
+
+    subject, _, fct = (fact_id or f"{SUBJECT}#{facet}").partition("#")
+    line = refusal_line(subject=subject, facet=fct, value_hash=value_hash, reason="quarantined",
+                        epoch="initial", source_id="readme", fetched=False,
+                        at=datetime.fromisoformat(at) - timedelta(hours=1))
+    path = Path(os.environ["MODELSPEC_DATA_DIR"]) / REFUSALS_FILE
+    want = json.dumps(line, sort_keys=True)
+    raws = read_refusals(path) if path.is_file() else []
+    if not any(json.loads(r) == line for r in raws):
+        log_refusal(line)
+        raws = read_refusals(path)
+    return line_hash(next(r for r in raws if json.loads(r) == line)) if want else None
+
+
+def listing(facet, *, at=EARLY, fact_id=None, value_hash=None, line=None):
+    value_hash = value_hash or LISTED[facet]
     return {"rule": "held-fact@1", "subject": SUBJECT, "facet": facet,
-            "fact_id": fact_id or f"{SUBJECT}#{facet}",
-            "value_hash": value_hash or LISTED[facet],
-            "reason": "refused", "line": "sha256:" + "2" * 64, "verdicts": [],
+            "fact_id": fact_id or f"{SUBJECT}#{facet}", "value_hash": value_hash,
+            "reason": "refused",
+            "line": line or refusal(facet, value_hash, at, fact_id), "verdicts": [],
             "recorded_at": at}
 
 
@@ -97,7 +121,9 @@ def check(data, facet, entry=None, fact=None, cutoff=None):
     sources = {r["id"]: r["url"] for r in data.sources}
     return standing([entry], fact_at=lambda s, f: fact if f == facet else None,
                     log=AttemptLog.read(data.root / ATTEMPTS_FILE), verdicts=ranked,
-                    sources=sources, history={}, cutoff=cutoff or CUTOFF)
+                    sources=sources, history={}, cutoff=cutoff or CUTOFF,
+                    refusals=read_refusals(data.root / REFUSALS_FILE)
+                    if (data.root / REFUSALS_FILE).is_file() else [])
 
 
 def end(data, facet, *, entry=None, on=None):
@@ -167,7 +193,8 @@ def test_a_stale_hold_release_ends_the_listing(held):
 
 def test_a_forged_end_row_on_a_fact_never_refiled_ends_nothing(data):
     end(data, FACET)
-    assert check(data, FACET)[1] != []
+    # The end row is ignored: the listing resolves and stands, exactly as without it.
+    assert check(data, FACET) == ({(SUBJECT, FACET)}, [])
 
 
 def test_an_end_row_dated_before_the_agreement_ends_nothing(data):
@@ -247,7 +274,7 @@ def test_a_release_whose_row_is_missing_does_not_end_the_listing(held):
 
 def test_the_end_row_is_never_a_verdict():
     fact = {"facet": FACET, "value": FILED, "state": "known"}
-    row = json.loads(end_row(entry=listing(FACET), fact=fact,
+    row = json.loads(end_row(entry=listing(FACET, line="sha256:" + "2" * 64), fact=fact,
                              on=date(2026, 12, 4)).model_dump_json())
     assert is_end_row(row) and row["verifier"]["agent"] == END_AGENT
     assert not verification_row_counts(row, retire=False)
@@ -272,8 +299,9 @@ def test_the_script_appends_the_end_row_to_the_month_segment(data):
 
 
 @pytest.mark.parametrize("facet", [FACET])
-def test_a_listing_on_a_fact_not_refiled_fails_as_before(data, facet):
-    assert check(data, facet)[1] != []
+def test_a_listing_on_a_fact_not_refiled_resolves_or_fails_as_before(data, facet):
+    assert check(data, facet) == ({(SUBJECT, facet)}, [])
+    assert check(data, facet, listing(facet, line="sha256:" + "2" * 64))[1] != []
 
 
 def test_a_malformed_end_row_ends_nothing(data):
@@ -343,9 +371,11 @@ def test_a_refile_before_the_cutoff_with_its_end_after_it_stands(data):
 
 
 def test_an_orphaned_listing_still_fails_a_past_dated_build(data):
-    """No admitted re-file at any time: the listing fails as before, at any cutoff."""
-    end(data, FACET)
-    assert check(data, FACET, cutoff=PAST)[1] != []
+    """No gate-logged hold, or no admitted re-file at any time: the listing fails as before,
+    at any cutoff."""
+    orphan = listing(FACET, line="sha256:" + "2" * 64)
+    end(data, FACET, entry=orphan)
+    assert check(data, FACET, orphan, cutoff=PAST)[1] != []
     refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
                                     readers=pair(), request=serve()))
     forged = card_fact(data, FACET)
@@ -360,3 +390,14 @@ def test_an_end_row_naming_another_listing_still_fails_a_past_dated_build(data):
                                     readers=pair(), request=serve()))
     end(data, FACET, entry=listing(FACET, at="2026-10-01T00:00:00+00:00"))
     assert check(data, FACET, cutoff=PAST)[1] != []
+
+
+def test_a_listing_whose_own_evidence_is_forged_never_ends_or_stands(data):
+    """An end row and a valid re-file do not rescue a listing that names no gate-logged hold:
+    it fails a past-dated build and a current one, as it always did."""
+    refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
+                                    readers=pair(), request=serve()))
+    forged = listing(FACET, line="sha256:" + "2" * 64)
+    end(data, FACET, entry=forged)
+    for cutoff in (PAST, None):
+        assert check(data, FACET, forged, cutoff=cutoff)[1] != []
