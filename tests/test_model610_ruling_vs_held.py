@@ -25,7 +25,7 @@ from tests.test_model603_verify_gate import SUBJECT
 CW = r607.CW
 NOW = datetime.now(UTC)
 TODAY = NOW.date()
-PAST = TODAY - timedelta(days=1)  # after the split and the listing, before the ruling
+PAST = TODAY - timedelta(days=2)  # the listing's day: after the split, before the ruling
 SPLIT_AT = (NOW - timedelta(days=3)).replace(microsecond=0).isoformat()
 LISTED_AT = (NOW - timedelta(days=2)).replace(microsecond=0).isoformat()
 
@@ -86,7 +86,7 @@ def test_a_later_ruled_fact_with_no_listing_is_still_a_gap(data):
 
 def test_a_listing_recorded_after_the_cutoff_holds_nothing_there(data):
     """A listing the past build could not know yet does not hide its gap."""
-    list_held(data, at=(NOW - timedelta(minutes=30)).replace(microsecond=0).isoformat())
+    list_held(data, at=(NOW - timedelta(days=1)).replace(microsecond=0).isoformat())  # PAST+1
     rule_and_end(data)
     c = compiled(data, PAST)
     assert c.rejected[(SUBJECT, CW)] == ("invalid_citation", ())
