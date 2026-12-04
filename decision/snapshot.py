@@ -1645,9 +1645,11 @@ class _Compiler:
             self.seen_ids.add(("fact", f"{sid}#{facet_id}"))
             if f.get("id"):
                 self.seen_ids.add(("fact", str(f["id"])))
-            if not self._ruling_known(sid, f):
+            if not self._ruling_known(sid, f) and (sid, facet_id) not in self.held_listed():
                 # A ruled fact this build does not know yet (MODEL-551) is withheld before its
                 # citation is read, so its gap names the facet and a count, never a source.
+                # A listing that stands at this build's cutoff (#1242) wins (MODEL-610): the
+                # fact is held as of that date, by the held branch below, not a gap.
                 self._reject((sid, facet_id), "invalid_citation", [])
                 continue
             if f.get("effective_from") is not None or f.get("effective_until") is not None:
