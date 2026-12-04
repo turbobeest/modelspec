@@ -421,9 +421,13 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
     - a cite-only reconfirmation (``reconfirmation.reconfirmation_problem``);
     - a cite-only gate filing (rule ``cited_change.RULE``): the first logged complete harness
       agreement by two distinct known families on the filed value, on a cite-only page, whose
-      page, text, prompt, readers and copy are the block's (``quarantine_clearing._block_is``).
+      page, text, prompt, readers and copy are the block's (``quarantine_clearing._block_is``);
+    - an owner's ruling (MODEL-607, ``ruled_at``): the fact stands on its ruling by the build's
+      own test (``owner_ruling.admits`` and ``stands_at``, with the ``RulingInputs`` the caller
+      attached to ``verdicts`` as ``ruling_inputs``), and the time is its claim's filing.
     """
     from decision import cited_change
+    from decision.owner_ruling import has_ruling
     from decision.quarantine_clearing import _at as at_of
     from decision.reconfirmation import is_reconfirmation, reconfirmation_problem
     from decision.retained_correction import (
@@ -442,6 +446,9 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
         release_problem,
     )
 
+    if has_ruling(fact):
+        return ruled_at(fact, subject, getattr(verdicts, "ruling_inputs", None), sources=sources,
+                        cutoff=cutoff)
     block = cited_change.cited_change_block(fact)
     if block is None:
         return None
@@ -502,6 +509,39 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
     if at is None or (cutoff is not None and at.astimezone(UTC).date() > cutoff):
         return None
     return at
+
+
+def ruled_at(fact: Mapping[str, Any], subject: str, inputs: Any, *,
+             sources: Mapping[str, str], cutoff: Any) -> datetime | None:
+    """When a ruled fact was filed on its ruling (MODEL-607): the time of the latest ``collected``
+    event of its ruling's claim, when the fact stands on that ruling by the build's own test
+    (``owner_ruling.admits``, and ``stands_at`` the cutoff), else ``None``. ``inputs`` is the
+    ``owner_ruling.RulingInputs`` the caller read; without them nothing is admitted."""
+    from decision.owner_ruling import (
+        RulingInputs,
+        _event_time,
+        _exact,
+        admits,
+        ruling_cutoff,
+        stands_at,
+    )
+
+    if not isinstance(inputs, RulingInputs):
+        return None
+    day = cutoff if cutoff is not None else ruling_cutoff(None)
+    try:
+        if not stands_at(fact, subject, day, inputs) or not admits(
+                fact, subject, rulings=inputs.rulings, attempts=inputs.attempts, sources=sources,
+                verdicts=inputs.verdicts, claims=inputs.claims, reopened=inputs.reopened,
+                history=inputs.history, legacy=inputs.legacy):
+            return None
+        fid = f"{subject}#{fact.get('facet')}"
+        claim = inputs.claims.get(fid)
+        times = [_event_time(e) for e in inputs.history.get(fid, ())
+                 if e.get("event") == "collected" and _exact(e.get("claim")) == _exact(claim)]
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return None
+    return max(times) if times else None
 
 
 #: The fields of a block the rule-15 gate writes (``cited_change._record``).
@@ -719,7 +759,7 @@ def end_after_refile(data_dir: str | Path, subject: str, facet: str, *, write: b
     from decision.cited_change import VERIFICATION_LOG, lookup
     from decision.cited_reader import ATTEMPTS_FILE
     from decision.hold_evidence import REFUSALS_FILE, read_legacy, read_refusals
-    from decision.owner_ruling import read_json_log, ruling_cutoff
+    from decision.owner_ruling import read_json_log, read_ruling_inputs, ruling_cutoff
     from decision.quarantine_clearing import AttemptLog
     from decision.retained_correction import clearing_inputs
     from decision.snapshot import _Compiler
@@ -745,8 +785,11 @@ def end_after_refile(data_dir: str | Path, subject: str, facet: str, *, write: b
     cutoff = ruling_cutoff(None)
 
     def ranked() -> Any:
-        return attach(_Compiler._verification_log(read_json_log(root / VERIFICATION_LOG),
-                                                  retire=True), gate_inputs(root, cutoff))
+        log = attach(_Compiler._verification_log(read_json_log(root / VERIFICATION_LOG),
+                                                 retire=True), gate_inputs(root, cutoff))
+        # MODEL-607: a ruled fact's listing ends on its ruling, by the build's own test.
+        log.ruling_inputs = read_ruling_inputs(root, private=True)
+        return log
 
     log = AttemptLog.read(root / ATTEMPTS_FILE)
     sources = {sid: str(s.url) for sid, s in load_sources(root / "registry/sources.yaml").items()}

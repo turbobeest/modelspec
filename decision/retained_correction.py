@@ -18,6 +18,11 @@ these hold:
 3. No disagreement is logged in that epoch: every complete attempt there agreed, on this value,
    and every answer recorded there, complete or not, is this value
    (``quarantine_clearing.epoch_problem``).
+   MODEL-607 (orchestrator 2026-12-04, J11): the agreement may be an agreed absence (both
+   readers answered, and both found the page does not state the value), which corrects the
+   filed value to ``not_disclosed``. It is the same line, tagged ``correction`` by the gate,
+   and every other condition holds unchanged; an absence never stands in for an answer a
+   reader did not give (an incomplete attempt is no agreement).
 4. Not a licence fact and not a facet the registry classes as identity (``identity: true``; S15
    keeps both the owner's), not a fact that
    carries an owner's ruling or a quarantine clearing, and not a held fact: no value of the
@@ -144,8 +149,15 @@ def correction_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
         return "a licence fact or an identity field is the owner's"
     if has_ruling(fact) or "clearing_epoch" in block:
         return "a ruled or cleared fact is not corrected"
-    if fact.get("state") != "known" or fact.get("value") is None:
-        return "a correction files a known value"
+    # MODEL-607: a correction files a known value, or ``not_disclosed`` (no value) on two
+    # readers' agreed absence; the agreement below must be on exactly that.
+    absent = fact.get("state") == "not_disclosed" and fact.get("value") is None
+    if not absent and (fact.get("state") != "known" or fact.get("value") is None):
+        return "a correction files a known value or an agreed absence"
+    if absent and any(not isinstance(r, Mapping) or r.get("value") is not None
+                      or r.get("finding") != "not_stated"
+                      for r in (block.get("readers") or [None])):
+        return "an absence correction's readers each state the page does not state it"
     try:
         held = unresolved_holds(fact, subject, verdicts=verdicts, log=log, ids=ids)
     except (KeyError, TypeError, AttributeError, ValueError):

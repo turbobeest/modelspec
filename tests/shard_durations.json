@@ -241,6 +241,8 @@
   "tests/test_model603_held_listing_end.py": 3.0,
   "tests/test_model603_verify_gate.py": 2.0,
   "tests/test_model605_hold_rows.py": 1.5,
+  "tests/test_model607_absence_correction.py": 0.86,
+  "tests/test_model607_retained_ruling.py": 0.51,
   "tests/test_model_143_facts.py": 20.232,
   "tests/test_model_160_evidence.py": 5.774,
   "tests/test_model_162_audit.py": 0.003,

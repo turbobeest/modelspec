@@ -1257,6 +1257,11 @@ class _Compiler:
                         narrowed.get(name, ()), lambda r, n=name: _card_identity(n, r)).items()
                         if key[0] not in kept_subjects})
                 facts.update(kept)
+                # MODEL-607: a ruled fact's listing ends on its ruling, by the same test.
+                try:
+                    self.log.ruling_inputs = self._ruling_inputs()
+                except AttributeError:
+                    pass  # a plain mapping carries none: a ruled listing stands
                 listed, problems = standing(
                     self.inputs.held, fact_at=lambda s, fa: facts.get((s, fa)),
                     log=self._clearing_log(), verdicts=self.log,
@@ -1629,6 +1634,8 @@ class _Compiler:
             raise SnapshotBuildError(f"facet {facet_id!r} is used on both a {seen} and a {kind}")
 
     def _add_facts(self, sid: str, kind: str, facts: Iterable[Any]) -> None:
+        from decision.citation import citation_of
+        from decision.owner_ruling import retaining_ruling
         from decision.reconfirmation import is_reconfirmation, reconfirmation_problem
         from decision.retained_correction import is_confirmation, is_correction
 
@@ -1698,6 +1705,10 @@ class _Compiler:
                         else fact_citation(f, self.sources, self.source_cache)
                 else:
                     citation = fact_citation(f, self.sources, self.source_cache)
+                    if citation is None and retaining_ruling(f):
+                        # A ruling on a retaining page (MODEL-607) is cited through its ruling
+                        # only: ``_ruling_refused`` below asks the ruling's own test.
+                        citation = citation_of(f, self.sources, self.source_cache)
                 if citation is not None:
                     Fact.model_validate({**f, "verification": None},
                                         context={"registry": self.registry})

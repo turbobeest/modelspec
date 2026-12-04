@@ -266,6 +266,7 @@ def load_models(root: Path | None = None, *, as_of: date | None = None,
         RepeatedKeyError,
         has_ruling,
         read_ruling_inputs,
+        retaining_ruling,
         ruling_refused,
         served_fact,
     )
@@ -305,6 +306,12 @@ def load_models(root: Path | None = None, *, as_of: date | None = None,
             valid = True
             try:
                 citation = fact_citation(fact, sources, store if has_ruling(fact) else None)
+                if citation is None and retaining_ruling(fact):
+                    # A ruling on a retaining page (MODEL-607): cited through its ruling only,
+                    # which ``ruling_refused`` below tests, as the snapshot does.
+                    from decision.citation import citation_of
+
+                    citation = citation_of(fact, sources, store)
             except ValueError:
                 # Fail closed for this fact only (MODEL-420): never shown as
                 # verified, and one bad citation does not stop the build.
@@ -428,6 +435,17 @@ def _held_standing(root: Path, directory: Path, private: bool,
     from decision.sources import load_sources
 
     log, verdicts, cutoff = _correction_inputs(root, as_of, private)
+    from decision.owner_ruling import RepeatedKeyError, read_ruling_inputs
+
+    try:
+        # MODEL-607: a ruled fact's listing ends on its ruling, as the snapshot decides it.
+        verdicts.ruling_inputs = read_ruling_inputs(root, private=private)
+    except RepeatedKeyError as error:
+        raise LoadError(str(error)) from None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise LoadError(f"owner rulings: {type(error).__name__}") from None
+    except AttributeError:
+        pass  # a plain mapping carries none: a ruled listing stands
     clearings, history = _clearing_inputs(root)
     sources = {sid: str(source.url) for sid, source in
                load_sources(root / "registry" / "sources.yaml").items()}
