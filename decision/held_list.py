@@ -247,6 +247,11 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
     out: set[tuple[str, str]] = set()
     for key, entry in latest.items():
         fact = fact_at(*key)
+        # MODEL-603: a listing whose fact was re-filed after it through an admitted record, with
+        # the end recorded in the verification log, has ended: it neither stands nor fails.
+        if ended(entry, fact, log=log, verdicts=verdicts, sources=sources or {},
+                 history=history or {}, cutoff=cutoff, clearings=clearings):
+            continue
         problem = entry_problem(entry, fact=fact, log=log, verdicts=verdicts, refusals=refusals,
                                 legacy=legacy)
         if problem is not None:
@@ -256,6 +261,197 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
                          sources=sources or {}, history=history or {}, cutoff=cutoff):
             out.add(key)
     return out, problems
+
+
+END_AGENT = "modelspec-held-list"
+
+
+def is_end_row(row: Any) -> bool:
+    """Whether a logged row is a held-listing end record (by its method or its verifier's)."""
+    from decision.model import HELD_LISTING_END_METHOD
+
+    if not isinstance(row, Mapping):
+        return False
+    verifier = row.get("verifier")
+    return HELD_LISTING_END_METHOD in {
+        row.get("method"), verifier.get("method") if isinstance(verifier, Mapping) else None}
+
+
+def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
+               verdicts: Mapping[tuple[str, str, str], Any], sources: Mapping[str, str],
+               cutoff: Any, clearings: Sequence[Mapping[str, Any]] = (),
+               history: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+               ) -> datetime | None:
+    """When the fact, as filed now, was filed through an admitted record (MODEL-603): the time of
+    the logged two-reader agreement its ``cited_change`` block rests on, by the test the build
+    applies to that kind of record, or ``None``. The admitted records:
+
+    - a stale-hold release (``stale_hold_release.release_problem``, with the release inputs the
+      caller attached to ``verdicts``);
+    - a retained-page correction (``retained_correction.correction_problem``);
+    - a retained-page confirmation, a confirmed absence included
+      (``retained_correction.confirmation_problem``);
+    - a cite-only reconfirmation (``reconfirmation.reconfirmation_problem``);
+    - a cite-only gate filing (rule ``cited_change.RULE``): the first logged complete harness
+      agreement by two distinct known families on the filed value, on a cite-only page, whose
+      page, text, prompt, readers and copy are the block's (``quarantine_clearing._block_is``).
+    """
+    from decision import cited_change
+    from decision.quarantine_clearing import _at as at_of
+    from decision.quarantine_clearing import _block_is, agreement_problem
+    from decision.reconfirmation import is_reconfirmation, reconfirmation_problem
+    from decision.retained_correction import (
+        _agreement_index,
+        _confirmation_index,
+        confirmation_problem,
+        correction_problem,
+        is_confirmation,
+        is_correction,
+    )
+    from decision.retention import cite_only_status
+    from decision.stale_hold_release import (
+        ReleaseInputs,
+        _first_index,
+        release_block,
+        release_problem,
+    )
+
+    block = cited_change.cited_change_block(fact)
+    if block is None:
+        return None
+    facet = str(fact.get("facet"))
+    ids = tuple(i for i in (fact.get("id"), f"{subject}#{facet}") if isinstance(i, str))
+    common = dict(log=log, verdicts=verdicts, sources=sources, cutoff=cutoff, ids=ids)
+    index: int | None = None
+    try:
+        hold = release_block(fact)
+        if hold is not None:
+            inputs = getattr(verdicts, "release_inputs", None)
+            if not isinstance(inputs, ReleaseInputs):
+                return None
+            from decision.quarantine_clearing import verdict_sha256
+
+            target = hold.get("target") or {}
+            key = (str(target.get("kind")), str(target.get("id")), str(target.get("value_hash")))
+            if key[1] not in ids:
+                return None
+            rows = [entry[2] for k, entry in verdicts.items() if k == key] + [
+                row for k, row in (getattr(verdicts, "abstained", None) or {}).items()
+                if k == key]
+            row = next((r for r in rows if verdict_sha256(r) == hold.get("verdict_sha256")),
+                       None)
+            if row is None or release_problem(
+                    fact, subject, key, row, log=log, sources=inputs.sources,
+                    releases=tuple(getattr(verdicts, "releases", ()) or ()),
+                    cutoff=cutoff) is not None:
+                return None
+            index = _first_index(log, hold.get("agreement"))
+        elif is_correction(fact):
+            if correction_problem(fact, subject, history=history, **common) is not None:
+                return None
+            index = _agreement_index(fact, log)
+        elif is_confirmation(fact):
+            if confirmation_problem(fact, subject, clearings=clearings, history=history,
+                                    **common) is not None:
+                return None
+            index = _confirmation_index(fact, subject, log=log, sources=sources, history=history)
+        elif is_reconfirmation(fact):
+            if reconfirmation_problem(fact, subject, **common) is not None:
+                return None
+            index = _first_index(log, block.get("agreement"))
+        elif block.get("rule") == cited_change.RULE and "clearing_epoch" not in block:
+            for n, attempt in enumerate(log.entries):
+                if (attempt.get("subject"), attempt.get("facet")) != (subject, facet):
+                    continue
+                if agreement_problem(attempt, fact.get("value"), facet) is None \
+                        and cite_only_status(attempt.get("url")) is True \
+                        and _block_is(fact, block, attempt, sources=sources):
+                    index = n
+                    break
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return None
+    if index is None:
+        return None
+    at = at_of(log.entries[index].get("at"))
+    if at is None or (cutoff is not None and at.astimezone(UTC).date() > cutoff):
+        return None
+    return at
+
+
+def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
+          verdicts: Mapping[tuple[str, str, str], Any], sources: Mapping[str, str],
+          history: Mapping[str, Sequence[Mapping[str, Any]]], cutoff: Any,
+          clearings: Sequence[Mapping[str, Any]] = ()) -> bool:
+    """Whether a listing has ended (MODEL-603): its fact, at the listing's location, was
+    re-filed through an admitted record (``refiled_at``) whose agreement is later than the
+    listing, and the verification log records the end (``end_row``): a row on the listing's
+    fact id and the fact's current value, dated on or after that agreement's UTC day and on or
+    before the cutoff. Without both, the listing resolves or fails as before."""
+    from decision.model import (
+        HELD_LISTING_END_METHOD,
+        fact_verification_value,
+        matching_value_hashes,
+    )
+    from decision.retained_correction import _unordered
+
+    if fact is None or set(entry) != set(FIELDS):
+        return False
+    subject, facet, fact_id = entry.get("subject"), entry.get("facet"), entry.get("fact_id")
+    if not isinstance(subject, str) or fact_id != f"{subject}#{facet}" \
+            or fact.get("id") not in (None, fact_id) or str(fact.get("facet")) != facet:
+        return False
+    listed_at = _at(entry.get("recorded_at"))
+    if listed_at is None:
+        return False
+    at = refiled_at(fact, subject, log=log, verdicts=verdicts, sources=sources, cutoff=cutoff,
+                    clearings=clearings, history=history)
+    if at is None or at <= listed_at:
+        return False
+    from datetime import date
+
+    value = fact_verification_value(fact)
+    for row in getattr(verdicts, "ends", ()) or ():
+        target, verifier = row.get("target"), row.get("verifier")
+        if not isinstance(target, Mapping) or not isinstance(verifier, Mapping):
+            continue
+        try:
+            day = date.fromisoformat(str(row.get("date")))
+        except ValueError:
+            continue
+        if target.get("kind") == "fact" and target.get("id") == fact_id \
+                and verifier.get("agent") == END_AGENT \
+                and row.get("method") == HELD_LISTING_END_METHOD \
+                and row.get("outcome") == "verified" \
+                and day >= at.astimezone(UTC).date() and day >= listed_at.astimezone(UTC).date() \
+                and (cutoff is None or day <= cutoff) \
+                and matching_value_hashes(value, [str(target.get("value_hash") or "")],
+                                          unordered=_unordered(facet)):
+            return True
+    return False
+
+
+def end_row(*, fact_id: str, fact: Mapping[str, Any], on: Any) -> Any:
+    """The verification-log row that records a listing's end: never a verdict. Append it with
+    ``decision.verify.VerificationLog.append`` (the month's segment, ``decision.log_segments``)."""
+    from decision.model import (
+        DETERMINISTIC,
+        HELD_LISTING_END_METHOD,
+        Verification,
+        VerificationActor,
+        VerificationTarget,
+        fact_verification_value,
+        value_hash,
+    )
+
+    block = ((fact.get("derivation") or {}).get("cited_change") or {})
+    return Verification(
+        target=VerificationTarget(kind="fact", id=fact_id,
+                                  value_hash=value_hash(fact_verification_value(fact))),
+        collector=VerificationActor(agent="cited-change-gate", model_family=DETERMINISTIC,
+                                    method=str(block.get("rule") or "cited-change")),
+        verifier=VerificationActor(agent=END_AGENT, model_family=DETERMINISTIC,
+                                   method=HELD_LISTING_END_METHOD),
+        method=HELD_LISTING_END_METHOD, outcome="verified", date=on)
 
 
 def _released(entry: Mapping[str, Any], fact: Mapping[str, Any], key: tuple[str, str], *,

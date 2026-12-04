@@ -509,6 +509,17 @@ Learned expensively during 2026-09-09/10.
     and `stale_hold_release.release_problem` finds nothing. Write one with
     `scripts/release_stale_hold.py` (dry run by default, `--write`).
 
+    **A held listing ends when its fact is re-filed (MODEL-603).** A listing in
+    `verification/held.jsonl` ends, neither standing nor failing the build, only when the fact as
+    filed now rests on an admitted record whose logged agreement is later than the listing (a
+    cite-only gate filing or reconfirmation, a stale-hold release, a retained-page confirmation,
+    a confirmed absence included, or a correction, each by the build's own test:
+    `held_list.refiled_at`), and the verification log records the end: a `held-listing-end@1` row
+    (never a verdict) on the listing's fact id and the fact's current value, dated on or after
+    that agreement and the listing and on or before the cutoff, appended to the month's segment.
+    Anything else, a listing on a fact not re-filed included, resolves or fails as before. Write
+    the end after the re-file with `scripts/end_held_listing.py` (dry run by default, `--write`).
+
 Public PR bodies and evidence must not contain private modelspec-data commit SHAs or per-card private values. Private PR numbers, ages and clone URLs are not sensitive.
 
 ## Pytest CI shards

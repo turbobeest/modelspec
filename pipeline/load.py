@@ -456,6 +456,12 @@ def _correction_inputs(root: Path, as_of: date | None,
         log = AttemptLog.read(root / ATTEMPTS_FILE)
         verdicts = _Compiler._verification_log(read_json_log(root / VERIFICATION_LOG),
                                                retire=private)
+        if private:
+            # MODEL-603: a stale-hold release (and a held listing it ends) is checked against
+            # the attempt log and the source rows, as the snapshot build checks it.
+            from decision.stale_hold_release import attach, gate_inputs
+
+            attach(verdicts, gate_inputs(root))
     except RepeatedKeyError as error:
         raise LoadError(str(error)) from None
     except (OSError, ValueError, KeyError, TypeError) as error:
