@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   lint:
+    # privileged: issues: write (MODEL-596, tests/test_runner_routing.py)
     name: Check live copy and maintain the drift issue
     runs-on: ubuntu-latest
     timeout-minutes: 15

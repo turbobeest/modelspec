@@ -162,24 +162,24 @@ DEPLOY_LIKE = re.compile(
 # workflow (a dispatch token) is never listed: what it starts may write or spend.
 # Not covered: a token kept in `vars.*` or fetched at run time is invisible here.
 NON_DEPLOY_SECRETS = {
-    "ACCURACY_ALERT_TOKEN": "writes the private accuracy alert issue",
     "GITHUB_TOKEN": "its scopes are the job's permissions, which DEPLOY_SCOPES checks",
     "INDEXNOW_KEY": "the IndexNow site key, sent to search engines after a deploy",
     "MODELSPEC_DATA_TOKEN": (
         "a fine-grained token with read-only Contents and Actions on the private data"
         " repository only (Actions read-only since 2026-12-02; docs/design/data-split.md)"
     ),
-    "MODELSPEC_SIGNALS_READ_KEY": "reads the signals API",
-    "MODELSPEC_SMOKE_API_KEY": "calls the public API as a keyed client",
     "MODELSPEC_SNAPSHOT_ED25519_KEY": (
         "signs what the public site serves; a signing key cannot deploy or write"
     ),
     "MODELSPEC_SNAPSHOT_KEY": "signs what the public site serves; a signing key cannot deploy or write",
 }
-# GITHUB_TOKEN scopes that can publish: push and releases, packages, Pages,
-# deployments, the OIDC token that trusted publishing and cloud deploys use, and
-# actions, which can dispatch a workflow that deploys.
-DEPLOY_SCOPES = frozenset({"actions", "contents", "packages", "pages", "deployments", "id-token"})
+# GITHUB_TOKEN scopes that can publish or write: push and releases, packages,
+# Pages, deployments, the OIDC token that trusted publishing and cloud deploys
+# use, actions, which can dispatch a workflow that deploys, and issues and pull
+# requests, which write to the repository (MODEL-596).
+DEPLOY_SCOPES = frozenset(
+    {"actions", "contents", "packages", "pages", "deployments", "id-token", "issues", "pull-requests"}
+)
 # Names that always deploy: Cloudflare (Workers, Pages, KV, account), Wrangler,
 # package registries and other hosts. NON_DEPLOY_SECRETS may not list them.
 DEPLOY_SECRET = re.compile(
@@ -197,7 +197,6 @@ NOT_DEPLOYING = {
     ("deploy-sites.yml", "build"): ("the words are in messages; it builds and uploads artifacts", 2),
     ("mcp.yml", "test"): ("wrangler runs with --dry-run into a local directory", 1),
     ("rank-api.yml", "bundle"): ("installs wrangler and bundles with --dry-run", 2),
-    ("rank-api.yml", "deploy-alert"): ("the word is in an issue title; it files an alert", 5),
 }
 CROSS_RUN_DOWNLOAD = re.compile(
     r"\bgh\s+run\s+download\b|actions/artifacts|actions/runs/.*?/artifacts"
@@ -1082,7 +1081,7 @@ def test_the_guard_rejects_a_workflow_run_trigger() -> None:
     assert routing_failures({"o.yml": workflow}, frozenset())
 
 
-_READ_SECRET = "${{ secrets.MODELSPEC_SMOKE_API_KEY }}"
+_READ_SECRET = "${{ secrets.MODELSPEC_SNAPSHOT_KEY }}"
 PRIVILEGES = [
     {"permissions": {"pull-requests": "write"}},
     {"permissions": {"issues": "write"}},
@@ -1208,6 +1207,7 @@ def test_the_guard_accepts_a_privileged_job_reading_only_a_result() -> None:
         {"run": "x", "if": "needs.build.result == 'failure'"},
         needs="build",
         permissions={"issues": "write"},
+        **{PRIVILEGED_MARK: True},  # issues: write needs the marker (MODEL-596)
         **{"if": "${{ always() && needs.build.result != 'skipped' }}"},
     )
     assert routing_failures({"o.yml": _other(build=build, alert=alert)}, frozenset()) == []
@@ -1931,9 +1931,9 @@ def test_a_deploy_secret_in_workflow_env_reaches_every_job() -> None:
 @pytest.mark.parametrize(
     "job",
     [
-        _job({"run": _PLAIN_HTTP, "env": {"K": "${{ secrets.MODELSPEC_SMOKE_API_KEY }}"}}),
+        _job({"run": _PLAIN_HTTP, "env": {"K": "${{ secrets.MODELSPEC_SNAPSHOT_KEY }}"}}),
         _job({"run": "echo the secrets are not read here"}),
-        _job({"run": _PLAIN_HTTP}, permissions={"contents": "read", "id-token": "none", "issues": "write"}),
+        _job({"run": _PLAIN_HTTP}, permissions={"contents": "read", "id-token": "none", "statuses": "write"}),
         _job({"run": _PLAIN_HTTP}, permissions="read-all"),
     ],
 )
@@ -1950,6 +1950,14 @@ def test_the_jobs_holding_a_repository_write_or_dispatch_token_carry_the_marker(
         ("curation-gate.yml", "dispatch"),
         ("release-watch.yml", "dispatch"),
         ("release-signals-gate.yml", "pending"),
+        ("accuracy-nightly.yml", "accuracy"),
+        ("card-stats.yml", "coverage"),
+        ("deploy-sites.yml", "smoke"),
+        ("latency-probe.yml", "probe"),
+        ("rank-api.yml", "deploy-alert"),
+        ("release-watch.yml", "watch"),
+        ("surface-lint-live.yml", "lint"),
+        ("validate-cards.yml", "validate"),
     ]:
         job = _jobs(workflows[name])[job_name]
         assert job.get(PRIVILEGED_MARK) is True, (name, job_name)
@@ -1976,3 +1984,27 @@ def test_a_dispatch_token_is_a_deploy_credential(secret) -> None:
     job[PRIVILEGED_MARK] = True
     assert deploy_credential_failures("o.yml", workflow) == []
     assert _holds_privilege(workflow, job)
+
+
+@pytest.mark.parametrize("scope", ["issues", "pull-requests"])
+def test_a_repository_write_scope_on_the_built_in_token_needs_the_marker(scope) -> None:
+    run = 'gh issue create --title t --body b'
+    job = _job({"run": run, "env": {"GH_TOKEN": "${{ github.token }}"}},
+               permissions={"contents": "read", scope: "write"})
+    workflow = _other(j=job)
+    assert deploy_credential_failures("o.yml", workflow)
+    assert routing_failures({"o.yml": workflow}, frozenset())
+    job["permissions"][scope] = "read"
+    assert deploy_credential_failures("o.yml", workflow) == []
+    job["permissions"][scope] = "write"
+    job[PRIVILEGED_MARK] = True
+    assert deploy_credential_failures("o.yml", workflow) == []
+
+
+@pytest.mark.parametrize(
+    "secret", ["ACCURACY_ALERT_TOKEN", "MODELSPEC_SIGNALS_READ_KEY", "MODELSPEC_SMOKE_API_KEY"]
+)
+def test_secrets_that_write_or_spend_are_not_reviewed_as_non_deploying(secret) -> None:
+    assert secret not in NON_DEPLOY_SECRETS
+    job = _job({"run": "go", "env": {"K": "${{ secrets.%s }}" % secret}})
+    assert deploy_credential_failures("o.yml", _other(j=job))

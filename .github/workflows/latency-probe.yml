@@ -18,6 +18,7 @@ permissions:
 
 jobs:
   probe:
+    # privileged: holds the smoke API key, which may draw API credits (MODEL-596, tests/test_runner_routing.py)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   validate:
+    # privileged: pull-requests: write (MODEL-596, tests/test_runner_routing.py)
     name: Validate changed model cards
     runs-on: ubuntu-latest
 
