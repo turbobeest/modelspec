@@ -1561,9 +1561,10 @@ def _read_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool, cleari
             return "split"
         if entry.get("agreed") is True and entry.get("agreed_value") is None:
             # MODEL-603: on a retaining page, an agreed absence of a fact filed not_disclosed is
-            # a confirmation of it (``_retained_outcome`` decides whether it files).
-            if retaining and retained(entry) == "confirmation":
-                return "confirmation"
+            # a confirmation of it; MODEL-607: one asked to correct a filed value is a
+            # correction (``_retained_outcome`` decides whether either files).
+            if retaining and retained(entry) in ("confirmation", "correction"):
+                return retained(entry)
             return "silent"
         return retained(entry) if retaining else None
 
@@ -1578,6 +1579,20 @@ def _absence_confirms(fact: Mapping[str, Any]) -> bool:
 
     return isinstance(fact, Mapping) and fact.get("state") == "not_disclosed" \
         and fact.get("value") is None and not is_correction(fact)
+
+
+def _absence_corrects(fact: Mapping[str, Any], *, correct: bool) -> bool:
+    """Whether two readers' agreed absence on a retaining page may correct ``fact`` to
+    ``not_disclosed`` (MODEL-607, orchestrator 2026-12-04, J11): asked for (``correct``) on a
+    fact filed ``known`` with a value, or a re-read of a fact an absence correction filed. The
+    correction is still tested as any other (``retained_correction.correction_problem``)."""
+    from decision.retained_correction import is_correction
+
+    if not isinstance(fact, Mapping):
+        return False
+    if is_correction(fact) and fact.get("state") == "not_disclosed" and fact.get("value") is None:
+        return True
+    return correct and fact.get("state") == "known" and fact.get("value") is not None
 
 
 def _retained_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool,
@@ -1595,9 +1610,14 @@ def _retained_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool,
         if entry.get("agreed") is not True:
             return None
         if entry.get("agreed_value") is None:
-            # MODEL-603: an agreed absence confirms only a fact filed not_disclosed, never as a
-            # correction and never in a clearing.
-            return "confirmation" if _absence_confirms(fact) and not clearing else None
+            # MODEL-603: an agreed absence confirms only a fact filed not_disclosed, never in a
+            # clearing. MODEL-607: asked to correct (or on a fact an absence correction filed),
+            # it corrects a filed value to not_disclosed (``_absence_corrects``).
+            if clearing:
+                return None
+            if _absence_confirms(fact):
+                return "confirmation"
+            return "correction" if _absence_corrects(fact, correct=correct) else None
         same = fact.get("state") == "known" and _canonical(entry.get("agreed_value"), facet_def) \
             == _canonical(fact.get("value"), facet_def)
         if same and not corrected:
@@ -1621,6 +1641,17 @@ def _retained_outcome(subject: str, facet_def: Any, value: JsonValue, filed: Jso
     ``correct``, or for a fact a correction filed, an agreed other value corrects it within
     ``decision.retained_correction``'s limits (MODEL-573); anything else is ``value_differs``."""
     from decision.retained_correction import is_correction
+    if value is None and not clearing and not replaced_hold \
+            and _absence_corrects(found.fact, correct=correct):
+        # MODEL-607: an agreed absence corrects a filed value to not_disclosed, under
+        # ``_check_silence``'s conditions (no earlier agreement on a value, the whole page read,
+        # no other permitted page cited) and the correction rule's limits and test.
+        refusal = _check_silence(found, facet_def, source_id, page_bytes, history)
+        if refusal is not None:
+            return refusal
+        return _corrected(subject, facet_def, None, filed, found, row, source_id, now,
+                          page_bytes, answers, resolved, epoch=epoch, released=released,
+                          own_fetch=own_fetch)
     if value is None:
         # MODEL-603: an agreed absence files nothing, except that it confirms a fact filed
         # not_disclosed, under ``_check_silence``'s conditions and the build's own test.
@@ -1703,6 +1734,11 @@ def _corrected(subject: str, facet_def: Any, value: JsonValue, filed: JsonValue,
                      retaining=True)
     block = record["derivation"]["cited_change"]
     block["rule"], block["decided_by"] = CORRECTION_RULE, CORRECTION_DECIDED_BY
+    if value is None:
+        # MODEL-607: an absence correction files not_disclosed; each reader stated "not stated".
+        record["state"] = "not_disclosed"
+        for entry in block["readers"]:
+            entry["finding"] = "not_stated"
     from decision.cited_reader import _attempts_path
 
     try:
