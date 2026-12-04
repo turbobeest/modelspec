@@ -43,7 +43,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -398,8 +398,12 @@ def _gate_shaped(block: Mapping[str, Any], facet: str) -> bool:
         return False
     manifests = []
     for r in readers:
-        if not isinstance(r, Mapping) or not set(r) <= _GATE_READER or "finding" in r and \
-                r.get("finding") != "not_stated" \
+        # Exactly the reader fields the gate writes: ``finding`` ("not_stated") on an absence,
+        # and only there.
+        absent = isinstance(r, Mapping) and "value" in r and r.get("value") is None
+        want = _GATE_READER if absent else _GATE_READER - {"finding"}
+        if not isinstance(r, Mapping) or set(r) != want \
+                or (absent and r.get("finding") != "not_stated") \
                 or not _HEX64.fullmatch(str(r.get("prompt_sha256") or "")):
             return False
         manifests.append(r.get("manifest"))
@@ -416,27 +420,40 @@ def _gate_shaped(block: Mapping[str, Any], facet: str) -> bool:
         and manifest["input_sha256"].get("facet") == sha256(facet)
 
 
+#: How long after its call time a gate filing's agreement may be logged: the two readers'
+#: answers, each bounded by the reader harness's own timeouts.
+FILING_WINDOW = timedelta(hours=1)
+
+
 def _made_on_read_date(fact: Mapping[str, Any], block: Mapping[str, Any], subject: str,
                        facet: str, log: Any, sources: Mapping[str, str], *,
                        kind: str | None) -> int | None:
-    """The latest logged harness agreement that made ``block`` (``_block_is``) on the filed
-    value, logged on the block's own ``read_date`` (UTC): the read the record rests on, never an
-    older identical read. ``kind``, when given, is the tag the gate wrote into the line."""
+    """The logged harness agreement that made ``block`` (``_block_is``) on the filed value: the
+    first one logged within ``FILING_WINDOW`` after the record's own ``retrieved_at`` (the gate's
+    call time, which the gate writes before it asks the readers) and on the block's ``read_date``
+    (UTC). An identical read logged earlier, or later by another call that filed nothing, is not
+    the read the record rests on. ``kind``, when given, is the tag the gate wrote into the line."""
     from decision.quarantine_clearing import _at as at_of
     from decision.quarantine_clearing import _block_is, agreement_problem, line_kind
 
+    refs = [r for r in fact.get("sources") or () if isinstance(r, Mapping)]
+    called = at_of(refs[0].get("retrieved_at")) if len(refs) == 1 else None
+    if called is None:
+        return None
     found = None
     for n, attempt in enumerate(log.entries):
         if (attempt.get("subject"), attempt.get("facet")) != (subject, facet):
             continue
         at = at_of(attempt.get("at"))
-        if at is None or at.astimezone(UTC).date().isoformat() != block.get("read_date"):
+        if at is None or at.astimezone(UTC).date().isoformat() != block.get("read_date") \
+                or not called <= at <= called + FILING_WINDOW:
             continue
         if kind is not None and line_kind(attempt, facet) != kind:
             continue
         if agreement_problem(attempt, fact.get("value"), facet) is None \
                 and _block_is(fact, block, attempt, sources=sources):
             found = n
+            break
     return found
 
 

@@ -287,3 +287,31 @@ def test_a_malformed_end_row_ends_nothing(data):
         data.log_rows = [broken]
         data.write()
         assert check(data, FACET)[1] != []
+
+
+def test_a_later_identical_read_that_filed_nothing_does_not_end_the_listing(data):
+    """The record rests on the read its own gate call made, not a later identical re-read."""
+    refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
+                                    readers=pair(), request=serve()))
+    fact = card_fact(data, FACET)
+    # The same record, as if filed by a call two hours before the agreement now logged.
+    earlier = (datetime.now(UTC) - timedelta(hours=2)).replace(microsecond=0).isoformat()
+    fact["sources"][0]["retrieved_at"] = earlier
+    end(data, FACET)
+    assert check(data, FACET, fact=fact)[1] != []
+
+
+def test_a_gate_block_missing_a_reader_field_ends_nothing(data):
+    data.facts = [dict(id=f"{SUBJECT}#{RD}", facet=RD, value="2026-08-12", state="known",
+                       sources=[dict(source_id="note", snapshot_ref="sha256:" + "0" * 64,
+                                     cited_regions=["model-spec"])])]
+    data.write()
+    refile(data, cited_change(subject=SUBJECT, facet=RD, source_id="note",
+                              readers=pair(VALUE), request=serve(LONG, CITE_ONLY)))
+    fact = card_fact(data, RD)
+    end(data, RD)
+    for change in (lambda r: r.pop("version"), lambda r: r.update(finding="not_stated")):
+        forged = json.loads(json.dumps(fact))
+        for r in forged["derivation"]["cited_change"]["readers"]:
+            change(r)
+        assert check(data, RD, fact=forged)[1] != []
