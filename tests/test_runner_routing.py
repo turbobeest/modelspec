@@ -171,8 +171,9 @@ NON_DEPLOY_SECRETS = {
     "MODELSPEC_SNAPSHOT_KEY": "signs snapshots during the build",
 }
 # GITHUB_TOKEN scopes that can publish: push and releases, packages, Pages,
-# deployments, and the OIDC token that trusted publishing and cloud deploys use.
-DEPLOY_SCOPES = frozenset({"contents", "packages", "pages", "deployments", "id-token"})
+# deployments, the OIDC token that trusted publishing and cloud deploys use, and
+# actions, which can dispatch a workflow that deploys.
+DEPLOY_SCOPES = frozenset({"actions", "contents", "packages", "pages", "deployments", "id-token"})
 # Names that always deploy: Cloudflare (Workers, Pages, KV, account), Wrangler,
 # package registries and other hosts. NON_DEPLOY_SECRETS may not list them.
 DEPLOY_SECRET = re.compile(
@@ -1888,6 +1889,8 @@ _PLAIN_HTTP = (
         _job({"run": _PLAIN_HTTP}, permissions={"pages": "write"}),
         _job({"run": _PLAIN_HTTP}, permissions={"packages": "write"}),
         _job({"run": _PLAIN_HTTP}, permissions={"deployments": "write"}),
+        _job({"run": "curl -X POST -H \"Authorization: Bearer $T\" \"$GITHUB_API_URL/repos/o/r/actions/workflows/w.yml/dispatches\"",
+              "env": {"T": "${{ github.token }}"}}, permissions={"contents": "read", "actions": "write"}),
         _job({"run": _PLAIN_HTTP}, permissions="write-all"),
         {"uses": "./.github/workflows/r.yml", "secrets": "inherit", "permissions": {"contents": "read"}},
         {"uses": "./.github/workflows/r.yml", "permissions": {"contents": "read"},
