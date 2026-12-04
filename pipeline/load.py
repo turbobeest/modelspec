@@ -284,7 +284,8 @@ def load_models(root: Path | None = None, *, as_of: date | None = None,
     #: decided here exactly as there; other facts keep the registry-only citation.
     store = configured_copy_store()
     out: list[Model] = []
-    held = _held_standing(root, directory, private)  # MODEL-491: listed held facts are withheld
+    # MODEL-491: listed held facts are withheld (MODEL-605: as of this load's own day).
+    held = _held_standing(root, directory, private, as_of)
     for path in sorted(directory.rglob("*.md")):
         if path.name in NOT_CONTENT:
             continue
@@ -397,7 +398,8 @@ def load_models(root: Path | None = None, *, as_of: date | None = None,
     return out
 
 
-def _held_standing(root: Path, directory: Path, private: bool) -> set[tuple[str, str]]:
+def _held_standing(root: Path, directory: Path, private: bool,
+                   as_of: date | None = None) -> set[tuple[str, str]]:
     """The standing listed held facts of the data (``decision.held_list.standing``), resolved
     against the cards, the attempt log, the ranked verification log and the clearing lines, as
     the snapshot resolves them. None when the data lists none; a listing that does not resolve
@@ -425,7 +427,7 @@ def _held_standing(root: Path, directory: Path, private: bool) -> set[tuple[str,
                 facts[(str(model_id), str(fact.get("facet")))] = fact
     from decision.sources import load_sources
 
-    log, verdicts, cutoff = _correction_inputs(root, None, private)
+    log, verdicts, cutoff = _correction_inputs(root, as_of, private)
     clearings, history = _clearing_inputs(root)
     sources = {sid: str(source.url) for sid, source in
                load_sources(root / "registry" / "sources.yaml").items()}
@@ -461,7 +463,8 @@ def _correction_inputs(root: Path, as_of: date | None,
             # the attempt log and the source rows, as the snapshot build checks it.
             from decision.stale_hold_release import attach, gate_inputs
 
-            attach(verdicts, gate_inputs(root))
+            # MODEL-605: bounded by this load's own cutoff, as the snapshot build bounds it.
+            attach(verdicts, gate_inputs(root, ruling_cutoff(as_of)))
     except RepeatedKeyError as error:
         raise LoadError(str(error)) from None
     except (OSError, ValueError, KeyError, TypeError) as error:

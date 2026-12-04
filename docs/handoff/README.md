@@ -517,8 +517,24 @@ Learned expensively during 2026-09-09/10.
     `held_list.refiled_at`), and the verification log records the end: a `held-listing-end@1` row
     (never a verdict) on the listing's fact id and the fact's current value, dated on or after
     that agreement and the listing and on or before the cutoff, appended to the month's segment.
-    Anything else, a listing on a fact not re-filed included, resolves or fails as before. Write
-    the end after the re-file with `scripts/end_held_listing.py` (dry run by default, `--write`).
+    Anything else, a listing on a fact not re-filed included, resolves or fails as before. The
+    gate writer (`scripts/cited_offering.py`) and the release writer
+    (`scripts/release_stale_hold.py`) append the end row themselves after each re-file
+    (`held_list.end_after_refile`, MODEL-605), so a re-file of a once-listed fact, whose earlier
+    end row is bound to its earlier value, does not bring the listing back; they exit 3 when a
+    listing stays. After a re-file by any other writer, write the end in the same change with
+    `scripts/end_held_listing.py` (dry run by default, `--write`). The data repository's
+    `check_hold_rows.py` refuses a release or end row appended without its fact's re-file in the
+    same change, or dated after the check's day or before the change's base.
+
+    **A dated price's listing ends only on a re-file that keeps its dates (MODEL-605).** A
+    listing on a price fact with `effective_from` or `effective_until` binds those dates in its
+    value hash, and the gate's attempt line logs only the raw price. The end check proves the
+    listed dates by hashing the line's price with the dates the fact is filed with now: a re-file
+    that keeps the dates ends the listing; one that changes them cannot, and
+    `end_held_listing.py` (and the writers) refuse with `held_list.DATED_PRICE`, leaving the
+    build red. Before listing a dated price, plan its re-file to keep that row's dates: file a
+    new price period as its own schedule row, never by moving the listed row's dates.
 
 Public PR bodies and evidence must not contain private modelspec-data commit SHAs or per-card private values. Private PR numbers, ages and clone URLs are not sensitive.
 

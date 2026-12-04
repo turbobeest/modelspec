@@ -10,7 +10,9 @@ two-family agreement on a value read from ``--source`` and checks every conditio
 replaces the card fact's one block (``file_owner_ruling.replace_fact``, every other byte kept),
 files the claim in ``verification/queue/events.jsonl`` (``collected``, then ``checked`` with
 outcome ``cited``) and appends the release row to the verification log's segment of the month
-(``decision.log_segments``). The output is the outcome and the value; never page text.
+(``decision.log_segments``). When the fact has a held listing, the writer then appends its end
+row too (``decision.held_list.end_after_refile``, MODEL-605); exit 3 when a listing stays. The
+output is the outcome and the value; never page text.
 """
 
 from __future__ import annotations
@@ -77,8 +79,13 @@ def main(argv: list[str] | None = None) -> int:
     found.path.write_text(after, encoding="utf-8")
     append_release(release.row, root)
     out["written"] = True
+    # MODEL-605: end the fact's held listing, if it has one, in the same change: a re-file of a
+    # once-listed fact never brings its listing back.
+    from decision.held_list import end_listing_after_write
+
+    out["listing"] = end_listing_after_write(root, args.subject, args.facet)
     print(json.dumps(out))
-    return 0
+    return 3 if out["listing"]["problem"] else 0
 
 
 if __name__ == "__main__":

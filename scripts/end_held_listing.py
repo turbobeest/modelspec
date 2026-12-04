@@ -10,7 +10,9 @@ fact as filed now rests on an admitted record whose agreement is later than the 
 listing. Without ``--write`` it prints the outcome only. With ``--write`` it appends the end row
 (``held_list.end_row``) to the verification log's segment of the month
 (``decision.log_segments``); the build and the held-list check then agree that the listing has
-ended. The output is the outcome only; never page text or values.
+ended. The logic is ``decision.held_list.end_after_refile``, which the gate and release writers
+also run after each re-file (MODEL-605). A dated price is refused: it is never listed. The output
+is the outcome only; never page text or values.
 """
 
 from __future__ import annotations
@@ -35,71 +37,14 @@ def main(argv: list[str] | None = None) -> int:
     from decision import retention
 
     retention.use_data_dir(root)
-    from decision.cited_change import VERIFICATION_LOG, lookup
-    from decision.held_list import HELD_FILE, _at, end_row, ended, refiled_at
-    from decision.held_list import read as read_held
-    from decision.owner_ruling import read_json_log, ruling_cutoff
-    from decision.quarantine_clearing import AttemptLog
-    from decision.retained_correction import clearing_inputs
-    from decision.snapshot import _Compiler
-    from decision.sources import load_sources
-    from decision.stale_hold_release import attach, gate_inputs
-    from decision.verify import VerificationLog
+    from decision.held_list import end_after_refile
 
-    out = {"subject": args.subject, "facet": args.facet, "outcome": "refused", "problem": None,
-           "written": False}
-
-    def done(problem: str | None) -> int:
-        out["problem"] = problem
-        print(json.dumps(out))
-        return 2 if problem else 0
-
-    listings = [e for e in read_held(root / HELD_FILE)
-                if (e.get("subject"), e.get("facet")) == (args.subject, args.facet)]
-    if not listings:
-        return done("the fact has no listing")
-    entry = listings[-1]
-    found = lookup(args.subject, args.facet, root)
-    fact = dict(found.fact)
-    from decision.cited_reader import ATTEMPTS_FILE
-
-    log = AttemptLog.read(root / ATTEMPTS_FILE)
-    verdicts = attach(_Compiler._verification_log(read_json_log(root / VERIFICATION_LOG),
-                                                  retire=True), gate_inputs(root))
-    sources = {sid: str(s.url) for sid, s in load_sources(root / "registry/sources.yaml").items()}
-    clearings, history = clearing_inputs(root)
-    cutoff = ruling_cutoff(None)
-    from decision.hold_evidence import REFUSALS_FILE, read_legacy, read_refusals
-
-    refusals = read_refusals(root / REFUSALS_FILE) if (root / REFUSALS_FILE).is_file() else []
-    legacy = read_legacy(root)
-    from decision.held_list import evidence_problem
-
-    problem = evidence_problem(entry, log=log, refusals=refusals, legacy=legacy)
-    if problem is not None:
-        return done(f"the listing's own evidence: {problem}")
-    common = dict(log=log, verdicts=verdicts, sources=sources, cutoff=cutoff,
-                  clearings=clearings, history=history, refusals=refusals, legacy=legacy)
-    if ended(entry, fact, **common):
-        out["outcome"] = "ended"
-        return done(None)
-    at = refiled_at(fact, args.subject, **{k: v for k, v in common.items()
-                                           if k not in ("refusals", "legacy")})
-    if at is None:
-        return done("the fact as filed rests on no admitted record")
-    if at <= (_at(entry["recorded_at"]) or at):
-        return done("the admitted record is not later than the listing")
-    row = end_row(entry=entry, fact=fact,
-                  on=max(datetime.now(UTC).date(), at.astimezone(UTC).date()))
-    if args.write:
-        VerificationLog(root / "verification", private=True).append(row)
-        out["written"] = True
-        verdicts = attach(_Compiler._verification_log(read_json_log(root / VERIFICATION_LOG),
-                                                      retire=True), gate_inputs(root))
-        if not ended(entry, fact, **{**common, "verdicts": verdicts}):
-            return done("the end row was written but the listing does not end")
-    out["outcome"] = "ended" if args.write else "would_end"
-    return done(None)
+    result = end_after_refile(root, args.subject, args.facet, write=args.write,
+                              now=datetime.now(UTC))
+    if result["outcome"] == "no_listing":
+        result = {**result, "outcome": "refused", "problem": "the fact has no listing"}
+    print(json.dumps({"subject": args.subject, "facet": args.facet, **result}))
+    return 2 if result["problem"] else 0
 
 
 if __name__ == "__main__":
