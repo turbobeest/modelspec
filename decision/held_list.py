@@ -365,7 +365,7 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
                 return None
             index = _first_index(log, block.get("agreement"))
         elif block.get("rule") == cited_change.RULE and "clearing_epoch" not in block \
-                and _gate_shaped(block):
+                and _gate_shaped(block, facet):
             index = _made_on_read_date(fact, block, subject, facet, log, sources, kind=None)
             if index is not None and cite_only_status(log.entries[index].get("url")) is not True:
                 return None
@@ -382,18 +382,38 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
 #: The fields of a block the rule-15 gate writes (``cited_change._record``).
 _GATE_BLOCK = frozenset({"rule", "decided_by", "read_date", "sha256", "text_sha256", "url",
                          "previous_value", "previous_sources", "resolved_urls", "readers"})
+_GATE_READER = frozenset({"reader_id", "family", "version", "value", "prompt_sha256",
+                          "manifest", "finding"})
 
 
-def _gate_shaped(block: Mapping[str, Any]) -> bool:
+def _gate_shaped(block: Mapping[str, Any], facet: str) -> bool:
     """Whether a cite-only gate block has the whole shape the gate writes: its fields, its rule's
     decider, and each reader's prompt hash and input manifest."""
     from decision import cited_change
+    from decision.cited_reader import INPUT_FIELDS, TEMPLATE, sha256
 
     readers = block.get("readers")
-    return _GATE_BLOCK <= set(block) and block.get("decided_by") == cited_change.DECIDED_BY \
-        and isinstance(readers, list) and len(readers) == 2 and all(
-            isinstance(r, Mapping) and _HEX64.fullmatch(str(r.get("prompt_sha256") or ""))
-            and isinstance(r.get("manifest"), Mapping) and r.get("manifest") for r in readers)
+    if set(block) != _GATE_BLOCK or block.get("decided_by") != cited_change.DECIDED_BY \
+            or not isinstance(readers, list) or len(readers) != 2:
+        return False
+    manifests = []
+    for r in readers:
+        if not isinstance(r, Mapping) or not set(r) <= _GATE_READER or "finding" in r and \
+                r.get("finding") != "not_stated" \
+                or not _HEX64.fullmatch(str(r.get("prompt_sha256") or "")):
+            return False
+        manifests.append(r.get("manifest"))
+    manifest = manifests[0]
+    # The manifest the gate builds (``cited_reader.input_manifest``): the template, the fields,
+    # and, of the inputs it can be checked against here, the URL's and the facet's hashes. Both
+    # readers got the one prompt, so both carry the same manifest.
+    return isinstance(manifest, Mapping) and manifests[1] == manifest \
+        and manifest.get("template") == TEMPLATE \
+        and manifest.get("fields") == list(INPUT_FIELDS) \
+        and isinstance(manifest.get("input_sha256"), Mapping) \
+        and set(manifest["input_sha256"]) == set(INPUT_FIELDS) \
+        and manifest["input_sha256"].get("url") == sha256(str(block.get("url"))) \
+        and manifest["input_sha256"].get("facet") == sha256(facet)
 
 
 def _made_on_read_date(fact: Mapping[str, Any], block: Mapping[str, Any], subject: str,
@@ -428,24 +448,15 @@ def listing_sha256(entry: Mapping[str, Any]) -> str:
         entry, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
-def _listing_shape(entry: Mapping[str, Any], fact: Mapping[str, Any]) -> bool:
-    """Whether a listing is well formed (the checks ``entry_problem`` makes that a re-file does
-    not move) and named the fact as it was before its re-file: its value hash binds the fact's
-    current value or the value the re-filing record replaced."""
-    from decision.cited_change import cited_change_block
-    from decision.retained_correction import _binds
-
-    if set(entry) != set(FIELDS) or entry.get("rule") != RULE \
-            or entry.get("reason") not in REASONS or entry.get("verdicts") != [] \
-            or not _REF.fullmatch(str(entry.get("line") or "")) \
-            or not _REF.fullmatch(str(entry.get("value_hash") or "")):
-        return False
-    block = cited_change_block(fact) or {}
-    values = [fact.get("value")]
-    if "previous_value" in block:
-        values.append(block.get("previous_value"))
-    return any(_binds({k: v for k, v in fact.items() if k != "state"}, v, entry["value_hash"])
-               or _binds(fact, v, entry["value_hash"]) for v in values)
+def _listing_shape(entry: Mapping[str, Any]) -> bool:
+    """Whether a listing is well formed: the checks ``entry_problem`` makes that a re-file does
+    not move. Its value hash names the value the fact had when it was listed; the re-file may
+    change that value, and no field a record states about itself says what it replaced, so the
+    value is not compared: the latest listing of the fact ends on a later admitted re-file."""
+    return set(entry) == set(FIELDS) and entry.get("rule") == RULE \
+        and entry.get("reason") in REASONS and entry.get("verdicts") == [] \
+        and bool(_REF.fullmatch(str(entry.get("line") or ""))) \
+        and bool(_REF.fullmatch(str(entry.get("value_hash") or "")))
 
 
 def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
@@ -464,7 +475,7 @@ def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
     )
     from decision.retained_correction import _unordered
 
-    if fact is None or not _listing_shape(entry, fact):
+    if fact is None or not _listing_shape(entry):
         return False
     subject, facet, fact_id = entry.get("subject"), entry.get("facet"), entry.get("fact_id")
     if not isinstance(subject, str) or fact_id != f"{subject}#{facet}" \
@@ -481,6 +492,8 @@ def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
 
     value = fact_verification_value(fact)
     for row in getattr(verdicts, "ends", ()) or ():
+        if not _end_shaped(row):
+            continue
         target, verifier = row.get("target"), row.get("verifier")
         if not isinstance(target, Mapping) or not isinstance(verifier, Mapping):
             continue
@@ -501,6 +514,23 @@ def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
                                           unordered=_unordered(facet)):
             return True
     return False
+
+
+def _end_shaped(row: Any) -> bool:
+    """Whether a logged end row has the whole shape ``end_row`` writes: a valid ``Verification``
+    by deterministic actors, the gate as collector and ``END_AGENT`` as verifier."""
+    from decision.model import DETERMINISTIC, HELD_LISTING_END_METHOD, Verification
+
+    try:
+        record = Verification.model_validate(dict(row))
+    except (ValueError, TypeError):
+        return False
+    return record.collector.agent == "cited-change-gate" \
+        and record.collector.model_family == DETERMINISTIC \
+        and record.verifier.agent == END_AGENT and record.verifier.model_family == DETERMINISTIC \
+        and record.verifier.method == HELD_LISTING_END_METHOD \
+        and record.method == HELD_LISTING_END_METHOD and record.outcome == "verified" \
+        and record.diff is None
 
 
 def end_row(*, entry: Mapping[str, Any], fact: Mapping[str, Any], on: Any) -> Any:

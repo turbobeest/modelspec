@@ -200,11 +200,11 @@ def test_an_end_row_for_another_listing_of_the_fact_ends_nothing(data):
     assert check(data, FACET)[1] != []
 
 
-def test_a_listing_of_an_unrelated_value_or_malformed_does_not_end(data):
+def test_a_malformed_listing_does_not_end(data):
     refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
                                     readers=pair(), request=serve()))
-    for entry in (listing(FACET, value_hash="sha256:" + "1" * 64),
-                  {**listing(FACET), "reason": "other"}):
+    for entry in ({**listing(FACET), "reason": "other"},
+                  {**listing(FACET), "verdicts": ["x"]}):
         end(data, FACET, entry=entry)
         assert check(data, FACET, entry)[1] != []
 
@@ -217,11 +217,14 @@ def test_a_hand_written_minimal_gate_block_ends_nothing(data):
     refile(data, cited_change(subject=SUBJECT, facet=RD, source_id="note",
                               readers=pair(VALUE), request=serve(LONG, CITE_ONLY)))
     fact = card_fact(data, RD)
-    block = fact["derivation"]["cited_change"]
-    for r in block["readers"]:
-        r.pop("manifest")
-    end(data, RD)
-    assert check(data, RD, fact=fact)[1] != []
+    for change in (lambda b: [r.pop("manifest") for r in b["readers"]],
+                   lambda b: [r.update(manifest={"forged": True}) for r in b["readers"]],
+                   lambda b: b.update(extra=1)):
+        forged = json.loads(json.dumps(fact))
+        change(forged["derivation"]["cited_change"])
+        end(data, RD)
+        assert check(data, RD, fact=forged)[1] != []
+    assert check(data, RD, fact=fact) == (set(), [])
 
 
 def test_a_forged_block_ends_nothing(data):
@@ -271,3 +274,16 @@ def test_the_script_appends_the_end_row_to_the_month_segment(data):
 @pytest.mark.parametrize("facet", [FACET])
 def test_a_listing_on_a_fact_not_refiled_fails_as_before(data, facet):
     assert check(data, facet)[1] != []
+
+
+def test_a_malformed_end_row_ends_nothing(data):
+    refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
+                                    readers=pair(), request=serve()))
+    row = json.loads(end_row(entry=listing(FACET), fact=card_fact(data, FACET),
+                             on=datetime.now(UTC).date()).model_dump_json())
+    for broken in ({**row, "verifier": {"agent": END_AGENT,
+                                        "method": row["verifier"]["method"]}},
+                   {**row, "collector": {**row["collector"], "model_family": "gpt-5"}}):
+        data.log_rows = [broken]
+        data.write()
+        assert check(data, FACET)[1] != []
