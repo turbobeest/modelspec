@@ -65,8 +65,7 @@ that holds a deploy credential deploys however it does so, plain HTTP
 included: it carries the marker, and NOT_DEPLOYING cannot excuse it
 (MODEL-596). A deploy credential is any secret not listed in
 NON_DEPLOY_SECRETS, a secret read the guard cannot name, an OIDC token, or a
-GITHUB_TOKEN scope that can publish (DEPLOY_SCOPES, write-all, or the
-repository default). No list excuses a job that holds one: what it does with
+GITHUB_TOKEN scope above read (write-all or the repository default too). No list excuses a job that holds one: what it does with
 the credential is not something a text scan can bound.
 
 An exception names a step by its name, so that name is unique among the job's
@@ -162,7 +161,6 @@ DEPLOY_LIKE = re.compile(
 # workflow (a dispatch token) is never listed: what it starts may write or spend.
 # Not covered: a token kept in `vars.*` or fetched at run time is invisible here.
 NON_DEPLOY_SECRETS = {
-    "GITHUB_TOKEN": "its scopes are the job's permissions, which DEPLOY_SCOPES checks",
     "INDEXNOW_KEY": "the IndexNow site key, sent to search engines after a deploy",
     "MODELSPEC_DATA_TOKEN": (
         "a fine-grained token with read-only Contents and Actions on the private data"
@@ -173,13 +171,10 @@ NON_DEPLOY_SECRETS = {
     ),
     "MODELSPEC_SNAPSHOT_KEY": "signs what the public site serves; a signing key cannot deploy or write",
 }
-# GITHUB_TOKEN scopes that can publish or write: push and releases, packages,
-# Pages, deployments, the OIDC token that trusted publishing and cloud deploys
-# use, actions, which can dispatch a workflow that deploys, and issues and pull
-# requests, which write to the repository (MODEL-596).
-DEPLOY_SCOPES = frozenset(
-    {"actions", "contents", "packages", "pages", "deployments", "id-token", "issues", "pull-requests"}
-)
+# Every GITHUB_TOKEN scope above read can write, publish or spend (MODEL-596):
+# push and releases, packages, Pages, deployments, OIDC, dispatching workflows,
+# issues, pull requests, checks, statuses, billed requests and any scope GitHub
+# adds later. So any level other than read or none is a deploy credential.
 # Names that always deploy: Cloudflare (Workers, Pages, KV, account), Wrangler,
 # package registries and other hosts. NON_DEPLOY_SECRETS may not list them.
 DEPLOY_SECRET = re.compile(
@@ -431,7 +426,7 @@ def _deploy_credentials(workflow: dict, job: dict) -> set[str]:
         found.add("permissions: unknown")
     else:
         for scope, level in permissions.items():
-            if str(scope).lower() in DEPLOY_SCOPES and level not in {"read", "none"}:
+            if level not in {"read", "none"}:
                 found.add(f"{scope}: {level}")
     return found
 
@@ -1933,7 +1928,7 @@ def test_a_deploy_secret_in_workflow_env_reaches_every_job() -> None:
     [
         _job({"run": _PLAIN_HTTP, "env": {"K": "${{ secrets.MODELSPEC_SNAPSHOT_KEY }}"}}),
         _job({"run": "echo the secrets are not read here"}),
-        _job({"run": _PLAIN_HTTP}, permissions={"contents": "read", "id-token": "none", "statuses": "write"}),
+        _job({"run": _PLAIN_HTTP}, permissions={"contents": "read", "id-token": "none", "checks": "read"}),
         _job({"run": _PLAIN_HTTP}, permissions="read-all"),
     ],
 )
@@ -1958,6 +1953,7 @@ def test_the_jobs_holding_a_repository_write_or_dispatch_token_carry_the_marker(
         ("release-watch.yml", "watch"),
         ("surface-lint-live.yml", "lint"),
         ("validate-cards.yml", "validate"),
+        ("dco.yml", "dco"),
     ]:
         job = _jobs(workflows[name])[job_name]
         assert job.get(PRIVILEGED_MARK) is True, (name, job_name)
@@ -1986,7 +1982,11 @@ def test_a_dispatch_token_is_a_deploy_credential(secret) -> None:
     assert _holds_privilege(workflow, job)
 
 
-@pytest.mark.parametrize("scope", ["issues", "pull-requests"])
+@pytest.mark.parametrize(
+    "scope",
+    ["issues", "pull-requests", "checks", "statuses", "discussions", "security-events",
+     "attestations", "copilot-requests", "a-scope-github-adds-later"],
+)
 def test_a_repository_write_scope_on_the_built_in_token_needs_the_marker(scope) -> None:
     run = 'gh issue create --title t --body b'
     job = _job({"run": run, "env": {"GH_TOKEN": "${{ github.token }}"}},
@@ -2002,7 +2002,8 @@ def test_a_repository_write_scope_on_the_built_in_token_needs_the_marker(scope) 
 
 
 @pytest.mark.parametrize(
-    "secret", ["ACCURACY_ALERT_TOKEN", "MODELSPEC_SIGNALS_READ_KEY", "MODELSPEC_SMOKE_API_KEY"]
+    "secret",
+    ["ACCURACY_ALERT_TOKEN", "MODELSPEC_SIGNALS_READ_KEY", "MODELSPEC_SMOKE_API_KEY", "GITHUB_TOKEN"],
 )
 def test_secrets_that_write_or_spend_are_not_reviewed_as_non_deploying(secret) -> None:
     assert secret not in NON_DEPLOY_SECRETS
