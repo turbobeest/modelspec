@@ -469,6 +469,9 @@ class RankedLog(dict):
     #: MODEL-603: the release records (``decision.stale_hold_release``) in log order. They are
     #: never verdicts; ``held_rows`` reads them only with ``release_inputs`` attached.
     releases: tuple[dict[str, Any], ...] = ()
+    #: MODEL-603: the held-listing end records (``decision.held_list.is_end_row``) in log order.
+    #: Never verdicts; ``held_list.standing`` reads them.
+    ends: tuple[dict[str, Any], ...] = ()
     release_inputs: Any = None
     #: MODEL-603: the latest key-value "name not found" mismatch per key that the private rule
     #: no longer counts (``decision.model.name_not_found_row``). Never a verdict: kept only so a
@@ -1010,16 +1013,20 @@ class _Compiler:
         rows: Iterable[Any], *, retire: bool = False,
     ) -> RankedLog:
         from decision.model import name_not_found_row
+        from decision.held_list import is_end_row
         from decision.stale_hold_release import is_release_row
 
         latest = RankedLog()
         latest.retire = retire
         releases = []
+        ends = []
         abstained: dict[tuple[str, str, str], tuple[str, int, dict[str, Any]]] = {}
         for i, raw in enumerate(rows):
             v = _as_dict(raw)
             if is_release_row(v):
                 releases.append(v)  # a release record, never a verdict (MODEL-603)
+            if is_end_row(v):
+                ends.append(v)  # a held-listing end record, never a verdict (MODEL-603)
             if not _counts(v, retire=retire):
                 if retire and name_not_found_row(v):
                     target = v["target"]
@@ -1033,6 +1040,7 @@ class _Compiler:
             if key not in latest or entry[:2] >= latest[key][:2]:
                 latest[key] = entry
         latest.releases = tuple(releases)
+        latest.ends = tuple(ends)
         latest.abstained = {key: row for key, (_, _, row) in abstained.items()}
         return latest
 

@@ -164,6 +164,8 @@ def verification_row_counts(row: Any, *, retire: bool = False) -> bool:
     - A derived-recompute row (``DERIVED_RECOMPUTE_METHOD``, MODEL-577) counts only on a fact
       target whose id names a ``DERIVED_FACETS`` facet, with either ``retire``: on a page fact
       it is never a second key. The snapshot also checks the fact's own facet (``_verdicts``).
+    - A held-listing end row (``HELD_LISTING_END_METHOD``, MODEL-603) never counts, on either
+      rule: ``decision.held_list`` reads it as the record of an end, never as a verdict.
     - A release row (``STALE_HOLD_RELEASE_METHOD``, MODEL-603) never counts, on either rule:
       ``decision.stale_hold_release`` reads it as the record of a release, never as a verdict.
     - Under the private rule, a ``key-value-match@1`` ``mismatch`` whose diff says only that the
@@ -191,7 +193,7 @@ def verification_row_counts(row: Any, *, retire: bool = False) -> bool:
                                field(verifier, "model_family")):
         return False
     methods = {str(get("method") or ""), field(verifier, "method")}
-    if STALE_HOLD_RELEASE_METHOD in methods:
+    if STALE_HOLD_RELEASE_METHOD in methods or HELD_LISTING_END_METHOD in methods:
         return False  # a release record (MODEL-603) is never a verdict, on either rule
     target = get("target")
     if DERIVED_RECOMPUTE_METHOD in methods:
@@ -235,6 +237,9 @@ KEY_VALUE_MATCH = "key-value-match@1"
 #: A release row (MODEL-603, ``decision.stale_hold_release``): it records that a stale mismatch
 #: was released on a new two-family agreement. It is never a verdict, on any rule.
 STALE_HOLD_RELEASE_METHOD = "stale-hold-release@1"
+#: An end row (MODEL-603, ``decision.held_list.end_row``): it records that a held listing ended
+#: because its fact was re-filed through an admitted record. It is never a verdict, on any rule.
+HELD_LISTING_END_METHOD = "held-listing-end@1"
 
 
 def _name_not_found(diff: Any) -> bool:
