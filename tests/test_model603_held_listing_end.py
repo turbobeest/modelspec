@@ -365,9 +365,11 @@ def test_a_refile_before_the_cutoff_with_its_end_after_it_stands(data):
     refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
                                     readers=pair(), request=serve()))
     today = datetime.now(UTC).date()
-    end(data, FACET, on=today + timedelta(days=5))
-    assert check(data, FACET, cutoff=today) == ({(SUBJECT, FACET)}, [])
-    assert check(data, FACET, cutoff=today + timedelta(days=6)) == (set(), [])
+    end(data, FACET, on=today)
+    # A build as of a past day stands the listing; one as of today sees it ended. A row dated
+    # after today is known to no build (MODEL-605: test_model605_hold_rows).
+    assert check(data, FACET, cutoff=today - timedelta(days=6)) == ({(SUBJECT, FACET)}, [])
+    assert check(data, FACET, cutoff=today) == (set(), [])
 
 
 def test_an_orphaned_listing_still_fails_a_past_dated_build(data):

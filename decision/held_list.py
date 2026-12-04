@@ -364,7 +364,7 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
         # A listing that ends only after this build's cutoff (its admitted re-file, its end row, or
         # both come later) stands as of the cutoff: the fact is withheld as held there, and the
         # build does not fail on a value it cannot know yet. Any other listing is decided below.
-        if cutoff is not None and ended(entry, fact, cutoff=LATEST, **common):
+        if cutoff is not None and ended(entry, fact, cutoff=_known_now(), **common):
             out.add(key)
             continue
         problem = entry_problem(entry, fact=fact, log=log, verdicts=verdicts, refusals=refusals,
@@ -379,8 +379,16 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
 
 
 END_AGENT = "modelspec-held-list"
-#: The cutoff that knows every logged line: ``standing`` asks whether a listing ends at all.
-LATEST = date.max
+
+
+def _known_now() -> date:
+    """The last day any build may know a row on now: the gate's cutoff (today plus its clock
+    skew, ``stale_hold_release.gate_cutoff``). ``standing`` asks whether a listing ends at all
+    against it, so a future-dated end or release row never turns a listing that does not
+    resolve into one that stands (MODEL-605)."""
+    from decision.stale_hold_release import gate_cutoff
+
+    return gate_cutoff()
 #: An end row's collector method names the listing it ends: this prefix and the listing's id.
 END_PREFIX = "held-listing:"
 

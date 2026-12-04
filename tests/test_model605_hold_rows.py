@@ -257,3 +257,43 @@ def test_the_end_tool_names_the_dated_price_refusal(tmp_path, monkeypatch):
     out = end_after_refile(tmp_path, OID, PRICE, write=True)
     assert out["outcome"] == "refused" and DATED_PRICE in out["problem"]
     assert not out["written"]
+
+
+# --- Codex round 1 ---------------------------------------------------------------------------------
+
+
+def test_a_future_dated_end_row_never_makes_an_unresolved_listing_stand(data, monkeypatch):
+    from decision import cited_change as gate_module
+
+    entry = listing(FACET)
+    monkeypatch.setattr(gate_module, "_http_once", serve())
+    refile(data, retained_agreement(subject=SUBJECT, facet=FACET, source_id="readme",
+                                    readers=pair(["text", "image"]), correct=True))
+    fact = card_fact(data, FACET)
+    future = gate_cutoff() + timedelta(days=5)
+    data.log_rows.append(json.loads(end_row(entry=entry, fact=fact, on=future)
+                                    .model_dump_json()))
+    data.write()
+    # A build as of today does not know the row, and the listing (on the old value) does not
+    # resolve: the build fails, as without the row; a build that knows the row sees it ended.
+    today = datetime.now(UTC).date()
+    assert check(data, FACET, entry, cutoff=today)[1] != []
+    assert check(data, FACET, entry, cutoff=future) == (set(), [])
+
+
+def test_the_site_load_resolves_held_listings_as_of_its_own_day(tmp_path, monkeypatch):
+    from pipeline import load
+
+    seen = []
+
+    def inputs(root, as_of, private=False):
+        seen.append(as_of)
+        raise load.LoadError("stop")
+
+    monkeypatch.setattr(load, "_correction_inputs", inputs)
+    (tmp_path / "verification").mkdir()
+    (tmp_path / "verification/held.jsonl").write_text(json.dumps(listing(FACET, line="sha256:"
+                                                                         + "2" * 64)) + "\n")
+    with pytest.raises(load.LoadError):
+        load._held_standing(tmp_path, tmp_path, True, date(2026, 11, 30))
+    assert seen == [date(2026, 11, 30)]
