@@ -111,6 +111,10 @@ SpecHash = _matching(SPEC_HASH_PATTERN, "a spec hash is sha256:<64 hex>")
 Code = _matching(CODE_PATTERN, "a warning is a lowercase code")
 Url = _matching(URL_PATTERN, "a source is an http(s) URL")
 CITE_ONLY_WARNING = "cite_only_not_machine_verified"
+#: MODEL-628: nothing could be ranked because a required value is unrecorded
+#: for every candidate that could still qualify. The facets are in
+#: ``reading.not_applied``; the candidates are in ``may_qualify``.
+NOT_COLLECTED_WARNING = "data_not_collected"
 CITE_ONLY_NOTICE = "Cited, not machine-verified: some facts or benchmark scores retain a source URL and content hash, without a page copy."
 
 
@@ -2062,6 +2066,8 @@ class Decision(_ExcludeIf):
     # Server-only inputs for testing candidates. Never serialized or ranked.
     _feasible_models: tuple[str, ...] | None = PrivateAttr(default=None)
     _cited_record_kinds: frozenset[Literal["facts", "benchmark scores"]] | None = PrivateAttr(default=None)
+    # MODEL-628: the facets named by NOT_COLLECTED_WARNING, in process only.
+    _uncollected: tuple[str, ...] | None = PrivateAttr(default=None)
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Decision):
