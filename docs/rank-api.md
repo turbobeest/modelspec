@@ -251,7 +251,7 @@ cards have enough benchmark evidence. That is the catalogue, not a serving bug.
 
 **Tier.** Card data, same as the rest of `/v1/rank`: no extra charge beyond
 the call itself, which is keyed and metered like any `/v1/rank` call. Not a
-MODEL-80 determination; nothing is read from Workers KV.
+MODEL-80 determination: building the field reads no policy determination.
 
 **MODEL-59.** `schema_version` stays `"1.0"`. `authoring_guide` is a new
 always-present envelope field (absent is a *state*, not an omitted key).

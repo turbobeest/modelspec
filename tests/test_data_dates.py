@@ -61,3 +61,17 @@ def test_the_site_build_never_dates_data_with_the_build_day() -> None:
                  "build_data(str(root), today)",
                  "build_template_previews(Path(args.root).resolve(), today)"):
         assert leak not in body
+
+
+def test_the_home_dataset_json_ld_is_dated_by_its_data(tmp_path: Path) -> None:
+    import json
+
+    from pipeline import structured_data
+
+    api = tmp_path / "api"
+    api.mkdir()
+    (api / "build.json").write_text(json.dumps(
+        {"built_at": BUILT_AT, "eligibility_as_of": "2026-09-23", "export_schema_version": "3.0"}))
+    assert structured_data.dataset(tmp_path)["dateModified"] == "2026-09-23"
+    (api / "coverage.json").write_text(json.dumps({"as_of": "2026-09-22"}))
+    assert structured_data.dataset(tmp_path)["dateModified"] == "2026-09-22"
