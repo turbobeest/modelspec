@@ -78,7 +78,9 @@ import re
 import subprocess
 import urllib.request
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -144,6 +146,35 @@ from schema.enums import ArchitectureType
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DIRECTORY = REPO_ROOT / "verification"
+#: The tree whose ``models/`` cards name catalogue IDs; ``None`` is ``REPO_ROOT``.
+_CATALOGUE_ROOT: ContextVar[Path | None] = ContextVar("catalogue_root", default=None)
+#: Cards that resolve a ``models_covered`` name the public cards do not hold (MODEL-608).
+_FALLBACK_CATALOGUE: ContextVar[Path | None] = ContextVar("fallback_catalogue", default=None)
+
+
+@contextmanager
+def _catalogue_root(root: Path | None) -> Iterator[None]:
+    token = _CATALOGUE_ROOT.set(root)
+    try:
+        yield
+    finally:
+        _CATALOGUE_ROOT.reset(token)
+
+
+@contextmanager
+def fallback_catalogue(root: Path | None) -> Iterator[None]:
+    """Resolve published ``models_covered`` names the public cards lack against the
+    cards under ``root`` (MODEL-608).
+
+    The nightly checks a private correction with this: it can name catalogue IDs that
+    only the private cards hold, which the public cards would drop from the reading,
+    so the correction could never be supported. A name the public cards know keeps its
+    public match, and nothing else (subject binding, README lookups) changes."""
+    token = _FALLBACK_CATALOGUE.set(root)
+    try:
+        yield
+    finally:
+        _FALLBACK_CATALOGUE.reset(token)
 
 Outcome = Literal["verified", "mismatch", "unreachable", "skipped", "cited"]
 #: ``decision.cited_change.cited_change`` returns "cited_change" (a value written as cited,
@@ -1842,7 +1873,7 @@ class SubscriptionPageExtractor:
         if claim.field == "offering.subscription.models_covered":
             readings = [r for r in readings if r.value and (
                 normalise_name(r.value) in _FALSE or any(
-                _catalogue_model_matches(item.strip())
+                _covered_model_matches(item.strip())
                 for item in re.split(r",|;|\band\b", r.value) if item.strip()
             ))]
         return readings
@@ -5535,10 +5566,14 @@ def _resolve_license_link(link: str, page_url: str | None) -> str:
     return urljoin(base, link)
 
 
-@cache
 def _catalogue_ids() -> frozenset[str]:
+    return _catalogue_ids_under(_CATALOGUE_ROOT.get())
+
+
+@cache
+def _catalogue_ids_under(root: Path | None) -> frozenset[str]:
     ids: set[str] = set()
-    for group in _catalogue_model_aliases().values():
+    for group in _catalogue_model_index(root)[0].values():
         ids.update(group)
     return frozenset(ids)
 
@@ -7370,23 +7405,23 @@ def _show(claim: Claim) -> JsonValue:
     return claim.value
 
 
-@cache
 def _catalogue_model_aliases() -> Mapping[str, frozenset[str]]:
     """Canonical model IDs indexed by names published on their cards."""
-    return _catalogue_model_index()[0]
+    return _catalogue_model_index(_CATALOGUE_ROOT.get())[0]
 
 
-@cache
 def _catalogue_display_names() -> Mapping[str, frozenset[str]]:
     """Canonical model IDs indexed by their cards' display names only."""
-    return _catalogue_model_index()[1]
+    return _catalogue_model_index(_CATALOGUE_ROOT.get())[1]
 
 
 @cache
-def _catalogue_model_index() -> tuple[Mapping[str, frozenset[str]], Mapping[str, frozenset[str]]]:
+def _catalogue_model_index(
+    root: Path | None = None,
+) -> tuple[Mapping[str, frozenset[str]], Mapping[str, frozenset[str]]]:
     aliases: dict[str, set[str]] = {}
     display: dict[str, set[str]] = {}
-    for path in (REPO_ROOT / "models").rglob("*.md"):
+    for path in ((root or REPO_ROOT) / "models").rglob("*.md"):
         model_id = display_name = None
         with path.open(encoding="utf-8", errors="replace") as card:
             for line in card:
@@ -7422,6 +7457,17 @@ def _catalogue_model_matches(published: str) -> frozenset[str]:
         for narrowed in (literal, named):
             if len(narrowed) == 1:
                 return narrowed
+    return matches
+
+
+def _covered_model_matches(published: str) -> frozenset[str]:
+    """A ``models_covered`` name's cards: the public match, or, with none and a
+    ``fallback_catalogue`` set, the fallback cards' match (MODEL-608)."""
+    matches = _catalogue_model_matches(published)
+    fallback = _FALLBACK_CATALOGUE.get()
+    if not matches and fallback is not None:
+        with _catalogue_root(fallback):
+            matches = _catalogue_model_matches(published)
     return matches
 
 
@@ -7545,7 +7591,9 @@ def _value_diff(claim: Claim, reading: Reading) -> Diff | None:
             # else, and for an ambiguous label, the name is kept and must match.
             found_items = set()
             for item in published_items:
-                matches = _catalogue_model_matches(item)
+                matches = (_covered_model_matches(item)
+                           if claim.field == "offering.subscription.models_covered"
+                           else _catalogue_model_matches(item))
                 if len(matches) == 1:
                     found_items.add(next(iter(matches)).casefold())
                 elif matches or claim.field != "offering.subscription.models_covered":

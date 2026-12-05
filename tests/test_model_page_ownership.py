@@ -145,8 +145,7 @@ def model_catalogue(tmp_path, monkeypatch):
         "---\nmodel_id: fixture/fixture-model\ndisplay_name: Fixture Model\n"
         "sources:\n  huggingface_url: https://huggingface.co/lab/Fixture-Repository\n---\n")
     monkeypatch.setattr(verify, "REPO_ROOT", tmp_path)
-    cached = (verify._catalogue_ids, verify._catalogue_model_aliases,
-              verify._catalogue_display_names, verify._catalogue_model_index,
+    cached = (verify._catalogue_ids_under, verify._catalogue_model_index,
               verify._catalogue_readme_repositories)
     for function in cached:
         function.cache_clear()

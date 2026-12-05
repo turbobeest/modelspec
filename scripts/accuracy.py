@@ -1342,6 +1342,7 @@ def verify_fidelity_sample(
     unread: Mapping[tuple[str, str], Unread] | None = None,
     fetch_diagnostics: Mapping[tuple[str, str], list[dict[str, Any]]] | None = None,
     private_corrections: Mapping[tuple[str, str], tuple[Any, date, date]] | None = None,
+    correction_catalogue: Path | None = None,
 ) -> LayerResult:
     """Re-read sampled claims and route failures through MODEL-140's recrawl queue.
 
@@ -1354,8 +1355,11 @@ def verify_fidelity_sample(
     A current reading must support a matching private correction before reporting
     ``public_image_lag``. With no usable current reading the prior private proof
     can replace the draw. Lag never writes a verification or changes the queue.
+    ``correction_catalogue`` is the private tree: in the corrected re-read, a published
+    model name the public cards lack is resolved against its cards, since a private
+    correction can name models only it holds (MODEL-608).
     """
-    from decision.verify import Diff, ref_str, verify
+    from decision.verify import Diff, fallback_catalogue, ref_str, verify
 
     unread = unread or {}
     now = datetime.now(UTC)
@@ -1408,11 +1412,13 @@ def verify_fidelity_sample(
                     "public_verified_date": public_date.isoformat(),
                     "verified_date": private_date.isoformat(),
                 }
-                corrected = verify(
-                    replace(claim, value=correction.value,
-                            unit=correction.unit if correction.unit is not None else claim.unit),
-                    regions, extractors, today=today,
-                )
+                with fallback_catalogue(correction_catalogue):
+                    corrected = verify(
+                        replace(claim, value=correction.value,
+                                unit=correction.unit if correction.unit is not None
+                                else claim.unit),
+                        regions, extractors, today=today,
+                    )
                 if corrected.outcome == "verified" or (
                     not _has_current_reading(result) and not _has_current_reading(corrected)
                 ):
@@ -1833,6 +1839,7 @@ def data_fidelity(
                 unread=unread,
                 fetch_diagnostics=fetch_diagnostics,
                 private_corrections=private_corrections,
+                correction_catalogue=private_data_root,
             )
             for name, count in result.counts.items():
                 if name == "cited":

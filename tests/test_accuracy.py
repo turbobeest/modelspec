@@ -1405,6 +1405,111 @@ def test_private_licence_correction_matches_an_omitted_facet_unit(tmp_path: Path
     assert result.counts["mismatch"] == 0
 
 
+def _covered_models_draw(tmp_path: Path, private_catalogue: Path | None,
+                         page_models: str = "Claude Sonnet 5, Fixture Nova 2") -> dict:
+    """A plan's frozen ``models_covered`` that the page has moved on from, and a newer
+    private correction naming a model only the private cards hold (MODEL-608)."""
+    claim = replace(
+        _claim("vendor/subscription/team#offering.subscription.models_covered",
+               "offering.subscription.models_covered",
+               ["anthropic/claude-sonnet-5", "openai/gpt-5-4"],
+               subject="vendor/subscription/team"),
+        label="models covered",
+    )
+    correction = replace(claim, value=["anthropic/claude-sonnet-5", "fixture/nova-2"])
+    page = f"Model: Model\nmodels covered: {page_models}\n"
+    return accuracy.verify_fidelity_sample(
+        [claim], regions=DictRegions(page), extractors=[KeyValueExtractor()],
+        queue=Queue(tmp_path / "verification"), log=VerificationLog(tmp_path / "verification"),
+        today=date(2026, 12, 5), source_urls={"source": "https://example.test/plans"},
+        private_corrections={
+            ("fact", claim.target.id): (correction, date(2026, 9, 29), date(2026, 12, 3))
+        },
+        correction_catalogue=private_catalogue,
+    )
+
+
+def _private_cards(tmp_path: Path) -> Path:
+    private = tmp_path / "private"
+    for model_id, name in (("anthropic/claude-sonnet-5", "Claude Sonnet 5"),
+                           ("fixture/nova-2", "Fixture Nova 2")):
+        card = private / "models" / f"{model_id}.md"
+        card.parent.mkdir(parents=True, exist_ok=True)
+        card.write_text(f"---\nmodel_id: {model_id}\ndisplay_name: {name}\n---\n")
+    return private
+
+
+def test_a_private_correction_is_read_against_the_private_model_cards(tmp_path: Path) -> None:
+    """The public cards lack the private-only model, so read against them the page never
+    supports the correction; the private tree's cards do (MODEL-608)."""
+    result = _covered_models_draw(tmp_path / "with", _private_cards(tmp_path))
+
+    assert result.details[0]["outcome"] == "public_image_lag"
+    assert result.details[0]["reason"] == "newer_verified_private_correction"
+    assert result.counts["mismatch"] == 0
+    # The override ends with the check: the public cards still read the public draw.
+    from decision.verify import _catalogue_ids
+    assert "fixture/nova-2" not in _catalogue_ids()
+
+
+def test_the_private_cards_never_hide_a_public_model_the_page_still_lists(
+    tmp_path: Path,
+) -> None:
+    """A model the public cards know keeps its public match even when the private cards
+    lack it, so a correction that drops it is not supported (MODEL-608)."""
+    result = _covered_models_draw(
+        tmp_path / "with", _private_cards(tmp_path),
+        page_models="Claude Sonnet 5, GPT-5.4, Fixture Nova 2",
+    )
+
+    assert result.details[0]["outcome"] == "mismatch"
+    assert result.counts["public_image_lag"] == 0
+
+
+def test_a_page_listing_only_another_private_model_does_not_support_the_correction(
+    tmp_path: Path,
+) -> None:
+    """The subscription reader keeps a plan's list whose every name only the private cards
+    hold, so a page naming a different private model rejects the correction (MODEL-608)."""
+    from decision.verify import SubscriptionPageExtractor
+
+    private = tmp_path / "private"
+    for model_id, name in (("fixture/nova-2", "Fixture Nova 2"),
+                           ("fixture/orion-3", "Fixture Orion 3")):
+        card = private / "models" / f"{model_id}.md"
+        card.parent.mkdir(parents=True, exist_ok=True)
+        card.write_text(f"---\nmodel_id: {model_id}\ndisplay_name: {name}\n---\n")
+    claim = replace(
+        _claim("vendor/subscription/team#offering.subscription.models_covered",
+               "offering.subscription.models_covered", ["anthropic/claude-sonnet-5"],
+               subject="vendor/subscription/team"),
+        names=("Team",),
+    )
+    correction = replace(claim, value=["fixture/nova-2"])
+    page = "Plan | Team\nFixture Orion 3 | Included\n"
+    result = accuracy.verify_fidelity_sample(
+        [claim], regions=DictRegions(page), extractors=[SubscriptionPageExtractor()],
+        queue=Queue(tmp_path / "verification"), log=VerificationLog(tmp_path / "verification"),
+        today=date(2026, 12, 5), source_urls={"source": "https://example.test/plans"},
+        private_corrections={
+            ("fact", claim.target.id): (correction, date(2026, 9, 29), date(2026, 12, 3))
+        },
+        correction_catalogue=private,
+    )
+
+    assert result.details[0]["outcome"] != "public_image_lag"
+    assert result.counts["public_image_lag"] == 0
+
+
+def test_without_the_private_cards_the_private_only_model_keeps_the_draw_red(
+    tmp_path: Path,
+) -> None:
+    result = _covered_models_draw(tmp_path, None)
+
+    assert result.details[0]["outcome"] == "mismatch"
+    assert result.counts["mismatch"] == 1
+
+
 def test_a_newer_private_citation_replaces_a_failed_frozen_source(tmp_path: Path, monkeypatch) -> None:
     from decision import sources as source_module
 
