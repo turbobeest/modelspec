@@ -12,6 +12,7 @@ import access
 import access_billing as store
 import access_keys as keys
 import billing_reversals
+import body_json
 import billing_stripe
 import credits
 import sale_alerts
@@ -1096,7 +1097,7 @@ async def webhook(*, payload: str, signature: str | None, secret: str | None,
             "ACCESS KV is not bound; a signed event cannot be applied",
             service_commit=service_commit, endpoint=endpoint)
     try:
-        event = json.loads(payload) if payload else None
+        event = body_json.loads(payload) if payload else None
     except ValueError as exc:
         return _refusal(INVALID_REQUEST, f"the body is not valid JSON: {exc}",
                         service_commit=service_commit, endpoint=endpoint)
@@ -1405,7 +1406,7 @@ def is_form_post(content_type: str | None, raw: str) -> bool:
     if media != FORM_CONTENT_TYPE or not raw.strip():
         return False
     try:
-        json.loads(raw)
+        body_json.loads(raw)
     except ValueError:
         return True
     return False

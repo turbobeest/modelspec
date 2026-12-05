@@ -39,6 +39,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
+import body_json
+
 SCHEMA_VERSION = "1.0"
 ENDPOINT_URL = "https://api.modelspec.dev/v1/feedback"
 SCHEMA_URL = "https://modelspec.dev/api/feedback/v1.schema.json"
@@ -456,7 +458,7 @@ async def submit(
     if len(raw) > MAX_BODY_BYTES:
         return error("payload_too_large", f"the body must be at most {MAX_BODY_BYTES} bytes")
     try:
-        payload = json.loads(raw.decode("utf-8"))
+        payload = body_json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         return error("invalid_request", f"the body is not valid JSON: {type(exc).__name__}")
     parsed = parse(payload)
@@ -544,7 +546,7 @@ async def withdraw(
     if len(raw) > MAX_BODY_BYTES:
         return error("payload_too_large", f"the body must be at most {MAX_BODY_BYTES} bytes")
     try:
-        payload = json.loads(raw.decode("utf-8"))
+        payload = body_json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         return error("invalid_request", f"the body is not valid JSON: {type(exc).__name__}")
     if not isinstance(payload, dict) or set(payload) != {"receipt"} \

@@ -336,3 +336,24 @@ def test_disabled_benchmark_does_not_raise_required_measurement_count():
     assert row['benchmark_coverage'] == 1.0
     assert row['score'] == 20.0
     assert row['missing_benchmarks'] == []
+
+
+def test_rows_that_print_the_same_score_keep_their_unrounded_order():
+    """MODEL-620: order and `limit` read the unrounded total, not the 2 dp score.
+
+    'Alpha' sorts first by name, but 'Zulu' scores a little higher; both print
+    the same rounded score. Sorting on the rounded value put Alpha first and
+    `limit: 1` dropped the higher scorer.
+    """
+    alpha, zulu = measured('Alpha', 50.0), measured('Zulu', 50.004)
+    report = rank_report([alpha, zulu], 'coding', limit=1)
+    full = rank_report([alpha, zulu], 'coding', limit=2)['ranked']
+    assert full[0]['score'] == full[1]['score']
+    assert [r['model_id'] for r in full] == ['Zulu', 'Alpha']
+    assert [r['rank'] for r in full] == [1, 2]
+    assert [r['model_id'] for r in report['ranked']] == ['Zulu']
+
+
+def test_exactly_equal_totals_fall_back_to_name_then_id():
+    rows = rank_report([measured('beta', 50.0), measured('Alpha', 50.0)], 'coding')['ranked']
+    assert [r['model_id'] for r in rows] == ['Alpha', 'beta']
