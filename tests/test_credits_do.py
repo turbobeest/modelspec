@@ -390,7 +390,7 @@ def test_completed_claim_keeps_its_owner_after_restart(kind, units):
 
         def interrupted_save(query, *params):
             result = execute(query, *params)
-            if query.startswith("INSERT"):
+            if query.startswith("INSERT") and params[0] == "state":
                 state = json.loads(params[1])
                 if any(payment.get("claim", {}).get("stage") == "complete"
                        for payment in state["payments"].values()):

@@ -192,8 +192,15 @@ async def serve(
     limits_for: Callable[[KeyRecord, TierLimits], Awaitable[TierLimits]] | None = None,
     skip_limits: Callable[[KeyRecord, TierLimits], Awaitable[bool]] | None = None,
     require_live_data: bool = False,
+    authority: Any = None,
 ) -> Outcome:
-    """Classify, meter, answer. The only entry point this package offers."""
+    """Classify, meter, answer. The only entry point this package offers.
+
+    `authority` is the authoritative key state (the ledger Durable Object).
+    When given, a key revoked there is refused even if the KV cache still
+    holds it as active, and a key the cache has not seen yet is served from
+    it. When it cannot be read, the key is refused with 503, never served.
+    """
     moment = now or datetime.now(UTC)
     shell = dict(envelope or {})
     trace: list[str] = []
@@ -234,7 +241,7 @@ async def serve(
                            tuple(trace), tier=tier.name, key_id=identifier)
 
     note("key.lookup", key_id=identifier)
-    record = await keys.lookup(kv, key)
+    record = await keys.resolve(kv, key, authority=authority)
     if record is None:
         note("key.unknown", key_id=identifier)
         status, body = _refusal(
@@ -320,6 +327,7 @@ async def gate(
     require_key: bool = False,
     skip_limits: Callable[[KeyRecord, TierLimits], Awaitable[bool]] | None = None,
     require_live_data: bool = False,
+    authority: Any = None,
 ) -> Outcome:
     """The Worker's one call into this package: `serve`, behind the switch.
 
@@ -408,7 +416,8 @@ async def gate(
         return await serve(api_key=api_key, kv=kv, policy=policy, live=live_for,
                            sandbox=sandbox, envelope=shell, now=now, log=log,
                            limits_for=limits_for, skip_limits=skip_limits,
-                           require_live_data=require_live_data)
+                           require_live_data=require_live_data,
+                           authority=authority)
     except StoreNotConfigured as exc:
         status, body = refusal(
             STORE_NOT_CONFIGURED,

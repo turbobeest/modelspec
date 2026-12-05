@@ -11,7 +11,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import access_keys as keys
-from access_keys import storage_name, storage_name_from_fingerprint
 import credits
 from access_config import AccessPolicy, PolicyError, load_policy
 from access_kv import CloudflareKV
@@ -712,7 +711,7 @@ async def _consume_claim_serialized(kv: Any, session_id: str, *, now: datetime,
         fingerprint_hex = stored.key_fingerprint or session.key_fingerprint
         if pack and payment and payment.get("holder"):
             fingerprint_hex = str(payment["holder"]).removeprefix("key:")
-        record = await keys.lookup_fingerprint(kv, fingerprint_hex)
+        record = await keys.resolve_fingerprint(kv, fingerprint_hex, authority=ledger)
         if record is None:
             return None
         secret = ""
@@ -720,10 +719,10 @@ async def _consume_claim_serialized(kv: Any, session_id: str, *, now: datetime,
         nonce = str(selected.get("nonce") or "") if selected is not None else ""
         if selected is not None and not nonce:
             previous_fp = selected["holder"].removeprefix("key:")
-            previous = await keys.lookup_fingerprint(kv, previous_fp)
+            previous = await keys.resolve_fingerprint(kv, previous_fp, authority=ledger)
             if previous is not None:
-                await kv.put(storage_name_from_fingerprint(previous_fp),
-                             json.dumps(replace(previous, active=False).to_json()))
+                await keys.store(kv, previous_fp, replace(previous, active=False),
+                                 authority=ledger)
         if not nonce:
             nonce = secrets.token_hex(32)
         secret = _claim_secret(policy, nonce)
@@ -752,7 +751,7 @@ async def _consume_claim_serialized(kv: Any, session_id: str, *, now: datetime,
                             kind="pack" if pack else "monthly", units=amount, tx=session_id)
 
     if not bound:
-        await kv.put(storage_name(secret), json.dumps(record.to_json()))
+        await keys.store(kv, fingerprint_hex, record, authority=ledger)
     elif needs_attachment:
         await attach_existing_key(
             kv, fingerprint_hex=fingerprint_hex, subscription_id=subscription_id,
@@ -808,7 +807,7 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
     holder = credits.holder_from_fingerprint(fingerprint_hex)
     transition = await ledger.rotation_state(holder)
     if transition is None:
-        record = await keys.lookup(kv, current_key)
+        record = await keys.resolve(kv, current_key, authority=ledger)
         if record is None or not record.active:
             return None
         ref_raw = await kv.get(keyref_name(fingerprint_hex))
@@ -829,7 +828,7 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
     issued = replace(record, key_id=keys.key_id(secret),
                      created_at=transition["created_at"], active=True)
     if transition["stage"] == "prepared":
-        current = await keys.lookup(kv, current_key)
+        current = await keys.resolve(kv, current_key, authority=ledger)
         if current is not None:
             record = current
             issued = replace(issued, tier=current.tier)
@@ -870,7 +869,7 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
             issued = replace(issued, tier=tier)
             if sub.status == STATUS_INACTIVE and entitled is not True:
                 await ledger.clear_monthly(holder)
-        await kv.put(storage_name(secret), json.dumps(issued.to_json()))
+        await keys.store(kv, new_fp, issued, authority=ledger)
         await _write_keyref(kv, new_fp, transition["subscription_id"])
         if owns_subscription:
             await ledger.note_key_binding(holder, new_fp)
@@ -878,8 +877,8 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
                                         key_id=issued.key_id))
         await ledger.transfer(holder, credits.holder_from_fingerprint(new_fp))
         transition = {**transition, "stage": "transferred"}
-    await kv.put(storage_name(current_key),
-                 json.dumps(replace(record, active=False).to_json()))
+    await keys.store(kv, fingerprint_hex, replace(record, active=False),
+                     authority=ledger)
     try:
         await ledger.save_rotation(holder, {"stage": "complete"})
     except Exception:

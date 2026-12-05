@@ -1778,6 +1778,10 @@ class LedgerState:
 
 
 class Ledger(Protocol):
+    async def key_state(self, fingerprint: str) -> dict[str, Any] | None: ...
+
+    async def save_key_state(self, fingerprint: str, record: dict[str, Any]) -> None: ...
+
     async def claim_state(self, payment_id: str) -> dict[str, Any] | None: ...
 
     async def save_claim(self, payment_id: str, data: dict[str, Any], *,
@@ -1893,6 +1897,18 @@ class MemoryLedger:
         self.state = state or LedgerState()
         self._lock = asyncio.Lock()
         self._billing_lock = asyncio.Lock()
+        #: Authoritative key records, kept beside the ledger state as the
+        #: Durable Object keeps them beside its blob.
+        self.key_states: dict[str, dict[str, Any]] = {}
+
+    async def key_state(self, fingerprint: str) -> dict[str, Any] | None:
+        async with self._lock:
+            row = self.key_states.get(key_state_name(fingerprint))
+            return dict(row) if row is not None else None
+
+    async def save_key_state(self, fingerprint: str, record: dict[str, Any]) -> None:
+        async with self._lock:
+            self.key_states[key_state_name(fingerprint)] = dict(record)
 
     async def claim_state(self, payment_id: str) -> dict[str, Any] | None:
         async with self._lock:
@@ -2107,6 +2123,12 @@ class MemoryLedger:
 class UnboundLedger:
     """No Durable Object on this deployment. Reads as empty; writes refuse."""
 
+    async def key_state(self, fingerprint: str) -> dict[str, Any] | None:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
+    async def save_key_state(self, fingerprint: str, record: dict[str, Any]) -> None:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
     async def claim_state(self, payment_id: str) -> dict[str, Any] | None:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
@@ -2270,6 +2292,13 @@ class DurableLedger:
 
     async def _call(self, name: str, *args: Any) -> Any:
         return await getattr(self._stub, name)(*args)
+
+    async def key_state(self, fingerprint: str) -> dict[str, Any] | None:
+        text = await self._call("key_state", fingerprint, True)
+        return json.loads(str(text))
+
+    async def save_key_state(self, fingerprint: str, record: dict[str, Any]) -> None:
+        await self._call("save_key_state", fingerprint, json.dumps(record))
 
     async def claim_state(self, payment_id: str) -> dict[str, Any] | None:
         text = await self._call("claim_state", payment_id, True)
@@ -2485,6 +2514,14 @@ def ledger_from_env(env: Any) -> Ledger:
     if isinstance(binding, MemoryLedger):
         return binding
     return DurableLedger(binding)
+
+
+def key_state_name(fingerprint: str) -> str:
+    """Validated name of a key's authoritative row: the 64-hex SHA-256."""
+    value = str(fingerprint)
+    if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+        raise ValueError("key state needs a full lowercase SHA-256 fingerprint")
+    return value
 
 
 def holder_from_fingerprint(fingerprint_hex: str) -> str:

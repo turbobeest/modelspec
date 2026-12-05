@@ -209,6 +209,7 @@
   "tests/test_instrument_pages.py": 0.024,
   "tests/test_instrument_render.py": 0.015,
   "tests/test_jev_recommendations_research.py": 13.646,
+  "tests/test_key_state_authority.py": 0.512,
   "tests/test_keyed_router_cli.py": 0.109,
   "tests/test_keyed_router_worker.py": 0.372,
   "tests/test_kimi_plan_reader.py": 0.07,

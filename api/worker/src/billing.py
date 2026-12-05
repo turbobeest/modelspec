@@ -448,6 +448,17 @@ def _ledger(ledger: Any) -> Any:
     return ledger if ledger is not None else credits.UnboundLedger()
 
 
+def key_authority(ledger: Any) -> Any:
+    """The ledger as the authoritative key state, or None when none is bound.
+
+    With no ledger Durable Object no claim or rotation can have run, so the KV
+    record is the only key state there is.
+    """
+    if ledger is None or isinstance(ledger, credits.UnboundLedger):
+        return None
+    return ledger
+
+
 def _billing_ledger(ledger: Any, kv: Any) -> Any:
     if ledger is None and isinstance(kv, MemoryKV):
         if not hasattr(kv, "billing_ledger"):
@@ -1227,8 +1238,9 @@ async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
         return _refusal(
             INVALID_REQUEST, "sandbox keys are not stored and cannot be rotated",
             service_commit=service_commit, endpoint=endpoint)
+    billing_ledger = _billing_ledger(ledger, kv)
     try:
-        record = await keys.lookup(kv, key)
+        record = await keys.resolve(kv, key, authority=key_authority(billing_ledger))
     except StoreNotConfigured as exc:
         return _refusal(STORE_NOT_CONFIGURED, str(exc),
                         service_commit=service_commit, endpoint=endpoint)
@@ -1237,8 +1249,8 @@ async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
                         service_commit=service_commit, endpoint=endpoint)
     try:
         rotated = await store.rotate(
-            kv, key, now=now, policy=policy, ledger=_billing_ledger(ledger, kv))
-    except credits.StoreNotConfigured as exc:
+            kv, key, now=now, policy=policy, ledger=billing_ledger)
+    except (StoreNotConfigured, credits.StoreNotConfigured) as exc:
         return _refusal(STORE_NOT_CONFIGURED, str(exc),
                         service_commit=service_commit, endpoint=endpoint)
     if rotated is None:
@@ -1258,7 +1270,7 @@ async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
 
 async def _bound_checkout_fingerprint(api_key: str | None, *, kv: Any,
                                       policy: AccessPolicy, service_commit: str,
-                                      endpoint: str
+                                      endpoint: str, authority: Any = None
                                       ) -> tuple[str | None, Outcome | None]:
     """Resolve a presented live key to its fingerprint, or 401. None, None = anonymous."""
     key = keys.normalise(api_key)
@@ -1269,7 +1281,7 @@ async def _bound_checkout_fingerprint(api_key: str | None, *, kv: Any,
             INVALID_KEY, "sandbox keys cannot buy credits",
             service_commit=service_commit, endpoint=endpoint)
     try:
-        record = await keys.lookup(kv, key)
+        record = await keys.resolve(kv, key, authority=authority)
     except StoreNotConfigured as exc:
         return None, _refusal(STORE_NOT_CONFIGURED, str(exc),
                               service_commit=service_commit, endpoint=endpoint)
@@ -1310,7 +1322,8 @@ def _omitted_price_refusal(*, policy: AccessPolicy, service_commit: str,
 
 async def checkout(*, payload: Any, flag: bool, secret: str | None, origin: str,
                    kv: Any, policy: AccessPolicy, service_commit: str,
-                   http: Any, api_key: str | None = None) -> Outcome:
+                   http: Any, api_key: str | None = None,
+                   authority: Any = None) -> Outcome:
     endpoint = "billing.checkout"
     if not flag:
         return _refusal(BILLING_NOT_ENABLED, "BILLING_ENABLED is off",
@@ -1336,7 +1349,7 @@ async def checkout(*, payload: Any, flag: bool, secret: str | None, origin: str,
             detail={"fields": stray, "accepted": ["price_id"]})
     fingerprint, key_error = await _bound_checkout_fingerprint(
         api_key, kv=kv, policy=policy, service_commit=service_commit,
-        endpoint=endpoint)
+        endpoint=endpoint, authority=authority)
     if key_error is not None:
         return key_error
     price_id = payload.get("price_id")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from credits import LedgerState
+from credits import LedgerState, key_state_name
 
 try:
     from workers import DurableObject
@@ -17,6 +17,9 @@ except Exception:  # CPython tests stub `workers` without this name
 
 
 _STATE_KEY = "state"
+#: Authoritative key records (MODEL-619), one row each beside the ledger blob:
+#: a point read for every keyed call, and the blob's loading is untouched.
+_KEY_STATE_PREFIX = "keystate:"
 
 
 class CreditsObject(DurableObject):
@@ -50,6 +53,17 @@ class CreditsObject(DurableObject):
 
     def _save(self, state: LedgerState) -> None:
         self._put(_STATE_KEY, json.dumps(state.to_json()))
+
+    async def key_state(self, fingerprint: str, encoded: bool = False) -> Any:
+        """The authoritative record for a key fingerprint, or None."""
+        text = self._get(_KEY_STATE_PREFIX + key_state_name(fingerprint))
+        data = json.loads(text) if text else None
+        return json.dumps(data) if encoded else data
+
+    async def save_key_state(self, fingerprint: str, data: Any) -> None:
+        record = json.loads(data) if isinstance(data, str) else dict(data)
+        self._put(_KEY_STATE_PREFIX + key_state_name(fingerprint),
+                  json.dumps(record))
 
     async def claim_state(self, payment_id: str, encoded: bool = False) -> Any:
         data = self._stored().claim_state(str(payment_id))
