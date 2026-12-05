@@ -283,6 +283,7 @@
   "tests/test_oll_leftovers.py": 13.463,
   "tests/test_oll_v2_keys.py": 82.644,
   "tests/test_operator_api_keys.py": 0.034,
+  "tests/test_operator_key_state.py": 0.35,
   "tests/test_orchestrators.py": 219.543,
   "tests/test_outcome.py": 2.374,
   "tests/test_overage_durability.py": 1.844,
