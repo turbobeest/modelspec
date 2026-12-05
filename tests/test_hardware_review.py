@@ -168,7 +168,8 @@ def test_p3_all_unknown_hard_conditions_match_the_existing_best_effort_reporting
     assert [(row.model, row.unknown) for row in decision.may_qualify] == [("lab/unknown", [facet])]
     assert decision.eliminated.models == []
     assert decision.relax == [condition]
-    assert decision.warnings == []
+    # MODEL-628: an answer emptied by unrecorded values says so.
+    assert decision.warnings == ["data_not_collected"]
 
 
 def test_p3_a_known_active_parameter_failure_is_an_elimination():
