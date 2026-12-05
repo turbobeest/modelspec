@@ -2,7 +2,20 @@
 
 `POST https://api.modelspec.dev/v1/rank` returns a ranked shortlist for a
 supplied environment, use case and constraints, computed per request from the
-current published export.
+Worker's ranking catalogue.
+
+**Access.** A machine call needs an API key. Keys, daily and burst limits, and
+paid credits apply to `/v1/rank` as to the other data routes; see
+[`api-access.md`](api-access.md) and [`billing.md`](billing.md). Health and
+feedback stay keyless.
+
+**Where the data comes from.** With the data split on (the production setting,
+[`design/data-split.md`](design/data-split.md)), the Worker serves the exports
+embedded in its own bundle at deploy time. It fetches nothing from the site, so
+only a Worker deploy changes the data it answers from, and its catalogue can be
+newer and larger than the site's frozen public image. In legacy mode (split
+off) the Worker fetches the site's published export instead, as described under
+[Architecture](#architecture).
 
 **Deprecated (MODEL-316).** This is the retired fixed-benchmark ranking, kept
 for existing callers. New work calls `POST /v1/decide`; every response carries
@@ -14,9 +27,15 @@ deployed, and what it deliberately does not do. **Callers want
 [`../api/worker/openapi.yaml`](../api/worker/openapi.yaml), which is generated
 from this implementation by `api/worker/openapi.py` (MODEL-72).
 
-This is the first piece of the enrichment layer: the origin that later carries
-keys, limits and billing (MODEL-69, MODEL-73, MODEL-75). None of that is here.
-Today it serves exactly the data the public export already has.
+This was the first piece of the enrichment layer, the origin that carries
+keys, limits and billing (MODEL-69, MODEL-73, MODEL-75). Those now apply, as
+above.
+
+`export_origin` in health, rank and decide envelopes names the Worker's
+configured public export origin. It is not proof of where an answer's data came
+from: in split mode the Worker answers from its bundled data and never fetches
+from that origin. `build.commit` (and, for decide, the snapshot ID) names the
+data actually used. The field's meaning and range are unchanged.
 
 ## Catalogue counts
 
@@ -65,6 +84,10 @@ wrong.
 
 ## Architecture
 
+Legacy mode (data split off) is drawn below. In split mode the Worker reads the
+same files from its own bundle (`api/worker/vendor.py --data-dir`), built from
+the private data at deploy time, and makes no fetch.
+
 ```
 models/*.md ──▶ pipeline/build.py ──▶ static JSON on Cloudflare Pages
                                       modelspec.dev/api/rank/{candidates,hardware}.json
@@ -79,8 +102,10 @@ models/*.md ──▶ pipeline/build.py ──▶ static JSON on Cloudflare Page
                                   POST api.modelspec.dev/v1/rank
 ```
 
-The Worker holds no data. It has no KV namespace, no D1 database and no R2
-bucket; it reads the same public JSON the sites and the CLI read. A request
+In legacy mode the ranking path holds no data of its own and reads the same
+public JSON the sites read. In split mode it reads its bundled copy. Either way
+the ranking needs no D1 database or R2 bucket; the Worker's KV and Durable
+Objects hold keys, credits and policy determinations, not the catalogue. A request
 carries a **profile** — use case, environment, constraints — and never a prompt.
 Widening these fields toward prompt text is a contract change under MODEL-59,
 not a feature request.
@@ -226,8 +251,9 @@ grows by an order of magnitude. None of the six guided cards is currently
 rankable under any profile — today's #1 is `absent` / `no_guide` until those
 cards have enough benchmark evidence. That is the catalogue, not a serving bug.
 
-**Tier.** Public card data, same as the rest of `/v1/rank`. Free. Not a
-MODEL-80 determination; nothing is read from Workers KV.
+**Tier.** Card data, same as the rest of `/v1/rank`: no extra charge beyond
+the call itself, which is keyed and metered like any `/v1/rank` call. Not a
+MODEL-80 determination: building the field reads no policy determination.
 
 **MODEL-59.** `schema_version` stays `"1.0"`. `authoring_guide` is a new
 always-present envelope field (absent is a *state*, not an omitted key).
@@ -485,9 +511,9 @@ path. Repository packages belong under `src/`; putting them in
 `qa/latency_probe.py` measures DNS, TCP connect, TLS, TTFB, total duration,
 encoded and decoded response bytes, `Server-Timing`, and the `cf-ray` colo.
 Install `brotli` for its default `br, gzip` negotiation, or select `--encoding
-gzip`. The only credential it reads is `MODELSPEC_API_KEY`, when set. It runs
-keyless where the deployment permits anonymous callers and records HTTP
-refusals as statuses. It saves no request bodies, response bodies or keys.
+gzip`. The only credential it reads is `MODELSPEC_API_KEY`. Without it the
+probe measures nothing and writes a `skipped` report; with it, it records
+HTTP refusals as statuses. It saves no request bodies, response bodies or keys.
 
 ```sh
 python qa/latency_probe.py --count 30 --output /tmp/latency.json
@@ -587,18 +613,26 @@ settings are unchanged.
 
 ## Known limits
 
-* One isolate holds the whole 2.2 MB catalogue in memory after parsing it. At
-  1,339 models that is comfortable; it is not free, and it is the first thing to
-  look at if the Worker starts hitting its memory ceiling as the catalogue grows.
-* The export is cached per isolate for five minutes, so a site deploy takes up to
-  that long to reach every caller. `build.commit` in the response always names
-  the export actually used.
+* Calls need a key and spend the key's limits or credits
+  ([`api-access.md`](api-access.md)); only health and feedback are keyless.
+* One isolate holds the whole catalogue in memory after parsing it (about
+  2.2 MB when measured on 2026-09-18). That is comfortable today; it is not
+  free, and it is the first thing to look at if the Worker starts hitting its
+  memory ceiling as the catalogue grows.
+* Split mode: the catalogue is embedded at deploy time, so only a Worker deploy
+  changes it; a site deploy never does. The Worker's card counts can differ from
+  the site's frozen public image.
+* Legacy mode only: the export is cached per isolate for five minutes, so a site
+  deploy takes up to that long to reach every caller.
+* `build.commit` in the response always names the export actually used.
 * An export from before this ticket has no `/api/rank/hardware.json`. The
   endpoint still ranks; `environment.hardware` is refused rather than answered
   wrongly, and `/v1/health` still reports the build.
 
 ## Not built (deliberately)
 
-Keys, rate limits and the sandbox are MODEL-69. Billing is MODEL-73 and
-MODEL-75. Enrichment fields — determinations withheld from the cards — are not
-here: this endpoint serves the public export and nothing else.
+Keys, rate limits and the sandbox (MODEL-69) and billing (MODEL-73, MODEL-75)
+are built and live; see [`api-access.md`](api-access.md) and
+[`billing.md`](billing.md). Enrichment fields — determinations withheld from
+the cards — are not in this endpoint's response: it serves ranking catalogue
+fields only.

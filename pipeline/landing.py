@@ -139,6 +139,8 @@ class LandingData:
     band_probability: float = BAND_PROBABILITY
     #: The cheapest tied model's ``p_beats_leader``; None when it is the leader.
     cheapest_p: float | None = None
+    #: The build's ``built_at`` instant: provenance only, never a data date (MODEL-615).
+    built_at: str | None = None
 
     @property
     def leader(self) -> PlotModel:
@@ -405,6 +407,7 @@ def render(data: LandingData, *, variant: Literal["live", "holding"]) -> str:
     )
     payload = json.dumps(asdict(data), separators=(",", ":"), ensure_ascii=False).replace("<", "\\u003c")
     date_label = date.fromisoformat(data.as_of).strftime("%-d %B %Y")
+    built_label = f" · site built {html.escape(data.built_at[:10])}" if data.built_at else ""
     task_label = (f"{_compact_count(data.task_input_tokens)} in / "
                   f"{_compact_count(data.task_output_tokens)} out")
     trust_source = (
@@ -456,7 +459,7 @@ def render(data: LandingData, *, variant: Literal["live", "holding"]) -> str:
 <figcaption id="plot-caption"></figcaption></figure></section>
 <section class="receipt" id="receipt"><div><h2><span class="desktop-only">Same job. </span>Tied on the evidence. {_money(data.monthly_gap)} a month apart.</h2>
 <p>{receipt_why} At {data.monthly_tasks:,} tasks a month, {html.escape(leader.name)} costs {_money(data.leader_monthly)}. {html.escape(cheapest.name)} costs {_money(data.cheapest_monthly)}.</p>
-<p class="note">Published prices, {date_label} snapshot. Your token counts change the numbers, and the board does the arithmetic in the open.</p></div>
+<p class="note">Published prices, data as of {date_label}. Your token counts change the numbers, and the board does the arithmetic in the open.</p></div>
 <div class="paper"><b>One month of coding tasks</b><span>{data.monthly_tasks:,} tasks · {task_label}</span><hr>
 <div><span>{html.escape(leader.name)}</span><span>{_money(data.leader_monthly, 2)}</span></div><small>{_money(leader.cost, 3)} × {data.monthly_tasks:,}</small>
 <div><span>{html.escape(cheapest.name)}</span><span>{_money(data.cheapest_monthly, 2)}</span></div><small>{_money(cheapest.cost, 3)} × {data.monthly_tasks:,}</small><hr>
@@ -478,7 +481,7 @@ def render(data: LandingData, *, variant: Literal["live", "holding"]) -> str:
 <div class="terminal"><div class="terminal-title">orchestrator — routing today's tickets</div><div class="routes">{routes}<div class="route-total"><span>same answer for the same spec and snapshot, every time</span><span>{len(data.routes)} of {data.template_count} templates · the others' top result has no published price</span></div></div></div></section>
 <section class="challenge" id="pick-a-model"><h2>Think you know the best coding model?</h2><form id="pick-form"><label for="model-pick"><span class="desktop-only">Put your pick on the board. See exactly where it lands, and why.</span><span class="mobile-only">Put your pick on the board and see where it lands.</span></label><div><select id="model-pick">{options}</select><button type="submit">Check my pick</button></div><output id="pick-result" aria-live="polite">Choose a model to compare with the top estimate.</output></form></section>
 <section class="trust"><div>{trust_source}<a href="/method/">How we decide</a></div><div><h3>Unknown means unknown.</h3><p>A model with no published answer to your question stays on the board as "may qualify". It never becomes a zero, and it never quietly disappears.</p><a href="/method/#unknown">How unknowns work</a></div><div><h3>Nobody pays to rank higher.</h3><p>No referral fees, no paid placement, no sponsored slots. It's a published commitment you can check.</p><a href="/legal/neutrality/">Read the commitment</a></div></section></main>
-<footer><span>© Sparks &amp; Sawdust LLC</span><a href="/method/">How we decide</a><a href="/pricing/">Pricing</a>{"".join(landing_chrome.legal_footer_links())}<a href="/brand/">Brand</a><span class="snapshot">Decision snapshot {data.coverage['as_of']} · {data.coverage['board']['models']} decidable models · coding plot: {len(data.models)} models, {data.benchmark_count} benchmarks</span></footer>
+<footer><span>© Sparks &amp; Sawdust LLC</span><a href="/method/">How we decide</a><a href="/pricing/">Pricing</a>{"".join(landing_chrome.legal_footer_links())}<a href="/brand/">Brand</a><span class="snapshot">Data as of {data.coverage['as_of']} · {data.coverage['board']['models']} decidable models · coding plot: {len(data.models)} models, {data.benchmark_count} benchmarks{built_label}</span></footer>
 <div class="sticky"><a class="button cta-agents" href="#agents">Agents</a>{board_alt_compact}</div>
 <script id="{DATA_ID}" type="application/json">{payload}</script><script src="/{ASSET_DIR}/landing.js" defer></script></body></html>\n'''
 

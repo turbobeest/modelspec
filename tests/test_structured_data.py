@@ -20,7 +20,8 @@ def _tree(tmp_path: Path, *, snapshot: bool = False) -> Path:
     tree = tmp_path / "modelspec"
     (tree / "api" / "decision").mkdir(parents=True)
     (tree / "api" / "build.json").write_text(json.dumps(
-        {"built_at": "2026-09-29T19:11:08+00:00", "export_schema_version": "3.0"}))
+        {"built_at": "2026-09-29T19:11:08+00:00", "eligibility_as_of": "2026-09-23",
+         "export_schema_version": "3.0"}))
     (tree / "api" / "index.json").write_text(json.dumps({"count": 1372}))
     if snapshot:
         (tree / "api" / "decision" / "snapshot.json.gz").write_bytes(b"\x1f\x8b")
@@ -110,7 +111,8 @@ def test_the_dataset_offers_no_download_and_no_free_flag(tmp_path: Path) -> None
     assert "isAccessibleForFree" not in dataset
     assert "delayed image" in dataset["description"]
     assert dataset["version"] == "3.0"
-    assert dataset["dateModified"] == "2026-09-29T19:11:08+00:00"
+    # Dated by its data, never by the build (MODEL-615).
+    assert dataset["dateModified"] == "2026-09-23"
     assert "1372 AI models" in dataset["description"]
 
 
