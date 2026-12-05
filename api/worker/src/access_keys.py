@@ -266,11 +266,27 @@ async def lookup(kv: Any, key: str) -> KeyRecord | None:
 
 async def revoke(kv: Any, key: str, *, authority: Any = None) -> bool:
     """Mark a key inactive, keeping the record so the refusal can say why."""
-    record = await resolve(kv, key, authority=authority)
-    if record is None:
+    return await revoke_fingerprint(kv, fingerprint(key), authority=authority)
+
+
+async def revoke_fingerprint(kv: Any, fingerprint_hex: str, *,
+                             authority: Any = None) -> bool:
+    """Revoke a stored key in both places. False when neither holds it.
+
+    Writes again while either copy still says active, so a revocation that
+    reached the authoritative store but not the cache is finished on retry.
+    """
+    cached = await lookup_fingerprint(kv, fingerprint_hex)
+    row = (await authoritative(authority, fingerprint_hex)
+           if authority is not None else None)
+    held = _merge(None, row)
+    if cached is None and held is None:
         return False
-    await store(kv, fingerprint(key), replace(record, active=False),
-                authority=authority)
+    if not (cached is not None and cached.active) and not (held is not None and held.active):
+        return True
+    base = cached if cached is not None else held
+    assert base is not None
+    await store(kv, fingerprint_hex, replace(base, active=False), authority=authority)
     return True
 
 

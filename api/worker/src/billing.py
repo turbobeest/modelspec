@@ -1222,8 +1222,14 @@ async def claim(*, session_id: str, kv: Any, policy: AccessPolicy,
 
 
 async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
-                 now: datetime, service_commit: str, ledger: Any = None) -> Outcome:
-    """Not gated by `BILLING_ENABLED`: an existing key holder must always be able to rotate."""
+                 now: datetime, service_commit: str, ledger: Any = None,
+                 idempotency_key: str | None = None) -> Outcome:
+    """Not gated by `BILLING_ENABLED`: an existing key holder must always be able to rotate.
+
+    MODEL-618: with an `Idempotency-Key` (16 to 255 characters), a retry
+    that presents the same key and header within the window gets a fresh new
+    key, and the previous, never-used new key is revoked.
+    """
     endpoint = "billing.rotate"
     if isinstance(kv, UnboundKV):
         return _refusal(STORE_NOT_CONFIGURED, "ACCESS KV is not bound",
@@ -1239,6 +1245,14 @@ async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
             INVALID_REQUEST, "sandbox keys are not stored and cannot be rotated",
             service_commit=service_commit, endpoint=endpoint)
     billing_ledger = _billing_ledger(ledger, kv)
+    retry_header = str(idempotency_key or "").strip()
+    if retry_header and not (
+            store.RETRY_KEY_MIN <= len(retry_header) <= store.RETRY_KEY_MAX):
+        return _refusal(
+            INVALID_REQUEST,
+            f"Idempotency-Key must be {store.RETRY_KEY_MIN} to {store.RETRY_KEY_MAX} "
+            "characters; use a random value, such as a UUID",
+            service_commit=service_commit, endpoint=endpoint)
     try:
         record = await keys.resolve(kv, key, authority=key_authority(billing_ledger))
     except StoreNotConfigured as exc:
@@ -1249,7 +1263,8 @@ async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
                         service_commit=service_commit, endpoint=endpoint)
     try:
         rotated = await store.rotate(
-            kv, key, now=now, policy=policy, ledger=billing_ledger)
+            kv, key, now=now, policy=policy, ledger=billing_ledger,
+            retry_token=store.retry_token(idempotency_key))
     except (StoreNotConfigured, credits.StoreNotConfigured) as exc:
         return _refusal(STORE_NOT_CONFIGURED, str(exc),
                         service_commit=service_commit, endpoint=endpoint)

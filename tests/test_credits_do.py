@@ -1005,3 +1005,190 @@ def test_unbound_ledger_refuses_the_binding_note_and_read():
             await ledger.key_binding("key:holder")
 
     asyncio.run(scenario())
+
+
+# ── MODEL-617: settlement records; MODEL-618: redelivery state ──────────────
+
+def test_settlement_reports_open_committed_and_none_through_the_object():
+    async def scenario():
+        ledger = durable()
+        holder = "key:settlement"
+        await ledger.set_monthly(holder, 5, "in_settlement", "Solo")
+        kept = await ledger.reserve(holder, 2)
+        dropped = await ledger.reserve(holder, 1)
+        assert await ledger.settlement(holder, kept.reservation_id) == "open"
+        assert await ledger.commit(holder, kept.reservation_id)
+        assert await ledger.release(holder, dropped.reservation_id)
+        assert await ledger.settlement(holder, kept.reservation_id) == "committed"
+        assert await ledger.settlement(holder, dropped.reservation_id) == "none"
+        assert await ledger.settlement(holder, 999) == "none"
+        assert await ledger.settlement("key:nobody", 1) == "none"
+        # A second commit draws nothing more.
+        assert not await ledger.commit(holder, kept.reservation_id)
+        assert (await ledger.balance(holder)).available == 3
+    asyncio.run(scenario())
+
+
+def test_settlement_follows_a_rotation_between_reserve_and_commit():
+    async def scenario():
+        ledger = durable()
+        src, dst = "key:settle-src", "key:settle-dst"
+        await ledger.set_monthly(src, 5, "in_settle_rotation", "Solo")
+        reserved = await ledger.reserve(src, 2)
+        assert await ledger.transfer(src, dst)
+        assert await ledger.settlement(src, reserved.reservation_id) == "open"
+        assert await ledger.commit(src, reserved.reservation_id)
+        assert await ledger.settlement(src, reserved.reservation_id) == "committed"
+        assert (await ledger.balance(dst)).available == 3
+    asyncio.run(scenario())
+
+
+def test_settlement_records_are_pruned_by_age_and_count(monkeypatch):
+    state = credits.LedgerState()
+    holder = "key:prune"
+    state.set_monthly(holder, credits.SETTLED_CAP + 10, "in_prune", "Solo")
+    clock = [1_000_000]
+    monkeypatch.setattr(credits, "_unix_now", lambda: clock[0])
+    first = state.reserve(holder, 1).reservation_id
+    assert state.commit(holder, first)
+    clock[0] += credits.SETTLED_TTL_SECONDS + 1
+    tokens = [state.reserve(holder, 1).reservation_id for _ in range(credits.SETTLED_CAP + 1)]
+    for token in tokens:
+        assert state.commit(holder, token)
+    settled = state.accounts[holder].settled
+    assert len(settled) == credits.SETTLED_CAP
+    assert state.settlement(holder, first) == "none"
+    assert state.settlement(holder, tokens[-1]) == "committed"
+
+
+def test_account_json_without_the_new_fields_loads_and_round_trips():
+    """A row stored before MODEL-617/618 loads with no settlements and no source."""
+    loaded = credits._Account.from_json({"monthly": 4, "reservations": {}})
+    assert loaded.settled == {} and loaded.issued_by == ""
+    assert "settled" not in loaded.to_json() and "issued_by" not in loaded.to_json()
+    loaded.settled = {"key:a|1": 123}
+    loaded.issued_by = "rotation:key:old"
+    again = credits._Account.from_json(json.loads(json.dumps(loaded.to_json())))
+    assert again.settled == {"key:a|1": 123} and again.issued_by == "rotation:key:old"
+    assert credits._Account.from_json({"settled": {"x|1": "bad"}}).settled == {}
+
+
+def test_stored_ledger_from_before_the_change_survives_a_commit():
+    """The whole stored shape of an older ledger loads, commits and saves."""
+    ctx = Ctx(lambda value: {"v": value})
+    old = {"accounts": {"key:legacy": {"monthly": 3, "reserved": 1, "next_res": 2,
+                                       "reservations": {"1": {"units": 1, "monthly": 1}},
+                                       "rotation": {"stage": "complete"}}},
+           "payments": {"claim:sub_old": {"holder": "key:legacy", "units": 1,
+                                          "claim": {"stage": "complete"}}}}
+    ctx.storage.sql.table["state"] = json.dumps(old)
+
+    async def scenario():
+        ledger = _ledger(credits_do.CreditsObject(ctx, None))
+        assert await ledger.settlement("key:legacy", 1) == "open"
+        assert await ledger.commit("key:legacy", 1)
+        assert await ledger.settlement("key:legacy", 1) == "committed"
+        assert await ledger.rotation_state("key:legacy") == {"stage": "complete"}
+        assert await ledger.claim_state("claim:sub_old") == {"stage": "complete"}
+        balance = await ledger.balance("key:legacy")
+        assert (balance.available, balance.reserved) == (3, 0)
+    asyncio.run(scenario())
+
+
+def test_the_object_drops_claim_and_rotation_nonces_when_the_window_ends():
+    from datetime import timedelta
+
+    state = credits.LedgerState()
+    now = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    shown = (now - timedelta(seconds=credits.REDELIVERY_SECONDS - 5)).isoformat()
+    stale = (now - timedelta(seconds=credits.REDELIVERY_SECONDS + 5)).isoformat()
+    state.payments = {
+        "claim:fresh": {"claim": {"stage": "complete", "nonce": "a" * 64, "shown_at": shown}},
+        "claim:stale": {"claim": {"stage": "complete", "nonce": "b" * 64, "shown_at": stale}},
+        "claim:open": {"claim": {"stage": "prepared", "nonce": "c" * 64}},
+        "claim:resuming": {"claim": {"stage": "complete", "reissue": "f" * 64,
+                                     "shown_at": stale}},
+    }
+    state._acc("key:r-fresh").rotation = {"stage": "complete", "nonce": "d", "completed_at": shown}
+    state._acc("key:r-stale").rotation = {"stage": "complete", "nonce": "e", "completed_at": stale}
+    state.expire_redelivery(now)
+    assert state.payments["claim:fresh"]["claim"]["nonce"] == "a" * 64
+    assert state.payments["claim:stale"]["claim"] == {"stage": "complete"}
+    assert state.payments["claim:open"]["claim"]["nonce"] == "c" * 64
+    # An unfinished replacement ends with its window: dropped, never finished.
+    assert state.payments["claim:resuming"]["claim"] == {"stage": "complete"}
+    assert state.accounts["key:r-fresh"].rotation["nonce"] == "d"
+    assert state.accounts["key:r-stale"].rotation == {"stage": "complete"}
+
+
+def test_a_lost_claim_reply_is_redelivered_through_the_object():
+    from access_kv import MemoryKV
+
+    async def scenario():
+        kv = MemoryKV()
+        t, policy, ctx, env, obj, ledger = await _paid_claim("plan", kv)
+        now = datetime.now(UTC)
+
+        async def claim(at, via):
+            return await t.billing.claim(session_id=t.SESSION, kv=kv, policy=policy,
+                                         now=at, service_commit=t.COMMIT, ledger=via)
+
+        first = await claim(now, ledger)
+        assert first.status == 200
+        restarted = _ledger(credits_do.CreditsObject(ctx, env))
+        retry = await claim(now, restarted)
+        assert retry.status == 200 and retry.body["key"] != first.body["key"]
+        assert not (await t.keys.lookup(kv, first.body["key"])).active
+        assert (await t.keys.lookup(kv, retry.body["key"])).active
+        old_holder = credits.holder_from_fingerprint(t.keys.fingerprint(first.body["key"]))
+        new_holder = credits.holder_from_fingerprint(t.keys.fingerprint(retry.body["key"]))
+        assert (await restarted.balance(new_holder)).available == 4000
+        assert not (await restarted.reserve(old_holder, 1)).ok
+        table = json.dumps(ctx.storage.sql.table)
+        assert first.body["key"] not in table and retry.body["key"] not in table
+        from datetime import timedelta
+        late = now + timedelta(seconds=credits.REDELIVERY_SECONDS + 1)
+        assert (await claim(late, restarted)).status == 410
+        assert '"nonce"' not in ctx.storage.sql.table["state"]
+        assert '"reissue"' not in ctx.storage.sql.table["state"]
+    asyncio.run(scenario())
+
+
+def test_a_lost_rotate_reply_is_redelivered_through_the_object():
+    import access_config
+    import access_keys
+    import billing
+    from access_kv import MemoryKV
+
+    async def scenario():
+        kv = MemoryKV()
+        policy = access_config.load_policy()
+        now = datetime.now(UTC)
+        key, _ = await access_keys.issue(kv, tier="paid", owner="fixture", now=now,
+                                         policy=policy)
+        holder = credits.holder_from_fingerprint(access_keys.fingerprint(key))
+        ctx = Ctx(lambda v: {"v": v})
+        env = SimpleNamespace(ACCESS=kv)
+        ledger = _ledger(credits_do.CreditsObject(ctx, env))
+        await ledger.set_monthly(holder, 100, "in_rotate_do", "Solo")
+        first = await billing.rotate(api_key=key, kv=kv, policy=policy, now=now,
+                                     service_commit="test", ledger=ledger,
+                                     idempotency_key="do-retry-0123456789")
+        assert first.status == 200
+        restarted = _ledger(credits_do.CreditsObject(ctx, env))
+        retry = await billing.rotate(api_key=key, kv=kv, policy=policy, now=now,
+                                     service_commit="test", ledger=restarted,
+                                     idempotency_key="do-retry-0123456789")
+        assert retry.status == 200 and retry.body["key"] != first.body["key"]
+        assert not (await access_keys.lookup(kv, first.body["key"])).active
+        assert first.body["key"] not in json.dumps(ctx.storage.sql.table)
+        new_holder = credits.holder_from_fingerprint(
+            access_keys.fingerprint(retry.body["key"]))
+        assert (await restarted.balance(new_holder)).available == 100
+        assert (await restarted.reserve(new_holder, 1)).ok
+        again = await billing.rotate(api_key=key, kv=kv, policy=policy, now=now,
+                                     service_commit="test", ledger=restarted,
+                                     idempotency_key="do-retry-0123456789")
+        assert again.status == 403
+        assert await restarted.rotation_state(holder) == {"stage": "complete"}
+    asyncio.run(scenario())

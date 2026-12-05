@@ -332,3 +332,34 @@ def test_the_durable_object_keeps_key_rows_outside_the_ledger_blob(policy):
 def test_a_key_row_needs_a_full_fingerprint():
     with pytest.raises(ValueError):
         run(credits.MemoryLedger().key_state("key:abc"))
+
+
+# ── claim retry: the replaced key is refused everywhere, the new one works ───
+
+def test_a_claim_retry_replacement_reaches_every_location(policy):
+    kv, ledger = MemoryKV(), credits.MemoryLedger()
+    obj = {"id": SESSION, "object": "checkout.session", "mode": "subscription",
+           "payment_status": "paid", "customer": "cus_keystate",
+           "subscription": "sub_keystate", "metadata": {"modelspec_price_id": PRICE}}
+    body = json.dumps({"id": "evt_retry", "object": "event",
+                       "type": "checkout.session.completed", "data": {"object": obj}},
+                      separators=(",", ":"))
+    header = billing_stripe.sign_header(body, WEBHOOK_SECRET, int(T0.timestamp()))
+    assert run(billing.webhook(payload=body, signature=header, secret=WEBHOOK_SECRET,
+                               kv=kv, policy=policy, now=T0, service_commit=COMMIT,
+                               ledger=ledger)).status == 200
+    first = run(billing.claim(session_id=SESSION, kv=kv, policy=policy, now=T0,
+                              service_commit=COMMIT, ledger=ledger))
+    assert first.status == 200
+    elsewhere = _copy(kv)  # holds the first key as active
+    retry = run(billing.claim(session_id=SESSION, kv=kv, policy=policy,
+                              now=T0 + timedelta(seconds=1), service_commit=COMMIT,
+                              ledger=ledger))
+    assert retry.status == 200
+    earlier, latest = first.body["key"], retry.body["key"]
+    assert serve(earlier, elsewhere, policy, authority=ledger).status == 403
+    assert serve(latest, elsewhere, policy, authority=ledger).status == 200
+    # Every revoked key record has its revocation in the ledger too.
+    for name, text in kv.data.items():
+        if name.startswith("key:") and not json.loads(text)["active"]:
+            assert run(ledger.key_state(name.removeprefix("key:")))["active"] is False
