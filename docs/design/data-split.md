@@ -51,6 +51,14 @@ Kept public on purpose:
   `refinements.yaml`, `release-watch.yaml`. An audit on 2026-09-30 found
   the data files above among them and declared them data. They are
   declared, not moved: the public copies stay where they are, frozen.
+- `registry/lifecycle-notices.yaml` (MODEL-629): providers' public shutdown
+  and reroute announcements, one row per provider and model, with the
+  provider's own page as source. The frozen image cannot know that an
+  endpoint stopped serving after its date, and the site must not offer one.
+  The public build drops a metered offering once its notice is in effect on
+  the build day. The file holds lifecycle facts only: `decision/lifecycle_notices.py`
+  refuses any other key, so no price, score or other card value can ride
+  along, and nothing in it is copied from the private data.
 - `decision/` is code.
 - `scripts/*.jsonl.gz` and `attribution.yaml` are historical evaluation
   evidence, already public, and not refreshed.

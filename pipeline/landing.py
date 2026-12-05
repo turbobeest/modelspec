@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import parse_qsl
 
+from decision import lifecycle_notices
 from decision.bands import BAND_PROBABILITY
 from decision.computed import COST_PER_TASK, with_computed
 from decision.contract import DEFAULT_TASK_TOKENS, parse_spec
@@ -235,9 +236,11 @@ def _input_digest(root: Path, as_of: date) -> str:
 
 
 @lru_cache(maxsize=4)
-def _build_data(root_value: str, as_of: date, _digest: str) -> LandingData:
+def _build_data(root_value: str, as_of: date, today: date, _digest: str) -> LandingData:
     root = Path(root_value)
-    snapshot = build_from_repo(root, premier=None, as_of=as_of, gate=False)
+    # A provider's later shutdown or reroute is public; the frozen image cannot
+    # show it, so the build day's lifecycle notices drop those offerings (MODEL-629).
+    snapshot = build_from_repo(root, premier=None, as_of=as_of, gate=False, withdrawn_on=today)
     # This snapshot never leaves the build process. Check its content hash, but
     # do not sign it or require a publisher signature meant for public clients.
     loaded = load_built_snapshot(snapshot, source="landing-page build")
@@ -334,7 +337,8 @@ def _build_data(root_value: str, as_of: date, _digest: str) -> LandingData:
 def build_data(root_value: str, as_of: date) -> LandingData:
     """Compute landing facts once per repository input set, across build workers."""
     root = Path(root_value).resolve()
-    digest = _input_digest(root, as_of)
+    today = lifecycle_notices.today()
+    digest = hashlib.sha256(f"{_input_digest(root, as_of)}:{today.isoformat()}".encode()).hexdigest()
     cache = Path(tempfile.gettempdir()) / f"modelspec-landing-{digest}.json"
     lock = cache.with_suffix(".lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
@@ -345,7 +349,7 @@ def build_data(root_value: str, as_of: date) -> LandingData:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         if cache.is_file():
             return _from_dict(json.loads(cache.read_text(encoding="utf-8")))
-        data = _build_data(str(root), as_of, digest)
+        data = _build_data(str(root), as_of, today, digest)
         temporary = cache.with_suffix(f".{os.getpid()}.tmp")
         temporary.write_text(json.dumps(asdict(data), ensure_ascii=False), encoding="utf-8")
         temporary.replace(cache)

@@ -591,6 +591,7 @@ def public_use_case_image(public_root: Path):
     """Keep template decisions and comparisons on the same public registry and image."""
     from decision.contract import parse_spec
     from decision.engine import decide
+    from decision import lifecycle_notices
     from decision.snapshot import build_from_repo, load_built_snapshot
     from decision.templates import load_catalogue as template_catalogue
 
@@ -601,7 +602,8 @@ def public_use_case_image(public_root: Path):
         registry = decision_registry.load(public_root / "registry", repo_root=public_root)
         catalogue = template_catalogue(public_root / "registry/templates.yaml", registry=registry)
         snapshot = load_built_snapshot(
-            build_from_repo(public_root, premier=None, as_of=as_of, registry=registry, gate=False),
+            build_from_repo(public_root, premier=None, as_of=as_of, registry=registry, gate=False,
+                            withdrawn_on=lifecycle_notices.today()),
             include_archive=True, source="public use-case build",
         )
         decisions = [

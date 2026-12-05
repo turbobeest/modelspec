@@ -1,0 +1,99 @@
+"""MODEL-629: provider lifecycle notices keep withdrawn endpoints off the public site."""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from decision import lifecycle_notices as ln
+from decision.snapshot import SnapshotInputs
+from pipeline.data_source import DATA_PATHS
+
+ROOT = Path(__file__).resolve().parents[1]
+
+ROW = {
+    "provider": "google-gemini-api",
+    "model": "google/gemini-3-7-flash",
+    "state": "rerouted",
+    "routes_to": "google/gemini-3-8-flash",
+    "effective": "2026-12-05",
+    "observed": "2026-12-05",
+    "source": "https://aistudio.google.com/docs/deprecations",
+}
+
+
+def test_repository_file_parses_and_names_known_offerings():
+    notices = ln.load(ROOT)
+    assert notices
+    offerings = {
+        (path.parts[-3], f"{path.parts[-2]}/{path.stem}")
+        for path in (ROOT / "offerings").glob("*/*/*.yaml")
+    }
+    for notice in notices:
+        assert (notice.provider, notice.model) in offerings, notice
+
+
+def test_file_is_public_vocabulary_not_a_frozen_data_path():
+    assert str(ln.PATH) not in DATA_PATHS
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"price": 1.0}, "unknown keys"),
+    ({"value": 0.75}, "unknown keys"),
+    ({"state": "deprecated"}, "state is one of"),
+    ({"routes_to": None}, "routes_to"),
+    ({"routes_to": "google/gemini-3-7-flash"}, "routes_to"),
+    ({"source": "http://example.com"}, "https URL"),
+    ({"source": "https://artificialanalysis.ai/models"}, "excluded publisher"),
+    ({"effective": "soon"}, "ISO date"),
+    ({"model": "Gemini 3.7 Flash"}, "model id"),
+])
+def test_parse_refuses_rows_that_break_the_rules(change, message):
+    with pytest.raises(ln.NoticeError, match=message):
+        ln.parse({"notices": [ROW | change]})
+
+
+def test_parse_refuses_missing_keys_duplicates_and_extra_top_level_keys():
+    row = dict(ROW)
+    del row["source"]
+    with pytest.raises(ln.NoticeError, match="missing keys"):
+        ln.parse({"notices": [row]})
+    with pytest.raises(ln.NoticeError, match="repeats"):
+        ln.parse({"notices": [ROW, ROW]})
+    with pytest.raises(ln.NoticeError, match="exactly one key"):
+        ln.parse({"notices": [ROW], "prices": []})
+    retired = ROW | {"state": "retired"}
+    with pytest.raises(ln.NoticeError, match="rerouted notice only"):
+        ln.parse({"notices": [retired]})
+
+
+def test_drop_withdrawn_honours_the_effective_date():
+    notices = ln.parse({"notices": [ROW]})
+    kept = {"provider": "google-vertex-ai", "model": "google/gemini-3-7-flash"}
+    gone = {"provider": "google-gemini-api", "model": "google/gemini-3-7-flash"}
+    inputs = SnapshotInputs(offerings=(kept, gone))
+    assert ln.drop_withdrawn(inputs, notices, date(2026, 12, 4)).offerings == (kept, gone)
+    assert ln.drop_withdrawn(inputs, notices, date(2026, 12, 5)).offerings == (kept,)
+    assert ln.drop_withdrawn(inputs, (), date(2027, 1, 1)) is inputs
+
+
+def test_build_from_repo_drops_withdrawn_offerings_only_when_asked(monkeypatch):
+    from decision import snapshot
+
+    day = date(2026, 12, 5)
+    gone = {(n.provider, n.model) for n in ln.load(ROOT) if n.in_effect(day)}
+    assert gone
+    seen = []
+    monkeypatch.setattr(snapshot, "build_snapshot", lambda inputs, **_: seen.append(inputs))
+
+    def offerings(inputs):
+        return {(o["provider"], o["model"]) for o in inputs.offerings}
+
+    as_of = date(2026, 9, 23)
+    snapshot.build_from_repo(ROOT, premier=None, as_of=as_of, gate=False)
+    snapshot.build_from_repo(ROOT, premier=None, as_of=as_of, gate=False, withdrawn_on=day)
+    plain, public = (offerings(inputs) for inputs in seen)
+    assert gone <= plain
+    assert plain - public == gone
