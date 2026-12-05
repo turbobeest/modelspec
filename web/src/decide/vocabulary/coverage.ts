@@ -61,6 +61,38 @@ function askedClass(spec: Spec): string | null {
   return null;
 }
 
+/** The engine's warning that a required value is unrecorded for every candidate (MODEL-628). */
+const NOT_COLLECTED = "data_not_collected";
+const OBJECTIVE_GAP = "no model that meets the requirements has a value for ";
+
+/**
+ * The facets the `data_not_collected` warning refers to: the objective the
+ * engine names in `relax` when the gates left candidates, otherwise the facets
+ * the `may_qualify` rows are unknown on. Mirrors `decision.summary.uncollected_facets`.
+ */
+export function uncollectedFacets(decision: Decision): string[] {
+  if (!decision.warnings.includes(NOT_COLLECTED)) return [];
+  const gap = decision.relax.find((item) => item.startsWith(OBJECTIVE_GAP));
+  let rows = decision.may_qualify.map((m) => new Set(m.unknown));
+  if (gap) {
+    // relax names every objective dimension, known or not. A row a gate set aside
+    // lacks a gate's facet: keep the rows past every gate, and the dimensions they lack.
+    const named = new Set(gap.slice(OBJECTIVE_GAP.length).split(", "));
+    const gated = new Set(
+      decision.eliminated.funnel
+        .filter((step) => step.may_qualify > 0)
+        .map((step) => step.condition.split(" ", 1)[0]),
+    );
+    rows = rows
+      .filter((row) => ![...row].some((f) => gated.has(f)))
+      .map((row) => new Set([...row].filter((f) => named.has(f))))
+      .filter((row) => row.size > 0);
+  }
+  if (!rows.length) return [];
+  const shared = [...rows[0]].filter((f) => rows.every((row) => row.has(f)));
+  return (shared.length ? shared : [...new Set(rows.flatMap((row) => [...row]))]).sort();
+}
+
 function neededLine(
   decision: Decision,
   step: Decision["eliminated"]["funnel"][number],
@@ -83,6 +115,8 @@ function neededLine(
   const known = v.facets.find((f) => f.id === facet);
   if (known && known.known === 0)
     return `${label} — not recorded for any of the ${known.of === undefined ? "lineup" : count(known.of, known.subject)} yet${mayText}`;
+  if (facet && uncollectedFacets(decision).includes(facet))
+    return `${label} — no data yet settles it for the models that could qualify, so ModelSpec cannot evaluate it${mayText}`;
   const remaining = new Set(out.map((m) => m.model)).size;
   let closest = "";
   const values = out.map((m) => m.value).filter((x): x is number => typeof x === "number");
@@ -107,6 +141,18 @@ export function lineupCoverage(
     .filter((step) => (step.before > 0 && step.after === 0) || step.may_qualify > 0)
     .map((step) => neededLine(decision, step, v));
   const left = funnel.at(-1)?.after ?? 0;
+  // The objective gap stopped the ranking even when a condition also left models unknown.
+  if (left > 0 && decision.relax.some((item) => item.startsWith(OBJECTIVE_GAP))) {
+    for (const facet of uncollectedFacets(decision)) {
+      const may = new Set(
+        decision.may_qualify.filter((m) => m.unknown.includes(facet)).map((m) => m.model),
+      ).size;
+      needed.push(
+        `${facetName(facet)} — no data yet for any model that meets the other conditions, ` +
+          `so ModelSpec cannot rank on it; ${count(may, "model")} may qualify once it is recorded`,
+      );
+    }
+  }
   if (!needed.length && left > 0 && spec.w.cap > 0) {
     const name = v.benchmarks.find((b) => b.id === spec.bench)?.name ?? facetName(spec.bench);
     needed.push(`${name} — no model left after the conditions has a verified result to rank on`);

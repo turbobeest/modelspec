@@ -848,7 +848,7 @@ best-band tie (`answer.members`). A `do_not_claim` line also names a tied
 | `relax_to` | For `no_feasible` only (1.5): for each numeric cap or floor, the smallest change that admits a model. Each names the spec's `condition`, the `relaxed` condition (same facet and direction, at the nearest value an excluded candidate has), the `facet`, that `value`, its `unit`, and how many models it `admits`. |
 | `relax_task_tokens` | For `no_feasible` only, and absent otherwise (2.14): the spec gave no `task_tokens`, `relax` is a single `offering.cost_per_task` cap, and that cap fails only at the default task size. Names the cap as `condition`, the `default` task size cost was priced at (40,000 input, 4,000 output tokens), `admits_at` (the largest task at the default's input-to-output ratio that a model meets the cap at, strictly under a strict cap) and a `message`. Set `task_tokens` to the real task's size rather than copying `admits_at`. Kept in bounded answers. |
 | `relax_single` | For `no_feasible` only, and absent otherwise (2.15). Present when no candidate passed the hard conditions. Absent when models passed every hard condition and the objective has no values, and absent from an answered decision, including the example above. `status` is `found` when `gates` is non-empty and `none` when no relaxable hard condition, removed alone, admits a model. `none` lists only relaxable gates. Each gate names the rendered `condition` and `admits`, the number of distinct models that then qualify (at least 1). Every other condition and the same reach stay in force. Gates are ordered by `admits` descending, then spec order. The model class and a condition on a requested capability domain are never gates. `together_admits` counts the distinct models that qualify when every relaxable gate is removed at once, with the same reach kept. It is `0` when there is no relaxable gate. `none` with `together_admits` `0` means the stated gates are not the blocker: the model class, a requested capability domain, or the access reach is. `question_admits` reports whether the class or a requested-domain condition alone would admit a model. Kept in bounded answers. |
-| `warnings` | Codes about the decision as a whole. |
+| `warnings` | Codes about the decision as a whole. `data_not_collected` (MODEL-628) marks a `no_feasible` decision that ranks nothing because no recorded value settles a required facet for any candidate that could still qualify: an objective dimension named in `relax` when the gates left candidates, otherwise a facet the `may_qualify` rows list as `unknown`. The requirement was not evaluated for them; it neither passed nor failed. |
 | `out_of_lineup` | How many active catalogue models the snapshot leaves outside its lineup, and so outside this decision. `0` when the snapshot was built without a premier list. |
 | `feedback` | Where to say whether this answer held up: send the `method` (`POST`) to the `endpoint`, with a body that follows `request_schema` and a rating from `ratings` (`reliable`, `unreliable`, `trustworthy`, `untrustworthy`, `confusing`) and this `decision_id`, or run the `cli` line. No key. The same on every decision. See [`feedback-api.md`](feedback-api.md). Added in 2.10. |
 | `reading` | Optional reporting limits: `tied` names the engine's best-band tie (`answer.members`), `not_applied` names requirements not applied, `estimates` names estimated fields, and `do_not_claim` lists claims to avoid, including a tied `with_estate.answer`. `omitted` counts identifiers removed to meet the 600-byte compact UTF-8 limit. Added in 2.12. |
@@ -1738,7 +1738,8 @@ example, `model.architecture = MoE`, `model.architecture != MoE`, a mapping with
 unknown hard condition remains `may_qualify` by default. If every candidate
 has an unknown required value, the existing engine returns `no_feasible`,
 lists those candidates and missing facets in `may_qualify`, and names the
-unevaluable condition in `relax`. It adds no warning code. A `soft` condition or
+unevaluable condition in `relax`, and adds the decision warning
+`data_not_collected` (MODEL-628). A `soft` condition or
 an explicit value preference can change the order. Architecture and hardware
 estimates have no default ranking weight, including in `rank_score`.
 The existing preference policies apply: a soft condition records unknown
@@ -2067,6 +2068,21 @@ Changes to a spec's inputs follow the same rule in reverse: refusing a spec
 that used to be accepted is a major change; accepting more is not.
 
 ## Change log
+
+- **MODEL-628, under 2.21 without a version change:** A `no_feasible`
+  decision that ranks nothing only because a required value is unrecorded adds
+  the decision warning `data_not_collected`. `with_estate.warnings` is
+  unchanged. The facets are those
+  every such candidate lacks (any of them when none is shared): the objective
+  dimensions named in `relax` when the gates left candidates, otherwise the
+  `unknown` facets of the `may_qualify` rows. A decision read back from JSON
+  leaves out rows a funnel gate set aside. `reading.do_not_claim` names up to
+  three, and the bounded `summary_for_user` says no data yet settles them. A
+  known value that guarantees nothing, such as the region name `global`, counts
+  as unsettled, as it already did for `may_qualify`. `warnings` is an open set
+  of codes, so this is not a widening. `relax`, `status`, ranking and
+  floors are unchanged, and no value is inferred for an unknown. Bounded stays
+  1.5 and projects 2.21.
 
 - **2.21, MODEL-521:** `top[].facts[]` (`ShownFact`) and, in comparison 1.3, each
   `ComparisonFact` add an optional `verified_at`: the ISO day of the latest

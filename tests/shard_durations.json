@@ -271,6 +271,7 @@
   "tests/test_model_498_name_effort.py": 0.015,
   "tests/test_model_508_epoch_credit.py": 0.069,
   "tests/test_model_590_noscript.py": 0.023,
+  "tests/test_model_628_not_collected.py": 0.5,
   "tests/test_model_comparison.py": 0.16,
   "tests/test_model_guide_render.py": 18.368,
   "tests/test_model_page_ownership.py": 0.782,

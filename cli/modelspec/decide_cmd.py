@@ -14,6 +14,7 @@ from decision import contract
 from decision.engine import decide as run_decision
 from decision.engine import validate as validate_decision
 from decision.registry import facet
+from decision.summary import uncollected_facets
 
 from .vocabulary_cache import (
     VocabularyInvalidError,
@@ -223,6 +224,12 @@ def _readable_lines(result: contract.Decision) -> list[str]:
     """
     lines = [f"status: {result.status}"]
     if result.status == "no_feasible":
+        uncollected = uncollected_facets(result)
+        if uncollected:
+            lines.append("not collected: " + ", ".join(uncollected)
+                         + " (no data yet settles this for the candidates that could qualify,"
+                         " so ModelSpec cannot evaluate it; "
+                         f"{len(result.may_qualify)} may qualify)")
         lines.append("relax: " + "; ".join(result.relax[:3]))
         return lines
     if len(result.blend) > 1:

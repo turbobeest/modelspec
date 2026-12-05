@@ -20,6 +20,7 @@ from decision.contract import (
     Contribution,
     CITE_ONLY_NOTICE,
     CITE_ONLY_WARNING,
+    NOT_COLLECTED_WARNING,
     Decision,
     InSet,
     InventoryProfile,
@@ -83,6 +84,10 @@ _NOT_CHECKED = " was not applied; ModelSpec did not check it."
 _MISSING_OBJECTIVE = (
     "No model that meets the requirements has complete values for the objective "
     "({objective}), so ModelSpec cannot order them."
+)
+_NOT_COLLECTED = (
+    "ModelSpec has no data yet that settles {facets} for the candidates that "
+    "could qualify, so it cannot evaluate that requirement and does not guess."
 )
 _BOARD_ONE = (
     " has no leaderboard data for {dimensions}; its position is estimated, not measured."
@@ -365,20 +370,21 @@ def _why(
     omit_joint: bool = False,
 ) -> list[str]:
     if decision.status == "no_feasible":
+        uncollected = _not_collected(decision, spec, limits)
         # A diagnostic from optimise([]) is an objective failure only when the
         # gates left candidates. Otherwise it is the engine's placeholder for
         # a lineup the gates already emptied.
         if _optimiser_diagnostic(decision) and _gates_left_candidates(decision, feasible):
             objective = _objective_name(decision, spec)
             if objective:
-                return [_MISSING_OBJECTIVE.format(objective=objective)]
+                return [_MISSING_OBJECTIVE.format(objective=objective), *uncollected]
         gates, _dont = _gates(spec, set(unapplied), conditions)
         if gates:
             listed = _bounded(gates, limits["hard"])
             exclude = f"These requirements together exclude every model: {listed}."
         else:
             exclude = "These requirements together exclude every model."
-        sentences = [exclude]
+        sentences = [*uncollected, exclude]
         named: frozenset[str] = frozenset()
         single = decision.relax_single
         if single is not None and single.status != "none":
@@ -408,6 +414,44 @@ def _why(
     if count:
         sentences.append(_qualify_sentence(count))
     return sentences
+
+
+def uncollected_facets(decision: Decision) -> tuple[str, ...]:
+    """The facets ``data_not_collected`` refers to (MODEL-628), or none.
+
+    In process the engine records them. A decision read back from JSON
+    recovers them: the objective dimensions named in ``relax`` that the rows
+    past every gate lack, when the gates left candidates, otherwise the facets
+    its ``may_qualify`` rows are unknown on. The gates are read from the
+    funnel, which ``explain: none`` leaves empty.
+    """
+    if NOT_COLLECTED_WARNING not in decision.warnings:
+        return ()
+    if decision._uncollected is not None:
+        return decision._uncollected
+    from decision.engine import shared_unknowns
+
+    rows = [set(row.unknown) for row in decision.may_qualify]
+    for item in decision.relax:
+        if item.startswith(OBJECTIVE_GAP_PREFIX):
+            # relax names every objective dimension, known or not. A row a
+            # gate set aside lacks a gate's facet; only the rows that passed
+            # every gate show what stopped the ranking. Keep those, and only
+            # the objective dimensions they lack.
+            named = set(item.removeprefix(OBJECTIVE_GAP_PREFIX).split(", "))
+            gated = {step.condition.split(" ", 1)[0]
+                     for step in decision.eliminated.funnel if step.may_qualify}
+            rows = [row & named for row in rows if row & named and not row & gated]
+            break
+    return tuple(shared_unknowns(rows))
+
+
+def _not_collected(decision: Decision, spec: Spec | None, limits: dict[str, int]) -> list[str]:
+    """MODEL-628: name the unrecorded facets that left nothing to rank."""
+    names = _unknown_names(uncollected_facets(decision), spec)
+    if not names:
+        return []
+    return [_NOT_COLLECTED.format(facets=_bounded(names, limits["missing"]))]
 
 
 def _qualify_sentence(count: int) -> str:

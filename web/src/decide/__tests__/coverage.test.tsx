@@ -6,7 +6,7 @@ import { decisionSchema } from "../adapter/contract";
 import { registerProviders, renderContractCondition } from "../adapter/condition-label";
 import { encodeSpec } from "../state/spec";
 import { mapDecisionToViewModel } from "../adapter/view-model";
-import { lineupCoverage } from "../vocabulary/coverage";
+import { lineupCoverage, uncollectedFacets } from "../vocabulary/coverage";
 import { EMPTY_DECISIONS, EMPTY_SPECS } from "./empty-specs";
 import { json, realVocabulary, routeFetch } from "./vocab-fixtures";
 
@@ -58,6 +58,55 @@ describe("what the verified lineup covers, when a decision is empty", () => {
     ]);
     expect(c.relax).toEqual([{ index: 3, label: "Input price: at most $0.2 / 1M tokens" }]);
     expect(JSON.stringify(c)).not.toContain("Type:");
+  });
+
+  it("says a required value is not collected yet instead of an empty list (MODEL-628)", () => {
+    const base = EMPTY_DECISIONS.q17;
+    const unknown = ["offering.speed.throughput"];
+    const objectiveGap = {
+      ...base,
+      warnings: ["data_not_collected"],
+      relax: ["no model that meets the requirements has a value for offering.speed.throughput"],
+      eliminated: {
+        ...base.eliminated,
+        funnel: base.eliminated.funnel.map((step) => ({ ...step, after: 3, may_qualify: 0 })),
+      },
+      may_qualify: [
+        { model: "lab/a", offering: null, unknown, warnings: [] },
+        { model: "lab/b", offering: null, unknown, warnings: [] },
+      ],
+    };
+    const spec = { ...EMPTY_SPECS.q17, w: { cap: 0, cost: 0, speed: 1 } };
+    const c = lineupCoverage(objectiveGap, spec, realVocabulary)!;
+    expect(c.needed).toHaveLength(1);
+    expect(c.needed[0]).toMatch(
+      /— no data yet for any model that meets the other conditions, so ModelSpec cannot rank on it; 2 models may qualify once it is recorded$/,
+    );
+
+    // A row a gate set aside is not what stopped the ranking, even when its facet is weighted.
+    const gatedObjective = {
+      ...objectiveGap,
+      relax: [
+        "no model that meets the requirements has a value for model.context_window, offering.speed.throughput",
+      ],
+      eliminated: {
+        ...base.eliminated,
+        funnel: [{ ...base.eliminated.funnel[0], condition: "model.context_window >= 1000", after: 1, may_qualify: 1 }],
+      },
+      may_qualify: [
+        { model: "lab/a", offering: null, unknown, warnings: [] },
+        { model: "lab/b", offering: null, unknown: ["model.context_window"], warnings: [] },
+      ],
+    };
+    expect(uncollectedFacets(gatedObjective)).toEqual(["offering.speed.throughput"]);
+
+    const gate = { ...base, warnings: ["data_not_collected"] };
+    expect(uncollectedFacets(gate)).toEqual(["model.fits_hardware"]);
+    expect(lineupCoverage(gate, EMPTY_SPECS.q17, realVocabulary)!.needed).toEqual([
+      "Fits hardware: nvidia rtx 4090 — not recorded for any of the 32 models yet; " +
+        "6 models may qualify once it is recorded",
+    ]);
+    expect(uncollectedFacets(base)).toEqual([]);
   });
 
   it("is not shown for an answered decision, or without published coverage", () => {
