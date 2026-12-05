@@ -1615,10 +1615,12 @@ def test_a_browser_claim_is_a_readable_page_with_the_key_shown_once(
     out = capsys.readouterr()
     assert key not in out.out and key not in out.err
 
-    # MODEL-618: a reload inside the window shows the same key again.
+    # MODEL-618: a reload inside the window issues a replacement key; the
+    # first key is never shown again.
     retry = claim()
     assert retry.status == 200
-    assert re.search(r"live_[A-Za-z0-9_\-]+", retry.body).group(0) == key
+    replacement = re.search(r"live_[A-Za-z0-9_\-]+", retry.body).group(0)
+    assert replacement != key and key not in retry.body
     monkeypatch.setattr(credits, "REDELIVERY_SECONDS", -1)
     again = claim()
     assert again.status == 410
@@ -2398,14 +2400,18 @@ def test_purchase_claim_selects_one_funded_key(policy, pack):
         results = await asyncio.gather(*(billing.claim(
             session_id=SESSION, kv=kv, policy=policy, now=T0,
             service_commit=COMMIT, ledger=ledger) for _ in range(2)))
-        # Both get the one key: the second is a redelivery (MODEL-618).
+        # The second is a retry inside the window: a replacement key that
+        # voids the first (MODEL-618). One key works, funded once.
         assert [result.status for result in results] == [200, 200]
-        assert results[0].body["key"] == results[1].body["key"]
-        key = results[0].body["key"]
+        assert results[0].body["key"] != results[1].body["key"]
+        live = [r.body["key"] for r in results
+                if (await keys.lookup(kv, r.body["key"])).active]
+        assert len(live) == 1
+        key = live[0]
         assert (await ledger.balance(_billing_holder(key))).available == (1250 if pack else 4000)
         sub = await billing.store.load_subscription(kv, "pack:" + SESSION if pack else SUB)
         assert sub.key_fingerprint == keys.fingerprint(key)
-        assert len([name for name in kv.data if name.startswith("key:")]) == 1
+        assert len(_active_keys(kv)) == 1
         replay = await billing.claim(session_id=SESSION, kv=kv, policy=policy, now=LATER,
                                      service_commit=COMMIT, ledger=ledger)
         assert replay.status == 410
@@ -3671,8 +3677,13 @@ def _claim_at(kv, ledger, policy, when):
                          service_commit=COMMIT, ledger=ledger)
 
 
+def _active_keys(kv):
+    return [json.loads(kv.data[name])["key_id"] for name in _key_records(kv)
+            if json.loads(kv.data[name])["active"]]
+
+
 @pytest.mark.parametrize("pack", [False, True])
-def test_a_lost_claim_reply_is_redelivered_for_a_bounded_window(policy, pack):
+def test_a_claim_retry_issues_a_replacement_and_voids_the_undelivered_key(policy, pack):
     async def scenario():
         kv, ledger = MemoryKV(), credits.MemoryLedger()
         obj = checkout_obj()
@@ -3683,30 +3694,91 @@ def test_a_lost_claim_reply_is_redelivered_for_a_bounded_window(policy, pack):
                                                "evt_redeliver"), ledger=ledger)).status == 200
         first = await _claim_at(kv, ledger, policy, T0)
         assert first.status == 200
-        key = first.body["key"]
-        holder = _billing_holder(key)
-        funded = (await ledger.balance(holder)).available
+        funded = (await ledger.balance(_billing_holder(first.body["key"]))).available
         assert funded > 0
-        # The reply is lost. The buyer retries with the same session id.
+        # The reply is lost. Each retry with the same session id gets a NEW key;
+        # no key is ever shown twice, and the one it replaces stops working.
         window = credits.REDELIVERY_SECONDS
+        shown = [first.body["key"]]
         for offset in (1, window // 2, window):
             retry = await _claim_at(kv, ledger, policy, T0 + timedelta(seconds=offset))
             assert retry.status == 200
-            assert retry.body["key"] == key
-            assert retry.body["key_id"] == first.body["key_id"]
-        # One key row, funded once.
-        assert len(_key_records(kv)) == 1
-        assert (await ledger.balance(holder)).available == funded
+            assert retry.body["key"] not in shown
+            assert retry.body["shown"] == "once"
+            shown.append(retry.body["key"])
+        latest = shown[-1]
+        for earlier in shown[:-1]:
+            refused = await _aserve(earlier, kv, policy, T0 + timedelta(seconds=window + 61))
+            assert refused.status in (401, 403)
+            assert (await ledger.balance(_billing_holder(earlier))).available == 0
+            assert not (await ledger.reserve(_billing_holder(earlier), 1)).ok
+        # Exactly one working key, funded once with the whole purchase.
+        assert _active_keys(kv) == [keys.key_id(latest)]
+        assert (await ledger.balance(_billing_holder(latest))).available == funded
+        sub = await billing.store.load_subscription(kv, "pack:" + SESSION if pack else SUB)
+        assert sub.key_fingerprint == keys.fingerprint(latest)
         # The window counts from the first showing; retries never extend it.
         late = await _claim_at(kv, ledger, policy, T0 + timedelta(seconds=window + 1))
         assert late.status == 410
         assert late.body["error"]["code"] == "claim_consumed"
         assert "key" not in late.body
-        # The nonce is gone for good: no later clock brings the key back.
         assert (await _claim_at(kv, ledger, policy, T0)).status == 410
+        # Only hashes are kept once a claim has been shown.
         assert all("nonce" not in (rec.get("claim") or {})
+                   and "reissue" not in (rec.get("claim") or {})
                    for rec in ledger.state.payments.values())
-        assert (await _aserve(key, kv, policy)).status == 200
+        assert latest not in json.dumps(ledger.state.to_json()) + json.dumps(kv.data)
+        assert (await _aserve(latest, kv, policy, T0 + timedelta(seconds=window + 61))
+                ).status == 200
+    run(scenario())
+
+
+@pytest.mark.parametrize("use", ["paid_call", "refused_paid_call", "catalog_read"])
+def test_a_claim_retry_never_revokes_a_key_already_used(policy, use):
+    async def scenario():
+        kv, ledger = MemoryKV(), credits.MemoryLedger()
+        assert (await apply(kv, policy, payload("checkout.session.completed",
+                                               checkout_obj(), "evt_claim_used"),
+                            ledger=ledger)).status == 200
+        key = (await _claim_at(kv, ledger, policy, T0)).body["key"]
+        holder = _billing_holder(key)
+        if use == "paid_call":
+            reserved = await ledger.reserve(holder, 1)
+            assert reserved.ok and await ledger.commit(holder, reserved.reservation_id)
+        elif use == "refused_paid_call":
+            assert not (await ledger.reserve(holder, 10**9)).ok
+        else:
+            assert (await ledger.take_read(holder, 10, 1000, 100)).ok
+        retry = await _claim_at(kv, ledger, policy, T0 + timedelta(seconds=30))
+        assert retry.status == 410 and "key" not in retry.body
+        assert (await keys.lookup(kv, key)).active
+        assert _active_keys(kv) == [keys.key_id(key)]
+    run(scenario())
+
+
+def test_an_interrupted_claim_replacement_finishes_on_the_next_retry(policy):
+    class FailsOnce(MemoryKV):
+        fail_revoke = True
+
+        async def put(self, name, value, **kwargs):
+            if (self.fail_revoke and name.startswith("key:")
+                    and not json.loads(value)["active"]):
+                self.fail_revoke = False
+                raise OSError("fixture KV write unavailable")
+            await super().put(name, value, **kwargs)
+
+    async def scenario():
+        kv, ledger = FailsOnce(), credits.MemoryLedger()
+        assert (await apply(kv, policy, payload("checkout.session.completed",
+                                               checkout_obj(), "evt_claim_resume"),
+                            ledger=ledger)).status == 200
+        first = (await _claim_at(kv, ledger, policy, T0)).body["key"]
+        with pytest.raises(OSError, match="KV write"):
+            await _claim_at(kv, ledger, policy, T0 + timedelta(seconds=5))
+        retry = await _claim_at(kv, ledger, policy, T0 + timedelta(seconds=10))
+        assert retry.status == 200 and retry.body["key"] != first
+        assert _active_keys(kv) == [keys.key_id(retry.body["key"])]
+        assert (await ledger.balance(_billing_holder(retry.body["key"]))).available == 4000
     run(scenario())
 
 
@@ -3730,7 +3802,7 @@ def test_claim_redelivery_stops_once_the_key_is_revoked_or_rotated(policy, chang
     run(scenario())
 
 
-def test_a_lost_rotate_reply_is_redelivered_to_the_old_key_only_at_rotate(policy):
+def test_a_rotate_retry_issues_a_fresh_successor_and_voids_the_previous(policy):
     async def scenario():
         kv, ledger = MemoryKV(), credits.MemoryLedger()
         key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
@@ -3739,32 +3811,37 @@ def test_a_lost_rotate_reply_is_redelivered_to_the_old_key_only_at_rotate(policy
                                      service_commit=COMMIT, ledger=ledger,
                                      idempotency_key=RETRY)
         assert first.status == 200
-        new_key = first.body["key"]
         # Revocation is immediate: the old key serves nothing.
         old = await _aserve(key, kv, policy, T0 + timedelta(seconds=61))
         assert old.status == 403 and old.body["error"]["code"] == "key_revoked"
-        # The reply was lost: the old key asks again and gets the same successor.
+        # The reply was lost: each retry gets a FRESH successor and voids the last.
+        shown = [first.body["key"]]
         for offset in (5, credits.REDELIVERY_SECONDS):
             retry = await billing.rotate(api_key=key, kv=kv, policy=policy,
                                          now=T0 + timedelta(seconds=offset),
                                          service_commit=COMMIT, ledger=ledger,
                                          idempotency_key=RETRY)
             assert retry.status == 200
-            assert retry.body["key"] == new_key
-            assert retry.body["key_id"] == first.body["key_id"]
-        assert (await ledger.balance(_billing_holder(new_key))).available == 100
-        assert len([r for r in _key_records(kv)
-                    if json.loads(kv.data[r])["active"]]) == 1
-        assert (await _aserve(new_key, kv, policy, T0 + timedelta(seconds=61))).status == 200
+            assert retry.body["key"] not in shown
+            shown.append(retry.body["key"])
+        latest = shown[-1]
+        later = T0 + timedelta(seconds=credits.REDELIVERY_SECONDS + 61)
+        for earlier in shown[:-1]:
+            refused = await _aserve(earlier, kv, policy, later)
+            assert refused.status in (401, 403)
+            assert not (await ledger.reserve(_billing_holder(earlier), 1)).ok
+        assert _active_keys(kv) == [keys.key_id(latest)]
+        assert (await ledger.balance(_billing_holder(latest))).available == 100
+        assert (await _aserve(latest, kv, policy, later)).status == 200
         late = await billing.rotate(api_key=key, kv=kv, policy=policy, now=LATER,
                                     service_commit=COMMIT, ledger=ledger,
                                     idempotency_key=RETRY)
         assert late.status == 403 and "key" not in late.body
         assert (await ledger.rotation_state(_billing_holder(key))) == {"stage": "complete"}
-        # Nothing re-derives the successor once the window has closed.
         assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
                                      service_commit=COMMIT, ledger=ledger,
                                      idempotency_key=RETRY)).status == 403
+        assert _active_keys(kv) == [keys.key_id(latest)]
     run(scenario())
 
 
@@ -3838,6 +3915,9 @@ def test_rotate_redelivery_ends_when_the_new_key_is_used_or_retired(policy, ende
                                      idempotency_key=RETRY)
         assert retry.status == 403
         assert "key" not in retry.body
+        if ended_by not in ("revoked", "rotated"):
+            # A used key is never revoked by a retry.
+            assert (await keys.lookup(kv, new_key)).active
     run(scenario())
 
 

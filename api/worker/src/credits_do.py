@@ -84,6 +84,31 @@ class CreditsObject(DurableObject):
         state.end_redelivery(str(holder))
         self._save(state)
 
+    async def begin_claim_reissue(self, payment_id: str, nonce: str) -> str:
+        state = self._stored()
+        result = state.begin_claim_reissue(str(payment_id), str(nonce))
+        self._save(state)
+        return result
+
+    async def reissue_claim(self, payment_id: str, new_holder: str) -> bool:
+        """One ledger write: funds move, the old key funds nothing (MODEL-618)."""
+        state = self._stored()
+        ok = state.reissue_claim(str(payment_id), str(new_holder))
+        self._save(state)
+        return ok
+
+    async def begin_rotation_reissue(self, holder: str, nonce: str) -> str:
+        state = self._stored()
+        result = state.begin_rotation_reissue(str(holder), str(nonce))
+        self._save(state)
+        return result
+
+    async def reissue_rotation(self, holder: str, previous: str, new_holder: str) -> bool:
+        state = self._stored()
+        ok = state.reissue_rotation(str(holder), str(previous), str(new_holder))
+        self._save(state)
+        return ok
+
     async def settlement(self, holder: str, reservation_id: int) -> str:
         """Read-only: what became of one reservation (MODEL-617)."""
         return self._stored().settlement(str(holder), int(reservation_id))

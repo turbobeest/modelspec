@@ -106,8 +106,12 @@ def test_configured_zero_price_claims_once_rotates_and_cancels():
         assert "credits" not in result.body["what_you_bought"].lower()
         key = result.body["key"]
         assert (await access_keys.lookup(kv, key)).tier == "friends"
-        # A retry inside the redelivery window (MODEL-618) shows the same key.
-        assert (await claim(kv, cfg)).body["key"] == key
+        # A retry inside the window (MODEL-618) issues a replacement and
+        # voids the undelivered key; the replacement is what rotates below.
+        replacement = (await claim(kv, cfg)).body["key"]
+        assert replacement != key
+        assert not (await access_keys.lookup(kv, key)).active
+        key = replacement
         later = NOW + timedelta(seconds=credits.REDELIVERY_SECONDS + 1)
         assert (await claim(kv, cfg, later)).status == 410
         rotated = await billing.rotate(api_key=key, kv=kv, policy=cfg, now=NOW,

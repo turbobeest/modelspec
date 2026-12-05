@@ -708,26 +708,19 @@ async def _consume_claim_serialized(kv: Any, session_id: str, *, now: datetime,
             await _write_sub(kv, stored)
         nonce = str(selected.get("nonce") or "")
         if not nonce:
-            return ClaimResult(record=stored, consumed=True)
-        # MODEL-618: the same session id gets the same key again for
-        # REDELIVERY_SECONDS after it was first shown, so a reply lost on the
-        # way to the buyer does not strand a paid purchase.
-        shown_at = str(selected.get("shown_at") or "")
-        if shown_at and not _within_redelivery(shown_at, now):
-            await ledger.drop_claim_nonce(payment_id)
-            return ClaimResult(record=stored, consumed=True)
+            # MODEL-618: a retry inside the window gets a replacement key.
+            replaced = await _replace_claimed_key(
+                kv, ledger, payment_id, selected, stored, now=now, policy=policy,
+                subscription_id=subscription_id)
+            return replaced or ClaimResult(record=stored, consumed=True)
+        # Completed before its key was shown (the call failed on the way):
+        # this is the first showing.
         secret = _claim_secret(policy, nonce)
-        fingerprint_hex = keys.fingerprint(secret)
-        if fingerprint_hex != (stored.key_fingerprint or ""):
-            await ledger.drop_claim_nonce(payment_id)
-            return ClaimResult(record=stored, consumed=True)
-        if not await _still_live(kv, ledger, fingerprint_hex):
-            await ledger.drop_claim_nonce(payment_id)
+        if keys.fingerprint(secret) != (stored.key_fingerprint or ""):
             return ClaimResult(record=stored, consumed=True)
         shown = ClaimResult(record=replace(stored, pending_monthly=0), issued=secret,
                             minted=True)
-        if not shown_at:
-            await ledger.note_claim_shown(payment_id, _iso(now))
+        await ledger.note_claim_shown(payment_id, _iso(now))
         return shown
     if selected is None and (session.claimed or (
             not pack and stored.key_fingerprint and not session.key_fingerprint)):
@@ -961,20 +954,73 @@ def _rotation_secret(policy: AccessPolicy, current_key: str, nonce: str) -> str:
         hashlib.sha256).hexdigest()
 
 
+async def _replace_claimed_key(kv: Any, ledger: Any, payment_id: str,
+                               selected: dict[str, Any], stored: SubscriptionRecord, *,
+                               now: datetime, policy: AccessPolicy, subscription_id: str
+                               ) -> ClaimResult | None:
+    """MODEL-618: a claim retry inside the window gets a NEW key.
+
+    A key is shown once (ToS): the retry never shows the earlier key again.
+    It mints a replacement and revokes the earlier key, which was never used
+    on a paid call, so a buyer whose reply was lost still ends with exactly
+    one working key. The ledger moves the funds and retires the earlier key
+    in one write. A key already used is never revoked: the retry is
+    `410 claim_consumed`. Only hashes and a nonce for an unfinished
+    replacement are stored.
+    """
+    old_holder = str(selected.get("holder") or "")
+    reissue = str(selected.get("reissue") or "")
+    if not old_holder:
+        return None
+    old_fp = old_holder.removeprefix("key:")
+    if not reissue:
+        shown_at = str(selected.get("shown_at") or "")
+        if (not shown_at or selected.get("used")
+                or not _within_redelivery(shown_at, now)
+                or (stored.key_fingerprint or "") != old_fp
+                or not await _still_live(kv, ledger, old_fp)):
+            # The window is over for good: keep only the stage.
+            await ledger.drop_claim_nonce(payment_id)
+            return None
+        reissue = await ledger.begin_claim_reissue(payment_id, secrets.token_hex(32))
+        if not reissue:
+            return None
+    secret = _claim_secret(policy, reissue)
+    new_fp = keys.fingerprint(secret)
+    old_record = await keys.lookup_fingerprint(kv, old_fp)
+    template = old_record or keys.KeyRecord(
+        key_id="", tier=stored.tier,
+        owner=f"stripe:{stored.customer_id or subscription_id}", created_at="",
+        label=(subscription_id if subscription_id.startswith("pack:")
+               else f"subscription:{subscription_id}"))
+    record = replace(template, key_id=keys.key_id(secret), created_at=_iso(now),
+                     active=True)
+    await kv.put(storage_name(secret), json.dumps(record.to_json()))
+    await _write_keyref(kv, new_fp, subscription_id)
+    current = replace(stored, key_fingerprint=new_fp, key_id=record.key_id)
+    await _write_sub(kv, current)
+    if old_record is not None and old_record.active:
+        await kv.put(storage_name_from_fingerprint(old_fp),
+                     json.dumps(replace(old_record, active=False).to_json()))
+    await ledger.reissue_claim(payment_id, credits.holder_from_fingerprint(new_fp))
+    return ClaimResult(record=replace(current, pending_monthly=0), issued=secret,
+                       minted=True)
+
+
 async def _redeliver_rotation(kv: Any, current_key: str, holder: str,
                               transition: dict[str, Any], *, now: datetime,
                               policy: AccessPolicy, ledger: Any, retry_token: str = ""
                               ) -> tuple[str, keys.KeyRecord] | None:
-    """MODEL-618: show a finished rotation's new key again, to its own retry.
+    """MODEL-618: a rotate retry inside the window gets a FRESH successor.
 
     The old key is revoked for every API call when the rotation completes.
-    A retry of that rotate call gets the same new key only when it presents
-    the old key and the same Idempotency-Key as the call that started the
-    rotation, so the old key alone never yields its successor. That holds
-    for REDELIVERY_SECONDS after completion, and only until the new key is
-    first presented on a paid call (a reservation or catalog read, even a
-    refused one) or is revoked or rotated itself. Otherwise the old
-    key gets `403 key_revoked`, as before.
+    A retry that presents the old key and the same Idempotency-Key as the
+    call that started the rotation gets a new successor; the previous
+    successor, never used on a paid call, is revoked and its funds move in
+    one ledger write. No key is ever shown twice, and the old key alone never
+    yields a successor. Only for REDELIVERY_SECONDS after completion, and
+    only while the previous successor is unused, unrevoked and unrotated.
+    Otherwise the old key gets `403 key_revoked`, as before.
     """
     nonce = str(transition.get("nonce") or "")
     stored = str(transition.get("retry") or "")
@@ -982,16 +1028,37 @@ async def _redeliver_rotation(kv: Any, current_key: str, holder: str,
         return None
     if not retry_token or not hmac.compare_digest(stored, retry_token):
         return None
-    if transition.get("used") or not _within_redelivery(
-            str(transition.get("completed_at") or ""), now):
-        await ledger.end_redelivery(holder)
-        return None
-    secret = _rotation_secret(policy, current_key, nonce)
+    previous_fp = keys.fingerprint(_rotation_secret(policy, current_key, nonce))
+    reissue = str(transition.get("reissue") or "")
+    if not reissue:
+        if transition.get("used") or not _within_redelivery(
+                str(transition.get("completed_at") or ""), now):
+            await ledger.end_redelivery(holder)
+            return None
+        if not await _still_live(kv, ledger, previous_fp):
+            await ledger.end_redelivery(holder)
+            return None
+        reissue = await ledger.begin_rotation_reissue(holder, secrets.token_hex(32))
+        if not reissue:
+            return None
+    secret = _rotation_secret(policy, current_key, reissue)
     new_fp = keys.fingerprint(secret)
-    if not await _still_live(kv, ledger, new_fp):
-        await ledger.end_redelivery(holder)
-        return None
-    issued = await keys.lookup_fingerprint(kv, new_fp)
+    previous = await keys.lookup_fingerprint(kv, previous_fp)
+    template = previous or keys.KeyRecord.from_json(json.dumps(transition["key_record"]))
+    issued = replace(template, key_id=keys.key_id(secret), created_at=_iso(now),
+                     active=True)
+    ref_raw = await kv.get(keyref_name(previous_fp))
+    subscription_id = KeyRef.from_json(ref_raw).subscription_id if ref_raw else ""
+    await kv.put(storage_name(secret), json.dumps(issued.to_json()))
+    await _write_keyref(kv, new_fp, subscription_id)
+    sub = await load_subscription(kv, subscription_id) if subscription_id else None
+    if sub is not None and sub.key_fingerprint == previous_fp:
+        await _write_sub(kv, replace(sub, key_fingerprint=new_fp, key_id=issued.key_id))
+    if previous is not None and previous.active:
+        await kv.put(storage_name_from_fingerprint(previous_fp),
+                     json.dumps(replace(previous, active=False).to_json()))
+    await ledger.reissue_rotation(holder, credits.holder_from_fingerprint(previous_fp),
+                                  credits.holder_from_fingerprint(new_fp))
     return secret, issued
 
 

@@ -1064,12 +1064,12 @@ def test_settlement_records_are_pruned_by_age_and_count(monkeypatch):
 def test_account_json_without_the_new_fields_loads_and_round_trips():
     """A row stored before MODEL-617/618 loads with no settlements and no source."""
     loaded = credits._Account.from_json({"monthly": 4, "reservations": {}})
-    assert loaded.settled == {} and loaded.rotated_from == ""
-    assert "settled" not in loaded.to_json() and "rotated_from" not in loaded.to_json()
+    assert loaded.settled == {} and loaded.issued_by == ""
+    assert "settled" not in loaded.to_json() and "issued_by" not in loaded.to_json()
     loaded.settled = {"key:a|1": 123}
-    loaded.rotated_from = "key:old"
+    loaded.issued_by = "rotation:key:old"
     again = credits._Account.from_json(json.loads(json.dumps(loaded.to_json())))
-    assert again.settled == {"key:a|1": 123} and again.rotated_from == "key:old"
+    assert again.settled == {"key:a|1": 123} and again.issued_by == "rotation:key:old"
     assert credits._Account.from_json({"settled": {"x|1": "bad"}}).settled == {}
 
 
@@ -1106,6 +1106,8 @@ def test_the_object_drops_claim_and_rotation_nonces_when_the_window_ends():
         "claim:fresh": {"claim": {"stage": "complete", "nonce": "a" * 64, "shown_at": shown}},
         "claim:stale": {"claim": {"stage": "complete", "nonce": "b" * 64, "shown_at": stale}},
         "claim:open": {"claim": {"stage": "prepared", "nonce": "c" * 64}},
+        "claim:resuming": {"claim": {"stage": "complete", "reissue": "f" * 64,
+                                     "shown_at": stale}},
     }
     state._acc("key:r-fresh").rotation = {"stage": "complete", "nonce": "d", "completed_at": shown}
     state._acc("key:r-stale").rotation = {"stage": "complete", "nonce": "e", "completed_at": stale}
@@ -1113,6 +1115,8 @@ def test_the_object_drops_claim_and_rotation_nonces_when_the_window_ends():
     assert state.payments["claim:fresh"]["claim"]["nonce"] == "a" * 64
     assert state.payments["claim:stale"]["claim"] == {"stage": "complete"}
     assert state.payments["claim:open"]["claim"]["nonce"] == "c" * 64
+    # A replacement already started is left to finish.
+    assert state.payments["claim:resuming"]["claim"]["reissue"] == "f" * 64
     assert state.accounts["key:r-fresh"].rotation["nonce"] == "d"
     assert state.accounts["key:r-stale"].rotation == {"stage": "complete"}
 
@@ -1133,12 +1137,20 @@ def test_a_lost_claim_reply_is_redelivered_through_the_object():
         assert first.status == 200
         restarted = _ledger(credits_do.CreditsObject(ctx, env))
         retry = await claim(now, restarted)
-        assert retry.status == 200 and retry.body["key"] == first.body["key"]
-        assert first.body["key"] not in json.dumps(ctx.storage.sql.table)
+        assert retry.status == 200 and retry.body["key"] != first.body["key"]
+        assert not (await t.keys.lookup(kv, first.body["key"])).active
+        assert (await t.keys.lookup(kv, retry.body["key"])).active
+        old_holder = credits.holder_from_fingerprint(t.keys.fingerprint(first.body["key"]))
+        new_holder = credits.holder_from_fingerprint(t.keys.fingerprint(retry.body["key"]))
+        assert (await restarted.balance(new_holder)).available == 4000
+        assert not (await restarted.reserve(old_holder, 1)).ok
+        table = json.dumps(ctx.storage.sql.table)
+        assert first.body["key"] not in table and retry.body["key"] not in table
         from datetime import timedelta
         late = now + timedelta(seconds=credits.REDELIVERY_SECONDS + 1)
         assert (await claim(late, restarted)).status == 410
         assert '"nonce"' not in ctx.storage.sql.table["state"]
+        assert '"reissue"' not in ctx.storage.sql.table["state"]
     asyncio.run(scenario())
 
 
@@ -1167,10 +1179,12 @@ def test_a_lost_rotate_reply_is_redelivered_through_the_object():
         retry = await billing.rotate(api_key=key, kv=kv, policy=policy, now=now,
                                      service_commit="test", ledger=restarted,
                                      idempotency_key="do-retry")
-        assert retry.status == 200 and retry.body["key"] == first.body["key"]
+        assert retry.status == 200 and retry.body["key"] != first.body["key"]
+        assert not (await access_keys.lookup(kv, first.body["key"])).active
         assert first.body["key"] not in json.dumps(ctx.storage.sql.table)
         new_holder = credits.holder_from_fingerprint(
-            access_keys.fingerprint(first.body["key"]))
+            access_keys.fingerprint(retry.body["key"]))
+        assert (await restarted.balance(new_holder)).available == 100
         assert (await restarted.reserve(new_holder, 1)).ok
         again = await billing.rotate(api_key=key, kv=kv, policy=policy, now=now,
                                      service_commit="test", ledger=restarted,
