@@ -18,6 +18,7 @@ from decision.computed import with_computed
 from decision.contract import (
     CITE_ONLY_NOTICE,
     CITE_ONLY_WARNING,
+    NOT_COLLECTED_WARNING,
     DEFAULT_TASK_TOKENS,
     Decision,
     Estimate,
@@ -64,6 +65,32 @@ def _objective_gap(spec: Spec) -> str:
     names = [name.removeprefix("-") for name in _objective_names(spec)]
     named = ", ".join(names) if names else "the objective"
     return OBJECTIVE_GAP_PREFIX + named
+
+
+def shared_unknowns(rows: list[set[str]]) -> list[str]:
+    """The facets every row lacks, or, when none is shared, any row lacks."""
+    if not rows:
+        return []
+    shared = set.intersection(*rows)
+    return sorted(shared or set.union(*rows))
+
+
+def _uncollected(status: str, filtered: FilterResult,
+                 objective_unknown: Mapping[str, list[str]]) -> list[str]:
+    """Facets whose missing values alone left nothing to rank (MODEL-628).
+
+    Only for ``no_feasible``. When the gates left candidates, the objective
+    values they lack; otherwise the facets that moved candidates to
+    ``may_qualify``, when none passed. Nothing is inferred for an unknown, and
+    nothing is ranked on one: this only names what ModelSpec has not recorded.
+    """
+    if status != "no_feasible":
+        return []
+    if filtered.feasible:
+        rows = [set(names) for names in objective_unknown.values()]
+    else:
+        rows = [set(row.unknown) for row in filtered.may_qualify]
+    return shared_unknowns(rows)
 
 
 def _objective_names(spec: Spec) -> list[str]:
@@ -981,6 +1008,10 @@ def _decide(
         out_of_lineup=getattr(snapshot, "out_of_lineup", 0),
         coverage=coverage_for_spec(spec, snapshot, conditions=resolved.conditions),
     )
+    uncollected = _uncollected(ordered.status, filtered, objective_unknown)
+    if uncollected:
+        decision.warnings.append(NOT_COLLECTED_WARNING)
+    decision._uncollected = tuple(uncollected)
     decision._feasible_models = tuple(sorted({
         snapshot.model_of(cid) for cid in filtered.feasible
     }))
@@ -994,6 +1025,7 @@ def _decide(
                          or (spec.access is not None and spec.access.kind == "own_hardware")),
         "quality_objective": quality_objective,
         "not_applied": sorted(requested - domains),
+        "uncollected": uncollected,
         "hardware_estimates": bool(devices) and (
             spec.explain == "full" or bool(set(HARDWARE_FACETS) & named_facets(resolved))),
     }
