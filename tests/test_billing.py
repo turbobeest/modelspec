@@ -37,6 +37,8 @@ import x402  # noqa: E402
 from access_kv import CloudflareKV, MemoryKV, UnboundKV  # noqa: E402
 
 T0 = datetime(2026, 9, 17, 14, 30, 0, tzinfo=UTC)
+# MODEL-618: past the window in which a lost claim or rotate reply is redelivered.
+LATER = T0 + timedelta(seconds=credits.REDELIVERY_SECONDS + 1)
 TS = int(T0.timestamp())
 WEBHOOK_SECRET = "whsec_test_fixture_not_a_real_secret"
 COMMIT = "testsha"
@@ -262,7 +264,7 @@ def test_the_key_is_shown_once(policy):
     first = run(billing.claim(session_id=SESSION, kv=kv, policy=policy,
                               now=T0, service_commit=COMMIT))
     second = run(billing.claim(session_id=SESSION, kv=kv, policy=policy,
-                               now=T0, service_commit=COMMIT))
+                               now=LATER, service_commit=COMMIT))
     assert first.status == 200
     assert second.status == 410
     assert second.body["error"]["code"] == "claim_consumed"
@@ -292,7 +294,7 @@ def test_checkout_then_invoice_paid_does_not_mint_a_second_key(policy):
     first = run(billing.claim(session_id=SESSION, kv=kv, policy=policy,
                               now=T0, service_commit=COMMIT))
     second = run(billing.claim(session_id=SESSION, kv=kv, policy=policy,
-                               now=T0, service_commit=COMMIT))
+                               now=LATER, service_commit=COMMIT))
     assert first.status == 200
     assert second.status == 410
     assert len([n for n in kv.data if n.startswith("key:")]) == 1
@@ -1589,7 +1591,7 @@ def _assert_static_page(page: str) -> None:
 
 @pytest.mark.parametrize("price", [PRICE, PACK5], ids=["plan", "pack"])
 def test_a_browser_claim_is_a_readable_page_with_the_key_shown_once(
-        entry, price, capsys):
+        entry, price, capsys, monkeypatch):
     claim = _paid_then_claim(entry, BROWSER_ACCEPT, session=f"cs_html_{price[-4:]}",
                              price=price)
     first = claim()
@@ -1612,6 +1614,11 @@ def test_a_browser_claim_is_a_readable_page_with_the_key_shown_once(
     out = capsys.readouterr()
     assert key not in out.out and key not in out.err
 
+    # MODEL-618: a reload inside the window shows the same key again.
+    retry = claim()
+    assert retry.status == 200
+    assert re.search(r"live_[A-Za-z0-9_\-]+", retry.body).group(0) == key
+    monkeypatch.setattr(credits, "REDELIVERY_SECONDS", -1)
     again = claim()
     assert again.status == 410
     assert again.headers["content-type"] == "text/html; charset=utf-8"
@@ -1714,12 +1721,14 @@ def test_overlapping_rotations_return_one_funded_successor(policy):
         results = await asyncio.gather(*(billing.rotate(
             api_key=key, kv=kv, policy=policy, now=T0,
             service_commit=COMMIT, ledger=ledger) for _ in range(2)))
-        assert sorted(result.status for result in results) == [200, 403]
-        successful = next(result for result in results if result.status == 200)
+        # Both get the one successor: the second is a redelivery (MODEL-618).
+        assert [result.status for result in results] == [200, 200]
+        assert results[0].body["key"] == results[1].body["key"]
+        successful = results[0]
         successor = credits.holder_from_fingerprint(keys.fingerprint(successful.body["key"]))
         assert (await ledger.balance(successor)).available == 100
         assert not (await keys.lookup(kv, key)).active
-        assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+        assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=LATER,
                                     service_commit=COMMIT, ledger=ledger)).status == 403
     run(scenario())
 
@@ -1763,7 +1772,7 @@ def test_rotation_resumes_each_metadata_write(policy, write_number, after_write)
         assert (await ledger.balance(credits.holder_from_fingerprint(successor))).monthly == 4000
         assert not (await keys.lookup(kv, key)).active
         assert (await billing.store.load_subscription(kv, SUB)).key_fingerprint == successor
-        again = await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+        again = await billing.rotate(api_key=key, kv=kv, policy=policy, now=LATER,
                                      service_commit=COMMIT, ledger=ledger)
         assert again.status == 403
         persisted = json.dumps(kv.data) + json.dumps(ledger.state.to_json())
@@ -2390,14 +2399,15 @@ def test_purchase_claim_selects_one_funded_key(policy, pack):
         results = await asyncio.gather(*(billing.claim(
             session_id=SESSION, kv=kv, policy=policy, now=T0,
             service_commit=COMMIT, ledger=ledger) for _ in range(2)))
-        assert sorted(result.status for result in results) == [200, 410]
-        successful = next(result for result in results if result.status == 200)
-        key = successful.body["key"]
+        # Both get the one key: the second is a redelivery (MODEL-618).
+        assert [result.status for result in results] == [200, 200]
+        assert results[0].body["key"] == results[1].body["key"]
+        key = results[0].body["key"]
         assert (await ledger.balance(_billing_holder(key))).available == (1250 if pack else 4000)
         sub = await billing.store.load_subscription(kv, "pack:" + SESSION if pack else SUB)
         assert sub.key_fingerprint == keys.fingerprint(key)
         assert len([name for name in kv.data if name.startswith("key:")]) == 1
-        replay = await billing.claim(session_id=SESSION, kv=kv, policy=policy, now=T0,
+        replay = await billing.claim(session_id=SESSION, kv=kv, policy=policy, now=LATER,
                                      service_commit=COMMIT, ledger=ledger)
         assert replay.status == 410
     run(scenario())
@@ -2440,7 +2450,7 @@ def test_claim_recovers_unfunded_metadata_writes(policy, pack, write_number, aft
         active = [json.loads(value) for name, value in kv.data.items()
                   if name.startswith("key:") and json.loads(value)["active"]]
         assert len(active) == 1 and active[0]["key_id"] == keys.key_id(key)
-        assert (await billing.claim(session_id=SESSION, kv=kv, policy=policy, now=T0,
+        assert (await billing.claim(session_id=SESSION, kv=kv, policy=policy, now=LATER,
                                     service_commit=COMMIT, ledger=ledger)).status == 410
         assert key not in json.dumps(kv.data) + json.dumps(ledger.state.to_json())
     run(scenario())
@@ -2552,7 +2562,7 @@ def test_initial_invoice_allowance_is_shared_with_checkout_and_claim(policy, bou
                 ("checkout.session.completed", checkout, "evt_checkout_replay")]:
             assert (await _dated_event(kv, ledger, policy, kind, obj, event_id)).status == 200
             assert (await ledger.balance(_billing_holder(key))).monthly == 3900
-        assert (await billing.claim(session_id=SESSION, kv=kv, policy=policy, now=T0,
+        assert (await billing.claim(session_id=SESSION, kv=kv, policy=policy, now=LATER,
                                     service_commit=COMMIT, ledger=ledger)).status == 410
         renewal = invoice_obj(id="in_later", period_start=300, period_end=400)
         assert (await _dated_event(kv, ledger, policy, "invoice.paid", renewal,
@@ -2620,7 +2630,7 @@ def test_rotation_recovers_ledger_write_interruptions(policy, operation, after_w
         assert result.status == 200
         assert (await ledger.balance(_billing_holder(result.body["key"]))).available == 100
         assert not (await keys.lookup(kv, key)).active
-        assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+        assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=LATER,
                                     service_commit=COMMIT, ledger=ledger)).status == 403
     run(scenario())
 
@@ -3647,4 +3657,151 @@ def test_subscription_create_after_an_invoice_id_checkout_takes_the_ordinary_pat
         assert outcome.body["action"] == "credited"
         assert (await ledger.balance(holder)).monthly == 4000
 
+    run(scenario())
+
+
+# ── MODEL-618: a lost claim or rotate reply never strands a paid key ─────────
+
+async def _aserve(key, kv, policy, now=T0):
+    return await access.serve(api_key=key, kv=kv, policy=policy, live=_live,
+                              sandbox=_sandbox, now=now, envelope={"schema_version": "1.0"})
+
+
+def _claim_at(kv, ledger, policy, when):
+    return billing.claim(session_id=SESSION, kv=kv, policy=policy, now=when,
+                         service_commit=COMMIT, ledger=ledger)
+
+
+@pytest.mark.parametrize("pack", [False, True])
+def test_a_lost_claim_reply_is_redelivered_for_a_bounded_window(policy, pack):
+    async def scenario():
+        kv, ledger = MemoryKV(), credits.MemoryLedger()
+        obj = checkout_obj()
+        if pack:
+            obj.update(mode="payment", subscription="", payment_intent="pi_redeliver",
+                       metadata={"modelspec_price_id": PACK5})
+        assert (await apply(kv, policy, payload("checkout.session.completed", obj,
+                                               "evt_redeliver"), ledger=ledger)).status == 200
+        first = await _claim_at(kv, ledger, policy, T0)
+        assert first.status == 200
+        key = first.body["key"]
+        holder = _billing_holder(key)
+        funded = (await ledger.balance(holder)).available
+        assert funded > 0
+        # The reply is lost. The buyer retries with the same session id.
+        window = credits.REDELIVERY_SECONDS
+        for offset in (1, window // 2, window):
+            retry = await _claim_at(kv, ledger, policy, T0 + timedelta(seconds=offset))
+            assert retry.status == 200
+            assert retry.body["key"] == key
+            assert retry.body["key_id"] == first.body["key_id"]
+        # One key row, funded once.
+        assert len(_key_records(kv)) == 1
+        assert (await ledger.balance(holder)).available == funded
+        # The window counts from the first showing; retries never extend it.
+        late = await _claim_at(kv, ledger, policy, T0 + timedelta(seconds=window + 1))
+        assert late.status == 410
+        assert late.body["error"]["code"] == "claim_consumed"
+        assert "key" not in late.body
+        # The nonce is gone for good: no later clock brings the key back.
+        assert (await _claim_at(kv, ledger, policy, T0)).status == 410
+        assert all("nonce" not in (rec.get("claim") or {})
+                   for rec in ledger.state.payments.values())
+        assert (await _aserve(key, kv, policy)).status == 200
+    run(scenario())
+
+
+@pytest.mark.parametrize("change", ["revoked", "rotated"])
+def test_claim_redelivery_stops_once_the_key_is_revoked_or_rotated(policy, change):
+    async def scenario():
+        kv, ledger = MemoryKV(), credits.MemoryLedger()
+        assert (await apply(kv, policy, payload("checkout.session.completed",
+                                               checkout_obj(), "evt_redeliver_stop"),
+                            ledger=ledger)).status == 200
+        key = (await _claim_at(kv, ledger, policy, T0)).body["key"]
+        if change == "revoked":
+            assert await keys.revoke(kv, key)
+        else:
+            rotated = await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                           service_commit=COMMIT, ledger=ledger)
+            assert rotated.status == 200
+        retry = await _claim_at(kv, ledger, policy, T0 + timedelta(seconds=60))
+        assert retry.status == 410
+        assert "key" not in retry.body
+    run(scenario())
+
+
+def test_a_lost_rotate_reply_is_redelivered_to_the_old_key_only_at_rotate(policy):
+    async def scenario():
+        kv, ledger = MemoryKV(), credits.MemoryLedger()
+        key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
+        await ledger.set_monthly(_billing_holder(key), 100, "in_rotate_lost", "Solo")
+        first = await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                     service_commit=COMMIT, ledger=ledger)
+        assert first.status == 200
+        new_key = first.body["key"]
+        # Revocation is immediate: the old key serves nothing.
+        old = await _aserve(key, kv, policy, T0 + timedelta(seconds=61))
+        assert old.status == 403 and old.body["error"]["code"] == "key_revoked"
+        # The reply was lost: the old key asks again and gets the same successor.
+        for offset in (5, credits.REDELIVERY_SECONDS):
+            retry = await billing.rotate(api_key=key, kv=kv, policy=policy,
+                                         now=T0 + timedelta(seconds=offset),
+                                         service_commit=COMMIT, ledger=ledger)
+            assert retry.status == 200
+            assert retry.body["key"] == new_key
+            assert retry.body["key_id"] == first.body["key_id"]
+        assert (await ledger.balance(_billing_holder(new_key))).available == 100
+        assert len([r for r in _key_records(kv)
+                    if json.loads(kv.data[r])["active"]]) == 1
+        assert (await _aserve(new_key, kv, policy, T0 + timedelta(seconds=61))).status == 200
+        late = await billing.rotate(api_key=key, kv=kv, policy=policy, now=LATER,
+                                    service_commit=COMMIT, ledger=ledger)
+        assert late.status == 403 and "key" not in late.body
+        assert (await ledger.rotation_state(_billing_holder(key))) == {"stage": "complete"}
+        # Nothing re-derives the successor once the window has closed.
+        assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                     service_commit=COMMIT, ledger=ledger)).status == 403
+    run(scenario())
+
+
+@pytest.mark.parametrize("ended_by", ["first_draw", "first_read", "revoked", "rotated"])
+def test_rotate_redelivery_ends_when_the_new_key_is_used_or_retired(policy, ended_by):
+    async def scenario():
+        kv, ledger = MemoryKV(), credits.MemoryLedger()
+        key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
+        await ledger.set_monthly(_billing_holder(key), 100, "in_rotate_used", "Solo")
+        new_key = (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                        service_commit=COMMIT, ledger=ledger)).body["key"]
+        holder = _billing_holder(new_key)
+        if ended_by == "first_draw":
+            reserved = await ledger.reserve(holder, 1)
+            assert reserved.ok
+            assert await ledger.release(holder, reserved.reservation_id)
+        elif ended_by == "first_read":
+            assert (await ledger.take_read(holder, 10, 1000, 100)).ok
+        elif ended_by == "revoked":
+            assert await keys.revoke(kv, new_key)
+        else:
+            assert (await billing.rotate(api_key=new_key, kv=kv, policy=policy, now=T0,
+                                         service_commit=COMMIT, ledger=ledger)).status == 200
+        retry = await billing.rotate(api_key=key, kv=kv, policy=policy,
+                                     now=T0 + timedelta(seconds=30),
+                                     service_commit=COMMIT, ledger=ledger)
+        assert retry.status == 403
+        assert "key" not in retry.body
+    run(scenario())
+
+
+def test_a_rotation_completed_before_this_change_is_not_redelivered(policy):
+    """A stored `{"stage": "complete"}` row has no nonce: the old answer stands."""
+    async def scenario():
+        kv, ledger = MemoryKV(), credits.MemoryLedger()
+        key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
+        await ledger.set_monthly(_billing_holder(key), 100, "in_rotate_legacy", "Solo")
+        assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                     service_commit=COMMIT, ledger=ledger)).status == 200
+        ledger.state.accounts[_billing_holder(key)].rotation = {"stage": "complete"}
+        assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                     service_commit=COMMIT, ledger=ledger)).status == 403
     run(scenario())

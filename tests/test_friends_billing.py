@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -59,9 +59,9 @@ async def hook(kv, cfg, obj, **kwargs):
     )
 
 
-async def claim(kv, cfg):
+async def claim(kv, cfg, now=None):
     return await billing.claim(
-        session_id="cs_fixture_friends", kv=kv, policy=cfg, now=NOW,
+        session_id="cs_fixture_friends", kv=kv, policy=cfg, now=now or NOW,
         service_commit="fixture",
     )
 
@@ -106,7 +106,10 @@ def test_configured_zero_price_claims_once_rotates_and_cancels():
         assert "credits" not in result.body["what_you_bought"].lower()
         key = result.body["key"]
         assert (await access_keys.lookup(kv, key)).tier == "friends"
-        assert (await claim(kv, cfg)).status == 410
+        # A retry inside the redelivery window (MODEL-618) shows the same key.
+        assert (await claim(kv, cfg)).body["key"] == key
+        later = NOW + timedelta(seconds=credits.REDELIVERY_SECONDS + 1)
+        assert (await claim(kv, cfg, later)).status == 410
         rotated = await billing.rotate(api_key=key, kv=kv, policy=cfg, now=NOW,
                                        service_commit="fixture")
         assert rotated.status == 200

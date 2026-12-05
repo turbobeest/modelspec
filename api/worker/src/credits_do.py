@@ -49,6 +49,8 @@ class CreditsObject(DurableObject):
         return LedgerState.from_json(json.loads(text))
 
     def _save(self, state: LedgerState) -> None:
+        # MODEL-618: every write also ends redelivery windows that have run out.
+        state.expire_redelivery()
         self._put(_STATE_KEY, json.dumps(state.to_json()))
 
     async def claim_state(self, payment_id: str, encoded: bool = False) -> Any:
@@ -71,6 +73,20 @@ class CreditsObject(DurableObject):
         state = self._stored()
         state.drop_claim_nonce(str(payment_id))
         self._save(state)
+
+    async def note_claim_shown(self, payment_id: str, shown_at: str) -> None:
+        state = self._stored()
+        state.note_claim_shown(str(payment_id), str(shown_at))
+        self._save(state)
+
+    async def end_redelivery(self, holder: str) -> None:
+        state = self._stored()
+        state.end_redelivery(str(holder))
+        self._save(state)
+
+    async def settlement(self, holder: str, reservation_id: int) -> str:
+        """Read-only: what became of one reservation (MODEL-617)."""
+        return self._stored().settlement(str(holder), int(reservation_id))
 
     async def fund_claim(self, holder: str, claim_id: str, invoice_id: str,
                          units: int, plan: str = "", customer_id: str = "",

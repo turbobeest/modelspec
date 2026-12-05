@@ -31,7 +31,13 @@ hosted on Stripe.
 
 A key with remaining credits receives the paid answer, including cited
 commercial-use and data-residency determinations. Only a successful result
-draws credits (4xx / 5xx / no-match cost nothing). Draw order: monthly
+draws credits (4xx / 5xx / no-match cost nothing). If the ledger's reply to
+the draw is lost, the Worker asks the ledger what happened to that
+reservation (MODEL-617). Drawn: the answer is returned. Still reserved: it
+draws again and returns the answer. Never drawn: nothing is charged and the
+request fails. The ledger cannot be reached: the answer is returned anyway,
+and a reservation that was never drawn is released. A request is never left
+charged without its answer. Draw order: monthly
 allowance first, then pack credits, oldest expiry first. Weights live in
 `api/worker/tiers.json`: rank = 1 credit, policy-check = 5 credits, decision
 explanation `none` or `summary` = 1 credit, and decision explanation `full` =
@@ -73,8 +79,8 @@ checkout only; the other three answer as usual. Billing paths are never HTTP 402
 | --- | --- | --- |
 | `POST` | `/v1/billing/checkout` | the buyer. JSON `{"price_id": "price_…"}` — **required**. Omitted is `400 invalid_request` naming the valid Price ids; the Worker never guesses a purchase. Optional `Authorization: Bearer <key>` binds the session to that key's SHA-256 fingerprint (the key itself is not stored). Unknown or revoked key: `401`, never anonymous. Returns `{url, session_id, kind, name, credits, terms_url, what_you_buy, applied_to}`. Redirect the browser to `url`. Plans use Checkout `mode=subscription`; packs use `mode=payment`. **Form variant (MODEL-105):** the buy buttons on `/pricing` post `application/x-www-form-urlencoded` `price_id=price_…`; the answer is `303 See Other` with `Location:` the Stripe Checkout URL. A form post is always anonymous Checkout (claim mints a key). An unknown or placeholder Price is refused, never redirected. A body that parses as JSON stays the JSON call whatever its content type. |
 | `POST` | `/v1/billing/stripe-webhook` | Stripe. Raw body. `Stripe-Signature` required. |
-| `GET` or `POST` | `/v1/billing/claim` | the buyer, once. `session_id` as query or JSON. Anonymous Checkout: mints the key and returns it **once**. Authenticated Checkout: does **not** mint; pack credits were already ADDed (or the plan attached) on payment, and the body says `credits added to your key` / `plan attached to your key`. **Browser (MODEL-105):** when `Accept` prefers `text/html` over JSON, the same outcome is a static page (`src/billing_page.py`: no script, CSP `default-src 'none'`, `no-store`) that shows the key once and says to copy it now. Without that preference (`curl`, agents, no `Accept`) the JSON is byte-identical. |
-| `POST` | `/v1/billing/rotate` | the buyer, authenticated by the current key. Returns a new key once; the old key is then `403 key_revoked`. Remaining credits move with the new key. |
+| `GET` or `POST` | `/v1/billing/claim` | the buyer, once. `session_id` as query or JSON. Anonymous Checkout: mints the key and returns it **once**; a retry with the same `session_id` within 15 minutes of that first answer returns the same key (a lost reply, MODEL-618). Authenticated Checkout: does **not** mint; pack credits were already ADDed (or the plan attached) on payment, and the body says `credits added to your key` / `plan attached to your key`. **Browser (MODEL-105):** when `Accept` prefers `text/html` over JSON, the same outcome is a static page (`src/billing_page.py`: no script, CSP `default-src 'none'`, `no-store`) that shows the key once and says to copy it now. Without that preference (`curl`, agents, no `Accept`) the JSON is byte-identical. |
+| `POST` | `/v1/billing/rotate` | the buyer, authenticated by the current key. Returns a new key once; the old key is then `403 key_revoked` on every API call. Remaining credits move with the new key. A retry of the rotate call with the old key within 15 minutes returns the same new key, until the new key first draws credits (a lost reply, MODEL-618). |
 
 Checkout Session `success_url` is this Worker's claim path with
 `{CHECKOUT_SESSION_ID}`. `cancel_url` is `https://modelspec.dev/pricing`.
@@ -381,9 +387,26 @@ A pack refunded (or its dispute lost) in full before anyone claimed it is
 `410 purchase_refunded`: no key is minted. A pack partly refunded before
 claim grants what the refund left.
 
-A second claim is `410 claim_consumed`. A lost key is recovered by rotation,
-not by claiming again. A presented unknown or revoked key on checkout is
-`401`; it is never treated as anonymous.
+A claim reply can be lost on the way (MODEL-618). For 15 minutes after the key
+is first shown (`REDELIVERY_SECONDS` in `credits.py`), a claim with the same
+session id returns the same key, funded once. Retries do not extend the
+window. After it, or once that key is revoked or rotated, a claim is
+`410 claim_consumed`. The ledger drops the claim nonce when the window ends,
+so nothing can show the key again.
+
+A rotate reply can be lost the same way. The old key is revoked for every API
+call as soon as rotation completes. Only `POST /v1/billing/rotate`, called with
+that old key, returns the same new key again: for 15 minutes after the
+rotation, and only until the new key first draws credits or is revoked or
+rotated. After that the old key gets `403 key_revoked`.
+
+A key that was received and then lost is recovered by rotation, not by
+claiming again. If a buyer holds no working key after both windows have
+passed, support recovers the account from the ledger: the purchase is found
+by its Checkout session or invoice, its balance is moved to a new key with the
+same transfer that rotation uses, and the new key is shown to the buyer once.
+A presented unknown or revoked key on checkout is `401`; it is never treated
+as anonymous.
 
 If the webhook has not arrived, `409 claim_not_ready`: payment received, key
 not ready, retry in a few seconds.

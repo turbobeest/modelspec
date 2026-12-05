@@ -51,6 +51,24 @@ def _iso(now: datetime) -> str:
     return now.isoformat().replace("+00:00", "Z")
 
 
+def _within_redelivery(since: str, now: datetime) -> bool:
+    """Whether `now` is inside the redelivery window that opened at `since`."""
+    return 0 <= credits._elapsed(since, now) <= credits.REDELIVERY_SECONDS
+
+
+async def _still_live(kv: Any, ledger: Any, fingerprint_hex: str) -> bool:
+    """A key may be shown again only while it is unrevoked and unrotated.
+
+    A missing KV row is not a revocation: a key just written can be unseen
+    in another location for a short while (`access_kv`).
+    """
+    record = await keys.lookup_fingerprint(kv, fingerprint_hex)
+    if record is not None and not record.active:
+        return False
+    moved = await ledger.rotation_state(credits.holder_from_fingerprint(fingerprint_hex))
+    return moved is None
+
+
 @dataclass(frozen=True)
 class EventRecord:
     event_id: str
@@ -691,12 +709,25 @@ async def _consume_claim_serialized(kv: Any, session_id: str, *, now: datetime,
         nonce = str(selected.get("nonce") or "")
         if not nonce:
             return ClaimResult(record=stored, consumed=True)
+        # MODEL-618: the same session id gets the same key again for
+        # REDELIVERY_SECONDS after it was first shown, so a reply lost on the
+        # way to the buyer does not strand a paid purchase.
+        shown_at = str(selected.get("shown_at") or "")
+        if shown_at and not _within_redelivery(shown_at, now):
+            await ledger.drop_claim_nonce(payment_id)
+            return ClaimResult(record=stored, consumed=True)
         secret = _claim_secret(policy, nonce)
-        if keys.fingerprint(secret) != (stored.key_fingerprint or ""):
+        fingerprint_hex = keys.fingerprint(secret)
+        if fingerprint_hex != (stored.key_fingerprint or ""):
+            await ledger.drop_claim_nonce(payment_id)
+            return ClaimResult(record=stored, consumed=True)
+        if not await _still_live(kv, ledger, fingerprint_hex):
+            await ledger.drop_claim_nonce(payment_id)
             return ClaimResult(record=stored, consumed=True)
         shown = ClaimResult(record=replace(stored, pending_monthly=0), issued=secret,
                             minted=True)
-        await ledger.drop_claim_nonce(payment_id)
+        if not shown_at:
+            await ledger.note_claim_shown(payment_id, _iso(now))
         return shown
     if selected is None and (session.claimed or (
             not pack and stored.key_fingerprint and not session.key_fingerprint)):
@@ -790,7 +821,8 @@ async def _consume_claim_serialized(kv: Any, session_id: str, *, now: datetime,
     shown = ClaimResult(record=replace(stored, pending_monthly=0), issued=secret,
                         minted=not bound, attached=bound)
     if nonce:
-        await ledger.drop_claim_nonce(payment_id)
+        # Opens the redelivery window. The ledger drops the nonce when it ends.
+        await ledger.note_claim_shown(payment_id, _iso(now))
     return shown
 
 
@@ -820,11 +852,10 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
         }
         await ledger.save_rotation(holder, transition)
     if transition["stage"] == "complete":
-        return None
+        return await _redeliver_rotation(kv, current_key, holder, transition,
+                                         now=now, policy=policy, ledger=ledger)
     record = keys.KeyRecord.from_json(json.dumps(transition["key_record"]))
-    secret = policy.live_prefix + hmac.new(
-        current_key.encode(), ("modelspec.rotation:" + transition["nonce"]).encode(),
-        hashlib.sha256).hexdigest()
+    secret = _rotation_secret(policy, current_key, transition["nonce"])
     new_fp = keys.fingerprint(secret)
     issued = replace(record, key_id=keys.key_id(secret),
                      created_at=transition["created_at"], active=True)
@@ -880,11 +911,55 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
         transition = {**transition, "stage": "transferred"}
     await kv.put(storage_name(current_key),
                  json.dumps(replace(record, active=False).to_json()))
+    completed = {
+        "stage": "complete", "nonce": transition["nonce"],
+        "key_record": transition["key_record"],
+        "created_at": transition["created_at"], "completed_at": _iso(now),
+    }
     try:
-        await ledger.save_rotation(holder, {"stage": "complete"})
+        await ledger.save_rotation(holder, completed)
     except Exception:
         if (await ledger.rotation_state(holder) or {}).get("stage") != "complete":
             raise
+    return secret, issued
+
+
+def _rotation_secret(policy: AccessPolicy, current_key: str, nonce: str) -> str:
+    """The successor key. It needs the old key, which is stored only hashed."""
+    return policy.live_prefix + hmac.new(
+        current_key.encode(), ("modelspec.rotation:" + nonce).encode(),
+        hashlib.sha256).hexdigest()
+
+
+async def _redeliver_rotation(kv: Any, current_key: str, holder: str,
+                              transition: dict[str, Any], *, now: datetime,
+                              policy: AccessPolicy, ledger: Any
+                              ) -> tuple[str, keys.KeyRecord] | None:
+    """MODEL-618: show a finished rotation's new key again to the old key.
+
+    The old key is revoked for every API call when the rotation completes.
+    Only this endpoint, given that old key, returns the same new key again,
+    for REDELIVERY_SECONDS after completion and only until the new key first
+    draws credits, or is revoked or rotated itself. After that the old key
+    gets `403 key_revoked`, as before.
+    """
+    nonce = str(transition.get("nonce") or "")
+    if not nonce:
+        return None
+    if transition.get("used") or not _within_redelivery(
+            str(transition.get("completed_at") or ""), now):
+        await ledger.end_redelivery(holder)
+        return None
+    secret = _rotation_secret(policy, current_key, nonce)
+    new_fp = keys.fingerprint(secret)
+    if not await _still_live(kv, ledger, new_fp):
+        await ledger.end_redelivery(holder)
+        return None
+    issued = await keys.lookup_fingerprint(kv, new_fp)
+    if issued is None:
+        record = keys.KeyRecord.from_json(json.dumps(transition["key_record"]))
+        issued = replace(record, key_id=keys.key_id(secret),
+                         created_at=str(transition.get("created_at") or ""), active=True)
     return secret, issued
 
 
