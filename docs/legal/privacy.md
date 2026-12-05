@@ -288,6 +288,7 @@ API key (`X402_ENABLED` is on). It holds these kinds of record
 
   These are counts, times, Stripe ids and our own identifiers. They hold no
   card detail and nothing from a request.
+- A key state per issued key, named by the key's SHA-256 hash: its 12-character fingerprint, tier, created time, whether it is active and what revoked it; no customer id, no label, never the key.
 
 It holds no prompt, no request body, no field of a request, no ranking or
 policy answer, no IP address and no user-agent: our code reads none of those
