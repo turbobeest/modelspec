@@ -49,6 +49,8 @@ class CreditsObject(DurableObject):
         return LedgerState.from_json(json.loads(text))
 
     def _save(self, state: LedgerState) -> None:
+        # MODEL-618: every write also ends redelivery windows that have run out.
+        state.expire_redelivery()
         self._put(_STATE_KEY, json.dumps(state.to_json()))
 
     async def claim_state(self, payment_id: str, encoded: bool = False) -> Any:
@@ -71,6 +73,57 @@ class CreditsObject(DurableObject):
         state = self._stored()
         state.drop_claim_nonce(str(payment_id))
         self._save(state)
+
+    async def note_claim_shown(self, payment_id: str, shown_at: str) -> None:
+        state = self._stored()
+        state.note_claim_shown(str(payment_id), str(shown_at))
+        self._save(state)
+
+    async def end_redelivery(self, holder: str) -> None:
+        state = self._stored()
+        state.end_redelivery(str(holder))
+        self._save(state)
+
+    async def begin_claim_reissue(self, payment_id: str, nonce: str, at: str = "") -> str:
+        state = self._stored()
+        result = state.begin_claim_reissue(str(payment_id), str(nonce), str(at or ""))
+        self._save(state)
+        return result
+
+    async def reissue_claim(self, payment_id: str, new_holder: str, at: str = "") -> bool:
+        """One ledger write: funds move, the earlier key funds nothing (MODEL-618)."""
+        state = self._stored()
+        ok = state.reissue_claim(str(payment_id), str(new_holder), str(at or ""))
+        self._save(state)
+        return ok
+
+    async def clear_claim_void(self, payment_id: str) -> None:
+        state = self._stored()
+        state.clear_claim_void(str(payment_id))
+        self._save(state)
+
+    async def begin_rotation_reissue(self, holder: str, nonce: str, at: str = "") -> str:
+        state = self._stored()
+        result = state.begin_rotation_reissue(str(holder), str(nonce), str(at or ""))
+        self._save(state)
+        return result
+
+    async def reissue_rotation(self, holder: str, previous: str, new_holder: str,
+                               at: str = "") -> bool:
+        state = self._stored()
+        ok = state.reissue_rotation(str(holder), str(previous), str(new_holder),
+                                    str(at or ""))
+        self._save(state)
+        return ok
+
+    async def clear_rotation_void(self, holder: str) -> None:
+        state = self._stored()
+        state.clear_rotation_void(str(holder))
+        self._save(state)
+
+    async def settlement(self, holder: str, reservation_id: int) -> str:
+        """Read-only: what became of one reservation (MODEL-617)."""
+        return self._stored().settlement(str(holder), int(reservation_id))
 
     async def fund_claim(self, holder: str, claim_id: str, invoice_id: str,
                          units: int, plan: str = "", customer_id: str = "",
@@ -100,11 +153,12 @@ class CreditsObject(DurableObject):
         state.save_rotation(str(holder), json.loads(data) if isinstance(data, str) else data)
         self._save(state)
 
-    async def rotate_key(self, current_key: str, now: str) -> str:
+    async def rotate_key(self, current_key: str, now: str, retry_token: str = "") -> str:
         from access_billing import rotate_from_env
 
         async def rotate():
-            return await rotate_from_env(self, self.env, str(current_key), str(now))
+            return await rotate_from_env(self, self.env, str(current_key), str(now),
+                                         retry_token=str(retry_token or ""))
 
         return await self.ctx.blockConcurrencyWhile(rotate)
 

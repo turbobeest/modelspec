@@ -19,6 +19,41 @@ UNCERTAIN_METER_CAP = 20
 PENDING_METER_CAP = 20
 UNCERTAIN_RETRIES_PER_REQUEST = 3
 UNCERTAIN_MAX_AGE_SECONDS = 20 * 60 * 60
+# MODEL-617: each commit leaves a settlement record, so a Worker whose commit
+# reply was lost can ask whether the debit happened. The Worker asks at once,
+# in the same request; a record is kept this long, and at most this many per
+# account (the newest are kept). A pruned record never costs the client its
+# answer: the Worker delivers whenever the ledger cannot confirm.
+SETTLED_TTL_SECONDS = 5 * 60
+SETTLED_CAP = 128
+# MODEL-618: a claim or rotation reply can be lost on the way to the buyer.
+# For this long after the key is first shown, a retry of the same request (the
+# same Checkout session id; the old key and the same Idempotency-Key on rotate)
+# gets a replacement key, and the never-used key it replaces is revoked.
+REDELIVERY_SECONDS = 15 * 60
+
+
+def _elapsed(since: str, now: datetime) -> float:
+    """Seconds from an ISO time to `now`. Unreadable times count as long past."""
+    try:
+        start = datetime.fromisoformat(str(since).replace("Z", "+00:00"))
+    except ValueError:
+        return float("inf")
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=UTC)
+    clock = now if now.tzinfo else now.replace(tzinfo=UTC)
+    return (clock - start).total_seconds()
+
+
+def _settled_key(holder: str, token: int) -> str:
+    return f"{holder}|{int(token)}"
+
+
+def _prune_settled(acc: _Account, now: int) -> None:
+    # Insertion order is commit order, and JSON keeps it: the newest are last.
+    fresh = [(k, at) for k, at in acc.settled.items()
+             if now - int(at) <= SETTLED_TTL_SECONDS]
+    acc.settled = dict(fresh[-SETTLED_CAP:])
 
 
 def _unix_now() -> int:
@@ -563,6 +598,13 @@ class _Account:
     rotation: dict[str, Any] | None = None
     # Fingerprint of the key this account funds. Empty on a row stored before the field.
     bound_fingerprint: str = ""
+    # MODEL-617: recent commits, "<holder>|<reservation>" -> unix time.
+    # Absent on a row stored before the field: loads as empty.
+    settled: dict[str, int] = field(default_factory=dict)
+    # MODEL-618: how this key was issued ("claim:<payment id>" or
+    # "rotation:<old holder>"), until it is first presented on a paid call.
+    # A used key is never replaced by a retry.
+    issued_by: str = ""
 
     def overage_open(self) -> int:
         return sum(item.overage for item in self.reservations.values()
@@ -628,6 +670,10 @@ class _Account:
             body.pop("monthly_entitled", None)
         if self.bound_fingerprint:
             body["bound_fingerprint"] = self.bound_fingerprint
+        if self.settled:
+            body["settled"] = dict(self.settled)
+        if self.issued_by:
+            body["issued_by"] = self.issued_by
         return body
 
     @classmethod
@@ -692,7 +738,21 @@ class _Account:
             overage_unreconciled=int(data.get("overage_unreconciled") or 0) + uncertain_overflow,
             rotation=data.get("rotation"),
             bound_fingerprint=str(data.get("bound_fingerprint") or ""),
+            settled=_settled_from_json(data.get("settled")),
+            issued_by=str(data.get("issued_by") or ""),
         )
+
+
+def _settled_from_json(raw: Any) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key, at in raw.items():
+        try:
+            out[str(key)] = int(at)
+        except (TypeError, ValueError):
+            continue
+    return out
 
 
 def _period_predates_cancellation(period_start: int, period_end: int,
@@ -753,7 +813,30 @@ def _completed_claim(claim: dict[str, Any] | None) -> dict[str, Any]:
         done["holder"] = claim["holder"]
     if "units" in claim:
         done["units"] = claim["units"]
+    if claim.get("shown_at"):
+        done["shown_at"] = claim["shown_at"]
     return done
+
+
+def _ended_claim(claim: dict[str, Any]) -> dict[str, Any]:
+    ended: dict[str, Any] = {"stage": "complete"}
+    if claim.get("void"):
+        ended.update(void=claim["void"], holder=claim.get("holder", ""))
+    return ended
+
+
+def _ended_rotation(rotation: dict[str, Any]) -> dict[str, Any]:
+    ended: dict[str, Any] = {"stage": "complete"}
+    if rotation.get("void"):
+        ended["void"] = rotation["void"]
+    return ended
+
+
+def _in_window(since: Any, at: str) -> bool:
+    if not since:
+        return False
+    clock = datetime.fromisoformat(at.replace("Z", "+00:00")) if at else datetime.now(UTC)
+    return 0 <= _elapsed(str(since), clock) <= REDELIVERY_SECONDS
 
 
 @dataclass
@@ -817,7 +900,11 @@ class LedgerState:
             "holder": holder, "units": int(units), "tx": tx,
             "kind": "pack", "source": source, "expires_at": expiry,
         }
-        self._acc(holder).packs.append(_PackGrant(
+        acc = self._acc(holder)
+        # A top-up bought with this key proves it is in the buyer's hands:
+        # no retry may replace it any more (MODEL-618).
+        self._first_draw(acc)
+        acc.packs.append(_PackGrant(
             grant_id=payment_id, remaining=int(units),
             expires_at=expiry, source=source or "pack"))
         return CreditResult(True, "", int(units))
@@ -837,7 +924,12 @@ class LedgerState:
         if rec.get("hold"):
             grant.remaining, grant.held, grant.hold_id = 0, units, str(rec["hold"])
             rec["held"] = units
-        self._acc(holder).packs.append(grant)
+        acc = self._acc(holder)
+        # A Checkout top-up bought with this key proves it is in the buyer's
+        # hands (MODEL-618). A purchase's own first grant runs before its key
+        # is shown, when nothing is marked yet, so this changes nothing there.
+        self._first_draw(acc)
+        acc.packs.append(grant)
         return CreditResult(True, "", units)
 
     def expect(self, payment_id: str, units: int, tx: str,
@@ -890,14 +982,56 @@ class LedgerState:
         rec.pop("pending", None)
 
     def drop_claim_nonce(self, payment_id: str) -> None:
+        """End a claim's replacement window, and drop any unfinished
+        replacement (MODEL-618). A pending cleanup of a voided key is kept."""
         rec = self.payments.get(payment_id)
         if not rec:
             return
         claim = rec.get("claim")
-        if not isinstance(claim, dict) or not claim.get("nonce"):
+        if not isinstance(claim, dict) or not (
+                claim.get("nonce") or claim.get("shown_at") or claim.get("reissue")):
             return
-        rec["claim"] = {"stage": "complete"}
+        rec["claim"] = _ended_claim(claim)
         rec.pop("pending", None)
+
+    def expire_redelivery(self, now: datetime | None = None) -> None:
+        """End replacement windows that have run out (MODEL-618).
+
+        An unfinished replacement is dropped with its window, never completed
+        later. Only a pending cleanup of a key already voided is kept.
+        """
+        clock = now or datetime.now(UTC)
+        for rec in self.payments.values():
+            claim = rec.get("claim")
+            if (isinstance(claim, dict) and claim.get("stage") == "complete"
+                    and claim.get("shown_at")
+                    and _elapsed(claim["shown_at"], clock) > REDELIVERY_SECONDS):
+                rec["claim"] = _ended_claim(claim)
+        for acc in self.accounts.values():
+            rotation = acc.rotation
+            if (isinstance(rotation, dict) and rotation.get("stage") == "complete"
+                    and rotation.get("completed_at")
+                    and _elapsed(rotation["completed_at"], clock) > REDELIVERY_SECONDS):
+                acc.rotation = _ended_rotation(rotation)
+
+    def note_claim_shown(self, payment_id: str, shown_at: str) -> None:
+        """The key was shown: drop its nonce and open the replacement window.
+
+        Only the holder (a hash) is kept. Only the first showing starts the
+        window, so a retry never extends it (MODEL-618).
+        """
+        rec = self.payments.get(payment_id)
+        claim = rec.get("claim") if rec else None
+        if not isinstance(claim, dict) or claim.get("stage") != "complete":
+            return
+        claim.pop("nonce", None)
+        rec.pop("pending", None)
+        if not claim.get("shown_at"):
+            claim["shown_at"] = str(shown_at)
+            holder = str(claim.get("holder") or "")
+            if holder:
+                # Until this key is first used, a retry may replace it.
+                self._acc(self._funding_holder(holder)).issued_by = f"claim:{payment_id}"
 
     def fund_claim(self, holder: str, claim_id: str, invoice_id: str,
                    units: int, plan: str = "", customer_id: str = "",
@@ -1211,8 +1345,13 @@ class LedgerState:
         existing = self.accounts.get(dst)
         if existing is None:
             _stamp_backlog_id(acc)
+            acc.issued_by = f"rotation:{src}" if rotation is not None else ""
             self.accounts[dst] = acc
             return True
+        existing.settled.update(acc.settled)
+        _prune_settled(existing, _unix_now())
+        if rotation is not None:
+            existing.issued_by = f"rotation:{src}"
         if existing.reservations or existing.taken_reads:
             _ensure_meter_id(existing)
         existing.monthly += acc.monthly
@@ -1276,9 +1415,133 @@ class LedgerState:
                 if acc is not None and acc.rotation is not None else None)
 
     def save_rotation(self, holder: str, data: dict[str, Any]) -> None:
-        self._acc(holder).rotation = (
-            {"stage": "complete"} if data.get("stage") == "complete"
-            else json.loads(json.dumps(data)))
+        if data.get("stage") == "complete":
+            # MODEL-618: a completed rotation keeps what re-derives the new
+            # key from the old one (never the key itself) for the redelivery
+            # window. Completing again changes nothing, so the window never
+            # restarts and `used` is never cleared.
+            acc = self._acc(holder)
+            previous = acc.rotation or {}
+            if previous.get("stage") == "complete":
+                return
+            kept: dict[str, Any] = {"stage": "complete"}
+            if data.get("completed_at") and data.get("nonce"):
+                for name in ("nonce", "key_record", "created_at", "completed_at", "retry"):
+                    if name in data:
+                        kept[name] = data[name]
+                if previous.get("used"):
+                    kept["used"] = True
+            acc.rotation = json.loads(json.dumps(kept))
+            return
+        self._acc(holder).rotation = json.loads(json.dumps(data))
+
+    def end_redelivery(self, holder: str) -> None:
+        """Drop the material that re-derives a rotated key (MODEL-618)."""
+        acc = self.accounts.get(holder)
+        if acc is not None and acc.rotation is not None and (
+                acc.rotation.get("stage") == "complete"):
+            acc.rotation = _ended_rotation(acc.rotation)
+
+    def _first_draw(self, acc: _Account) -> None:
+        """The new key reached a paid call (even a refused one): it is in the
+        caller's hands, so no retry may replace or revoke it any more."""
+        source = acc.issued_by
+        if not source:
+            return
+        acc.issued_by = ""
+        kind, _, name = source.partition(":")
+        if kind == "claim":
+            rec = self.payments.get(name) or {}
+            claim = rec.get("claim")
+            if isinstance(claim, dict):
+                claim["used"] = True
+        elif kind == "rotation":
+            old = self.accounts.get(name)
+            if old is not None and old.rotation is not None:
+                old.rotation["used"] = True
+
+    def _move_issue(self, src: str, dst: str, issued_by: str) -> None:
+        """Move a never-used key's account to its replacement (MODEL-618)."""
+        self.transfer(src, dst)
+        acc = self._acc(dst)
+        old_fp, new_fp = src.removeprefix("key:"), dst.removeprefix("key:")
+        if acc.bound_fingerprint == old_fp:
+            acc.bound_fingerprint = new_fp
+        acc.issued_by = issued_by
+
+    def begin_claim_reissue(self, payment_id: str, nonce: str, at: str = "") -> str:
+        """Record the nonce of a replacement claim key, or return the one
+        already started. Refused for a used key or after the window."""
+        claim = (self.payments.get(payment_id) or {}).get("claim")
+        if (not isinstance(claim, dict) or claim.get("stage") != "complete"
+                or claim.get("used") or not _in_window(claim.get("shown_at"), at)):
+            return ""
+        if not claim.get("reissue"):
+            claim["reissue"] = str(nonce)
+        return str(claim["reissue"])
+
+    def reissue_claim(self, payment_id: str, new_holder: str, at: str = "") -> bool:
+        """One write: the funds move to the replacement and the earlier key
+        funds nothing (it becomes an alias). Refused, and the unfinished
+        replacement dropped, if the earlier key was used or the window ended.
+        The earlier key's hash stays as `void` until its row is revoked."""
+        rec = self.payments.get(payment_id) or {}
+        claim = rec.get("claim")
+        if not isinstance(claim, dict) or not claim.get("reissue"):
+            return False
+        if claim.get("used") or not _in_window(claim.get("shown_at"), at):
+            claim.pop("reissue", None)
+            return False
+        old = str(claim.get("holder") or "")
+        if old and old != new_holder:
+            self._move_issue(old, new_holder, f"claim:{payment_id}")
+            claim["void"] = old.removeprefix("key:")
+        claim["holder"] = new_holder
+        rec["holder"] = new_holder
+        claim.pop("reissue", None)
+        return True
+
+    def clear_claim_void(self, payment_id: str) -> None:
+        claim = (self.payments.get(payment_id) or {}).get("claim")
+        if isinstance(claim, dict):
+            claim.pop("void", None)
+            if set(claim) <= {"stage", "holder"}:
+                claim.pop("holder", None)
+
+    def begin_rotation_reissue(self, holder: str, nonce: str, at: str = "") -> str:
+        acc = self.accounts.get(holder)
+        rotation = acc.rotation if acc is not None else None
+        if (not isinstance(rotation, dict) or rotation.get("stage") != "complete"
+                or not rotation.get("nonce") or rotation.get("used")
+                or not _in_window(rotation.get("completed_at"), at)):
+            return ""
+        if not rotation.get("reissue"):
+            rotation["reissue"] = str(nonce)
+        return str(rotation["reissue"])
+
+    def reissue_rotation(self, holder: str, previous: str, new_holder: str,
+                         at: str = "") -> bool:
+        """One write: the never-used successor's account moves to its
+        replacement, which the old key's rotation now names. Refused, and the
+        unfinished replacement dropped, if that successor was used or the
+        window ended."""
+        acc = self.accounts.get(holder)
+        rotation = acc.rotation if acc is not None else None
+        if not isinstance(rotation, dict) or not rotation.get("reissue"):
+            return False
+        if rotation.get("used") or not _in_window(rotation.get("completed_at"), at):
+            rotation.pop("reissue", None)
+            return False
+        if previous and previous != new_holder:
+            self._move_issue(previous, new_holder, f"rotation:{holder}")
+            rotation["void"] = previous.removeprefix("key:")
+        rotation["nonce"] = rotation.pop("reissue")
+        return True
+
+    def clear_rotation_void(self, holder: str) -> None:
+        acc = self.accounts.get(holder)
+        if acc is not None and isinstance(acc.rotation, dict):
+            acc.rotation.pop("void", None)
 
     def reserve(self, holder: str, units: int = 1, now: str = "",
                 overage_cap: int = 0) -> ReserveResult:
@@ -1286,6 +1549,7 @@ class LedgerState:
             return ReserveResult(False)
         clock = now or _now_iso()
         acc = self._acc(holder)
+        self._first_draw(acc)
         acc.drop_expired(clock)
         available = acc.available_at(clock)
         room = 0
@@ -1352,6 +1616,9 @@ class LedgerState:
         reservation = acc.reservations.pop(current, None)
         if reservation is None:
             return CommitResult(False)
+        stamp = _unix_now()
+        acc.settled[_settled_key(holder, reservation_id)] = stamp
+        _prune_settled(acc, stamp)
         acc.reserved -= reservation.units - reservation.overage
         if acc.reserved < 0:
             acc.reserved = 0
@@ -1365,6 +1632,21 @@ class LedgerState:
                 # These units have never been sent, so aggregation is safe.
                 acc.overage_unreported += reservation.overage
         return CommitResult(True, reservation.overage)
+
+    def settlement(self, holder: str, reservation_id: int) -> str:
+        """What became of one reservation (MODEL-617).
+
+        `open`: still reserved, nothing drawn. `committed`: drawn, within the
+        last SETTLED_TTL_SECONDS. `none`: no reservation and no commit record,
+        so nothing was drawn for it (released, or never made).
+        """
+        acc, current = self._finalization(holder, reservation_id)
+        if acc is not None and current in acc.reservations:
+            return "open"
+        owner = self._meter_acc(holder)
+        if owner is not None and _settled_key(holder, reservation_id) in owner.settled:
+            return "committed"
+        return "none"
 
     def release(self, holder: str, reservation_id: int) -> bool:
         acc, current = self._finalization(holder, reservation_id)
@@ -1451,6 +1733,7 @@ class LedgerState:
             return ReadResult(False, "exhausted")
         clock = now or _now_iso()
         acc = self._acc(holder)
+        self._first_draw(acc)
         day = clock[:10]
         minute = clock[:16]
         for token in [token for token, taken in acc.taken_reads.items()
@@ -1787,6 +2070,28 @@ class Ledger(Protocol):
 
     async def drop_claim_nonce(self, payment_id: str) -> None: ...
 
+    async def note_claim_shown(self, payment_id: str, shown_at: str) -> None: ...
+
+    async def end_redelivery(self, holder: str) -> None: ...
+
+    async def begin_claim_reissue(self, payment_id: str, nonce: str,
+                                  at: str = "") -> str: ...
+
+    async def reissue_claim(self, payment_id: str, new_holder: str,
+                            at: str = "") -> bool: ...
+
+    async def clear_claim_void(self, payment_id: str) -> None: ...
+
+    async def begin_rotation_reissue(self, holder: str, nonce: str,
+                                     at: str = "") -> str: ...
+
+    async def reissue_rotation(self, holder: str, previous: str,
+                               new_holder: str, at: str = "") -> bool: ...
+
+    async def clear_rotation_void(self, holder: str) -> None: ...
+
+    async def settlement(self, holder: str, reservation_id: int) -> str: ...
+
     async def fund_claim(self, holder: str, claim_id: str, invoice_id: str,
                          units: int, plan: str = "", customer_id: str = "",
                          subscription_id: str = "") -> CreditResult: ...
@@ -1799,7 +2104,7 @@ class Ledger(Protocol):
     async def save_rotation(self, holder: str, data: dict[str, Any]) -> None: ...
 
     async def rotate_key(self, kv: Any, current_key: str, *, now: datetime,
-                         policy: Any) -> Any: ...
+                         policy: Any, retry_token: str = "") -> Any: ...
 
     async def credit(self, holder: str, payment_id: str, units: int,
                      tx: str, expires_at: str = "",
@@ -1911,6 +2216,46 @@ class MemoryLedger:
         async with self._lock:
             self.state.drop_claim_nonce(payment_id)
 
+    async def note_claim_shown(self, payment_id: str, shown_at: str) -> None:
+        async with self._lock:
+            self.state.note_claim_shown(payment_id, shown_at)
+
+    async def end_redelivery(self, holder: str) -> None:
+        async with self._lock:
+            self.state.end_redelivery(holder)
+
+    async def begin_claim_reissue(self, payment_id: str, nonce: str,
+                                  at: str = "") -> str:
+        async with self._lock:
+            return self.state.begin_claim_reissue(payment_id, nonce, at)
+
+    async def reissue_claim(self, payment_id: str, new_holder: str,
+                            at: str = "") -> bool:
+        async with self._lock:
+            return self.state.reissue_claim(payment_id, new_holder, at)
+
+    async def clear_claim_void(self, payment_id: str) -> None:
+        async with self._lock:
+            self.state.clear_claim_void(payment_id)
+
+    async def begin_rotation_reissue(self, holder: str, nonce: str,
+                                     at: str = "") -> str:
+        async with self._lock:
+            return self.state.begin_rotation_reissue(holder, nonce, at)
+
+    async def reissue_rotation(self, holder: str, previous: str,
+                               new_holder: str, at: str = "") -> bool:
+        async with self._lock:
+            return self.state.reissue_rotation(holder, previous, new_holder, at)
+
+    async def clear_rotation_void(self, holder: str) -> None:
+        async with self._lock:
+            self.state.clear_rotation_void(holder)
+
+    async def settlement(self, holder: str, reservation_id: int) -> str:
+        async with self._lock:
+            return self.state.settlement(holder, reservation_id)
+
     async def fund_claim(self, holder: str, claim_id: str, invoice_id: str,
                          units: int, plan: str = "", customer_id: str = "",
                          subscription_id: str = "") -> CreditResult:
@@ -1936,12 +2281,13 @@ class MemoryLedger:
             self.state.save_rotation(holder, data)
 
     async def rotate_key(self, kv: Any, current_key: str, *, now: datetime,
-                         policy: Any) -> Any:
+                         policy: Any, retry_token: str = "") -> Any:
         from access_billing import _rotate_serialized
 
         async with self._billing_lock:
             return await _rotate_serialized(
-                kv, current_key, now=now, policy=policy, ledger=self)
+                kv, current_key, now=now, policy=policy, ledger=self,
+                retry_token=retry_token)
 
     async def credit(self, holder: str, payment_id: str, units: int,
                      tx: str, expires_at: str = "",
@@ -2120,6 +2466,37 @@ class UnboundLedger:
     async def drop_claim_nonce(self, payment_id: str) -> None:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
+    async def note_claim_shown(self, payment_id: str, shown_at: str) -> None:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
+    async def end_redelivery(self, holder: str) -> None:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
+    async def begin_claim_reissue(self, payment_id: str, nonce: str,
+                                  at: str = "") -> str:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
+    async def reissue_claim(self, payment_id: str, new_holder: str,
+                            at: str = "") -> bool:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
+    async def clear_claim_void(self, payment_id: str) -> None:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
+    async def begin_rotation_reissue(self, holder: str, nonce: str,
+                                     at: str = "") -> str:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
+    async def reissue_rotation(self, holder: str, previous: str,
+                               new_holder: str, at: str = "") -> bool:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
+    async def clear_rotation_void(self, holder: str) -> None:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
+    async def settlement(self, holder: str, reservation_id: int) -> str:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
     async def fund_claim(self, holder: str, claim_id: str, invoice_id: str,
                          units: int, plan: str = "", customer_id: str = "",
                          subscription_id: str = "") -> CreditResult:
@@ -2136,7 +2513,7 @@ class UnboundLedger:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
     async def rotate_key(self, kv: Any, current_key: str, *, now: datetime,
-                         policy: Any) -> Any:
+                         policy: Any, retry_token: str = "") -> Any:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
     async def credit(self, holder: str, payment_id: str, units: int,
@@ -2285,6 +2662,38 @@ class DurableLedger:
     async def drop_claim_nonce(self, payment_id: str) -> None:
         await self._call("drop_claim_nonce", payment_id)
 
+    async def note_claim_shown(self, payment_id: str, shown_at: str) -> None:
+        await self._call("note_claim_shown", payment_id, str(shown_at))
+
+    async def end_redelivery(self, holder: str) -> None:
+        await self._call("end_redelivery", holder)
+
+    async def begin_claim_reissue(self, payment_id: str, nonce: str,
+                                  at: str = "") -> str:
+        return str(await self._call("begin_claim_reissue", payment_id, nonce, at))
+
+    async def reissue_claim(self, payment_id: str, new_holder: str,
+                            at: str = "") -> bool:
+        return bool(await self._call("reissue_claim", payment_id, new_holder, at))
+
+    async def clear_claim_void(self, payment_id: str) -> None:
+        await self._call("clear_claim_void", payment_id)
+
+    async def begin_rotation_reissue(self, holder: str, nonce: str,
+                                     at: str = "") -> str:
+        return str(await self._call("begin_rotation_reissue", holder, nonce, at))
+
+    async def reissue_rotation(self, holder: str, previous: str,
+                               new_holder: str, at: str = "") -> bool:
+        return bool(await self._call("reissue_rotation", holder, previous,
+                                     new_holder, at))
+
+    async def clear_rotation_void(self, holder: str) -> None:
+        await self._call("clear_rotation_void", holder)
+
+    async def settlement(self, holder: str, reservation_id: int) -> str:
+        return str(await self._call("settlement", holder, int(reservation_id)))
+
     async def fund_claim(self, holder: str, claim_id: str, invoice_id: str,
                          units: int, plan: str = "", customer_id: str = "",
                          subscription_id: str = "") -> CreditResult:
@@ -2312,10 +2721,13 @@ class DurableLedger:
         await self._call("save_rotation", holder, json.dumps(data))
 
     async def rotate_key(self, kv: Any, current_key: str, *, now: datetime,
-                         policy: Any) -> Any:
+                         policy: Any, retry_token: str = "") -> Any:
         from access_keys import KeyRecord
 
-        text = await self._call("rotate_key", current_key, _now_iso(now))
+        if retry_token:
+            text = await self._call("rotate_key", current_key, _now_iso(now), retry_token)
+        else:
+            text = await self._call("rotate_key", current_key, _now_iso(now))
         data = json.loads(str(text))
         if data is None:
             return None

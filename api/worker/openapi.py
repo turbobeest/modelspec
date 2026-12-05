@@ -1298,7 +1298,7 @@ def _access_refusals() -> dict[str, tuple[int, dict[str, Any]]]:
 def _billing_paths() -> dict[str, Any]:
     """Checkout, webhook, claim, rotate — from the handlers' own responses."""
     import asyncio
-    from datetime import UTC, datetime
+    from datetime import UTC, datetime, timedelta
 
     import access_config
     import access_kv
@@ -1363,8 +1363,10 @@ def _billing_paths() -> dict[str, Any]:
         claimed = await billing_mod.claim(
             session_id="cs_spec", kv=kv, policy=policy, now=now,
             service_commit=_COMMIT)
+        # Past the window in which a lost claim reply is shown again (MODEL-618).
         gone = await billing_mod.claim(
-            session_id="cs_spec", kv=kv, policy=policy, now=now,
+            session_id="cs_spec", kv=kv, policy=policy,
+            now=now + timedelta(seconds=__import__("credits").REDELIVERY_SECONDS + 1),
             service_commit=_COMMIT)
         empty = await billing_mod.claim(
             session_id="", kv=kv, policy=policy, now=now,
