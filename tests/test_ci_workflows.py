@@ -582,6 +582,30 @@ def test_junit_refresh_sums_testcases_by_file(tmp_path: Path) -> None:
     }
 
 
+def test_junit_refresh_averages_runs_and_keeps_unmeasured_weights(tmp_path: Path) -> None:
+    from scripts.refresh_shard_durations import durations_from_junit, refreshed_durations
+
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name in ("test_a.py", "test_b.py", "test_c.py"):
+        (tests / name).write_text("", encoding="utf-8")
+    runs = []
+    for index, (a_time, b_time) in enumerate(((2.0, 1.0), (4.0, None))):
+        cases = f'<testcase classname="tests.test_a" name="t" time="{a_time}" />'
+        if b_time is not None:
+            cases += f'<testcase classname="tests.test_b" name="t" time="{b_time}" />'
+        xml_file = tmp_path / f"run-{index}.xml"
+        xml_file.write_text(f"<testsuite>{cases}</testsuite>", encoding="utf-8")
+        runs.append(xml_file)
+
+    measured = durations_from_junit(runs, tmp_path)
+    assert measured == {"tests/test_a.py": 3.0, "tests/test_b.py": 1.0}
+    previous = {"tests/test_a.py": 9.0, "tests/test_c.py": 5.0, "tests/test_gone.py": 7.0}
+    assert refreshed_durations(measured, previous, tmp_path) == {
+        "tests/test_a.py": 3.0, "tests/test_b.py": 1.0, "tests/test_c.py": 5.0,
+    }
+
+
 def test_required_workflows_run_on_every_pull_request() -> None:
     """A path filter on a required job leaves the check pending and deadlocks merge."""
     for name in ("test.yml", "deploy-sites.yml"):
