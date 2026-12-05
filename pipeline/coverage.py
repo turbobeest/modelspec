@@ -117,7 +117,7 @@ def write_export(out: Path, *, root: Path, models: Sequence[Model], as_of: date,
 
 def summary(data: dict[str, Any]) -> str:
     classes = ", ".join(f"{row['id']}: {row['decidable']}" for row in data["classes"] if row["decidable"])
-    return (f"Decision snapshot {data['as_of']}: the board covers {data['board']['models']:,} models "
+    return (f"Decision snapshot, data as of {data['as_of']}: the board covers {data['board']['models']:,} models "
             f"({classes or 'no classes'}). The frozen public catalogue has "
             f"{data['catalogue']['models']:,} cards, including retired models; "
             f"{data['catalogue']['catalogued_not_decidable']:,} are not yet decidable. "

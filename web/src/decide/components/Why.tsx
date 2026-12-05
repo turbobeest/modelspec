@@ -8,6 +8,7 @@ import {
   per1M,
   num,
   daysAgo,
+  utcDay,
   status,
   reason,
 } from "../adapter";
@@ -42,6 +43,8 @@ export function Why({
 }) {
   const vocab = useVocab(),
     { label } = vocab;
+  // Ages count to the current UTC day, read at render (MODEL-616).
+  const today = utcDay(new Date());
   const [whyNot, setWhyNot] = useState(""),
     e = decision.explanation,
     compare = e.rows.find((r) => r.m.id === whyNot);
@@ -126,7 +129,7 @@ export function Why({
           <p>
             {m.labName} ·{" "}
             {m.rel
-              ? `released ${m.rel} (${daysAgo(m.rel)} days ago)`
+              ? `released ${m.rel} (${daysAgo(m.rel, today)} days ago)`
               : "release date not available in this response"}
           </p>
           <div className="inline">
@@ -176,7 +179,7 @@ export function Why({
       </div>
       {m.provisional && (
         <div className="provisional">
-          {m.rel ? `Released ${daysAgo(m.rel)} days ago.` : "Release date not available."}{" "}
+          {m.rel ? `Released ${daysAgo(m.rel, today)} days ago.` : "Release date not available."}{" "}
           {m.bench.filter((b) => b.by === "lab").length} lab-reported scores,{" "}
           {m.bench.filter((b) => b.by === "indep").length} independent. Speed
           not yet measured. Scheduled updates at +1, +7 and +30 days.

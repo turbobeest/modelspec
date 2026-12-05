@@ -931,6 +931,10 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
         print(f"error: eligibility report is dated {catalogue.as_of}, which is in the future; "
               "refusing to publish", file=sys.stderr)
         return 2
+    # Every dated data claim (prices, coverage, the decision snapshot shown on the
+    # site) carries the data image's date, never the build day (MODEL-615). The
+    # build time stays a separate, labelled provenance stamp (``build.built_at``).
+    data_as_of = use_case_image_date(root)
 
     ms = out / "modelspec"
     bg = out / "benchgraph"
@@ -961,7 +965,7 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
         )
 
     from pipeline import coverage as coverage_export
-    coverage_payload = coverage_export.write_export(ms / "api", root=root, models=models, as_of=today)
+    coverage_payload = coverage_export.write_export(ms / "api", root=root, models=models, as_of=data_as_of)
 
     # The graph is derived through the same code path as the FalkorDB ingest, so
     # relations, competition, hardware fit and ranking read what the cards say.
@@ -1117,7 +1121,8 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
     # separately built decide app at /decide/ after holding derives from here.
     from pipeline import landing as landing_page
     from dataclasses import replace
-    landing_data = replace(landing_page.build_data(str(root), today), coverage=coverage_payload)
+    landing_data = replace(landing_page.build_data(str(root), data_as_of),
+                           coverage=coverage_payload, built_at=build.built_at)
     landing_page.write(ms, landing_data, variant="live")
     from pipeline import method
     method_counts = method.write(ms, root, landing_data)
@@ -1150,7 +1155,8 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
     from pipeline import about
     ms_paths.extend(about.write(ms, root)["sitemap_paths"])
     from pipeline import social_cards
-    template_previews = social_cards.build_template_previews(Path(args.root).resolve(), today)
+    template_previews = social_cards.build_template_previews(
+        Path(args.root).resolve(), use_case_image_date(Path(args.root).resolve()))
     social_cards.write_template_previews(ms, template_previews)
     if social_cards.render_enabled():
         social_cards.render(ms, landing_data)

@@ -107,6 +107,7 @@
   "tests/test_credits_do.py": 0.081,
   "tests/test_curation_cite_only.py": 0.42,
   "tests/test_curation_loop.py": 10.649,
+  "tests/test_data_dates.py": 36.0,
   "tests/test_data_freeze_guard.py": 0.324,
   "tests/test_data_lag.py": 0.518,
   "tests/test_data_source.py": 0.038,
