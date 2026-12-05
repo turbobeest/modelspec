@@ -55,10 +55,11 @@ def _within_redelivery(since: str, now: datetime) -> bool:
     return 0 <= credits._elapsed(since, now) <= credits.REDELIVERY_SECONDS
 
 
-async def _retired_by(ledger: Any, fingerprint_hex: str, mark: str) -> bool:
-    """Whether the authoritative row says this operation revoked the key."""
-    row = await keys.authoritative(ledger, fingerprint_hex)
-    return bool(row) and row.get("retired_by") == mark
+def _authority(ledger: Any) -> Any:
+    """The ledger as the authoritative key state, or None when none is bound."""
+    if ledger is None or isinstance(ledger, credits.UnboundLedger):
+        return None
+    return ledger
 
 
 async def _still_live(kv: Any, ledger: Any, fingerprint_hex: str) -> bool:
@@ -407,7 +408,8 @@ async def link_current_checkout(kv: Any, stored: SubscriptionRecord, *,
             return "stale"
         attached = await attach_existing_key(
             kv, fingerprint_hex=key_fingerprint,
-            subscription_id=stored.subscription_id, tier=stored.tier, policy=policy)
+            subscription_id=stored.subscription_id, tier=stored.tier, policy=policy,
+            authority=_authority(ledger))
         if attached is not None:
             fields: dict[str, Any] = {
                 "key_fingerprint": key_fingerprint,
@@ -426,7 +428,8 @@ async def link_current_checkout(kv: Any, stored: SubscriptionRecord, *,
 
 async def attach_existing_key(kv: Any, *, fingerprint_hex: str,
                               subscription_id: str, tier: str,
-                              policy: AccessPolicy, set_tier: bool = True
+                              policy: AccessPolicy, set_tier: bool = True,
+                              authority: Any = None
                               ) -> keys.KeyRecord | None:
     """Point this subscription at an already-issued key. Does not mint.
 
@@ -439,7 +442,8 @@ async def attach_existing_key(kv: Any, *, fingerprint_hex: str,
     if record is None:
         return None
     if set_tier and record.tier != tier:
-        moved = await keys.set_tier(kv, fingerprint_hex, tier, policy=policy)
+        moved = await keys.set_tier(kv, fingerprint_hex, tier, policy=policy,
+                                    authority=authority)
         if moved is not None:
             record = moved
     ref_raw = await kv.get(keyref_name(fingerprint_hex))
@@ -460,6 +464,7 @@ async def record_entitlement(kv: Any, *, subscription_id: str, customer_id: str,
                              plan_name: str = "",
                              plan_credits: int = 0, key_fingerprint: str = "",
                              promote: bool = True,
+                             authority: Any = None,
                              ) -> tuple[str, SubscriptionRecord]:
     """Record (or refresh) the paid entitlement. Does not mint a key.
 
@@ -479,11 +484,12 @@ async def record_entitlement(kv: Any, *, subscription_id: str, customer_id: str,
         if bound and not existing.key_fingerprint:
             attached = await attach_existing_key(
                 kv, fingerprint_hex=bound, subscription_id=subscription_id,
-                tier=tier, policy=policy, set_tier=promote)
+                tier=tier, policy=policy, set_tier=promote, authority=authority)
         if promote and (existing.tier != tier or existing.status != STATUS_ACTIVE):
             target_fp = bound or existing.key_fingerprint
             if target_fp:
-                moved = await keys.set_tier(kv, target_fp, tier, policy=policy)
+                moved = await keys.set_tier(kv, target_fp, tier, policy=policy,
+                                            authority=authority)
                 if moved is None and attached is None:
                     return "missing_key", existing
             updated = replace(
@@ -537,7 +543,7 @@ async def record_entitlement(kv: Any, *, subscription_id: str, customer_id: str,
     if key_fingerprint:
         attached = await attach_existing_key(
             kv, fingerprint_hex=key_fingerprint, subscription_id=subscription_id,
-            tier=tier, policy=policy, set_tier=promote)
+            tier=tier, policy=policy, set_tier=promote, authority=authority)
         if attached is not None:
             stored = replace(stored, key_fingerprint=key_fingerprint,
                              key_id=attached.key_id, pending_monthly=0)
@@ -613,7 +619,8 @@ async def set_subscription_tier(kv: Any, subscription_id: str, tier: str, *,
         if current.tier == tier and not key_differs and not binding_moved:
             return "unchanged"
         if current.key_fingerprint:
-            updated = await keys.set_tier(kv, current.key_fingerprint, tier, policy=policy)
+            updated = await keys.set_tier(kv, current.key_fingerprint, tier, policy=policy,
+                                          authority=_authority(ledger))
             if updated is None:
                 return "missing_key"
         status = (STATUS_INACTIVE if tier == policy.billing.downgrade_tier
@@ -785,11 +792,12 @@ async def _consume_claim_serialized(kv: Any, session_id: str, *, now: datetime,
     elif needs_attachment:
         await attach_existing_key(
             kv, fingerprint_hex=fingerprint_hex, subscription_id=subscription_id,
-            tier=stored.tier, policy=policy)
+            tier=stored.tier, policy=policy, authority=_authority(ledger))
     if bound and pack:
         mapping = _pack_mapping(session, policy)
         if mapping is not None:
-            await keys.set_tier(kv, fingerprint_hex, mapping.tier, policy=policy)
+            await keys.set_tier(kv, fingerprint_hex, mapping.tier, policy=policy,
+                                authority=_authority(ledger))
     else:
         await _write_sub(kv, replace(
             stored, pending_monthly=0 if pack else stored.pending_monthly))
@@ -887,11 +895,11 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
     rotation_mark = "rotation:" + keys.fingerprint(transition["nonce"])
     if transition["stage"] == "prepared":
         current = await keys.resolve(kv, current_key, authority=ledger)
-        if (current is not None and not current.active
-                and not await _retired_by(ledger, fingerprint_hex, rotation_mark)):
+        if current is not None and not current.active:
             # Revoked since this rotation was prepared: never resurrect it
-            # through a successor. Revoked by this rotation (it stopped after
-            # the move): finish it.
+            # through a successor. (A rotation that stopped after its own
+            # ledger move resumes from the persisted `transferred` stage and
+            # does not come through here.)
             return None
         if current is not None:
             record = current
@@ -940,8 +948,10 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
             await _write_sub(kv, replace(sub, key_fingerprint=new_fp,
                                         key_id=issued.key_id))
         await ledger.transfer(holder, credits.holder_from_fingerprint(new_fp))
-        # Straight after the move, with no other I/O between: the old key is
-        # revoked in the authoritative store before anything else can fail.
+        # The next ledger call revokes the old key in the authoritative store.
+        # These are two calls, not one write. `transfer` persists the
+        # `transferred` stage, so if the rotation stops between them a retry
+        # resumes after the move and the revocation below writes the row.
         await ledger.retire_key_state(fingerprint_hex, rotation_mark)
         transition = {**transition, "stage": "transferred"}
     await keys.store(kv, fingerprint_hex, replace(record, active=False),
@@ -996,8 +1006,10 @@ async def _replace_claimed_key(kv: Any, ledger: Any, payment_id: str,
 
     A key is shown once (ToS): a retry never shows the earlier key again.
     It mints a replacement and revokes the earlier key, so a buyer whose
-    reply was lost still ends with exactly one working key. The ledger moves
-    the funds and retires the earlier key in one write. The retry checks (the
+    reply was lost still ends with exactly one working key. One ledger write
+    moves the funds and records the earlier key as void; the next ledger call
+    revokes its key state, and a retry finishes that if the claim stopped
+    between the two. The retry checks (the
     window, the earlier key unused, unrevoked and unrotated) apply on every
     path, a resumed replacement included; a replacement that fails them is
     dropped, never finished. A used key is never revoked: the retry is
@@ -1041,6 +1053,9 @@ async def _replace_claimed_key(kv: Any, ledger: Any, payment_id: str,
     if not await ledger.reissue_claim(payment_id, credits.holder_from_fingerprint(new_fp), at):
         await _drop_unfinished(kv, secret, ledger=ledger)
         return None
+    # A separate ledger call from the move. `reissue_claim` records the earlier
+    # key as `void`; if the claim stops before this line, the next retry
+    # revokes it through `_retire_voided_key` before anything else.
     await ledger.retire_key_state(old_fp, "claim-retry")
     await _retire_voided_key(kv, old_fp, new_fp, subscription_id, ledger=ledger)
     await ledger.clear_claim_void(payment_id)
@@ -1104,6 +1119,8 @@ async def _redeliver_rotation(kv: Any, current_key: str, holder: str,
                                          credits.holder_from_fingerprint(new_fp), at):
         await _drop_unfinished(kv, secret, ledger=ledger)
         return None
+    # A separate ledger call from the move; a stop here is repaired by the
+    # next retry, which revokes the recorded `void` key first.
     await ledger.retire_key_state(previous_fp, "rotation-retry")
     await _retire_voided_key(kv, previous_fp, new_fp, subscription_id, ledger=ledger)
     await ledger.clear_rotation_void(holder)

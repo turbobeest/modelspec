@@ -368,6 +368,7 @@ def test_a_claim_retry_replacement_reaches_every_location(policy):
 # ── a rotation that stops after the move ─────────────────────────────────────
 
 def test_a_rotation_stopped_after_the_move_is_already_revoked_and_resumes(policy):
+    """The retry resumes from the `transferred` stage and finishes the cache."""
     class FailsOnce(MemoryKV):
         fail = True
 
@@ -384,7 +385,9 @@ def test_a_rotation_stopped_after_the_move_is_already_revoked_and_resumes(policy
     with pytest.raises(OSError):
         run(billing.rotate(api_key=key, kv=home, policy=policy, now=T0,
                            service_commit=COMMIT))
-    # The ledger moved the account and revoked the old key in the same step.
+    # It stopped after the ledger move (which persists the `transferred`
+    # stage) and after the next ledger call revoked the old key; only the
+    # cache write failed. The old key is already refused everywhere.
     assert serve(key, elsewhere, policy, authority=ledger).status == 403
     assert serve(key, home, policy, authority=ledger).status == 403
     resumed = run(billing.rotate(api_key=key, kv=home, policy=policy,
@@ -426,3 +429,41 @@ def test_a_legacy_prepared_claim_revokes_its_old_key_everywhere(policy):
                               service_commit=COMMIT, ledger=ledger))
     assert claim.status == 200
     assert serve(old, stale, policy, authority=ledger).status == 403
+
+
+# ── tier changes never revive a revoked key ──────────────────────────────────
+
+def test_set_tier_with_a_stale_active_read_keeps_a_revoked_key_revoked(policy):
+    home = MemoryKV()
+    ledger = credits.MemoryLedger()
+    key, _ = run(keys.issue(home, tier="paid", owner="t", now=T0, policy=policy,
+                            authority=ledger))
+    stale = _copy(home)  # still reads the key as active
+    assert run(keys.revoke(home, key, authority=ledger))
+    fp = keys.fingerprint(key)
+    moved = run(keys.set_tier(stale, fp, "free", policy=policy, authority=ledger))
+    assert moved is not None and moved.active is False
+    assert json.loads(stale.data[keys.storage_name(key)])["active"] is False
+    assert run(ledger.key_state(fp))["active"] is False
+    assert serve(key, stale, policy, authority=ledger).status == 403
+    assert serve(key, home, policy, authority=ledger).status == 403
+
+
+def test_set_tier_writes_the_tier_to_the_authoritative_row(policy):
+    home = MemoryKV()
+    ledger = credits.MemoryLedger()
+    key, _ = run(keys.issue(home, tier="paid", owner="t", now=T0, policy=policy,
+                            authority=ledger))
+    stale = _copy(home)  # still holds the old tier
+    run(keys.set_tier(home, keys.fingerprint(key), "free", policy=policy,
+                      authority=ledger))
+    assert run(ledger.key_state(keys.fingerprint(key)))["tier"] == "free"
+    served = serve(key, stale, policy, authority=ledger)
+    assert served.status == 200 and served.tier == "free"
+    # The cache keeps its owner; a location that has not seen the key yet
+    # gets a row update only, never a cache record without one.
+    assert json.loads(home.data[keys.storage_name(key)])["owner"] == "t"
+    elsewhere = MemoryKV()
+    run(keys.set_tier(elsewhere, keys.fingerprint(key), "paid", policy=policy,
+                      authority=ledger))
+    assert keys.storage_name(key) not in elsewhere.data

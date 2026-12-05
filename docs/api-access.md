@@ -314,7 +314,7 @@ Every presented live key is read from both, at the same time
   every presented live key whatever KV says. Sandbox and keyless requests do
   not read key state and are unaffected.
 
-Tier changes stay in KV.
+Tier changes are written to both, and never revive a revoked key.
 
 With no `ACCESS` binding the Worker would hand the gate `access_kv.UnboundKV`,
 which refuses every read. A presented live key is then refused 503

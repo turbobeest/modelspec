@@ -215,7 +215,8 @@ def _merge(cached: KeyRecord | None, row: dict[str, Any] | None) -> KeyRecord | 
         return held
     if not held.active:
         return replace(cached, active=False)
-    return cached
+    # Tier changes are written to the row as well, so the row's tier is current.
+    return replace(cached, tier=held.tier)
 
 
 async def resolve(kv: Any, key: str, *, authority: Any = None) -> KeyRecord | None:
@@ -306,18 +307,34 @@ async def lookup_fingerprint(kv: Any, fingerprint_hex: str) -> KeyRecord | None:
 
 
 async def set_tier(kv: Any, fingerprint_hex: str, tier: str, *,
-                   policy: AccessPolicy) -> KeyRecord | None:
+                   policy: AccessPolicy, authority: Any = None) -> KeyRecord | None:
     """Move an issued key onto another row of the tier table.
 
     Used to downgrade a cancelled or failed subscription to free limits, and to
     restore the mapped tier after a later successful invoice. The key value
     does not change; only the record's `tier` does.
+
+    Never revives a revoked key: the record written is the cache merged with
+    the authoritative row, so a key revoked in either stays revoked, and a
+    stale active cache read is not written back over a revocation the
+    authoritative store holds. The tier goes to the authoritative row too, so
+    it never answers with an old tier. With no row there (a key from before
+    the authoritative store), only the cache holds the key, as before.
     """
     policy.tier(tier)
-    record = await lookup_fingerprint(kv, fingerprint_hex)
+    cached = await lookup_fingerprint(kv, fingerprint_hex)
+    row = (await authoritative(authority, fingerprint_hex)
+           if authority is not None else None)
+    record = _merge(cached, row)
     if record is None:
         return None
     updated = replace(record, tier=tier)
-    await kv.put(storage_name_from_fingerprint(fingerprint_hex),
-                 json.dumps(updated.to_json()))
+    if row is not None:
+        await authority.save_key_state(fingerprint_hex, {
+            **authoritative_fields(updated),
+            **({"retired_by": row["retired_by"]} if row.get("retired_by") else {})})
+    if cached is not None:
+        # The cache keeps its own owner and label; only tier and state change.
+        await kv.put(storage_name_from_fingerprint(fingerprint_hex),
+                     json.dumps(updated.to_json()))
     return updated

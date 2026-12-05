@@ -454,9 +454,7 @@ def key_authority(ledger: Any) -> Any:
     With no ledger Durable Object no claim or rotation can have run, so the KV
     record is the only key state there is.
     """
-    if ledger is None or isinstance(ledger, credits.UnboundLedger):
-        return None
-    return ledger
+    return store._authority(ledger)
 
 
 def _billing_ledger(ledger: Any, kv: Any) -> Any:
@@ -895,7 +893,8 @@ async def _apply_checkout(obj: dict[str, Any], *, kv: Any, policy: AccessPolicy,
                 kv, fingerprint_hex=fingerprint, session_id=session_id,
                 units=mapping.credits, ledger=ledger, now=now, policy=policy,
                 tx=payment_intent)
-            await keys.set_tier(kv, fingerprint, mapping.tier, policy=policy)
+            await keys.set_tier(kv, fingerprint, mapping.tier, policy=policy,
+                                authority=key_authority(ledger))
             if grant == "granted":
                 action = "credited"
         return action, None
@@ -954,7 +953,8 @@ async def _apply_checkout(obj: dict[str, Any], *, kv: Any, policy: AccessPolicy,
         session_id=session_id, now=now, policy=policy,
         pending_monthly=mapping.credits,
         pending_invoice_id=invoice_id,
-        plan_name=mapping.name, plan_credits=mapping.credits, key_fingerprint=fingerprint)
+        plan_name=mapping.name, plan_credits=mapping.credits, key_fingerprint=fingerprint,
+        authority=key_authority(ledger))
     grant = await store.grant_monthly(
         kv, subscription_id, ledger=ledger, units=mapping.credits,
         invoice_id=invoice_id, plan=mapping.name)
@@ -1051,7 +1051,8 @@ async def _apply_invoice_paid(obj: dict[str, Any], *, kv: Any, policy: AccessPol
         plan_name=mapping.name, plan_credits=mapping.credits,
         key_fingerprint=fingerprint,
         promote=(isinstance(ledger, credits.UnboundLedger)
-                 or not (bound or fingerprint)))
+                 or not (bound or fingerprint)),
+        authority=key_authority(ledger))
     await store.record_chronology(
         kv, subscription_id, now=now, policy=policy,
         customer_id=_id(obj.get("customer")), invoice_id=invoice_id,
