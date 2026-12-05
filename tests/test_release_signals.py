@@ -937,6 +937,14 @@ def test_score_only_evidence_refresh_is_auto_mergeable(tmp_path: Path) -> None:
     assert decision.merge == "auto"
 
 
+def _worker_module(name: str):
+    spec = importlib.util.spec_from_file_location(
+        f"modelspec_regression_{name}", ROOT / "api" / "worker" / "src" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture
 def signals_service():
     spec = importlib.util.spec_from_file_location(
@@ -1041,6 +1049,27 @@ def test_invalid_input_returns_client_error(signals_service, raw, signature, sta
     assert kv.calls == []
 
 
+def test_an_unreadable_body_is_a_413_after_the_earlier_checks(signals_service) -> None:
+    kv = SignalKV()
+    when = datetime(2026, 9, 26, 13, 15, tzinfo=UTC)
+    intake = asyncio.run(signals_service.intake(
+        raw=None, signature="sha256=" + "0" * 64, secret=b"write-secret", enabled=True,
+        kv=kv, now=when))
+    found = asyncio.run(signals_service.discovered(
+        raw=None, authorization="Bearer read-secret", read_key="read-secret", kv=kv, now=when))
+    unbound = asyncio.run(signals_service.intake(
+        raw=None, signature="sha256=" + "0" * 64, secret=b"write-secret", enabled=True,
+        kv=None, now=when))
+    stranger = asyncio.run(signals_service.discovered(
+        raw=None, authorization="Bearer other", read_key="read-secret", kv=kv, now=when))
+
+    assert (intake.status, intake.body["error"]["code"]) == (413, "payload_too_large")
+    assert (found.status, found.body["error"]["code"]) == (413, "payload_too_large")
+    assert unbound.status == 503
+    assert stranger.status == 401
+    assert kv.calls == []
+
+
 @pytest.mark.parametrize("endpoint", ["pending", "discovered", "acknowledge"])
 def test_non_ascii_read_key_returns_401(signals_service, endpoint) -> None:
     kv = SignalKV()
@@ -1109,6 +1138,7 @@ def test_nested_acknowledgement_json_returns_client_error(signals_service) -> No
         "datetime": datetime,
         "UTC": UTC,
         "signals_service": signals_service,
+        "body_json": _worker_module("body_json"),
         "SIGNALS_ENABLED_VAR": "SIGNALS_ENABLED",
         "SIGNALS_READ_KEY_VAR": "SIGNALS_READ_KEY",
         "_access_store": lambda _env: kv,
@@ -1154,6 +1184,7 @@ def _signals_route(signals_service, kv):
         "datetime": datetime,
         "UTC": UTC,
         "signals_service": signals_service,
+        "body_json": _worker_module("body_json"),
         "SIGNALS_ENABLED_VAR": "SIGNALS_ENABLED",
         "SIGNALS_HMAC_SECRET_VAR": "SIGNALS_HMAC_SECRET",
         "SIGNALS_READ_KEY_VAR": "SIGNALS_READ_KEY",

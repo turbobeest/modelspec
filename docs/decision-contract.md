@@ -954,7 +954,9 @@ without their sampling error.
   that probability is at least 0.25: the leader is then ahead with at most
   75% probability. The reported `p_beats_leader` is that probability rounded
   to 4 places, so a reported 0.25 can sit in `rest`. Ordered by `p_best`,
-  then score.
+  then score. The order uses the unrounded `p_best`, so two entries that
+  report the same 4-place `p_best` keep their unrounded order; only exactly
+  equal values fall to score.
 - **`rest`.** The other models with enough evidence, in score order, each with
   its `p_beats_leader`.
 - **`thin`, not enough evidence yet.** A model is thin when any weighted

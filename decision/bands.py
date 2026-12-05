@@ -136,6 +136,8 @@ def band(
     """Band representative rows, given best first by point score.
 
     ``best`` is ordered by ``p_best``, then score; ``rest`` and ``thin`` by score.
+    Pass the unrounded ``p_best``: a rounded one sends near-equal values to the
+    score tiebreak (MODEL-624).
     """
     enough = [row for row in rows if not thin(row)]
     scant = tuple(row for row in rows if thin(row))

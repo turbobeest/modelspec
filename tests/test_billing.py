@@ -650,6 +650,29 @@ def test_entry_rejects_a_bad_signature_before_the_flag_matters(entry):
     assert response.json()["error"]["code"] == "invalid_webhook_signature"
 
 
+def test_entry_checks_the_webhook_signature_on_the_exact_body(entry):
+    """The signed text reaches the check unaltered: non-ASCII and spacing kept."""
+    stamp = int(datetime.now(UTC).timestamp())
+    obj = checkout_obj(metadata={**checkout_obj()["metadata"], "note": "caf\u00e9 \u2014 ok"})
+    body = json.dumps({"id": "evt_entry_exact", "object": "event",
+                       "type": "checkout.session.completed", "data": {"object": obj}},
+                      ensure_ascii=False, separators=(", ", ": "))
+    assert not body.isascii()
+    header = signed(body, timestamp=stamp)
+    for altered in (body + "\n", " " + body, body.replace("\u00e9", "e")):
+        worker = entry.Default()
+        worker.env = _billing_env(_Bind())
+        refused = run(worker.fetch(_Req(
+            "/v1/billing/stripe-webhook", body=altered, headers={"stripe-signature": header})))
+        assert refused.status == 400
+        assert refused.json()["error"]["code"] == "invalid_webhook_signature"
+    worker = entry.Default()
+    worker.env = _billing_env(_Bind())
+    accepted = run(worker.fetch(_Req(
+        "/v1/billing/stripe-webhook", body=body, headers={"stripe-signature": header})))
+    assert accepted.status == 200, accepted.json()
+
+
 def test_with_billing_off_nobody_can_buy_and_past_purchases_are_honoured(entry):
     """Holding mode (2026-09-24), end to end through entry.py with the flag off.
 
