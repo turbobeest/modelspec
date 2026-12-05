@@ -1466,6 +1466,41 @@ def test_the_private_cards_never_hide_a_public_model_the_page_still_lists(
     assert result.counts["public_image_lag"] == 0
 
 
+def test_a_page_listing_only_another_private_model_does_not_support_the_correction(
+    tmp_path: Path,
+) -> None:
+    """The subscription reader keeps a plan's list whose every name only the private cards
+    hold, so a page naming a different private model rejects the correction (MODEL-608)."""
+    from decision.verify import SubscriptionPageExtractor
+
+    private = tmp_path / "private"
+    for model_id, name in (("fixture/nova-2", "Fixture Nova 2"),
+                           ("fixture/orion-3", "Fixture Orion 3")):
+        card = private / "models" / f"{model_id}.md"
+        card.parent.mkdir(parents=True, exist_ok=True)
+        card.write_text(f"---\nmodel_id: {model_id}\ndisplay_name: {name}\n---\n")
+    claim = replace(
+        _claim("vendor/subscription/team#offering.subscription.models_covered",
+               "offering.subscription.models_covered", ["anthropic/claude-sonnet-5"],
+               subject="vendor/subscription/team"),
+        names=("Team",),
+    )
+    correction = replace(claim, value=["fixture/nova-2"])
+    page = "Plan | Team\nFixture Orion 3 | Included\n"
+    result = accuracy.verify_fidelity_sample(
+        [claim], regions=DictRegions(page), extractors=[SubscriptionPageExtractor()],
+        queue=Queue(tmp_path / "verification"), log=VerificationLog(tmp_path / "verification"),
+        today=date(2026, 12, 5), source_urls={"source": "https://example.test/plans"},
+        private_corrections={
+            ("fact", claim.target.id): (correction, date(2026, 9, 29), date(2026, 12, 3))
+        },
+        correction_catalogue=private,
+    )
+
+    assert result.details[0]["outcome"] != "public_image_lag"
+    assert result.counts["public_image_lag"] == 0
+
+
 def test_without_the_private_cards_the_private_only_model_keeps_the_draw_red(
     tmp_path: Path,
 ) -> None:

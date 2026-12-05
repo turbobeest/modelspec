@@ -1873,7 +1873,7 @@ class SubscriptionPageExtractor:
         if claim.field == "offering.subscription.models_covered":
             readings = [r for r in readings if r.value and (
                 normalise_name(r.value) in _FALSE or any(
-                _catalogue_model_matches(item.strip())
+                _covered_model_matches(item.strip())
                 for item in re.split(r",|;|\band\b", r.value) if item.strip()
             ))]
         return readings
@@ -7460,6 +7460,17 @@ def _catalogue_model_matches(published: str) -> frozenset[str]:
     return matches
 
 
+def _covered_model_matches(published: str) -> frozenset[str]:
+    """A ``models_covered`` name's cards: the public match, or, with none and a
+    ``fallback_catalogue`` set, the fallback cards' match (MODEL-608)."""
+    matches = _catalogue_model_matches(published)
+    fallback = _FALLBACK_CATALOGUE.get()
+    if not matches and fallback is not None:
+        with _catalogue_root(fallback):
+            matches = _catalogue_model_matches(published)
+    return matches
+
+
 def _catalogue_model_id(published: str) -> str | None:
     matches = _catalogue_model_matches(published)
     return next(iter(matches)) if len(matches) == 1 else None
@@ -7580,12 +7591,9 @@ def _value_diff(claim: Claim, reading: Reading) -> Diff | None:
             # else, and for an ambiguous label, the name is kept and must match.
             found_items = set()
             for item in published_items:
-                matches = _catalogue_model_matches(item)
-                fallback = _FALLBACK_CATALOGUE.get()
-                if not matches and fallback is not None \
-                        and claim.field == "offering.subscription.models_covered":
-                    with _catalogue_root(fallback):
-                        matches = _catalogue_model_matches(item)
+                matches = (_covered_model_matches(item)
+                           if claim.field == "offering.subscription.models_covered"
+                           else _catalogue_model_matches(item))
                 if len(matches) == 1:
                     found_items.add(next(iter(matches)).casefold())
                 elif matches or claim.field != "offering.subscription.models_covered":
