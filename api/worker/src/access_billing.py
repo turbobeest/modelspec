@@ -749,10 +749,10 @@ async def _consume_claim_serialized(kv: Any, session_id: str, *, now: datetime,
         nonce = str(selected.get("nonce") or "") if selected is not None else ""
         if selected is not None and not nonce:
             previous_fp = selected["holder"].removeprefix("key:")
-            previous = await keys.resolve_fingerprint(kv, previous_fp, authority=ledger)
-            if previous is not None:
-                await keys.store(kv, previous_fp, replace(previous, active=False),
-                                 authority=ledger)
+            # Revoked in the authoritative store first, whether or not this
+            # location's cache holds its record yet.
+            await ledger.retire_key_state(previous_fp, "claim-reissue")
+            await keys.revoke_fingerprint(kv, previous_fp, authority=ledger)
         if not nonce:
             nonce = secrets.token_hex(32)
         secret = _claim_secret(policy, nonce)

@@ -399,3 +399,30 @@ def test_a_tombstone_without_a_record_still_refuses(policy):
     key = policy.live_prefix + "z" * 32
     run(ledger.retire_key_state(keys.fingerprint(key), "test"))
     assert serve(key, kv, policy, authority=ledger).status == 403
+
+
+def test_a_legacy_prepared_claim_revokes_its_old_key_everywhere(policy):
+    """A claim prepared without a nonce: the old key is revoked even where the
+    claiming location's cache has no record of it."""
+    kv, ledger = MemoryKV(), credits.MemoryLedger()
+    obj = {"id": SESSION, "object": "checkout.session", "mode": "subscription",
+           "payment_status": "paid", "customer": "cus_keystate",
+           "subscription": "sub_keystate", "metadata": {"modelspec_price_id": PRICE}}
+    body = json.dumps({"id": "evt_legacy", "object": "event",
+                       "type": "checkout.session.completed", "data": {"object": obj}},
+                      separators=(",", ":"))
+    header = billing_stripe.sign_header(body, WEBHOOK_SECRET, int(T0.timestamp()))
+    assert run(billing.webhook(payload=body, signature=header, secret=WEBHOOK_SECRET,
+                               kv=kv, policy=policy, now=T0, service_commit=COMMIT,
+                               ledger=ledger)).status == 200
+    old, _ = run(keys.issue(kv, tier="paid", owner="t", now=T0, policy=policy))
+    stale = _copy(kv)
+    del kv.data[keys.storage_name(old)]
+    fp = keys.fingerprint(old)
+    run(ledger.save_claim("claim:sub_keystate",
+                          {"holder": "key:" + fp, "units": 100, "invoice_id": "in_x",
+                           "stage": "prepared"}, kind="monthly", units=100, tx=SESSION))
+    claim = run(billing.claim(session_id=SESSION, kv=kv, policy=policy, now=T0,
+                              service_commit=COMMIT, ledger=ledger))
+    assert claim.status == 200
+    assert serve(old, stale, policy, authority=ledger).status == 403
