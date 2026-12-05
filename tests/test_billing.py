@@ -4119,3 +4119,44 @@ def test_a_short_idempotency_key_is_refused_before_rotation(policy, header):
                                   idempotency_key="x" * 16)
         assert ok.status == 200
     run(scenario())
+
+
+
+def test_a_checkout_top_up_counts_as_use_so_a_claim_retry_never_voids_the_key(policy):
+    async def scenario():
+        kv, ledger = MemoryKV(), credits.MemoryLedger()
+        assert (await apply(kv, policy, payload("checkout.session.completed",
+                                               checkout_obj(), "evt_claim_topup"),
+                            ledger=ledger)).status == 200
+        k1 = (await _claim_at(kv, ledger, policy, T0)).body["key"]
+        holder = _billing_holder(k1)
+        before = (await ledger.balance(holder)).available
+        # A pack bought with K1 through Stripe Checkout: the webhook records it,
+        # then grants it to the bound key.
+        topup = {
+            "id": "cs_topup_k1", "object": "checkout.session", "mode": "payment",
+            "payment_status": "paid", "customer": CUS, "payment_intent": "pi_topup_k1",
+            "metadata": {"modelspec_price_id": PACK5,
+                         "modelspec_key_fingerprint": keys.fingerprint(k1)},
+        }
+        assert (await apply(kv, policy, payload("checkout.session.completed", topup,
+                                               "evt_topup_k1"), ledger=ledger)).status == 200
+        topped = (await ledger.balance(holder)).available
+        assert topped > before
+        retry = await _claim_at(kv, ledger, policy, T0 + timedelta(seconds=30))
+        assert retry.status == 410 and "key" not in retry.body
+        assert (await keys.lookup(kv, k1)).active
+        assert _active_keys(kv) == [keys.key_id(k1)]
+        assert (await ledger.balance(holder)).available == topped
+    run(scenario())
+
+
+def test_a_pending_pack_grant_marks_an_issued_key_used():
+    state = credits.LedgerState()
+    state.payments["claim:sub_x"] = {"holder": "key:k1", "units": 1,
+                                     "claim": {"stage": "complete", "holder": "key:k1"}}
+    state._acc("key:k1").issued_by = "claim:claim:sub_x"
+    assert state.expect("pack:cs_later", 50, "pi_later").credited is not None
+    assert state.credit("key:k1", "pack:cs_later", 50, "pi_later", source="pack").credited
+    assert state.accounts["key:k1"].issued_by == ""
+    assert state.payments["claim:sub_x"]["claim"]["used"] is True

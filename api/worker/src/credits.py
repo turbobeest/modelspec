@@ -924,7 +924,12 @@ class LedgerState:
         if rec.get("hold"):
             grant.remaining, grant.held, grant.hold_id = 0, units, str(rec["hold"])
             rec["held"] = units
-        self._acc(holder).packs.append(grant)
+        acc = self._acc(holder)
+        # A Checkout top-up bought with this key proves it is in the buyer's
+        # hands (MODEL-618). A purchase's own first grant runs before its key
+        # is shown, when nothing is marked yet, so this changes nothing there.
+        self._first_draw(acc)
+        acc.packs.append(grant)
         return CreditResult(True, "", units)
 
     def expect(self, payment_id: str, units: int, tx: str,
