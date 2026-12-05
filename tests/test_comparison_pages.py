@@ -204,6 +204,12 @@ def test_page_uses_registry_copy_keyed_access_and_consistent_jsonld(example):
 
 
 def test_real_image_is_public_offline_deterministic_and_bounded(tmp_path, monkeypatch):
+    from datetime import date
+
+    from decision import lifecycle_notices
+
+    # Pin the build day: provider lifecycle notices drop offerings by date (MODEL-629).
+    monkeypatch.setattr(lifecycle_notices, "today", lambda: date(2026, 12, 5))
     from decision import registry
     from pipeline import comparison_pages
 
@@ -223,11 +229,11 @@ def test_real_image_is_public_offline_deterministic_and_bounded(tmp_path, monkey
     finally:
         registry.use_root(saved)
     assert first == second
-    assert len(first["sitemap_paths"]) == 41
+    assert len(first["sitemap_paths"]) == 40
     assert set(first["sitemap_dates"].values()) == {build.use_case_image_date(ROOT).isoformat()}
     pages = {p.relative_to(tmp_path / "first"): p.read_bytes()
              for p in (tmp_path / "first").rglob("*.html")}
-    assert len(pages) == 41
+    assert len(pages) == 40
     index = Page(pages[Path("compare/index.html")].decode())
     assert "Claude Opus 5.5 vs Claude Sonnet 5.5" in index.visible
     assert "anthropic/claude-opus-5-5" not in index.visible

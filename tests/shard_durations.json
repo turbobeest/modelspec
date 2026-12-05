@@ -222,6 +222,7 @@
   "tests/test_licence_coverage.py": 0.662,
   "tests/test_licence_rules.py": 0.002,
   "tests/test_license_defaults.py": 2.069,
+  "tests/test_lifecycle_notices.py": 24.0,
   "tests/test_literal_price_tables.py": 0.018,
   "tests/test_live_use_cases.py": 2.569,
   "tests/test_llm_subject_attribution.py": 0.007,

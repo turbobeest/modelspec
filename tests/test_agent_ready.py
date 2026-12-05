@@ -511,7 +511,7 @@ def test_built_product_pages_have_complete_social_metadata(dist: Path) -> None:
     for family in ("about", "brand", "feedback", "method", "orchestrators", "pricing",
                    "decide/templates", "compare", "use-cases", "guides"):
         paths.extend((tree / family).rglob("*.html"))
-    assert len(paths) >= 132
+    assert len(paths) >= 131
     for path in paths:
         text = path.read_text()
         page = Page(text)
