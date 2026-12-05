@@ -39,6 +39,7 @@ from access_kv import CloudflareKV, MemoryKV, UnboundKV  # noqa: E402
 T0 = datetime(2026, 9, 17, 14, 30, 0, tzinfo=UTC)
 # MODEL-618: past the window in which a lost claim or rotate reply is redelivered.
 LATER = T0 + timedelta(seconds=credits.REDELIVERY_SECONDS + 1)
+RETRY = "rotate-retry-fixture-7f3a"
 TS = int(T0.timestamp())
 WEBHOOK_SECRET = "whsec_test_fixture_not_a_real_secret"
 COMMIT = "testsha"
@@ -1721,10 +1722,8 @@ def test_overlapping_rotations_return_one_funded_successor(policy):
         results = await asyncio.gather(*(billing.rotate(
             api_key=key, kv=kv, policy=policy, now=T0,
             service_commit=COMMIT, ledger=ledger) for _ in range(2)))
-        # Both get the one successor: the second is a redelivery (MODEL-618).
-        assert [result.status for result in results] == [200, 200]
-        assert results[0].body["key"] == results[1].body["key"]
-        successful = results[0]
+        assert sorted(result.status for result in results) == [200, 403]
+        successful = next(result for result in results if result.status == 200)
         successor = credits.holder_from_fingerprint(keys.fingerprint(successful.body["key"]))
         assert (await ledger.balance(successor)).available == 100
         assert not (await keys.lookup(kv, key)).active
@@ -3737,7 +3736,8 @@ def test_a_lost_rotate_reply_is_redelivered_to_the_old_key_only_at_rotate(policy
         key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
         await ledger.set_monthly(_billing_holder(key), 100, "in_rotate_lost", "Solo")
         first = await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
-                                     service_commit=COMMIT, ledger=ledger)
+                                     service_commit=COMMIT, ledger=ledger,
+                                     idempotency_key=RETRY)
         assert first.status == 200
         new_key = first.body["key"]
         # Revocation is immediate: the old key serves nothing.
@@ -3747,7 +3747,8 @@ def test_a_lost_rotate_reply_is_redelivered_to_the_old_key_only_at_rotate(policy
         for offset in (5, credits.REDELIVERY_SECONDS):
             retry = await billing.rotate(api_key=key, kv=kv, policy=policy,
                                          now=T0 + timedelta(seconds=offset),
-                                         service_commit=COMMIT, ledger=ledger)
+                                         service_commit=COMMIT, ledger=ledger,
+                                         idempotency_key=RETRY)
             assert retry.status == 200
             assert retry.body["key"] == new_key
             assert retry.body["key_id"] == first.body["key_id"]
@@ -3756,12 +3757,52 @@ def test_a_lost_rotate_reply_is_redelivered_to_the_old_key_only_at_rotate(policy
                     if json.loads(kv.data[r])["active"]]) == 1
         assert (await _aserve(new_key, kv, policy, T0 + timedelta(seconds=61))).status == 200
         late = await billing.rotate(api_key=key, kv=kv, policy=policy, now=LATER,
-                                    service_commit=COMMIT, ledger=ledger)
+                                    service_commit=COMMIT, ledger=ledger,
+                                    idempotency_key=RETRY)
         assert late.status == 403 and "key" not in late.body
         assert (await ledger.rotation_state(_billing_holder(key))) == {"stage": "complete"}
         # Nothing re-derives the successor once the window has closed.
         assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
-                                     service_commit=COMMIT, ledger=ledger)).status == 403
+                                     service_commit=COMMIT, ledger=ledger,
+                                     idempotency_key=RETRY)).status == 403
+    run(scenario())
+
+
+@pytest.mark.parametrize("header", [None, "", "another-retry-token"])
+def test_the_old_key_alone_never_yields_its_successor(policy, header):
+    """Holding the old key is not enough: a retry needs the original Idempotency-Key."""
+    async def scenario():
+        kv, ledger = MemoryKV(), credits.MemoryLedger()
+        key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
+        await ledger.set_monthly(_billing_holder(key), 100, "in_rotate_owner", "Solo")
+        first = await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                     service_commit=COMMIT, ledger=ledger,
+                                     idempotency_key=RETRY)
+        assert first.status == 200
+        other = await billing.rotate(api_key=key, kv=kv, policy=policy,
+                                     now=T0 + timedelta(seconds=5),
+                                     service_commit=COMMIT, ledger=ledger,
+                                     idempotency_key=header)
+        assert other.status == 403 and "key" not in other.body
+        assert first.body["key"] not in json.dumps(other.body)
+        stored = await ledger.rotation_state(_billing_holder(key))
+        assert stored["retry"] != RETRY and RETRY not in json.dumps(stored)
+    run(scenario())
+
+
+def test_a_rotation_started_without_an_idempotency_key_is_not_redelivered(policy):
+    async def scenario():
+        kv, ledger = MemoryKV(), credits.MemoryLedger()
+        key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
+        await ledger.set_monthly(_billing_holder(key), 100, "in_rotate_plain", "Solo")
+        assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                     service_commit=COMMIT, ledger=ledger)).status == 200
+        assert await ledger.rotation_state(_billing_holder(key)) == {"stage": "complete"}
+        retry = await billing.rotate(api_key=key, kv=kv, policy=policy,
+                                     now=T0 + timedelta(seconds=5),
+                                     service_commit=COMMIT, ledger=ledger,
+                                     idempotency_key=RETRY)
+        assert retry.status == 403
     run(scenario())
 
 
@@ -3772,7 +3813,8 @@ def test_rotate_redelivery_ends_when_the_new_key_is_used_or_retired(policy, ende
         key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
         await ledger.set_monthly(_billing_holder(key), 100, "in_rotate_used", "Solo")
         new_key = (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
-                                        service_commit=COMMIT, ledger=ledger)).body["key"]
+                                        service_commit=COMMIT, ledger=ledger,
+                                        idempotency_key=RETRY)).body["key"]
         holder = _billing_holder(new_key)
         if ended_by == "first_draw":
             reserved = await ledger.reserve(holder, 1)
@@ -3787,7 +3829,8 @@ def test_rotate_redelivery_ends_when_the_new_key_is_used_or_retired(policy, ende
                                          service_commit=COMMIT, ledger=ledger)).status == 200
         retry = await billing.rotate(api_key=key, kv=kv, policy=policy,
                                      now=T0 + timedelta(seconds=30),
-                                     service_commit=COMMIT, ledger=ledger)
+                                     service_commit=COMMIT, ledger=ledger,
+                                     idempotency_key=RETRY)
         assert retry.status == 403
         assert "key" not in retry.body
     run(scenario())
@@ -3800,8 +3843,10 @@ def test_a_rotation_completed_before_this_change_is_not_redelivered(policy):
         key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
         await ledger.set_monthly(_billing_holder(key), 100, "in_rotate_legacy", "Solo")
         assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
-                                     service_commit=COMMIT, ledger=ledger)).status == 200
+                                     service_commit=COMMIT, ledger=ledger,
+                                     idempotency_key=RETRY)).status == 200
         ledger.state.accounts[_billing_holder(key)].rotation = {"stage": "complete"}
         assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
-                                     service_commit=COMMIT, ledger=ledger)).status == 403
+                                     service_commit=COMMIT, ledger=ledger,
+                                     idempotency_key=RETRY)).status == 403
     run(scenario())

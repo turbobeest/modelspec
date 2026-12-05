@@ -57,13 +57,13 @@ def _within_redelivery(since: str, now: datetime) -> bool:
 
 
 async def _still_live(kv: Any, ledger: Any, fingerprint_hex: str) -> bool:
-    """A key may be shown again only while it is unrevoked and unrotated.
+    """A key may be shown again only while its row is active and it is unrotated.
 
-    A missing KV row is not a revocation: a key just written can be unseen
-    in another location for a short while (`access_kv`).
+    Claim and rotate run inside the ledger object, which reads the key row it
+    wrote itself; a missing row is treated as revoked.
     """
     record = await keys.lookup_fingerprint(kv, fingerprint_hex)
-    if record is not None and not record.active:
+    if record is None or not record.active:
         return False
     moved = await ledger.rotation_state(credits.holder_from_fingerprint(fingerprint_hex))
     return moved is None
@@ -827,13 +827,27 @@ async def _consume_claim_serialized(kv: Any, session_id: str, *, now: datetime,
 
 
 async def rotate(kv: Any, current_key: str, *, now: datetime,
-                 policy: AccessPolicy, ledger: Any = None
+                 policy: AccessPolicy, ledger: Any = None, retry_token: str = ""
                  ) -> tuple[str, keys.KeyRecord] | None:
+    if retry_token:
+        return await ledger.rotate_key(kv, current_key, now=now, policy=policy,
+                                       retry_token=retry_token)
     return await ledger.rotate_key(kv, current_key, now=now, policy=policy)
 
 
+def retry_token(idempotency_key: str | None) -> str:
+    """SHA-256 of the caller's Idempotency-Key, or empty (MODEL-618).
+
+    Only a hash is stored. A rotate retry must present the same header.
+    """
+    raw = str(idempotency_key or "").strip()
+    if not raw or len(raw) > 255:
+        return ""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
-                             policy: AccessPolicy, ledger: Any
+                             policy: AccessPolicy, ledger: Any, retry_token: str = ""
                              ) -> tuple[str, keys.KeyRecord] | None:
     """Resume a rotation inside the ledger's serialized billing operation."""
     fingerprint_hex = keys.fingerprint(current_key)
@@ -850,10 +864,13 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
             "key_record": record.to_json(),
             "subscription_id": subscription_id, "created_at": _iso(now),
         }
+        if retry_token:
+            transition["retry"] = retry_token
         await ledger.save_rotation(holder, transition)
     if transition["stage"] == "complete":
         return await _redeliver_rotation(kv, current_key, holder, transition,
-                                         now=now, policy=policy, ledger=ledger)
+                                         now=now, policy=policy, ledger=ledger,
+                                         retry_token=retry_token)
     record = keys.KeyRecord.from_json(json.dumps(transition["key_record"]))
     secret = _rotation_secret(policy, current_key, transition["nonce"])
     new_fp = keys.fingerprint(secret)
@@ -911,11 +928,14 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
         transition = {**transition, "stage": "transferred"}
     await kv.put(storage_name(current_key),
                  json.dumps(replace(record, active=False).to_json()))
-    completed = {
-        "stage": "complete", "nonce": transition["nonce"],
-        "key_record": transition["key_record"],
-        "created_at": transition["created_at"], "completed_at": _iso(now),
-    }
+    completed: dict[str, Any] = {"stage": "complete"}
+    if transition.get("retry"):
+        # Only a rotation started with an Idempotency-Key can be redelivered.
+        completed.update({
+            "nonce": transition["nonce"], "key_record": transition["key_record"],
+            "created_at": transition["created_at"], "completed_at": _iso(now),
+            "retry": transition["retry"],
+        })
     try:
         await ledger.save_rotation(holder, completed)
     except Exception:
@@ -933,18 +953,23 @@ def _rotation_secret(policy: AccessPolicy, current_key: str, nonce: str) -> str:
 
 async def _redeliver_rotation(kv: Any, current_key: str, holder: str,
                               transition: dict[str, Any], *, now: datetime,
-                              policy: AccessPolicy, ledger: Any
+                              policy: AccessPolicy, ledger: Any, retry_token: str = ""
                               ) -> tuple[str, keys.KeyRecord] | None:
-    """MODEL-618: show a finished rotation's new key again to the old key.
+    """MODEL-618: show a finished rotation's new key again, to its own retry.
 
     The old key is revoked for every API call when the rotation completes.
-    Only this endpoint, given that old key, returns the same new key again,
-    for REDELIVERY_SECONDS after completion and only until the new key first
-    draws credits, or is revoked or rotated itself. After that the old key
-    gets `403 key_revoked`, as before.
+    A retry of that rotate call gets the same new key only when it presents
+    the old key and the same Idempotency-Key as the call that started the
+    rotation, so the old key alone never yields its successor. That holds
+    for REDELIVERY_SECONDS after completion, and only until the new key
+    first draws credits or is revoked or rotated itself. Otherwise the old
+    key gets `403 key_revoked`, as before.
     """
     nonce = str(transition.get("nonce") or "")
-    if not nonce:
+    stored = str(transition.get("retry") or "")
+    if not nonce or not stored:
+        return None
+    if not retry_token or not hmac.compare_digest(stored, retry_token):
         return None
     if transition.get("used") or not _within_redelivery(
             str(transition.get("completed_at") or ""), now):
@@ -956,10 +981,6 @@ async def _redeliver_rotation(kv: Any, current_key: str, holder: str,
         await ledger.end_redelivery(holder)
         return None
     issued = await keys.lookup_fingerprint(kv, new_fp)
-    if issued is None:
-        record = keys.KeyRecord.from_json(json.dumps(transition["key_record"]))
-        issued = replace(record, key_id=keys.key_id(secret),
-                         created_at=str(transition.get("created_at") or ""), active=True)
     return secret, issued
 
 
@@ -1037,9 +1058,10 @@ async def claim_from_env(ledger: Any, env: Any, session_id: str, now: str) -> st
     return json.dumps(asdict(result) if result is not None else None)
 
 
-async def rotate_from_env(ledger: Any, env: Any, current_key: str, now: str) -> str:
+async def rotate_from_env(ledger: Any, env: Any, current_key: str, now: str,
+                          retry_token: str = "") -> str:
     result = await _rotate_serialized(
         CloudflareKV(env.ACCESS), str(current_key),
         now=datetime.fromisoformat(str(now).replace("Z", "+00:00")),
-        policy=load_policy(env), ledger=ledger)
+        policy=load_policy(env), ledger=ledger, retry_token=str(retry_token or ""))
     return json.dumps(None if result is None else [result[0], result[1].to_json()])

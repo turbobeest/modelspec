@@ -676,8 +676,9 @@ async def _finish_reserved(
     """Draw the reservation for a delivered answer, or give it back.
 
     ToS 6.3: nothing is charged for a response the client never gets. Once
-    a debit is saved, or might be, this returns the answer it paid for; it
-    raises only when no debit stands (MODEL-617).
+    a commit has been sent, this returns the answer, whatever its reply; it
+    raises only when the ledger answers that the reservation is not there,
+    so no debit stands (MODEL-617).
     """
     settled = False
     try:
@@ -693,12 +694,13 @@ async def _finish_reserved(
         except Exception:
             log.note("commit_reply_lost")
             committed = await _confirm_commit(ledger, holder, reservation_id)
-            if committed is None:
-                # The ledger cannot say whether it drew. Deliver the answer, so
-                # any debit is for a delivered result. The release below gives
-                # back a reservation that was never drawn; after a commit it
-                # finds nothing and changes nothing.
-                log.note("commit_unconfirmed")
+            if committed is not True:
+                # Not confirmed: the ledger could not be asked, or it holds no
+                # record (none, or one already pruned). Deliver the answer
+                # anyway, so any debit is for a delivered result. The release
+                # below gives back a reservation that was never drawn; after a
+                # commit it finds nothing and changes nothing.
+                log.note("commit_unconfirmed" if committed is None else "commit_not_drawn")
                 return status, body
         if not committed:
             raise RuntimeError("credit reservation could not be committed")

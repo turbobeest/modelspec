@@ -1160,18 +1160,21 @@ def test_a_lost_rotate_reply_is_redelivered_through_the_object():
         ledger = _ledger(credits_do.CreditsObject(ctx, env))
         await ledger.set_monthly(holder, 100, "in_rotate_do", "Solo")
         first = await billing.rotate(api_key=key, kv=kv, policy=policy, now=now,
-                                     service_commit="test", ledger=ledger)
+                                     service_commit="test", ledger=ledger,
+                                     idempotency_key="do-retry")
         assert first.status == 200
         restarted = _ledger(credits_do.CreditsObject(ctx, env))
         retry = await billing.rotate(api_key=key, kv=kv, policy=policy, now=now,
-                                     service_commit="test", ledger=restarted)
+                                     service_commit="test", ledger=restarted,
+                                     idempotency_key="do-retry")
         assert retry.status == 200 and retry.body["key"] == first.body["key"]
         assert first.body["key"] not in json.dumps(ctx.storage.sql.table)
         new_holder = credits.holder_from_fingerprint(
             access_keys.fingerprint(first.body["key"]))
         assert (await restarted.reserve(new_holder, 1)).ok
         again = await billing.rotate(api_key=key, kv=kv, policy=policy, now=now,
-                                     service_commit="test", ledger=restarted)
+                                     service_commit="test", ledger=restarted,
+                                     idempotency_key="do-retry")
         assert again.status == 403
         assert await restarted.rotation_state(holder) == {"stage": "complete"}
     asyncio.run(scenario())

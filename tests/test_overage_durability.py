@@ -236,7 +236,7 @@ _LOST_DO_REPLY = [
 
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("loss,asked,outcome", _LOST_DO_REPLY)
-def test_lost_do_reply_never_leaves_a_charge_without_the_answer(
+def test_a_lost_do_reply_returns_the_answer_with_one_debit_or_none(
         entry, namespace, enabled, loss, asked, outcome):
     env = SimpleNamespace(STRIPE_SECRET_KEY="sk_test_fixture", CREDITS=namespace)
     ledger = credits.ledger_from_env(env)
@@ -259,26 +259,39 @@ def test_lost_do_reply_never_leaves_a_charge_without_the_answer(
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_a_lost_commit_reply_with_nothing_drawn_charges_nothing(entry, namespace, enabled):
-    """The ledger says the reservation is gone and was never drawn: 5xx, no charge."""
+@pytest.mark.parametrize("record", ["released", "pruned"])
+def test_a_lost_commit_reply_the_ledger_cannot_confirm_still_returns_the_answer(
+        entry, namespace, enabled, record):
+    """`none` from the ledger: released (no debit) or a pruned record (one debit).
+
+    Either way the client gets the answer, so no debit is left without it.
+    """
     env = SimpleNamespace(STRIPE_SECRET_KEY="sk_test_fixture", CREDITS=namespace)
     ledger = credits.ledger_from_env(env)
-    holder = "key:lost-released"
-    assert run(ledger.set_monthly(holder, 5, "in_lost_released", "Solo")).credited
-    original = namespace.obj.commit
+    holder = "key:lost-" + record
+    assert run(ledger.set_monthly(holder, 5, "in_lost_" + record, "Solo")).credited
+    obj = namespace.obj
+    original = obj.commit
 
-    async def released_instead(who, token):
-        await namespace.obj.release(who, token)
-        raise TimeoutError("commit RPC lost after a release won")
+    async def lost(who, token):
+        if record == "released":
+            await obj.release(who, token)
+        else:
+            await original(who, token)
+            state = obj._stored()
+            state.accounts[who].settled.clear()
+            obj._save(state)
+        raise TimeoutError("commit RPC reply lost")
 
-    namespace.obj.commit = released_instead
+    obj.commit = lost
     try:
-        with pytest.raises(RuntimeError, match="could not be committed"):
-            run(_charge(entry, env, holder, units=3, enabled=enabled))
+        result = run(_charge(entry, env, holder, units=3, enabled=enabled))
     finally:
-        namespace.obj.commit = original
+        obj.commit = original
+    assert result == run(_ok())
     after = run(ledger.balance(holder))
-    assert (after.available, after.reserved, after.overage_used) == (5, 0, 0)
+    assert after.reserved == 0
+    assert after.available == (5 if record == "released" else 2)
 
 
 def test_a_failed_usage_report_never_takes_back_a_paid_answer(entry, namespace):

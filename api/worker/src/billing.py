@@ -1211,8 +1211,13 @@ async def claim(*, session_id: str, kv: Any, policy: AccessPolicy,
 
 
 async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
-                 now: datetime, service_commit: str, ledger: Any = None) -> Outcome:
-    """Not gated by `BILLING_ENABLED`: an existing key holder must always be able to rotate."""
+                 now: datetime, service_commit: str, ledger: Any = None,
+                 idempotency_key: str | None = None) -> Outcome:
+    """Not gated by `BILLING_ENABLED`: an existing key holder must always be able to rotate.
+
+    MODEL-618: with an `Idempotency-Key`, a retry that presents the same key
+    and header within the redelivery window gets the same new key.
+    """
     endpoint = "billing.rotate"
     if isinstance(kv, UnboundKV):
         return _refusal(STORE_NOT_CONFIGURED, "ACCESS KV is not bound",
@@ -1237,7 +1242,8 @@ async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
                         service_commit=service_commit, endpoint=endpoint)
     try:
         rotated = await store.rotate(
-            kv, key, now=now, policy=policy, ledger=_billing_ledger(ledger, kv))
+            kv, key, now=now, policy=policy, ledger=_billing_ledger(ledger, kv),
+            retry_token=store.retry_token(idempotency_key))
     except credits.StoreNotConfigured as exc:
         return _refusal(STORE_NOT_CONFIGURED, str(exc),
                         service_commit=service_commit, endpoint=endpoint)

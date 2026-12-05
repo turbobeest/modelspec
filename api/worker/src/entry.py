@@ -1941,7 +1941,8 @@ class Default(WorkerEntrypoint):
                 api_key=access_keys.extract(lambda name: header(name)),
                 kv=kv, policy=policy, now=now,
                 service_commit=service_commit,
-                ledger=credits.ledger_from_env(self.env))
+                ledger=credits.ledger_from_env(self.env),
+                idempotency_key=header("Idempotency-Key") or header("idempotency-key"))
             return _json_response(outcome.status, outcome.body, outcome.headers)
 
         if method != "POST":

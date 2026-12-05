@@ -22,7 +22,8 @@ UNCERTAIN_MAX_AGE_SECONDS = 20 * 60 * 60
 # MODEL-617: each commit leaves a settlement record, so a Worker whose commit
 # reply was lost can ask whether the debit happened. The Worker asks at once,
 # in the same request; a record is kept this long, and at most this many per
-# account (the newest are kept).
+# account (the newest are kept). A pruned record never costs the client its
+# answer: the Worker delivers whenever the ledger cannot confirm.
 SETTLED_TTL_SECONDS = 5 * 60
 SETTLED_CAP = 128
 # MODEL-618: a claim or rotation reply can be lost on the way to the buyer.
@@ -1383,7 +1384,7 @@ class LedgerState:
                 return
             kept: dict[str, Any] = {"stage": "complete"}
             if data.get("completed_at") and data.get("nonce"):
-                for name in ("nonce", "key_record", "created_at", "completed_at"):
+                for name in ("nonce", "key_record", "created_at", "completed_at", "retry"):
                     if name in data:
                         kept[name] = data[name]
                 if previous.get("used"):
@@ -1954,7 +1955,7 @@ class Ledger(Protocol):
     async def save_rotation(self, holder: str, data: dict[str, Any]) -> None: ...
 
     async def rotate_key(self, kv: Any, current_key: str, *, now: datetime,
-                         policy: Any) -> Any: ...
+                         policy: Any, retry_token: str = "") -> Any: ...
 
     async def credit(self, holder: str, payment_id: str, units: int,
                      tx: str, expires_at: str = "",
@@ -2103,12 +2104,13 @@ class MemoryLedger:
             self.state.save_rotation(holder, data)
 
     async def rotate_key(self, kv: Any, current_key: str, *, now: datetime,
-                         policy: Any) -> Any:
+                         policy: Any, retry_token: str = "") -> Any:
         from access_billing import _rotate_serialized
 
         async with self._billing_lock:
             return await _rotate_serialized(
-                kv, current_key, now=now, policy=policy, ledger=self)
+                kv, current_key, now=now, policy=policy, ledger=self,
+                retry_token=retry_token)
 
     async def credit(self, holder: str, payment_id: str, units: int,
                      tx: str, expires_at: str = "",
@@ -2312,7 +2314,7 @@ class UnboundLedger:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
     async def rotate_key(self, kv: Any, current_key: str, *, now: datetime,
-                         policy: Any) -> Any:
+                         policy: Any, retry_token: str = "") -> Any:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
     async def credit(self, holder: str, payment_id: str, units: int,
@@ -2497,10 +2499,13 @@ class DurableLedger:
         await self._call("save_rotation", holder, json.dumps(data))
 
     async def rotate_key(self, kv: Any, current_key: str, *, now: datetime,
-                         policy: Any) -> Any:
+                         policy: Any, retry_token: str = "") -> Any:
         from access_keys import KeyRecord
 
-        text = await self._call("rotate_key", current_key, _now_iso(now))
+        if retry_token:
+            text = await self._call("rotate_key", current_key, _now_iso(now), retry_token)
+        else:
+            text = await self._call("rotate_key", current_key, _now_iso(now))
         data = json.loads(str(text))
         if data is None:
             return None

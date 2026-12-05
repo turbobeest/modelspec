@@ -116,11 +116,12 @@ class CreditsObject(DurableObject):
         state.save_rotation(str(holder), json.loads(data) if isinstance(data, str) else data)
         self._save(state)
 
-    async def rotate_key(self, current_key: str, now: str) -> str:
+    async def rotate_key(self, current_key: str, now: str, retry_token: str = "") -> str:
         from access_billing import rotate_from_env
 
         async def rotate():
-            return await rotate_from_env(self, self.env, str(current_key), str(now))
+            return await rotate_from_env(self, self.env, str(current_key), str(now),
+                                         retry_token=str(retry_token or ""))
 
         return await self.ctx.blockConcurrencyWhile(rotate)
 
