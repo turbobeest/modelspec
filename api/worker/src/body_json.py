@@ -15,18 +15,33 @@ from typing import Any
 #: service accepts comes near it.
 MAX_DEPTH = 64
 
-_TOKENS = re.compile(r'"(?:[^"\\]|\\.)*"|[\[\]{}]')
+_SPECIAL = re.compile(r'[\[\]{}"\\]')
 
 
 def _too_deep(text: str, limit: int) -> bool:
+    """One linear pass over the structural characters, outside strings."""
+    if text.count("[") + text.count("{") <= limit:
+        return False
     depth = 0
-    for match in _TOKENS.finditer(text):
-        token = match.group()
-        if token in "[{":
+    in_string = False
+    skip = -1
+    for match in _SPECIAL.finditer(text):
+        at = match.start()
+        if at == skip:
+            continue
+        char = match.group()
+        if in_string:
+            if char == "\\":
+                skip = at + 1
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
             depth += 1
             if depth > limit:
                 return True
-        elif token in "]}":
+        elif char in "]}":
             depth -= 1
     return False
 

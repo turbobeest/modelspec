@@ -796,6 +796,36 @@ def test_worker_answers_every_malformed_body_with_400(entry, path, raw) -> None:
     assert response.status == 400
     assert body["error"]["code"] == "invalid_request"
 
+
+class _UnreadableReq(_Req):
+    async def text(self):
+        raise RuntimeError("body could not be buffered")
+
+
+@pytest.mark.parametrize("path", ["/v1/rank", "/v1/decide", "/v1/policy-check"])
+def test_worker_answers_an_unreadable_body_with_413(entry, path) -> None:
+    worker = entry.Default()
+    worker.env = _entry_env(ACCESS_ENFORCED="false", X402_ENABLED="false")
+    response = asyncio.run(worker.fetch(_UnreadableReq(path, "{}")))
+    assert response.status == 413
+    assert json.loads(response.body)["error"]["code"] == "payload_too_large"
+
+
+def test_body_parser_bounds() -> None:
+    src = str(REPO_ROOT / "api" / "worker" / "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    import body_json
+
+    limit = body_json.MAX_DEPTH
+    assert body_json.loads("[" * limit + "]" * limit) is not None
+    with pytest.raises(ValueError):
+        body_json.loads("[" * (limit + 1) + "]" * (limit + 1))
+    inside = json.dumps({"a": "[" * 500 + '\\"{' * 200})
+    assert body_json.loads(inside) == json.loads(inside)
+    with pytest.raises(ValueError):
+        body_json.loads('"' + '\\"' * 20000)
+
 def test_unranged_benchmark_clamps_before_image_generation_ranking():
     candidate = ranking.Candidate(
         "lab/image", "Synthetic image model", "Example", "image-gen",

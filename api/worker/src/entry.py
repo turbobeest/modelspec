@@ -1191,8 +1191,12 @@ class Default(WorkerEntrypoint):
             if decider is not None
             else service.MAX_BODY_BYTES
         )
-        raw = await request.text()
-        if len(raw.encode("utf-8")) > max_body:
+        try:
+            raw = await request.text()
+        except Exception:
+            # The runtime refused to buffer the body; it is over every limit.
+            raw = None
+        if raw is None or len(raw.encode("utf-8")) > max_body:
             if path == "/v1/hardware-fit":
                 return _json_response(*_hardware_fit_error(
                     "payload_too_large", f"the body must be at most {max_body} bytes",
