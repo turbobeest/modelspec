@@ -586,6 +586,25 @@ def use_case_image_date(public_root: Path) -> date:
     return date.fromisoformat(str(json.loads(source.read_text(encoding="utf-8"))["as_of"]))
 
 
+def evidence_as_of(snapshot, image_as_of: date) -> date:
+    """The newest evidence date in the image, never earlier than the image's own date.
+
+    MODEL-631: the frozen image is labelled with its eligibility date, but it can hold
+    evidence dated a few days later. A worked example must not be dated before the
+    evidence it cites, so its "as of" is the later of the two. The snapshot itself is
+    still built on the image date, so snapshot and decision IDs do not change.
+    """
+    newest = max((row.date for _, row in snapshot.corpus_evidence() if row.date), default=None)
+    return max(image_as_of, newest) if newest else image_as_of
+
+
+def _worked_example_label(as_of: date, evidence: date | None) -> str:
+    if evidence is None or evidence <= as_of:
+        return f'<p>Worked example as of {as_of.isoformat()}, from the public data image.</p>'
+    return (f'<p>Worked example as of {evidence.isoformat()}, the newest evidence date in the '
+            f'public data image dated {as_of.isoformat()}.</p>')
+
+
 @contextmanager
 def public_use_case_image(public_root: Path):
     """Keep template decisions and comparisons on the same public registry and image."""
@@ -667,7 +686,7 @@ def _use_case_spec(value: object) -> str:
 def _use_case_shell(title: str, description: str, path: str, body: str,
                     as_of: date, *, indexable: bool, article: bool,
                     collection: str = "use-cases", extra_nodes: list[dict] | None = None,
-                    worked_example: bool = True) -> str:
+                    worked_example: bool = True, evidence_as_of: date | None = None) -> str:
     from pipeline import entity, landing_chrome, structured_data
 
     nodes = structured_data.use_case_graph(
@@ -675,8 +694,7 @@ def _use_case_shell(title: str, description: str, path: str, body: str,
     )
     nodes.extend(extra_nodes or [])
     robots = "index, follow" if indexable else "noindex, follow"
-    image_label = (f'<p>Worked example as of {as_of.isoformat()}, from the public data image.</p>'
-                   if worked_example else "")
+    image_label = _worked_example_label(as_of, evidence_as_of) if worked_example else ""
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -720,7 +738,8 @@ def _use_case_template_intro(template: dict) -> str:
 
 
 def use_case_page(template: dict, decision: dict, as_of: date, *,
-                  exclusions: list[dict] | None = None) -> str:
+                  exclusions: list[dict] | None = None,
+                  evidence_as_of: date | None = None) -> str:
     """Render a dated engine response with registry copy and no page-specific claims."""
     body = (_use_case_template_intro(template)
             + f'<h2>Worked answer</h2><p>Decision status: {r.esc(decision["status"])}.</p>')
@@ -821,11 +840,13 @@ def use_case_page(template: dict, decision: dict, as_of: date, *,
              f'<p><a class="button primary" href="/decide/details/?template={r.esc(template["id"])}">'
              'Apply this template on Decide</a></p>')
     return _use_case_shell(template["name"], template["purpose"], _use_case_path(template),
-                           body, as_of, indexable=_use_case_indexable(decision), article=True)
+                           body, as_of, indexable=_use_case_indexable(decision), article=True,
+                           evidence_as_of=evidence_as_of)
 
 
 def write_use_case_pages(tree: Path, public_root: Path, *, examples=None,
-                         exclusions: dict[str, list[dict]] | None = None) -> dict:
+                         exclusions: dict[str, list[dict]] | None = None,
+                         evidence_as_of: date | None = None) -> dict:
     """Write every template; only examples with an answer enter the sitemap."""
     catalogue, decisions, as_of = examples if examples is not None else use_case_decisions(public_root)
     paths = ["/use-cases/"]
@@ -843,7 +864,8 @@ def write_use_case_pages(tree: Path, public_root: Path, *, examples=None,
                 page = tree / path.lstrip("/") / "index.html"
                 page.parent.mkdir(parents=True, exist_ok=True)
                 page.write_text(use_case_page(template, decision, as_of,
-                                               exclusions=(exclusions or {}).get(template["id"])),
+                                               exclusions=(exclusions or {}).get(template["id"]),
+                                               evidence_as_of=evidence_as_of),
                                 encoding="utf-8")
                 indexable = _use_case_indexable(decision)
                 if indexable:
@@ -858,6 +880,7 @@ def write_use_case_pages(tree: Path, public_root: Path, *, examples=None,
     index.write_text(_use_case_shell(
         "Use-case examples", "Dated worked examples from the public Decide templates.",
         "/use-cases/", "".join(groups), as_of, indexable=True, article=False,
+        evidence_as_of=evidence_as_of,
     ), encoding="utf-8")
     return {"sitemap_paths": paths, "sitemap_dates": {path: as_of.isoformat() for path in paths}}
 
@@ -1135,6 +1158,7 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
         use_case_counts = write_use_case_pages(
             ms, public_root, examples=(templates, decisions, as_of),
             exclusions={guides.TEMPLATE: guide_exclusions},
+            evidence_as_of=evidence_as_of(snapshot, as_of),
         )
         comparison_counts = comparison_pages.write_examples(
             ms, templates, decisions, as_of, snapshot, registry, public_root=public_root,

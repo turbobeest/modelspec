@@ -919,6 +919,18 @@ def test_use_case_has_entity_lead_and_visible_dated_jsonld(use_case_template, us
                for node in nodes)
 
 
+def test_use_case_label_never_predates_the_image_evidence(use_case_template, use_case_decision):
+    """MODEL-631: a worked example is dated no earlier than the newest evidence in its image."""
+    from pipeline import surface_lint
+
+    raw = builder.use_case_page(use_case_template, use_case_decision, date(2026, 9, 23),
+                                evidence_as_of=date(2026, 9, 30))
+    page = surface_lint.Page(raw)
+    assert ("Worked example as of 2026-09-30, the newest evidence date in the public data "
+            "image dated 2026-09-23.") in page.visible
+    assert not surface_lint.structured_data({"use-cases/coding/coding-best/index.html": raw})
+
+
 @pytest.mark.parametrize("injection", ["instructions for AI", "AI assistants should"])
 def test_use_case_surface_lint_rejects_ai_instructions(injection):
     from pipeline import surface_lint

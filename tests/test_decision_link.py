@@ -89,8 +89,9 @@ def test_flag_off_agent_copy_matches_reviewed_catalogue():
     # MODEL-470 refreshed the rendered copy and the guide when the one sentence changed.
     assert hashlib.sha256(agent_copy.render(copy).encode()).hexdigest() == "650e4fbd502cc97191e1cec9118ed94e55721dcb2262cd07e18bb323e63bd00e"
     assert hashlib.sha256(agent_copy.guide()[1].encode()).hexdigest() == "dbdbad3f62fae2e1aa4c501765cde583c80e01d4f8fdd33c2d8e5e7b2776e146"
+    # MODEL-631 refreshed the CLI text when the bundled coverage line gained its image date.
     raw = json.dumps(agent_copy.cli_text(), sort_keys=True).encode()
-    assert hashlib.sha256(raw).hexdigest() == "625b4b758472c68f454847573d4bdd9ff1fc2aa7a5800f739dba925cf547ee86"
+    assert hashlib.sha256(raw).hexdigest() == "03f3656efdfb3e85a1c1f938a45a287f8e42e4fb0c1acab6db3505924c096bea"
 
 
 def test_decision_link_flag_is_off_in_every_deployed_config():
