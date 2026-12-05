@@ -2075,7 +2075,8 @@ that used to be accepted is a major change; accepting more is not.
   unchanged. The facets are those
   every such candidate lacks (any of them when none is shared): the objective
   dimensions named in `relax` when the gates left candidates, otherwise the
-  `unknown` facets of the `may_qualify` rows. `reading.do_not_claim` names up to
+  `unknown` facets of the `may_qualify` rows. A decision read back from JSON
+  leaves out rows a funnel gate set aside. `reading.do_not_claim` names up to
   three, and the bounded `summary_for_user` says no data yet settles them. A
   known value that guarantees nothing, such as the region name `global`, counts
   as unsettled, as it already did for `may_qualify`. `warnings` is an open set

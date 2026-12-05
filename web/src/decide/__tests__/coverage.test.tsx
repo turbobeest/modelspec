@@ -83,6 +83,23 @@ describe("what the verified lineup covers, when a decision is empty", () => {
       /— no data yet for any model that meets the other conditions, so ModelSpec cannot rank on it; 2 models may qualify once it is recorded$/,
     );
 
+    // A row a gate set aside is not what stopped the ranking, even when its facet is weighted.
+    const gatedObjective = {
+      ...objectiveGap,
+      relax: [
+        "no model that meets the requirements has a value for model.context_window, offering.speed.throughput",
+      ],
+      eliminated: {
+        ...base.eliminated,
+        funnel: [{ ...base.eliminated.funnel[0], condition: "model.context_window >= 1000", after: 1, may_qualify: 1 }],
+      },
+      may_qualify: [
+        { model: "lab/a", offering: null, unknown, warnings: [] },
+        { model: "lab/b", offering: null, unknown: ["model.context_window"], warnings: [] },
+      ],
+    };
+    expect(uncollectedFacets(gatedObjective)).toEqual(["offering.speed.throughput"]);
+
     const gate = { ...base, warnings: ["data_not_collected"] };
     expect(uncollectedFacets(gate)).toEqual(["model.fits_hardware"]);
     expect(lineupCoverage(gate, EMPTY_SPECS.q17, realVocabulary)!.needed).toEqual([

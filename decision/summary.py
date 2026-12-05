@@ -420,8 +420,10 @@ def uncollected_facets(decision: Decision) -> tuple[str, ...]:
     """The facets ``data_not_collected`` refers to (MODEL-628), or none.
 
     In process the engine records them. A decision read back from JSON
-    recovers them: the objective named in ``relax`` when the gates left
-    candidates, otherwise the facets its ``may_qualify`` rows are unknown on.
+    recovers them: the objective dimensions named in ``relax`` that the rows
+    past every gate lack, when the gates left candidates, otherwise the facets
+    its ``may_qualify`` rows are unknown on. The gates are read from the
+    funnel, which ``explain: none`` leaves empty.
     """
     if NOT_COLLECTED_WARNING not in decision.warnings:
         return ()
@@ -432,10 +434,14 @@ def uncollected_facets(decision: Decision) -> tuple[str, ...]:
     rows = [set(row.unknown) for row in decision.may_qualify]
     for item in decision.relax:
         if item.startswith(OBJECTIVE_GAP_PREFIX):
-            # relax names every objective dimension, known or not: keep the
-            # rows that lack one, and only those dimensions.
+            # relax names every objective dimension, known or not. A row a
+            # gate set aside lacks a gate's facet; only the rows that passed
+            # every gate show what stopped the ranking. Keep those, and only
+            # the objective dimensions they lack.
             named = set(item.removeprefix(OBJECTIVE_GAP_PREFIX).split(", "))
-            rows = [row & named for row in rows if row & named]
+            gated = {step.condition.split(" ", 1)[0]
+                     for step in decision.eliminated.funnel if step.may_qualify}
+            rows = [row & named for row in rows if row & named and not row & gated]
             break
     return tuple(shared_unknowns(rows))
 

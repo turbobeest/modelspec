@@ -75,9 +75,16 @@ export function uncollectedFacets(decision: Decision): string[] {
   const gap = decision.relax.find((item) => item.startsWith(OBJECTIVE_GAP));
   let rows = decision.may_qualify.map((m) => new Set(m.unknown));
   if (gap) {
-    // relax names every objective dimension, known or not: keep the rows that lack one.
+    // relax names every objective dimension, known or not. A row a gate set aside
+    // lacks a gate's facet: keep the rows past every gate, and the dimensions they lack.
     const named = new Set(gap.slice(OBJECTIVE_GAP.length).split(", "));
+    const gated = new Set(
+      decision.eliminated.funnel
+        .filter((step) => step.may_qualify > 0)
+        .map((step) => step.condition.split(" ", 1)[0]),
+    );
     rows = rows
+      .filter((row) => ![...row].some((f) => gated.has(f)))
       .map((row) => new Set([...row].filter((f) => named.has(f))))
       .filter((row) => row.size > 0);
   }

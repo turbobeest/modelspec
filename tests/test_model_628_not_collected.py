@@ -8,6 +8,8 @@ from decision.contract import NOT_COLLECTED_WARNING, Decision, parse_spec
 from decision.engine import decide
 from decision.registry import facet as facets
 from decision.summary import summarize, uncollected_facets
+from decision.snapshot import SnapshotInputs, build_snapshot, load_built_snapshot
+from tests.snapshot_records import SOURCES, fact, model, offering
 from tests.test_decision_regions import EU_MEMBERS, index_of
 
 
@@ -115,3 +117,20 @@ def test_many_unrecorded_facets_stay_within_the_reading_budget() -> None:
     assert shown is not None
     claim = next(c for c in shown.do_not_claim if c.startswith("No data yet settles"))
     assert "and 37 more" in claim
+
+
+def test_a_gate_facet_in_the_objective_is_not_named_after_reload() -> None:
+    """Codex round 2: lab/b is set aside by the context gate, lab/a lacks throughput."""
+    unknown_context = [fact("model", "lab/b", "model.weights_openness", "open_weights")]
+    index = load_built_snapshot(build_snapshot(SnapshotInputs(
+        models=[model("lab/a"), model("lab/b", facts=unknown_context)],
+        offerings=[offering("lab/a"), offering("lab/b")], sources=SOURCES,
+    ), gate=False), include_archive=True, source="model-628 test")
+    spec = _spec(["model.context_window >= 1000"],
+                 {"weights": {"model.context_window": 0.5, "offering.speed.throughput": 0.5}})
+    decision = decide(spec, index, facets=facets)
+    assert decision.status == "no_feasible"
+    unknown = {row.model: row.unknown for row in decision.may_qualify}
+    assert unknown["lab/b"] == ["model.context_window"]
+    assert uncollected_facets(decision) == ("offering.speed.throughput",)
+    assert uncollected_facets(_reloaded(decision)) == ("offering.speed.throughput",)
