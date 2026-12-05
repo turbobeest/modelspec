@@ -824,7 +824,7 @@ def test_worker_answers_an_unreadable_body_with_413(entry, path) -> None:
     ("/v1/signals/discovered", "POST", {"authorization": "Bearer read-fixture"},
      413, "payload_too_large"),
     ("/v1/signals/ack", "POST", {"authorization": "Bearer read-fixture"},
-     413, "payload_too_large"),
+     400, "invalid_request"),
 ], ids=["webhook", "claim", "checkout", "feedback-post", "feedback-delete",
         "signals", "signals-discovered", "signals-ack"])
 def test_every_body_route_answers_an_unreadable_body(entry, path, method, headers, status,

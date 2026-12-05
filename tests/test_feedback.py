@@ -110,6 +110,18 @@ def test_a_body_outside_the_schema_is_refused_with_the_reason(body, fragment) ->
 
 
 @pytest.mark.parametrize("call", ["submit", "withdraw"])
+def test_an_unreadable_body_is_a_413_after_the_origin_check(call) -> None:
+    handler = getattr(fb, call)
+    over = asyncio.run(handler(raw=None, address=ADDRESS, origin=None,
+                               allowed_origins=SITE, store=_on(), now=NOW))
+    assert over.status == 413
+    assert over.body["error"]["code"] == "payload_too_large"
+    foreign = asyncio.run(handler(raw=None, address=ADDRESS, origin="https://elsewhere.test",
+                                  allowed_origins=SITE, store=_on(), now=NOW))
+    assert foreign.body["error"]["code"] == "origin_not_allowed"
+
+
+@pytest.mark.parametrize("call", ["submit", "withdraw"])
 @pytest.mark.parametrize("depth", [100, 1500])
 def test_a_malformed_body_is_a_400_before_the_store(call, depth) -> None:
     raw = ('{"note":' + "[" * depth + "]" * depth + "}").encode()

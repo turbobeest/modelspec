@@ -1613,10 +1613,6 @@ class Default(WorkerEntrypoint):
     async def _signals(self, request, path: str, method: str, service_commit: str):
         """Release-signal intake and the repository-only pending queue."""
         flag = signals_service.enabled(getattr(self.env, SIGNALS_ENABLED_VAR, None))
-        # A body the runtime refused to buffer is over the limit.
-        unreadable = signals_service._error(
-            413, "payload_too_large",
-            f"the body must be at most {signals_service.MAX_BODY_BYTES} bytes")
         if not flag:
             outcome = signals_service._error(
                 404, "not_found", "release-signal intake is disabled"
@@ -1635,11 +1631,10 @@ class Default(WorkerEntrypoint):
                 outcome = signals_service._error(
                     401, "invalid_signal", "the signal signature is invalid"
                 )
-            elif (text := await body_json.read_text(request)) is None:
-                outcome = unreadable
             else:
+                text = await body_json.read_text(request)
                 outcome = await signals_service.intake(
-                    raw=text.encode("utf-8"),
+                    raw=None if text is None else text.encode("utf-8"),
                     signature=signature,
                     secret=str(getattr(self.env, SIGNALS_HMAC_SECRET_VAR, "") or "").encode(),
                     enabled=True,
@@ -1654,11 +1649,10 @@ class Default(WorkerEntrypoint):
                 outcome = signals_service._error(
                     401, "unauthorised", "a valid signals read key is required"
                 )
-            elif (text := await body_json.read_text(request)) is None:
-                outcome = unreadable
             else:
+                text = await body_json.read_text(request)
                 outcome = await signals_service.discovered(
-                    raw=text.encode("utf-8"),
+                    raw=None if text is None else text.encode("utf-8"),
                     authorization=authorization,
                     read_key=read_key,
                     kv=_access_store(self.env),
@@ -1682,7 +1676,9 @@ class Default(WorkerEntrypoint):
                     401, "unauthorised", "a valid signals read key is required"
                 )
             elif (text := await body_json.read_text(request)) is None:
-                outcome = unreadable
+                outcome = signals_service._error(
+                    400, "invalid_request", "the body could not be read"
+                )
             else:
                 try:
                     payload = json.loads(text)
@@ -1770,15 +1766,8 @@ class Default(WorkerEntrypoint):
                       or request.headers.get("x-modelspec-client-ip") or "")
         handler = feedback_service.submit if method == "POST" else feedback_service.withdraw
         text = await body_json.read_text(request)
-        if text is None:
-            # The runtime refused to buffer the body; it is over the limit.
-            unreadable = feedback_service.error(
-                "payload_too_large",
-                f"the body must be at most {feedback_service.MAX_BODY_BYTES} bytes")
-            unreadable.body["service_commit"] = service_commit
-            return _json_response(unreadable.status, unreadable.body, cors)
         outcome = await handler(
-            raw=text.encode("utf-8"),
+            raw=None if text is None else text.encode("utf-8"),
             address=address,
             origin=origin,
             allowed_origins=allowed,
@@ -2117,8 +2106,8 @@ class Default(WorkerEntrypoint):
         if status != 200:
             return _json_response(status, {"error": {"code": code, "message": message}}, headers)
         try:
-            raw = await request.text()
-            if len(raw.encode()) > decision_link.MAX_TOKEN_CHARS + 256:
+            raw = await body_json.read_text(request)
+            if raw is None or len(raw.encode()) > decision_link.MAX_TOKEN_CHARS + 256:
                 return _json_response(413, {"error": {"message": "Decision link is too large."}}, headers)
             payload = body_json.loads(raw)
             if not isinstance(payload, dict):

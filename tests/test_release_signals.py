@@ -1049,6 +1049,27 @@ def test_invalid_input_returns_client_error(signals_service, raw, signature, sta
     assert kv.calls == []
 
 
+def test_an_unreadable_body_is_a_413_after_the_earlier_checks(signals_service) -> None:
+    kv = SignalKV()
+    when = datetime(2026, 9, 26, 13, 15, tzinfo=UTC)
+    intake = asyncio.run(signals_service.intake(
+        raw=None, signature="sha256=" + "0" * 64, secret=b"write-secret", enabled=True,
+        kv=kv, now=when))
+    found = asyncio.run(signals_service.discovered(
+        raw=None, authorization="Bearer read-secret", read_key="read-secret", kv=kv, now=when))
+    unbound = asyncio.run(signals_service.intake(
+        raw=None, signature="sha256=" + "0" * 64, secret=b"write-secret", enabled=True,
+        kv=None, now=when))
+    stranger = asyncio.run(signals_service.discovered(
+        raw=None, authorization="Bearer other", read_key="read-secret", kv=kv, now=when))
+
+    assert (intake.status, intake.body["error"]["code"]) == (413, "payload_too_large")
+    assert (found.status, found.body["error"]["code"]) == (413, "payload_too_large")
+    assert unbound.status == 503
+    assert stranger.status == 401
+    assert kv.calls == []
+
+
 @pytest.mark.parametrize("endpoint", ["pending", "discovered", "acknowledge"])
 def test_non_ascii_read_key_returns_401(signals_service, endpoint) -> None:
     kv = SignalKV()

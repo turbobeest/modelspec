@@ -444,7 +444,7 @@ def origin_allowed(origin: str | None, allowed: frozenset[str]) -> bool:
 
 async def submit(
     *,
-    raw: bytes,
+    raw: bytes | None,
     address: str,
     origin: str | None,
     allowed_origins: frozenset[str],
@@ -455,7 +455,8 @@ async def submit(
     now = (now or datetime.now(UTC)).astimezone(UTC)
     if not origin_allowed(origin, allowed_origins):
         return error("origin_not_allowed", "this origin may not send feedback")
-    if len(raw) > MAX_BODY_BYTES:
+    # None: the runtime refused to buffer the body; it is over the limit.
+    if raw is None or len(raw) > MAX_BODY_BYTES:
         return error("payload_too_large", f"the body must be at most {MAX_BODY_BYTES} bytes")
     try:
         payload = body_json.loads(raw.decode("utf-8"))
@@ -532,7 +533,7 @@ def _record_name(receipt: str) -> str:
 
 async def withdraw(
     *,
-    raw: bytes,
+    raw: bytes | None,
     address: str,
     origin: str | None,
     allowed_origins: frozenset[str],
@@ -543,7 +544,8 @@ async def withdraw(
     now = (now or datetime.now(UTC)).astimezone(UTC)
     if not origin_allowed(origin, allowed_origins):
         return error("origin_not_allowed", "this origin may not delete feedback")
-    if len(raw) > MAX_BODY_BYTES:
+    # None: the runtime refused to buffer the body; it is over the limit.
+    if raw is None or len(raw) > MAX_BODY_BYTES:
         return error("payload_too_large", f"the body must be at most {MAX_BODY_BYTES} bytes")
     try:
         payload = body_json.loads(raw.decode("utf-8"))

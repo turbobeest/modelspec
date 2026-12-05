@@ -141,7 +141,7 @@ def _acknowledgement_error(payload: object) -> str | None:
 
 async def intake(
     *,
-    raw: bytes,
+    raw: bytes | None,
     signature: str | None,
     secret: bytes,
     enabled: bool,
@@ -154,7 +154,8 @@ async def intake(
         return _error(503, "store_unavailable", "the release-signal store is not bound")
     if not secret:
         return _error(503, "secret_unavailable", "the release-signal secret is not configured")
-    if len(raw) > MAX_BODY_BYTES:
+    # None: the runtime refused to buffer the body; it is over the limit.
+    if raw is None or len(raw) > MAX_BODY_BYTES:
         return _error(413, "payload_too_large", f"the body must be at most {MAX_BODY_BYTES} bytes")
     try:
         signal = ReleaseSignal.from_signed_body(raw, signature, secret)
@@ -191,7 +192,7 @@ async def intake(
 
 async def discovered(
     *,
-    raw: bytes,
+    raw: bytes | None,
     authorization: str | None,
     read_key: str | None,
     kv: Any,
@@ -202,7 +203,8 @@ async def discovered(
         return _error(401, "unauthorised", "a valid signals read key is required")
     if kv is None:
         return _error(503, "store_unavailable", "the release-signal store is not bound")
-    if len(raw) > MAX_BODY_BYTES:
+    # None: the runtime refused to buffer the body; it is over the limit.
+    if raw is None or len(raw) > MAX_BODY_BYTES:
         return _error(413, "payload_too_large", f"the body must be at most {MAX_BODY_BYTES} bytes")
     try:
         payload = json.loads(raw)
