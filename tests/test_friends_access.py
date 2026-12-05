@@ -213,15 +213,15 @@ def test_operator_revoke_refuses_the_friends_key(friends_worker, monkeypatch, ca
 
     def post(payload, *, api_base, secret, **kwargs):
         sent.append(payload)
-        import operator_keys
+        import access_operator
 
         class Body:
             async def text(self):
                 return json.dumps(payload)
 
-        outcome = asyncio.run(operator_keys.handle(
+        outcome = asyncio.run(access_operator.handle(
             method="POST", authorization=f"Bearer {secret}", request=Body(),
-            secret=operator_keys.configured_secret(worker.env), kv=worker.kv,
+            secret=access_operator.configured_secret(worker.env), kv=worker.kv,
             authority=worker.ledger, load_policy=access_config.load_policy))
         assert outcome.status == 200, outcome.body
         return outcome.body

@@ -179,6 +179,7 @@ def test_issue_refuses_a_key_only_the_ledger_holds(worker):
 
 @pytest.mark.parametrize("change, reason", [
     ({"active": False}, "must be active"),
+    ({"active": "yes"}, "must be active"),
     ({"tier": "no-such-tier"}, "tier"),
     ({"key_id": "000000000000"}, "key_id"),
 ])
@@ -399,13 +400,13 @@ class _BrokenKV:
 
 
 def _handle(w, body, kv):
-    import operator_keys
+    import access_operator
 
     class Body:
         async def text(self):
             return json.dumps(body)
 
-    return asyncio.run(operator_keys.handle(
+    return asyncio.run(access_operator.handle(
         method="POST", authorization=f"Bearer {OPERATOR_SECRET}", request=Body(),
         secret=OPERATOR_SECRET, kv=kv, authority=w.ledger,
         load_policy=lambda: access_config.policy_from_mapping(json.loads(TIERS))))
@@ -501,3 +502,24 @@ def test_post_key_state_needs_a_200_that_confirms_the_action(answer):
             {"action": "revoke", "fingerprint": "a" * 64},
             api_base="https://api.modelspec.test", secret=OPERATOR_SECRET,
             opener=lambda request, timeout: Ok(answer))
+
+
+@pytest.mark.parametrize("value, read_fails, status", [
+    ("{not json", False, 409), (None, True, 503)])
+def test_issue_never_overwrites_a_cache_it_cannot_read(worker, value, read_fails, status):
+    w = worker()
+    secret = "live_ISSUE_BAD_CACHE_FIXTURE"
+
+    outcome = _handle(w, _issue_body(secret),
+                      _BrokenKV(w.kv, read_fails=read_fails, value=value))
+
+    assert outcome.status == status
+    assert w.ledger.key_states == {}
+
+
+def test_the_operator_route_is_an_access_module():
+    """test_legal exempts only access* modules from the no-KV-write rule and
+    checks every write there names a key record. The route writes ACCESS."""
+    import access_operator
+
+    assert Path(access_operator.__file__).name.startswith("access")

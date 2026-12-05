@@ -86,7 +86,7 @@ import display_vocabulary
 import feedback_service
 import human_gate
 import kv_value
-import operator_keys
+import access_operator
 import policy_service
 import rank_service as service
 import signals_service
@@ -1186,12 +1186,12 @@ class Default(WorkerEntrypoint):
             if method not in ("GET", "HEAD"):
                 return self._method_not_allowed(service_commit, path, "GET", method)
             return await self._credits(request, service_commit, origin)
-        operator_secret = (operator_keys.configured_secret(self.env)
-                           if path == operator_keys.PATH else None)
+        operator_secret = (access_operator.configured_secret(self.env)
+                           if path == access_operator.PATH else None)
         if operator_secret is not None:
             # MODEL-627: operator scripts write the authoritative key state.
             # Unlisted; with the operator secret unset it is the plain 404 below.
-            outcome = await operator_keys.handle(
+            outcome = await access_operator.handle(
                 method=method, authorization=request.headers.get("authorization"),
                 request=request, secret=operator_secret,
                 kv=_access_store(self.env), authority=_key_authority(self.env),

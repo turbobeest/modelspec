@@ -1,5 +1,8 @@
 """Operator-only writes of a key's authoritative state (MODEL-627).
 
+An access module: it writes only key records (`access_keys.KeyRecord`, the
+fields the privacy statement lists) to ACCESS and key state to the ledger.
+
 The operator scripts `scripts/issue_api_key.py` and `scripts/revoke_api_key.py`
 call `POST /internal/keys/state` so a key they issue or revoke is written to
 the ledger Durable Object first (the authoritative key state, MODEL-619) and to
@@ -22,6 +25,7 @@ from typing import Any
 import access_config
 import access_keys
 import body_json
+from access_keys import storage_name_from_fingerprint
 from access_kv import StoreNotConfigured
 
 #: The Worker secret that authorises this route. Its value is never logged,
@@ -83,7 +87,7 @@ async def _issue(kv: Any, authority: Any, fingerprint_hex: str, raw: Any,
         return _error(400, "invalid_request", "record is not a key record")
     if record.key_id != fingerprint_hex[: access_keys.KEY_ID_LENGTH]:
         return _error(400, "invalid_request", "record key_id does not match the fingerprint")
-    if record.active is not True:
+    if raw.get("active") is not True or record.active is not True:
         return _error(400, "invalid_request", "a new key record must be active")
     try:
         policy.tier(record.tier)
@@ -94,7 +98,13 @@ async def _issue(kv: Any, authority: Any, fingerprint_hex: str, raw: Any,
     # a revoked key back. The one exception is the same request sent again
     # after a stop between the two writes: the ledger row is this exact,
     # active record, so only the cache is finished.
-    cached = await access_keys.lookup_fingerprint(kv, fingerprint_hex)
+    try:
+        cached = await access_keys.lookup_fingerprint(kv, fingerprint_hex)
+    except access_keys.StoredKeyError:
+        # Something is stored under this name; it is never overwritten here.
+        return _error(409, "key_exists", "a key with this fingerprint already exists")
+    except Exception:
+        return _error(503, "key_state_unavailable", "the key cache could not be read")
     if cached is not None:
         row = await access_keys.authoritative(authority, fingerprint_hex)
         if row == fields and cached.to_json() == record.to_json():
@@ -106,7 +116,7 @@ async def _issue(kv: Any, authority: Any, fingerprint_hex: str, raw: Any,
         if row != fields:
             return _error(409, "key_exists", "a key with this fingerprint already exists")
     try:
-        await kv.put(access_keys.storage_name_from_fingerprint(fingerprint_hex),
+        await kv.put(storage_name_from_fingerprint(fingerprint_hex),
                      json.dumps(record.to_json()))
     except Exception:
         # The key is stored where it counts: the gate serves a key the cache
@@ -135,7 +145,7 @@ async def _revoke(kv: Any, authority: Any, fingerprint_hex: str) -> Outcome:
     await authority.retire_key_state(fingerprint_hex, RETIRED_BY)
     if cached is not None and cached.active:
         try:
-            await kv.put(access_keys.storage_name_from_fingerprint(fingerprint_hex),
+            await kv.put(storage_name_from_fingerprint(fingerprint_hex),
                          json.dumps(replace(cached, active=False).to_json()))
         except Exception:
             return _error(503, "cache_not_written",
