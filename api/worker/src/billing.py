@@ -1232,6 +1232,10 @@ async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
         return _refusal(
             INVALID_REQUEST, "sandbox keys are not stored and cannot be rotated",
             service_commit=service_commit, endpoint=endpoint)
+    if idempotency_key is not None and len(str(idempotency_key).strip()) > 255:
+        return _refusal(
+            INVALID_REQUEST, "Idempotency-Key is at most 255 characters",
+            service_commit=service_commit, endpoint=endpoint)
     try:
         record = await keys.lookup(kv, key)
     except StoreNotConfigured as exc:

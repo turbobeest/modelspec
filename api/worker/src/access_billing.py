@@ -884,6 +884,10 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
                      created_at=transition["created_at"], active=True)
     if transition["stage"] == "prepared":
         current = await keys.lookup(kv, current_key)
+        if current is not None and not current.active:
+            # Revoked since this rotation was prepared: never resurrect it
+            # through a successor.
+            return None
         if current is not None:
             record = current
             issued = replace(issued, tier=current.tier)

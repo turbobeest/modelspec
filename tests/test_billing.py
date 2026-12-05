@@ -3888,3 +3888,45 @@ def test_an_unfinished_rotation_resumes_only_for_its_idempotency_key(policy, hea
         assert owner.status == 200
         assert (await ledger.balance(_billing_holder(owner.body["key"]))).available == 100
     run(scenario())
+
+
+def test_a_prepared_rotation_never_resurrects_a_key_revoked_since(policy):
+    class StopsAfterPrepare(credits.MemoryLedger):
+        armed = True
+
+        async def transfer(self, src, dst):
+            if self.armed:
+                self.armed = False
+                raise OSError("fixture ledger write unavailable")
+            return await super().transfer(src, dst)
+
+    async def scenario():
+        kv, ledger = MemoryKV(), StopsAfterPrepare()
+        key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
+        await ledger.set_monthly(_billing_holder(key), 100, "in_rotate_prepared", "Solo")
+        with pytest.raises(OSError, match="ledger write"):
+            await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                 service_commit=COMMIT, ledger=ledger,
+                                 idempotency_key=RETRY)
+        assert (await ledger.rotation_state(_billing_holder(key)))["stage"] == "prepared"
+        assert await keys.revoke(kv, key)
+        retry = await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                     service_commit=COMMIT, ledger=ledger,
+                                     idempotency_key=RETRY)
+        assert retry.status == 403 and "key" not in retry.body
+        assert (await ledger.balance(_billing_holder(key))).available == 100
+    run(scenario())
+
+
+def test_an_oversized_idempotency_key_is_refused_before_rotation(policy):
+    async def scenario():
+        kv, ledger = MemoryKV(), credits.MemoryLedger()
+        key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
+        refused = await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                       service_commit=COMMIT, ledger=ledger,
+                                       idempotency_key="x" * 256)
+        assert refused.status == 400
+        assert refused.body["error"]["code"] == "invalid_request"
+        assert (await keys.lookup(kv, key)).active
+        assert await ledger.rotation_state(_billing_holder(key)) is None
+    run(scenario())
