@@ -1,6 +1,7 @@
 """Dated job comparisons preserve engine evidence without inventing a winner."""
 
 import json
+import re
 import socket
 from copy import deepcopy
 from datetime import date
@@ -242,4 +243,37 @@ def test_real_image_is_public_offline_deterministic_and_bounded(tmp_path, monkey
         assert excluded_in(publisher_subject("compare/index.html", raw.decode())) is False
         if str(path) != "compare/index.html":
             assert "can't separate them" in page.visible or "The evidence separates them" in page.visible
+            # MODEL-631: the page's "as of" never predates the evidence it cites.
+            text = raw.decode()
+            shown = re.search(r", as of (\d{4}-\d{2}-\d{2})</h1>", text)[1]
+            cited = re.findall(r"<td>(\d{4}-\d{2}-\d{2})</td>", text)
+            assert cited and max(cited) <= shown, (path, shown, max(cited, default=None))
 
+
+
+def test_as_of_claims_follow_the_newest_evidence_date(example):
+    """MODEL-631: visible "as of" claims use the image's newest evidence date."""
+    from pipeline.comparison_pages import comparison_page
+
+    later = date(2026, 9, 30)
+    page = Page(comparison_page(*example, DAY, evidence_as_of=later))
+    assert ", as of 2026-09-30" in page.visible
+    assert ", as of 2026-09-23" not in page.visible
+    assert ("Worked example as of 2026-09-30, the newest evidence date in the public data "
+            "image dated 2026-09-23.") in page.visible
+    # An evidence date no later than the image date keeps the image date.
+    page = Page(comparison_page(*example, DAY, evidence_as_of=date(2026, 9, 1)))
+    assert ", as of 2026-09-23" in page.visible
+    assert "Worked example as of 2026-09-23, from the public data image." in page.visible
+
+
+def test_evidence_as_of_is_the_newest_corpus_evidence_date():
+    from types import SimpleNamespace
+
+    def image(*days):
+        return SimpleNamespace(corpus_evidence=lambda: iter(
+            ("lab/m", SimpleNamespace(date=day)) for day in days))
+
+    assert build.evidence_as_of(image(date(2026, 9, 28), None, date(2026, 9, 30)), DAY) == date(2026, 9, 30)
+    assert build.evidence_as_of(image(date(2026, 9, 1)), DAY) == DAY
+    assert build.evidence_as_of(image(), DAY) == DAY

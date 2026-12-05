@@ -329,3 +329,24 @@ def test_guide_without_supported_answer_keeps_the_limit_visible(tmp_path):
     assert "No recommendation" in page.visible
     assert "noindex" not in page.meta.get("robots", "")
     assert "Unavailable" in page.visible or "No candidates" in page.visible
+
+
+def test_guide_example_label_follows_newer_image_evidence(tmp_path, monkeypatch):
+    """MODEL-631: the guide's worked example is not dated before the image's newest evidence."""
+    from datetime import timedelta
+
+    from pipeline import guides
+
+    later = DAY + timedelta(days=7)
+    monkeypatch.setattr(build, "evidence_as_of", lambda image, as_of: later)
+    reg = registry.load(ROOT / "registry", repo_root=ROOT)
+    built = snapshot.build_snapshot(snapshot.SnapshotInputs(models=[], sources=SOURCES), as_of=DAY, gate=False)
+    catalogue = load_catalogue()
+    image = snapshot.load_built_snapshot(built)
+    decisions = [decide(parse_spec(template["spec"], facets=reg.facet), image,
+                        facets=reg.facet).model_dump(mode="json")
+                 for template in catalogue["templates"]]
+    guides.write_examples(tmp_path, catalogue, decisions, DAY, image, reg)
+    page = surface_lint.Page((tmp_path / CHOOSE.lstrip("/") / "index.html").read_text())
+    assert (f"Worked example as of {later.isoformat()}, the newest evidence date in the public "
+            f"data image dated {DAY.isoformat()}.") in page.visible
