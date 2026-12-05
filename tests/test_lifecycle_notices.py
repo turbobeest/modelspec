@@ -135,3 +135,20 @@ def test_landing_cache_key_carries_the_build_day(monkeypatch):
     (first_day, first), (second_day, second) = calls
     assert (first_day, second_day) == (date(2026, 12, 5), date(2026, 12, 6))
     assert first != second
+
+
+def test_landing_input_digest_covers_the_notice_file(tmp_path):
+    from pipeline.landing import _input_digest
+
+    for name in ("models", "offerings", "benchmarks", "verification", "registry", "decision"):
+        (tmp_path / name).mkdir()
+    for path in ("pipeline/coverage.py", "pipeline/class_export.py", "api/classes.py",
+                 "premier/slice-1.yaml"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("", encoding="utf-8")
+    day = date(2026, 9, 23)
+    before = _input_digest(tmp_path, day)
+    (tmp_path / ln.PATH).write_text("notices: []\n", encoding="utf-8")
+    added = _input_digest(tmp_path, day)
+    (tmp_path / ln.PATH).write_text("notices: [] # changed\n", encoding="utf-8")
+    assert len({before, added, _input_digest(tmp_path, day)}) == 3
