@@ -467,3 +467,77 @@ def test_set_tier_writes_the_tier_to_the_authoritative_row(policy):
     run(keys.set_tier(elsewhere, keys.fingerprint(key), "paid", policy=policy,
                       authority=ledger))
     assert keys.storage_name(key) not in elsewhere.data
+
+
+def test_a_rotation_between_the_tier_read_and_write_leaves_the_key_revoked(policy):
+    """The webhook's cache read sees the key active; a rotation revokes it
+    before the tier is written. Both stores must stay revoked."""
+    home = MemoryKV()
+    key = _claimed_key(home, policy)
+    ledger = home.billing_ledger
+    fp = keys.fingerprint(key)
+
+    class RotatesOnRead(MemoryKV):
+        rotated = None
+
+        async def get(self, name):
+            value = await super().get(name)
+            if name == keys.storage_name(key) and self.rotated is None:
+                self.rotated = await billing.rotate(
+                    api_key=key, kv=home, policy=policy, now=T0,
+                    service_commit=COMMIT)
+            return value
+
+    webhook_view = RotatesOnRead(dict(home.data))
+    moved = run(keys.set_tier(webhook_view, fp, "free", policy=policy,
+                              authority=ledger))
+    assert webhook_view.rotated is not None and webhook_view.rotated.status == 200
+    assert moved is not None and moved.active is False
+    assert run(ledger.key_state(fp))["active"] is False
+    assert json.loads(webhook_view.data[keys.storage_name(key)])["active"] is False
+    assert json.loads(home.data[keys.storage_name(key)])["active"] is False
+    assert serve(key, webhook_view, policy, authority=ledger).status == 403
+    assert serve(key, home, policy, authority=ledger).status == 403
+
+
+def test_the_tier_step_never_creates_or_revives_a_row():
+    ledger = credits.MemoryLedger()
+    fp = "b" * 64
+    assert run(ledger.set_key_tier(fp, "free")) is None
+    assert run(ledger.key_state(fp)) is None
+    run(ledger.retire_key_state(fp, "test"))
+    row = run(ledger.set_key_tier(fp, "paid"))
+    assert row["active"] is False and row["tier"] == "paid"
+    obj = credits_do.CreditsObject(_Ctx(), env=None)
+    durable = credits.DurableLedger(_Namespace(obj))
+    assert run(durable.set_key_tier(fp, "free")) is None
+    run(durable.retire_key_state(fp, "test"))
+    assert run(durable.set_key_tier(fp, "free"))["active"] is False
+
+
+def test_a_tier_write_queued_behind_a_rotation_does_not_revive_the_key(policy):
+    """The tier step arrives at the ledger object after a rotation that it was
+    queued behind (the object runs one at a time). The key stays revoked."""
+    home = MemoryKV()
+    key = _claimed_key(home, policy)
+    ledger = home.billing_ledger
+    fp = keys.fingerprint(key)
+    webhook_view = _copy(home)  # read before the rotation: active
+    assert json.loads(webhook_view.data[keys.storage_name(key)])["active"] is True
+
+    class QueuedBehindRotation:
+        def __getattr__(self, name):
+            return getattr(ledger, name)
+
+        async def set_key_tier(self, fingerprint, tier):
+            rotated = await billing.rotate(api_key=key, kv=home, policy=policy,
+                                           now=T0, service_commit=COMMIT)
+            assert rotated.status == 200
+            return await ledger.set_key_tier(fingerprint, tier)
+
+    moved = run(keys.set_tier(webhook_view, fp, "free", policy=policy,
+                              authority=QueuedBehindRotation()))
+    assert moved is not None and moved.active is False
+    assert run(ledger.key_state(fp))["active"] is False
+    assert json.loads(webhook_view.data[keys.storage_name(key)])["active"] is False
+    assert serve(key, webhook_view, policy, authority=ledger).status == 403

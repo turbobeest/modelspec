@@ -314,27 +314,33 @@ async def set_tier(kv: Any, fingerprint_hex: str, tier: str, *,
     restore the mapped tier after a later successful invoice. The key value
     does not change; only the record's `tier` does.
 
-    Never revives a revoked key: the record written is the cache merged with
-    the authoritative row, so a key revoked in either stays revoked, and a
-    stale active cache read is not written back over a revocation the
-    authoritative store holds. The tier goes to the authoritative row too, so
-    it never answers with an old tier. With no row there (a key from before
-    the authoritative store), only the cache holds the key, as before.
+    Never revives a revoked key. The authoritative store changes the tier in
+    one step of its own (`set_key_tier`) and never touches `active`; the cache
+    is then written from the row that step returns, never from an earlier
+    read here, and stays revoked if either copy says revoked. With no row
+    there (a key from before the authoritative store), only the cache holds
+    the key, as before.
     """
     policy.tier(tier)
     cached = await lookup_fingerprint(kv, fingerprint_hex)
-    row = (await authoritative(authority, fingerprint_hex)
-           if authority is not None else None)
-    record = _merge(cached, row)
-    if record is None:
-        return None
-    updated = replace(record, tier=tier)
-    if row is not None:
-        await authority.save_key_state(fingerprint_hex, {
-            **authoritative_fields(updated),
-            **({"retired_by": row["retired_by"]} if row.get("retired_by") else {})})
-    if cached is not None:
-        # The cache keeps its own owner and label; only tier and state change.
-        await kv.put(storage_name_from_fingerprint(fingerprint_hex),
-                     json.dumps(updated.to_json()))
+    row = None
+    if authority is not None:
+        try:
+            row = await authority.set_key_tier(fingerprint_hex, tier)
+        except Exception as exc:
+            raise KeyStateUnavailable("the key state could not be written") from exc
+    if row:
+        held = _merge(None, row)
+        assert held is not None
+        if cached is None:
+            # The cache has no record here yet; the row alone is updated.
+            return held
+        updated = replace(cached, tier=held.tier,
+                          active=held.active and cached.active)
+    else:
+        if cached is None:
+            return None
+        updated = replace(cached, tier=tier)
+    await kv.put(storage_name_from_fingerprint(fingerprint_hex),
+                 json.dumps(updated.to_json()))
     return updated

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from credits import LedgerState, key_state_name, retired_key_state
+from credits import LedgerState, key_state_name, retired_key_state, tiered_key_state
 
 try:
     from workers import DurableObject
@@ -73,6 +73,16 @@ class CreditsObject(DurableObject):
         text = self._get(name)
         self._put(name, json.dumps(retired_key_state(
             json.loads(text) if text else None, str(reason))))
+
+    async def set_key_tier(self, fingerprint: str, tier: str,
+                           encoded: bool = False) -> Any:
+        """Change only a key's tier, in one step; `active` is never touched."""
+        name = _KEY_STATE_PREFIX + key_state_name(fingerprint)
+        text = self._get(name)
+        row = tiered_key_state(json.loads(text) if text else None, str(tier))
+        if row is not None:
+            self._put(name, json.dumps(row))
+        return json.dumps(row) if encoded else row
 
     async def claim_state(self, payment_id: str, encoded: bool = False) -> Any:
         data = self._stored().claim_state(str(payment_id))
