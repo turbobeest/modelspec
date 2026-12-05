@@ -55,7 +55,8 @@ def test_the_site_build_never_dates_data_with_the_build_day() -> None:
     body = source[source.index("def build_site("):]
     assert "data_as_of = use_case_image_date(root)" in body
     assert "models=models, as_of=data_as_of)" in body
-    assert "landing_page.build_data(str(root), data_as_of)" in body
+    # The build day only selects provider lifecycle notices (MODEL-629); it never dates data.
+    assert "landing_page.build_data(str(root), data_as_of, withdrawn_on=today)" in body
     assert "built_at=build.built_at" in body
     for leak in ("write_export(ms / \"api\", root=root, models=models, as_of=today)",
                  "build_data(str(root), today)",

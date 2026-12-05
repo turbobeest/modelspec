@@ -1,0 +1,41 @@
+# Provider lifecycle notices for metered offerings (MODEL-629).
+#
+# The public site renders the frozen data image (docs/design/data-split.md).
+# A provider can shut an endpoint down, or reroute it to another model, after
+# the image's date. These public announcements keep the site from offering
+# such an endpoint as a current choice. The public build drops an offering
+# from its decisions once its notice's `effective` date has passed on the
+# build day (decision/lifecycle_notices.py).
+#
+# Rules, enforced by decision/lifecycle_notices.py and
+# tests/test_lifecycle_notices.py:
+# - One row per provider and model. Only the keys below; no prices, scores or
+#   other card values. Nothing here is copied from the private data.
+# - `state` is `retired` (the endpoint no longer serves) or `rerouted` (the
+#   endpoint answers with another model, named in `routes_to`).
+# - `effective` is the provider's own date. When the provider states none,
+#   it is the date the notice was observed (`observed`).
+# - `source` is the provider's own public page, on a host listed for that
+#   provider in PROVIDER_HOSTS. Excluded publishers are never
+#   sources.
+notices:
+- provider: google-gemini-api
+  model: google/gemini-2-5-flash
+  state: rerouted
+  routes_to: google/gemini-3-5-flash-lite
+  effective: '2026-12-01'
+  observed: '2026-12-05'
+  source: https://aistudio.google.com/docs/deprecations
+- provider: google-gemini-api
+  model: google/gemini-3-7-flash
+  state: rerouted
+  routes_to: google/gemini-3-8-flash
+  effective: '2026-12-05'
+  observed: '2026-12-05'
+  source: https://aistudio.google.com/docs/deprecations
+- provider: google-vertex-ai
+  model: google/gemini-3-7-flash
+  state: retired
+  effective: '2027-01-28'
+  observed: '2026-12-05'
+  source: https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versions

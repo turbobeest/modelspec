@@ -3007,18 +3007,26 @@ def load_premier(path: str | Path) -> tuple[str, ...]:
 
 
 def build_from_repo(root: Path, *, premier: str | Path | None, as_of: date | None,
-                    registry: Any = None, gate: bool = True, private: bool = False) -> Snapshot:
+                    registry: Any = None, gate: bool = True, private: bool = False,
+                    prepare: Callable[[SnapshotInputs], SnapshotInputs] | None = None) -> Snapshot:
     """The production build: collect, guard, gate and compile.
 
     The fetcher's copy store joins only when ``MODELSPEC_SOURCE_CACHE`` names
     it, so a build never depends on an unconfigured home-directory cache.
+
+    ``prepare`` adjusts the collected inputs before compilation. The public site passes
+    ``decision.lifecycle_notices.public_filter``, which drops the metered offerings a
+    provider lifecycle notice withdraws on the build day (MODEL-629). ``None`` keeps them all.
     """
     from decision.sources import configured_copy_store
 
     root = Path(root)
     store = configured_copy_store()
+    inputs = collect_repo(root, private=private)
+    if prepare is not None:
+        inputs = prepare(inputs)
     return build_snapshot(
-        collect_repo(root, private=private),
+        inputs,
         registry=registry if registry is not None else default_registry(),
         premier=load_premier(premier) if premier is not None else None,
         as_of=as_of,
