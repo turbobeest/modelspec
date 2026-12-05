@@ -937,6 +937,14 @@ def test_score_only_evidence_refresh_is_auto_mergeable(tmp_path: Path) -> None:
     assert decision.merge == "auto"
 
 
+def _worker_module(name: str):
+    spec = importlib.util.spec_from_file_location(
+        f"modelspec_regression_{name}", ROOT / "api" / "worker" / "src" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture
 def signals_service():
     spec = importlib.util.spec_from_file_location(
@@ -1109,6 +1117,7 @@ def test_nested_acknowledgement_json_returns_client_error(signals_service) -> No
         "datetime": datetime,
         "UTC": UTC,
         "signals_service": signals_service,
+        "body_json": _worker_module("body_json"),
         "SIGNALS_ENABLED_VAR": "SIGNALS_ENABLED",
         "SIGNALS_READ_KEY_VAR": "SIGNALS_READ_KEY",
         "_access_store": lambda _env: kv,
@@ -1154,6 +1163,7 @@ def _signals_route(signals_service, kv):
         "datetime": datetime,
         "UTC": UTC,
         "signals_service": signals_service,
+        "body_json": _worker_module("body_json"),
         "SIGNALS_ENABLED_VAR": "SIGNALS_ENABLED",
         "SIGNALS_HMAC_SECRET_VAR": "SIGNALS_HMAC_SECRET",
         "SIGNALS_READ_KEY_VAR": "SIGNALS_READ_KEY",

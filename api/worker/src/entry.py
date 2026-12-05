@@ -608,6 +608,14 @@ def _billing_unconfigured(service_commit: str):
     return outcome.status, outcome.body
 
 
+def _billing_unreadable(service_commit: str, endpoint: str):
+    """A billing body the runtime could not read: the documented 400, never a raise."""
+    outcome = billing._refusal(
+        billing.INVALID_REQUEST, "the body could not be read",
+        service_commit=service_commit, endpoint=endpoint)
+    return _json_response(outcome.status, outcome.body, outcome.headers)
+
+
 def _catalog_rate_limited(begun, policy, outcome, cors):
     """The read meter's 429, in the same shape as a tier rate limit."""
     now = datetime.now(UTC)
@@ -1191,11 +1199,8 @@ class Default(WorkerEntrypoint):
             if decider is not None
             else service.MAX_BODY_BYTES
         )
-        try:
-            raw = await request.text()
-        except Exception:
-            # The runtime refused to buffer the body; it is over every limit.
-            raw = None
+        # None: the runtime refused to buffer the body; it is over every limit.
+        raw = await body_json.read_text(request)
         if raw is None or len(raw.encode("utf-8")) > max_body:
             if path == "/v1/hardware-fit":
                 return _json_response(*_hardware_fit_error(
@@ -1608,6 +1613,10 @@ class Default(WorkerEntrypoint):
     async def _signals(self, request, path: str, method: str, service_commit: str):
         """Release-signal intake and the repository-only pending queue."""
         flag = signals_service.enabled(getattr(self.env, SIGNALS_ENABLED_VAR, None))
+        # A body the runtime refused to buffer is over the limit.
+        unreadable = signals_service._error(
+            413, "payload_too_large",
+            f"the body must be at most {signals_service.MAX_BODY_BYTES} bytes")
         if not flag:
             outcome = signals_service._error(
                 404, "not_found", "release-signal intake is disabled"
@@ -1626,10 +1635,11 @@ class Default(WorkerEntrypoint):
                 outcome = signals_service._error(
                     401, "invalid_signal", "the signal signature is invalid"
                 )
+            elif (text := await body_json.read_text(request)) is None:
+                outcome = unreadable
             else:
-                raw = (await request.text()).encode("utf-8")
                 outcome = await signals_service.intake(
-                    raw=raw,
+                    raw=text.encode("utf-8"),
                     signature=signature,
                     secret=str(getattr(self.env, SIGNALS_HMAC_SECRET_VAR, "") or "").encode(),
                     enabled=True,
@@ -1644,9 +1654,11 @@ class Default(WorkerEntrypoint):
                 outcome = signals_service._error(
                     401, "unauthorised", "a valid signals read key is required"
                 )
+            elif (text := await body_json.read_text(request)) is None:
+                outcome = unreadable
             else:
                 outcome = await signals_service.discovered(
-                    raw=(await request.text()).encode("utf-8"),
+                    raw=text.encode("utf-8"),
                     authorization=authorization,
                     read_key=read_key,
                     kv=_access_store(self.env),
@@ -1669,9 +1681,11 @@ class Default(WorkerEntrypoint):
                 outcome = signals_service._error(
                     401, "unauthorised", "a valid signals read key is required"
                 )
+            elif (text := await body_json.read_text(request)) is None:
+                outcome = unreadable
             else:
                 try:
-                    payload = json.loads(await request.text())
+                    payload = json.loads(text)
                 except (ValueError, RecursionError) as exc:
                     # ValueError covers JSONDecodeError. RecursionError is the
                     # decoder's nesting limit, and it is still invalid input.
@@ -1755,8 +1769,16 @@ class Default(WorkerEntrypoint):
         address = str(request.headers.get("CF-Connecting-IP")
                       or request.headers.get("x-modelspec-client-ip") or "")
         handler = feedback_service.submit if method == "POST" else feedback_service.withdraw
+        text = await body_json.read_text(request)
+        if text is None:
+            # The runtime refused to buffer the body; it is over the limit.
+            unreadable = feedback_service.error(
+                "payload_too_large",
+                f"the body must be at most {feedback_service.MAX_BODY_BYTES} bytes")
+            unreadable.body["service_commit"] = service_commit
+            return _json_response(unreadable.status, unreadable.body, cors)
         outcome = await handler(
-            raw=(await request.text()).encode("utf-8"),
+            raw=text.encode("utf-8"),
             address=address,
             origin=origin,
             allowed_origins=allowed,
@@ -1890,7 +1912,10 @@ class Default(WorkerEntrypoint):
                 return self._method_not_allowed(service_commit, path, "POST", method)
             if policy is None:
                 return _json_response(*_billing_unconfigured(service_commit))
-            raw = await request.text()
+            # The signature is checked on exactly this text, unaltered.
+            raw = await body_json.read_text(request)
+            if raw is None:
+                return _billing_unreadable(service_commit, "billing.stripe-webhook")
             outcome = await billing.webhook(
                 payload=raw,
                 signature=header("stripe-signature") or header("Stripe-Signature"),
@@ -1909,7 +1934,9 @@ class Default(WorkerEntrypoint):
                 return self._method_not_allowed(service_commit, path, "GET or POST", method)
             if policy is None:
                 return _json_response(*_billing_unconfigured(service_commit))
-            raw = await request.text() if method == "POST" else ""
+            raw = await body_json.read_text(request) if method == "POST" else ""
+            if raw is None:
+                return _billing_unreadable(service_commit, "billing.claim")
             payload = None
             if raw.strip():
                 try:
@@ -1948,7 +1975,9 @@ class Default(WorkerEntrypoint):
             return self._method_not_allowed(service_commit, path, "POST", method)
         if policy is None:
             return _json_response(*_billing_unconfigured(service_commit))
-        raw = await request.text()
+        raw = await body_json.read_text(request)
+        if raw is None:
+            return _billing_unreadable(service_commit, "billing.checkout")
         stripe_secret = str(getattr(self.env, STRIPE_SECRET_KEY_VAR, "") or "") or None
         if billing.is_form_post(header("content-type"), raw):
             # MODEL-105: the /pricing buy button. 303 to Stripe; anonymous.

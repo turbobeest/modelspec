@@ -811,6 +811,34 @@ def test_worker_answers_an_unreadable_body_with_413(entry, path) -> None:
     assert json.loads(response.body)["error"]["code"] == "payload_too_large"
 
 
+@pytest.mark.parametrize("path, method, headers, status, code", [
+    ("/v1/billing/stripe-webhook", "POST", {"stripe-signature": "t=1,v1=00"},
+     400, "invalid_request"),
+    ("/v1/billing/claim", "POST", {}, 400, "invalid_request"),
+    ("/v1/billing/checkout", "POST", {"content-type": "application/json"},
+     400, "invalid_request"),
+    ("/v1/feedback", "POST", {}, 413, "payload_too_large"),
+    ("/v1/feedback", "DELETE", {}, 413, "payload_too_large"),
+    ("/v1/signals", "POST", {"x-modelspec-signature": "sha256=" + "0" * 64},
+     413, "payload_too_large"),
+    ("/v1/signals/discovered", "POST", {"authorization": "Bearer read-fixture"},
+     413, "payload_too_large"),
+    ("/v1/signals/ack", "POST", {"authorization": "Bearer read-fixture"},
+     413, "payload_too_large"),
+], ids=["webhook", "claim", "checkout", "feedback-post", "feedback-delete",
+        "signals", "signals-discovered", "signals-ack"])
+def test_every_body_route_answers_an_unreadable_body(entry, path, method, headers, status,
+                                                     code) -> None:
+    worker = entry.Default()
+    worker.env = _entry_env(ACCESS_ENFORCED="false", X402_ENABLED="false",
+                            SIGNALS_ENABLED="true", SIGNALS_HMAC_SECRET="hmac-fixture",
+                            SIGNALS_READ_KEY="read-fixture")
+    request = _UnreadableReq(path, "{}", method=method, headers=headers)
+    response = asyncio.run(worker.fetch(request))
+    assert response.status == status
+    assert json.loads(response.body)["error"]["code"] == code
+
+
 def test_body_parser_bounds() -> None:
     src = str(REPO_ROOT / "api" / "worker" / "src")
     if src not in sys.path:

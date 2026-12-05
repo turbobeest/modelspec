@@ -787,23 +787,26 @@ def _decide(
         if {directness for _, directness in snapshot.refinement_benchmarks(key)} == {"proxy"}
     }
     probabilities = {}
+    unrounded = {}
     model_estimates = {}
     representative_rows = _representative_rows(ordered.results, citation_use, tie_cost)
     banded = None
     blend = []
     scalar = spec.optimize.lexicographic is None and spec.optimize.pareto is None
     if scalar:
-        from decision.capability import deterministic_probabilities
+        from decision.capability import deterministic_probabilities, unrounded_probabilities
 
         for row in representative_rows:
             distribution = _score_distribution(row)
             if distribution is not None:
                 model_estimates[snapshot.model_of(row.candidate_id)] = distribution
         probabilities = deterministic_probabilities(model_estimates)
+        unrounded = unrounded_probabilities(model_estimates)
     if scalar and representative_rows and representative_rows[0].score_interval is not None:
         from decision.capability import deterministic_probabilities
 
-        p_best = {model_id: pair[0] for model_id, pair in probabilities.items()}
+        # Order the best band on the unrounded P(best); entries report it rounded (MODEL-624).
+        p_best = {model_id: pair[0] for model_id, pair in unrounded.items()}
         banded = bands_module.band(
             representative_rows,
             {

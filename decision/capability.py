@@ -1281,6 +1281,20 @@ def deterministic_probabilities(
     answer depends on the estimates alone. A seeded sample reordered near-tied
     models whenever the snapshot id changed (MODEL-440).
     """
+    return {
+        model_id: (round(best, _PROBABILITY_PRECISION), round(top3, _PROBABILITY_PRECISION))
+        for model_id, (best, top3) in unrounded_probabilities(estimates).items()
+    }
+
+
+def unrounded_probabilities(
+    estimates: Mapping[str, CapabilityEstimate],
+) -> dict[str, tuple[float, float]]:
+    """``deterministic_probabilities`` before rounding, for ordering only.
+
+    Order on these and round only on output, or two models whose values differ
+    below the fourth decimal fall to the next tiebreak (MODEL-624).
+    """
     distributions = tuple((model_id, estimates[model_id].value, estimates[model_id].sd)
                           for model_id in sorted(estimates))
     return dict(_probabilities(distributions))
@@ -1404,6 +1418,5 @@ def _probabilities(
                 break
             best += weight * none
             top3 += weight * (none + one + two)
-        found.append((model_id, (round(best, _PROBABILITY_PRECISION),
-                                 round(top3, _PROBABILITY_PRECISION))))
+        found.append((model_id, (best, top3)))
     return tuple(found)

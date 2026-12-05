@@ -1,8 +1,9 @@
-"""Parse a request body as JSON, with every malformed body a `ValueError`.
+"""Read and parse a request body, with every failure a value the caller answers.
 
-Every route that reads a JSON request body goes through `loads`, so callers
-need only the one `except ValueError` they already have to answer with their
-documented 400.
+Every route that reads a request body goes through `read_text`, which gives
+`None` when the body cannot be read, and every route that parses it as JSON
+goes through `loads`, so callers need only the one `except ValueError` they
+already have to answer with their documented 400.
 """
 
 from __future__ import annotations
@@ -54,3 +55,11 @@ def loads(text: str) -> Any:
         return json.loads(text)
     except RecursionError:
         raise ValueError(f"nesting deeper than {MAX_DEPTH} levels") from None
+
+
+async def read_text(request: Any) -> str | None:
+    """The request body as text, or `None` when the runtime cannot read it."""
+    try:
+        return await request.text()
+    except Exception:
+        return None

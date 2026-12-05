@@ -253,6 +253,36 @@ def test_a_new_snapshot_id_alone_does_not_reorder_the_best_band(budget_snapshot)
     assert seen == [[("lab/solid", 0.2976), ("lab/budget", 0.1184), ("lab/frontier", 0.0935)]] * 3
 
 
+def test_the_best_band_orders_on_unrounded_p_best(budget_snapshot, monkeypatch) -> None:
+    """MODEL-624: two P(best) values equal to four places keep their unrounded order.
+
+    A wider posterior lifts lab/frontier's P(best) to 2e-5 above lab/budget's,
+    below the reported precision; lab/budget has the higher point score, so an
+    order on the rounded value put it first.
+    """
+    from dataclasses import replace
+
+    from decision import engine
+
+    real = engine._score_distribution
+
+    def wider(row):
+        distribution = real(row)
+        if budget_snapshot.model_of(row.candidate_id) == "lab/frontier":
+            return replace(distribution, sd=0.21292)
+        return distribution
+
+    monkeypatch.setattr(engine, "_score_distribution", wider)
+    decision = _decide(budget_snapshot, {"weights": {
+        "software_engineering": 0.6, "-offering.cost_per_task": 0.4}})
+    best = {entry.model: entry for entry in decision.bands.best}
+
+    assert best["lab/budget"].score > best["lab/frontier"].score
+    assert best["lab/frontier"].p_best == best["lab/budget"].p_best == 0.1142
+    assert [entry.model for entry in decision.bands.best] == [
+        "lab/solid", "lab/frontier", "lab/budget"]
+
+
 def test_a_lexicographic_objective_has_no_bands(budget_snapshot) -> None:
     decision = _decide(budget_snapshot, {"lexicographic": [
         {"max": "software_engineering"}, {"min": "offering.cost_per_task"}]})
