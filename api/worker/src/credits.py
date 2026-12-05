@@ -2065,6 +2065,8 @@ class Ledger(Protocol):
 
     async def save_key_state(self, fingerprint: str, record: dict[str, Any]) -> None: ...
 
+    async def retire_key_state(self, fingerprint: str, reason: str) -> None: ...
+
     async def claim_state(self, payment_id: str) -> dict[str, Any] | None: ...
 
     async def save_claim(self, payment_id: str, data: dict[str, Any], *,
@@ -2214,6 +2216,11 @@ class MemoryLedger:
     async def save_key_state(self, fingerprint: str, record: dict[str, Any]) -> None:
         async with self._lock:
             self.key_states[key_state_name(fingerprint)] = dict(record)
+
+    async def retire_key_state(self, fingerprint: str, reason: str) -> None:
+        async with self._lock:
+            name = key_state_name(fingerprint)
+            self.key_states[name] = retired_key_state(self.key_states.get(name), reason)
 
     async def claim_state(self, payment_id: str) -> dict[str, Any] | None:
         async with self._lock:
@@ -2475,6 +2482,9 @@ class UnboundLedger:
     async def save_key_state(self, fingerprint: str, record: dict[str, Any]) -> None:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
+    async def retire_key_state(self, fingerprint: str, reason: str) -> None:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
     async def claim_state(self, payment_id: str) -> dict[str, Any] | None:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
@@ -2676,6 +2686,9 @@ class DurableLedger:
 
     async def save_key_state(self, fingerprint: str, record: dict[str, Any]) -> None:
         await self._call("save_key_state", fingerprint, json.dumps(record))
+
+    async def retire_key_state(self, fingerprint: str, reason: str) -> None:
+        await self._call("retire_key_state", fingerprint, reason)
 
     async def claim_state(self, payment_id: str) -> dict[str, Any] | None:
         text = await self._call("claim_state", payment_id, True)
@@ -2934,6 +2947,12 @@ def key_state_name(fingerprint: str) -> str:
     if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
         raise ValueError("key state needs a full lowercase SHA-256 fingerprint")
     return value
+
+
+def retired_key_state(row: dict[str, Any] | None, reason: str) -> dict[str, Any]:
+    """A key's authoritative row, revoked. `reason` names the operation that
+    revoked it, so that operation can resume after a restart."""
+    return {**(row or {}), "active": False, "retired_by": reason}
 
 
 def holder_from_fingerprint(fingerprint_hex: str) -> str:

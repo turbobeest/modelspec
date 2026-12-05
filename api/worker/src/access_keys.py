@@ -200,6 +200,13 @@ def _merge(cached: KeyRecord | None, row: dict[str, Any] | None) -> KeyRecord | 
     """Combine the KV cache and the authoritative row. Revocation always wins."""
     if row is None:
         return cached
+    if row.get("active") is False:
+        if cached is not None:
+            return replace(cached, active=False)
+        # A tombstone may carry no tier: a revoked key needs none.
+        return KeyRecord(key_id=str(row.get("key_id") or ""),
+                         tier=str(row.get("tier") or "revoked"), owner="",
+                         created_at=str(row.get("created_at") or ""), active=False)
     try:
         held = KeyRecord.from_json(json.dumps(row))
     except StoredKeyError:

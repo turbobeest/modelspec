@@ -363,3 +363,39 @@ def test_a_claim_retry_replacement_reaches_every_location(policy):
     for name, text in kv.data.items():
         if name.startswith("key:") and not json.loads(text)["active"]:
             assert run(ledger.key_state(name.removeprefix("key:")))["active"] is False
+
+
+# ── a rotation that stops after the move ─────────────────────────────────────
+
+def test_a_rotation_stopped_after_the_move_is_already_revoked_and_resumes(policy):
+    class FailsOnce(MemoryKV):
+        fail = True
+
+        async def put(self, name, value, **kwargs):
+            if self.fail and name.startswith("key:") and not json.loads(value)["active"]:
+                self.fail = False
+                raise OSError("fixture KV write unavailable")
+            await super().put(name, value, **kwargs)
+
+    home = FailsOnce()
+    key = _claimed_key(home, policy)
+    ledger = home.billing_ledger
+    elsewhere = _copy(home)
+    with pytest.raises(OSError):
+        run(billing.rotate(api_key=key, kv=home, policy=policy, now=T0,
+                           service_commit=COMMIT))
+    # The ledger moved the account and revoked the old key in the same step.
+    assert serve(key, elsewhere, policy, authority=ledger).status == 403
+    assert serve(key, home, policy, authority=ledger).status == 403
+    resumed = run(billing.rotate(api_key=key, kv=home, policy=policy,
+                                 now=T0 + timedelta(seconds=1), service_commit=COMMIT))
+    assert resumed.status == 200, resumed.body
+    assert serve(resumed.body["key"], elsewhere, policy, authority=ledger).status == 200
+    assert json.loads(home.data[keys.storage_name(key)])["active"] is False
+
+
+def test_a_tombstone_without_a_record_still_refuses(policy):
+    kv, ledger = MemoryKV(), credits.MemoryLedger()
+    key = policy.live_prefix + "z" * 32
+    run(ledger.retire_key_state(keys.fingerprint(key), "test"))
+    assert serve(key, kv, policy, authority=ledger).status == 403

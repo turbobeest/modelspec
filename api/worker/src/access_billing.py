@@ -55,6 +55,12 @@ def _within_redelivery(since: str, now: datetime) -> bool:
     return 0 <= credits._elapsed(since, now) <= credits.REDELIVERY_SECONDS
 
 
+async def _retired_by(ledger: Any, fingerprint_hex: str, mark: str) -> bool:
+    """Whether the authoritative row says this operation revoked the key."""
+    row = await keys.authoritative(ledger, fingerprint_hex)
+    return bool(row) and row.get("retired_by") == mark
+
+
 async def _still_live(kv: Any, ledger: Any, fingerprint_hex: str) -> bool:
     """A key may be shown again only while its row is active and it is unrotated.
 
@@ -878,11 +884,14 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
     new_fp = keys.fingerprint(secret)
     issued = replace(record, key_id=keys.key_id(secret),
                      created_at=transition["created_at"], active=True)
+    rotation_mark = "rotation:" + keys.fingerprint(transition["nonce"])
     if transition["stage"] == "prepared":
         current = await keys.resolve(kv, current_key, authority=ledger)
-        if current is not None and not current.active:
+        if (current is not None and not current.active
+                and not await _retired_by(ledger, fingerprint_hex, rotation_mark)):
             # Revoked since this rotation was prepared: never resurrect it
-            # through a successor.
+            # through a successor. Revoked by this rotation (it stopped after
+            # the move): finish it.
             return None
         if current is not None:
             record = current
@@ -931,6 +940,9 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
             await _write_sub(kv, replace(sub, key_fingerprint=new_fp,
                                         key_id=issued.key_id))
         await ledger.transfer(holder, credits.holder_from_fingerprint(new_fp))
+        # Straight after the move, with no other I/O between: the old key is
+        # revoked in the authoritative store before anything else can fail.
+        await ledger.retire_key_state(fingerprint_hex, rotation_mark)
         transition = {**transition, "stage": "transferred"}
     await keys.store(kv, fingerprint_hex, replace(record, active=False),
                      authority=ledger)
@@ -1029,6 +1041,7 @@ async def _replace_claimed_key(kv: Any, ledger: Any, payment_id: str,
     if not await ledger.reissue_claim(payment_id, credits.holder_from_fingerprint(new_fp), at):
         await _drop_unfinished(kv, secret, ledger=ledger)
         return None
+    await ledger.retire_key_state(old_fp, "claim-retry")
     await _retire_voided_key(kv, old_fp, new_fp, subscription_id, ledger=ledger)
     await ledger.clear_claim_void(payment_id)
     current = replace(stored, key_fingerprint=new_fp, key_id=record.key_id)
@@ -1091,6 +1104,7 @@ async def _redeliver_rotation(kv: Any, current_key: str, holder: str,
                                          credits.holder_from_fingerprint(new_fp), at):
         await _drop_unfinished(kv, secret, ledger=ledger)
         return None
+    await ledger.retire_key_state(previous_fp, "rotation-retry")
     await _retire_voided_key(kv, previous_fp, new_fp, subscription_id, ledger=ledger)
     await ledger.clear_rotation_void(holder)
     return secret, issued
