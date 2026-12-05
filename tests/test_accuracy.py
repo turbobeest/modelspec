@@ -1405,7 +1405,8 @@ def test_private_licence_correction_matches_an_omitted_facet_unit(tmp_path: Path
     assert result.counts["mismatch"] == 0
 
 
-def _covered_models_draw(tmp_path: Path, private_catalogue: Path | None) -> dict:
+def _covered_models_draw(tmp_path: Path, private_catalogue: Path | None,
+                         page_models: str = "Claude Sonnet 5, Fixture Nova 2") -> dict:
     """A plan's frozen ``models_covered`` that the page has moved on from, and a newer
     private correction naming a model only the private cards hold (MODEL-608)."""
     claim = replace(
@@ -1416,7 +1417,7 @@ def _covered_models_draw(tmp_path: Path, private_catalogue: Path | None) -> dict
         label="models covered",
     )
     correction = replace(claim, value=["anthropic/claude-sonnet-5", "fixture/nova-2"])
-    page = "Model: Model\nmodels covered: Claude Sonnet 5, Fixture Nova 2\n"
+    page = f"Model: Model\nmodels covered: {page_models}\n"
     return accuracy.verify_fidelity_sample(
         [claim], regions=DictRegions(page), extractors=[KeyValueExtractor()],
         queue=Queue(tmp_path / "verification"), log=VerificationLog(tmp_path / "verification"),
@@ -1428,18 +1429,20 @@ def _covered_models_draw(tmp_path: Path, private_catalogue: Path | None) -> dict
     )
 
 
+def _private_cards(tmp_path: Path) -> Path:
+    private = tmp_path / "private"
+    for model_id, name in (("anthropic/claude-sonnet-5", "Claude Sonnet 5"),
+                           ("fixture/nova-2", "Fixture Nova 2")):
+        card = private / "models" / f"{model_id}.md"
+        card.parent.mkdir(parents=True, exist_ok=True)
+        card.write_text(f"---\nmodel_id: {model_id}\ndisplay_name: {name}\n---\n")
+    return private
+
+
 def test_a_private_correction_is_read_against_the_private_model_cards(tmp_path: Path) -> None:
     """The public cards lack the private-only model, so read against them the page never
     supports the correction; the private tree's cards do (MODEL-608)."""
-    private = tmp_path / "private"
-    cards = private / "models"
-    for model_id, name in (("anthropic/claude-sonnet-5", "Claude Sonnet 5"),
-                           ("fixture/nova-2", "Fixture Nova 2")):
-        card = cards / f"{model_id}.md"
-        card.parent.mkdir(parents=True, exist_ok=True)
-        card.write_text(f"---\nmodel_id: {model_id}\ndisplay_name: {name}\n---\n")
-
-    result = _covered_models_draw(tmp_path / "with", private)
+    result = _covered_models_draw(tmp_path / "with", _private_cards(tmp_path))
 
     assert result.details[0]["outcome"] == "public_image_lag"
     assert result.details[0]["reason"] == "newer_verified_private_correction"
@@ -1447,6 +1450,20 @@ def test_a_private_correction_is_read_against_the_private_model_cards(tmp_path: 
     # The override ends with the check: the public cards still read the public draw.
     from decision.verify import _catalogue_ids
     assert "fixture/nova-2" not in _catalogue_ids()
+
+
+def test_the_private_cards_never_hide_a_public_model_the_page_still_lists(
+    tmp_path: Path,
+) -> None:
+    """A model the public cards know keeps its public match even when the private cards
+    lack it, so a correction that drops it is not supported (MODEL-608)."""
+    result = _covered_models_draw(
+        tmp_path / "with", _private_cards(tmp_path),
+        page_models="Claude Sonnet 5, GPT-5.4, Fixture Nova 2",
+    )
+
+    assert result.details[0]["outcome"] == "mismatch"
+    assert result.counts["public_image_lag"] == 0
 
 
 def test_without_the_private_cards_the_private_only_model_keeps_the_draw_red(

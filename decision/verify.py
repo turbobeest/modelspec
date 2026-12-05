@@ -148,20 +148,33 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DIRECTORY = REPO_ROOT / "verification"
 #: The tree whose ``models/`` cards name catalogue IDs; ``None`` is ``REPO_ROOT``.
 _CATALOGUE_ROOT: ContextVar[Path | None] = ContextVar("catalogue_root", default=None)
+#: Cards that resolve a ``models_covered`` name the public cards do not hold (MODEL-608).
+_FALLBACK_CATALOGUE: ContextVar[Path | None] = ContextVar("fallback_catalogue", default=None)
 
 
 @contextmanager
-def catalogue_root(root: Path | None) -> Iterator[None]:
-    """Match published model names against the cards under ``root`` (MODEL-608).
-
-    The nightly checks a private correction with this: its ``models_covered`` names
-    catalogue IDs that only the private cards hold, so the public cards would drop
-    them from the reading and the correction could never be supported."""
+def _catalogue_root(root: Path | None) -> Iterator[None]:
     token = _CATALOGUE_ROOT.set(root)
     try:
         yield
     finally:
         _CATALOGUE_ROOT.reset(token)
+
+
+@contextmanager
+def fallback_catalogue(root: Path | None) -> Iterator[None]:
+    """Resolve published ``models_covered`` names the public cards lack against the
+    cards under ``root`` (MODEL-608).
+
+    The nightly checks a private correction with this: it can name catalogue IDs that
+    only the private cards hold, which the public cards would drop from the reading,
+    so the correction could never be supported. A name the public cards know keeps its
+    public match, and nothing else (subject binding, README lookups) changes."""
+    token = _FALLBACK_CATALOGUE.set(root)
+    try:
+        yield
+    finally:
+        _FALLBACK_CATALOGUE.reset(token)
 
 Outcome = Literal["verified", "mismatch", "unreachable", "skipped", "cited"]
 #: ``decision.cited_change.cited_change`` returns "cited_change" (a value written as cited,
@@ -7568,6 +7581,11 @@ def _value_diff(claim: Claim, reading: Reading) -> Diff | None:
             found_items = set()
             for item in published_items:
                 matches = _catalogue_model_matches(item)
+                fallback = _FALLBACK_CATALOGUE.get()
+                if not matches and fallback is not None \
+                        and claim.field == "offering.subscription.models_covered":
+                    with _catalogue_root(fallback):
+                        matches = _catalogue_model_matches(item)
                 if len(matches) == 1:
                     found_items.add(next(iter(matches)).casefold())
                 elif matches or claim.field != "offering.subscription.models_covered":

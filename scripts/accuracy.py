@@ -1355,10 +1355,11 @@ def verify_fidelity_sample(
     A current reading must support a matching private correction before reporting
     ``public_image_lag``. With no usable current reading the prior private proof
     can replace the draw. Lag never writes a verification or changes the queue.
-    ``correction_catalogue`` is the private tree: the corrected value is read against
-    its model cards, since a private correction can name models only it holds (MODEL-608).
+    ``correction_catalogue`` is the private tree: in the corrected re-read, a published
+    model name the public cards lack is resolved against its cards, since a private
+    correction can name models only it holds (MODEL-608).
     """
-    from decision.verify import Diff, catalogue_root, ref_str, verify
+    from decision.verify import Diff, fallback_catalogue, ref_str, verify
 
     unread = unread or {}
     now = datetime.now(UTC)
@@ -1411,7 +1412,7 @@ def verify_fidelity_sample(
                     "public_verified_date": public_date.isoformat(),
                     "verified_date": private_date.isoformat(),
                 }
-                with catalogue_root(correction_catalogue):
+                with fallback_catalogue(correction_catalogue):
                     corrected = verify(
                         replace(claim, value=correction.value,
                                 unit=correction.unit if correction.unit is not None
