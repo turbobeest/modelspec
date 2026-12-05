@@ -6,8 +6,8 @@ Worker's ranking catalogue.
 
 **Access.** A machine call needs an API key. Keys, daily and burst limits, and
 paid credits apply to `/v1/rank` as to the other data routes; see
-[`api-access.md`](api-access.md) and [`billing.md`](billing.md). Health stays
-keyless.
+[`api-access.md`](api-access.md) and [`billing.md`](billing.md). Health and
+feedback stay keyless.
 
 **Where the data comes from.** With the data split on (the production setting,
 [`design/data-split.md`](design/data-split.md)), the Worker serves the exports
@@ -249,7 +249,8 @@ grows by an order of magnitude. None of the six guided cards is currently
 rankable under any profile — today's #1 is `absent` / `no_guide` until those
 cards have enough benchmark evidence. That is the catalogue, not a serving bug.
 
-**Tier.** Public card data, same as the rest of `/v1/rank`. Free. Not a
+**Tier.** Card data, same as the rest of `/v1/rank`: no extra charge beyond
+the call itself, which is keyed and metered like any `/v1/rank` call. Not a
 MODEL-80 determination; nothing is read from Workers KV.
 
 **MODEL-59.** `schema_version` stays `"1.0"`. `authoring_guide` is a new
@@ -508,9 +509,9 @@ path. Repository packages belong under `src/`; putting them in
 `qa/latency_probe.py` measures DNS, TCP connect, TLS, TTFB, total duration,
 encoded and decoded response bytes, `Server-Timing`, and the `cf-ray` colo.
 Install `brotli` for its default `br, gzip` negotiation, or select `--encoding
-gzip`. The only credential it reads is `MODELSPEC_API_KEY`, when set. It runs
-keyless where the deployment permits anonymous callers and records HTTP
-refusals as statuses. It saves no request bodies, response bodies or keys.
+gzip`. The only credential it reads is `MODELSPEC_API_KEY`. Without it the
+probe measures nothing and writes a `skipped` report; with it, it records
+HTTP refusals as statuses. It saves no request bodies, response bodies or keys.
 
 ```sh
 python qa/latency_probe.py --count 30 --output /tmp/latency.json
@@ -611,7 +612,7 @@ settings are unchanged.
 ## Known limits
 
 * Calls need a key and spend the key's limits or credits
-  ([`api-access.md`](api-access.md)); only health is keyless.
+  ([`api-access.md`](api-access.md)); only health and feedback are keyless.
 * One isolate holds the whole catalogue in memory after parsing it (about
   2.2 MB when measured on 2026-09-18). That is comfortable today; it is not
   free, and it is the first thing to look at if the Worker starts hitting its
