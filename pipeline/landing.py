@@ -334,10 +334,14 @@ def _build_data(root_value: str, as_of: date, today: date, _digest: str) -> Land
     )
 
 
-def build_data(root_value: str, as_of: date) -> LandingData:
-    """Compute landing facts once per repository input set, across build workers."""
+def build_data(root_value: str, as_of: date, withdrawn_on: date | None = None) -> LandingData:
+    """Compute landing facts once per repository input set, across build workers.
+
+    ``withdrawn_on`` is the site's build day, for provider lifecycle notices (MODEL-629); without one,
+    today's UTC date.
+    """
     root = Path(root_value).resolve()
-    today = lifecycle_notices.today()
+    today = withdrawn_on or lifecycle_notices.today()
     digest = hashlib.sha256(f"{_input_digest(root, as_of)}:{today.isoformat()}".encode()).hexdigest()
     cache = Path(tempfile.gettempdir()) / f"modelspec-landing-{digest}.json"
     lock = cache.with_suffix(".lock")

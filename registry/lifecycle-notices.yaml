@@ -15,7 +15,8 @@
 #   endpoint answers with another model, named in `routes_to`).
 # - `effective` is the provider's own date. When the provider states none,
 #   it is the date the notice was observed (`observed`).
-# - `source` is the provider's own public page. Excluded publishers are never
+# - `source` is the provider's own public page, on a host listed for that
+#   provider in PROVIDER_HOSTS. Excluded publishers are never
 #   sources.
 notices:
 - provider: google-gemini-api

@@ -47,6 +47,10 @@ def test_file_is_public_vocabulary_not_a_frozen_data_path():
     ({"routes_to": "google/gemini-3-7-flash"}, "routes_to"),
     ({"source": "http://example.com"}, "https URL"),
     ({"source": "https://artificialanalysis.ai/models"}, "excluded publisher"),
+    ({"source": "https://example.com/deprecations"}, "own hosts"),
+    ({"source": "https://docs.cloud.google.com/vertex-ai"}, "own hosts"),
+    ({"source": "https://user@aistudio.google.com/docs"}, "https URL"),
+    ({"provider": "some-new-host"}, "own hosts"),
     ({"effective": "soon"}, "ISO date"),
     ({"model": "Gemini 3.7 Flash"}, "model id"),
 ])
@@ -97,3 +101,37 @@ def test_build_from_repo_drops_withdrawn_offerings_only_when_asked(monkeypatch):
     plain, public = (offerings(inputs) for inputs in seen)
     assert gone <= plain
     assert plain - public == gone
+
+
+def test_load_refuses_a_repeated_key(tmp_path):
+    path = tmp_path / ln.PATH
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "notices:\n"
+        "- provider: google-gemini-api\n"
+        "  model: google/gemini-3-7-flash\n"
+        "  state: retired\n"
+        "  state: rerouted\n"
+        "  routes_to: google/gemini-3-8-flash\n"
+        "  effective: '2026-12-05'\n"
+        "  observed: '2026-12-05'\n"
+        "  source: https://aistudio.google.com/docs/deprecations\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ln.NoticeError, match="repeats a key"):
+        ln.load(tmp_path)
+    assert ln.load(tmp_path / "absent") == ()
+
+
+def test_landing_cache_key_carries_the_build_day(monkeypatch):
+    from pipeline import landing
+
+    calls = []
+    monkeypatch.setattr(landing, "_input_digest", lambda root, as_of: "digest")
+    monkeypatch.setattr(landing, "_build_data", lambda root, as_of, today, digest: calls.append((today, digest)) or (_ for _ in ()).throw(RuntimeError("stop")))
+    for day in (date(2026, 12, 5), date(2026, 12, 6)):
+        with pytest.raises(RuntimeError):
+            landing.build_data(str(ROOT), date(2026, 9, 23), day)
+    (first_day, first), (second_day, second) = calls
+    assert (first_day, second_day) == (date(2026, 12, 5), date(2026, 12, 6))
+    assert first != second

@@ -20,14 +20,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-import yaml
-
 PATH = Path("registry") / "lifecycle-notices.yaml"
 STATES = frozenset({"retired", "rerouted"})
 _KEYS = frozenset({"provider", "model", "state", "routes_to", "effective", "observed", "source"})
 _REQUIRED = _KEYS - {"routes_to"}
 _PROVIDER = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _MODEL = re.compile(r"^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9.-]*$")
+#: The hosts of each provider's own lifecycle pages. A notice cites one of its provider's
+#: hosts, and a provider not listed here takes no notice: adding one is a reviewed code change.
+PROVIDER_HOSTS: Mapping[str, frozenset[str]] = {
+    "google-gemini-api": frozenset({"aistudio.google.com", "ai.google.dev"}),
+    "google-vertex-ai": frozenset({"docs.cloud.google.com", "cloud.google.com"}),
+}
 
 
 class NoticeError(ValueError):
@@ -85,10 +89,13 @@ def parse(raw: Any) -> tuple[Notice, ...]:
         elif routes_to is not None:
             raise NoticeError(f"notice {row}: routes_to belongs to a rerouted notice only")
         source = str(item["source"])
-        if urlsplit(source).scheme != "https" or not urlsplit(source).hostname:
+        parts = urlsplit(source)
+        if parts.scheme != "https" or not parts.hostname or parts.username or parts.port:
             raise NoticeError(f"notice {row}: source is an https URL")
         if excluded_publisher(source):
             raise NoticeError(f"notice {row}: source is an excluded publisher")
+        if parts.hostname not in PROVIDER_HOSTS.get(provider, frozenset()):
+            raise NoticeError(f"notice {row}: source is not one of {provider}'s own hosts")
         if (provider, model) in seen:
             raise NoticeError(f"notice {row}: repeats {provider} {model}")
         seen.add((provider, model))
@@ -106,7 +113,13 @@ def load(root: Path) -> tuple[Notice, ...]:
     path = Path(root) / PATH
     if not path.is_file():
         return ()
-    return parse(yaml.safe_load(path.read_text(encoding="utf-8")))
+    from schema.yaml_loader import DuplicateKeyError, load_yaml_unique
+
+    try:
+        raw = load_yaml_unique(path.read_text(encoding="utf-8"))
+    except DuplicateKeyError:
+        raise NoticeError(f"{PATH} repeats a key") from None
+    return parse(raw)
 
 
 def today() -> date:

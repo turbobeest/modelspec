@@ -587,8 +587,12 @@ def use_case_image_date(public_root: Path) -> date:
 
 
 @contextmanager
-def public_use_case_image(public_root: Path):
-    """Keep template decisions and comparisons on the same public registry and image."""
+def public_use_case_image(public_root: Path, withdrawn_on: date | None = None):
+    """Keep template decisions and comparisons on the same public registry and image.
+
+    ``withdrawn_on`` is the build day for provider lifecycle notices (MODEL-629); the site build
+    passes its own, and a standalone caller gets today's UTC date.
+    """
     from decision.contract import parse_spec
     from decision.engine import decide
     from decision import lifecycle_notices
@@ -603,7 +607,7 @@ def public_use_case_image(public_root: Path):
         catalogue = template_catalogue(public_root / "registry/templates.yaml", registry=registry)
         snapshot = load_built_snapshot(
             build_from_repo(public_root, premier=None, as_of=as_of, registry=registry, gate=False,
-                            withdrawn_on=lifecycle_notices.today()),
+                            withdrawn_on=withdrawn_on or lifecycle_notices.today()),
             include_archive=True, source="public use-case build",
         )
         decisions = [
@@ -1123,7 +1127,7 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
     # separately built decide app at /decide/ after holding derives from here.
     from pipeline import landing as landing_page
     from dataclasses import replace
-    landing_data = replace(landing_page.build_data(str(root), data_as_of),
+    landing_data = replace(landing_page.build_data(str(root), data_as_of, withdrawn_on=today),
                            coverage=coverage_payload, built_at=build.built_at)
     landing_page.write(ms, landing_data, variant="live")
     from pipeline import method
@@ -1131,7 +1135,7 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
     ms_paths.extend(method_counts["sitemap_paths"])
     from pipeline import comparison_pages, guides
     public_root = Path(args.root).resolve()
-    with public_use_case_image(public_root) as (templates, decisions, as_of, snapshot, registry):
+    with public_use_case_image(public_root, today) as (templates, decisions, as_of, snapshot, registry):
         guide_template = next(t for t in templates["templates"] if t["id"] == guides.TEMPLATE)
         guide_exclusions = use_case_exclusions(guide_template, snapshot, registry)
         use_case_counts = write_use_case_pages(
