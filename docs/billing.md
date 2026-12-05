@@ -80,7 +80,7 @@ checkout only; the other three answer as usual. Billing paths are never HTTP 402
 | `POST` | `/v1/billing/checkout` | the buyer. JSON `{"price_id": "price_…"}` — **required**. Omitted is `400 invalid_request` naming the valid Price ids; the Worker never guesses a purchase. Optional `Authorization: Bearer <key>` binds the session to that key's SHA-256 fingerprint (the key itself is not stored). Unknown or revoked key: `401`, never anonymous. Returns `{url, session_id, kind, name, credits, terms_url, what_you_buy, applied_to}`. Redirect the browser to `url`. Plans use Checkout `mode=subscription`; packs use `mode=payment`. **Form variant (MODEL-105):** the buy buttons on `/pricing` post `application/x-www-form-urlencoded` `price_id=price_…`; the answer is `303 See Other` with `Location:` the Stripe Checkout URL. A form post is always anonymous Checkout (claim mints a key). An unknown or placeholder Price is refused, never redirected. A body that parses as JSON stays the JSON call whatever its content type. |
 | `POST` | `/v1/billing/stripe-webhook` | Stripe. Raw body. `Stripe-Signature` required. |
 | `GET` or `POST` | `/v1/billing/claim` | the buyer, once. `session_id` as query or JSON. Anonymous Checkout: mints the key and returns it **once**; a retry with the same `session_id` within 15 minutes of that first answer returns the same key (a lost reply, MODEL-618). Authenticated Checkout: does **not** mint; pack credits were already ADDed (or the plan attached) on payment, and the body says `credits added to your key` / `plan attached to your key`. **Browser (MODEL-105):** when `Accept` prefers `text/html` over JSON, the same outcome is a static page (`src/billing_page.py`: no script, CSP `default-src 'none'`, `no-store`) that shows the key once and says to copy it now. Without that preference (`curl`, agents, no `Accept`) the JSON is byte-identical. |
-| `POST` | `/v1/billing/rotate` | the buyer, authenticated by the current key. Returns a new key once; the old key is then `403 key_revoked` on every API call. Remaining credits move with the new key. Send an `Idempotency-Key` header (any value up to 255 characters) to make the call retry-safe: a retry with the old key and the same header within 15 minutes returns the same new key, until the new key first draws credits (a lost reply, MODEL-618). |
+| `POST` | `/v1/billing/rotate` | the buyer, authenticated by the current key. Returns a new key once; the old key is then `403 key_revoked` on every API call. Remaining credits move with the new key. Send an `Idempotency-Key` header (any value up to 255 characters) to make the call retry-safe: a retry with the old key and the same header within 15 minutes returns the same new key, until the new key is first used on a paid call (a lost reply, MODEL-618). |
 
 Checkout Session `success_url` is this Worker's claim path with
 `{CHECKOUT_SESSION_ID}`. `cancel_url` is `https://modelspec.dev/pricing`.
@@ -398,8 +398,8 @@ A rotate reply can be lost the same way. The old key is revoked for every API
 call as soon as rotation completes. A rotate call that sent an
 `Idempotency-Key` header can be retried: `POST /v1/billing/rotate` with the old
 key and the same header returns the same new key, for 15 minutes after the
-rotation and only until the new key first draws credits or is revoked or
-rotated. The ledger keeps only a SHA-256 of the header. The old key alone,
+rotation and only until the new key is first used on a paid call (a
+reservation or catalog read, even a refused one) or is revoked or rotated. The ledger keeps only a SHA-256 of the header. The old key alone,
 without that header, never yields the new key, so rotating away from a leaked
 key still locks out whoever holds it. Otherwise the old key gets
 `403 key_revoked`.

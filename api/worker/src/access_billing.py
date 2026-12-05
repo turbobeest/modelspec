@@ -867,6 +867,12 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
         if retry_token:
             transition["retry"] = retry_token
         await ledger.save_rotation(holder, transition)
+    elif transition.get("retry") and transition["stage"] != "complete" and not (
+            retry_token and hmac.compare_digest(str(transition["retry"]), retry_token)):
+        # MODEL-618: a rotation started with an Idempotency-Key resumes only
+        # for that same header, so the old key alone cannot finish it and take
+        # the successor. One started without the header resumes as before.
+        return None
     if transition["stage"] == "complete":
         return await _redeliver_rotation(kv, current_key, holder, transition,
                                          now=now, policy=policy, ledger=ledger,
@@ -961,8 +967,9 @@ async def _redeliver_rotation(kv: Any, current_key: str, holder: str,
     A retry of that rotate call gets the same new key only when it presents
     the old key and the same Idempotency-Key as the call that started the
     rotation, so the old key alone never yields its successor. That holds
-    for REDELIVERY_SECONDS after completion, and only until the new key
-    first draws credits or is revoked or rotated itself. Otherwise the old
+    for REDELIVERY_SECONDS after completion, and only until the new key is
+    first presented on a paid call (a reservation or catalog read, even a
+    refused one) or is revoked or rotated itself. Otherwise the old
     key gets `403 key_revoked`, as before.
     """
     nonce = str(transition.get("nonce") or "")

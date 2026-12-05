@@ -600,8 +600,8 @@ class _Account:
     # MODEL-617: recent commits, "<holder>|<reservation>" -> unix time.
     # Absent on a row stored before the field: loads as empty.
     settled: dict[str, int] = field(default_factory=dict)
-    # MODEL-618: the holder this account was rotated from, until this account
-    # first draws. Closes redelivery of this key to the old one.
+    # MODEL-618: the holder this account was rotated from, until this key is
+    # first presented on a paid call. Closes redelivery of this key.
     rotated_from: str = ""
 
     def overage_open(self) -> int:
@@ -1401,7 +1401,8 @@ class LedgerState:
             acc.rotation = {"stage": "complete"}
 
     def _first_draw(self, acc: _Account) -> None:
-        """The rotated key has been used: its old key may no longer fetch it."""
+        """The new key reached a paid call (even a refused one): it is in the
+        caller's hands, so its rotation is not redelivered any more."""
         source = acc.rotated_from
         if not source:
             return

@@ -3806,7 +3806,8 @@ def test_a_rotation_started_without_an_idempotency_key_is_not_redelivered(policy
     run(scenario())
 
 
-@pytest.mark.parametrize("ended_by", ["first_draw", "first_read", "revoked", "rotated"])
+@pytest.mark.parametrize("ended_by", ["paid_call", "refused_paid_call", "catalog_read",
+                                      "revoked", "rotated"])
 def test_rotate_redelivery_ends_when_the_new_key_is_used_or_retired(policy, ended_by):
     async def scenario():
         kv, ledger = MemoryKV(), credits.MemoryLedger()
@@ -3816,11 +3817,15 @@ def test_rotate_redelivery_ends_when_the_new_key_is_used_or_retired(policy, ende
                                         service_commit=COMMIT, ledger=ledger,
                                         idempotency_key=RETRY)).body["key"]
         holder = _billing_holder(new_key)
-        if ended_by == "first_draw":
+        if ended_by == "paid_call":
             reserved = await ledger.reserve(holder, 1)
             assert reserved.ok
-            assert await ledger.release(holder, reserved.reservation_id)
-        elif ended_by == "first_read":
+            assert await ledger.commit(holder, reserved.reservation_id)
+        elif ended_by == "refused_paid_call":
+            # Presented on a paid call that reserved nothing: still in the
+            # caller's hands, so redelivery ends.
+            assert not (await ledger.reserve(holder, 10_000)).ok
+        elif ended_by == "catalog_read":
             assert (await ledger.take_read(holder, 10, 1000, 100)).ok
         elif ended_by == "revoked":
             assert await keys.revoke(kv, new_key)
@@ -3849,4 +3854,37 @@ def test_a_rotation_completed_before_this_change_is_not_redelivered(policy):
         assert (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
                                      service_commit=COMMIT, ledger=ledger,
                                      idempotency_key=RETRY)).status == 403
+    run(scenario())
+
+
+@pytest.mark.parametrize("header", [None, "another-retry-token"])
+def test_an_unfinished_rotation_resumes_only_for_its_idempotency_key(policy, header):
+    """The old key is revoked but completion was not saved: the old key alone cannot finish it."""
+    class StopsBeforeCompletion(credits.MemoryLedger):
+        armed = True
+
+        async def save_rotation(self, holder, data):
+            if data.get("stage") == "complete" and self.armed:
+                self.armed = False
+                raise OSError("fixture ledger write unavailable")
+            return await super().save_rotation(holder, data)
+
+    async def scenario():
+        kv, ledger = MemoryKV(), StopsBeforeCompletion()
+        key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
+        await ledger.set_monthly(_billing_holder(key), 100, "in_rotate_resume", "Solo")
+        with pytest.raises(OSError, match="ledger write"):
+            await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                 service_commit=COMMIT, ledger=ledger,
+                                 idempotency_key=RETRY)
+        assert not (await keys.lookup(kv, key)).active
+        other = await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                     service_commit=COMMIT, ledger=ledger,
+                                     idempotency_key=header)
+        assert other.status == 403 and "key" not in other.body
+        owner = await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                     service_commit=COMMIT, ledger=ledger,
+                                     idempotency_key=RETRY)
+        assert owner.status == 200
+        assert (await ledger.balance(_billing_holder(owner.body["key"]))).available == 100
     run(scenario())
