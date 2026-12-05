@@ -78,7 +78,9 @@ import re
 import subprocess
 import urllib.request
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -144,6 +146,22 @@ from schema.enums import ArchitectureType
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DIRECTORY = REPO_ROOT / "verification"
+#: The tree whose ``models/`` cards name catalogue IDs; ``None`` is ``REPO_ROOT``.
+_CATALOGUE_ROOT: ContextVar[Path | None] = ContextVar("catalogue_root", default=None)
+
+
+@contextmanager
+def catalogue_root(root: Path | None) -> Iterator[None]:
+    """Match published model names against the cards under ``root`` (MODEL-608).
+
+    The nightly checks a private correction with this: its ``models_covered`` names
+    catalogue IDs that only the private cards hold, so the public cards would drop
+    them from the reading and the correction could never be supported."""
+    token = _CATALOGUE_ROOT.set(root)
+    try:
+        yield
+    finally:
+        _CATALOGUE_ROOT.reset(token)
 
 Outcome = Literal["verified", "mismatch", "unreachable", "skipped", "cited"]
 #: ``decision.cited_change.cited_change`` returns "cited_change" (a value written as cited,
@@ -5535,10 +5553,14 @@ def _resolve_license_link(link: str, page_url: str | None) -> str:
     return urljoin(base, link)
 
 
-@cache
 def _catalogue_ids() -> frozenset[str]:
+    return _catalogue_ids_under(_CATALOGUE_ROOT.get())
+
+
+@cache
+def _catalogue_ids_under(root: Path | None) -> frozenset[str]:
     ids: set[str] = set()
-    for group in _catalogue_model_aliases().values():
+    for group in _catalogue_model_index(root)[0].values():
         ids.update(group)
     return frozenset(ids)
 
@@ -7370,23 +7392,23 @@ def _show(claim: Claim) -> JsonValue:
     return claim.value
 
 
-@cache
 def _catalogue_model_aliases() -> Mapping[str, frozenset[str]]:
     """Canonical model IDs indexed by names published on their cards."""
-    return _catalogue_model_index()[0]
+    return _catalogue_model_index(_CATALOGUE_ROOT.get())[0]
 
 
-@cache
 def _catalogue_display_names() -> Mapping[str, frozenset[str]]:
     """Canonical model IDs indexed by their cards' display names only."""
-    return _catalogue_model_index()[1]
+    return _catalogue_model_index(_CATALOGUE_ROOT.get())[1]
 
 
 @cache
-def _catalogue_model_index() -> tuple[Mapping[str, frozenset[str]], Mapping[str, frozenset[str]]]:
+def _catalogue_model_index(
+    root: Path | None = None,
+) -> tuple[Mapping[str, frozenset[str]], Mapping[str, frozenset[str]]]:
     aliases: dict[str, set[str]] = {}
     display: dict[str, set[str]] = {}
-    for path in (REPO_ROOT / "models").rglob("*.md"):
+    for path in ((root or REPO_ROOT) / "models").rglob("*.md"):
         model_id = display_name = None
         with path.open(encoding="utf-8", errors="replace") as card:
             for line in card:
