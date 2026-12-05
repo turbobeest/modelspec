@@ -2065,6 +2065,8 @@ class Ledger(Protocol):
 
     async def save_key_state(self, fingerprint: str, record: dict[str, Any]) -> None: ...
 
+    async def create_key_state(self, fingerprint: str, record: dict[str, Any]) -> bool: ...
+
     async def retire_key_state(self, fingerprint: str, reason: str) -> None: ...
 
     async def set_key_tier(self, fingerprint: str, tier: str) -> dict[str, Any] | None: ...
@@ -2218,6 +2220,14 @@ class MemoryLedger:
     async def save_key_state(self, fingerprint: str, record: dict[str, Any]) -> None:
         async with self._lock:
             self.key_states[key_state_name(fingerprint)] = dict(record)
+
+    async def create_key_state(self, fingerprint: str, record: dict[str, Any]) -> bool:
+        async with self._lock:
+            name = key_state_name(fingerprint)
+            if name in self.key_states:
+                return False
+            self.key_states[name] = dict(record)
+            return True
 
     async def retire_key_state(self, fingerprint: str, reason: str) -> None:
         async with self._lock:
@@ -2492,6 +2502,9 @@ class UnboundLedger:
     async def save_key_state(self, fingerprint: str, record: dict[str, Any]) -> None:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
+    async def create_key_state(self, fingerprint: str, record: dict[str, Any]) -> bool:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
     async def retire_key_state(self, fingerprint: str, reason: str) -> None:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
@@ -2699,6 +2712,9 @@ class DurableLedger:
 
     async def save_key_state(self, fingerprint: str, record: dict[str, Any]) -> None:
         await self._call("save_key_state", fingerprint, json.dumps(record))
+
+    async def create_key_state(self, fingerprint: str, record: dict[str, Any]) -> bool:
+        return bool(await self._call("create_key_state", fingerprint, json.dumps(record)))
 
     async def retire_key_state(self, fingerprint: str, reason: str) -> None:
         await self._call("retire_key_state", fingerprint, reason)

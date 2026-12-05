@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,7 +20,7 @@ import access_limits  # noqa: E402
 import credits  # noqa: E402
 from access_kv import CloudflareKV  # noqa: E402
 
-from scripts import issue_api_key, revoke_api_key  # noqa: E402
+from scripts import api_key_operator, issue_api_key, revoke_api_key  # noqa: E402
 from tests.test_access_wiring import (  # noqa: E402
     TIERS,
     Request,
@@ -69,12 +68,13 @@ def test_credit_exemption_survives_policy_round_trip():
 def test_operator_can_issue_a_friends_key(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(access_keys, "mint", lambda policy: SECRET)
+    monkeypatch.setenv(api_key_operator.OPERATOR_SECRET_ENV, "operator-fixture")
 
-    def run(command, **kwargs):
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0)
+    def post(payload, **kwargs):
+        calls.append(payload)
+        return {"issued": True}
 
-    monkeypatch.setattr(issue_api_key.subprocess, "run", run)
+    monkeypatch.setattr(issue_api_key, "post_key_state", post)
     result = issue_api_key.main([
         "--owner", "friends-fixture", "--tier", "friends", "--put",
     ])
@@ -84,12 +84,11 @@ def test_operator_can_issue_a_friends_key(monkeypatch, capsys):
     assert output.err == ""
     assert output.out.count(SECRET) == 1
     assert len(calls) == 1
-    command = calls[0]
-    stored = json.loads(command[command.index("--value") + 1])
+    stored = calls[0]["record"]
     assert stored["tier"] == "friends"
     assert stored["active"] is True
-    assert SECRET not in " ".join(command)
-    assert command[5] == access_keys.storage_name(SECRET)
+    assert SECRET not in json.dumps(calls[0])
+    assert calls[0]["fingerprint"] == access_keys.fingerprint(SECRET)
 
 
 @pytest.fixture
@@ -208,17 +207,26 @@ def test_friends_catalog_read_is_credit_exempt_and_still_metered(
 
 def test_operator_revoke_refuses_the_friends_key(friends_worker, monkeypatch, capsys):
     worker = friends_worker()
-    commands = []
+    worker.env.OPERATOR_KEY_SECRET = "operator-fixture"
+    monkeypatch.setenv(api_key_operator.OPERATOR_SECRET_ENV, "operator-fixture")
+    sent = []
 
-    def run(command, **kwargs):
-        commands.append(command)
-        name = command[5]
-        if command[4] == "get":
-            return subprocess.CompletedProcess(command, 0, worker.binding.values[name], "")
-        worker.binding.values[name] = command[command.index("--value") + 1]
-        return subprocess.CompletedProcess(command, 0, "", "")
+    def post(payload, *, api_base, secret, **kwargs):
+        sent.append(payload)
+        import access_operator
 
-    monkeypatch.setattr(revoke_api_key.subprocess, "run", run)
+        class Body:
+            async def text(self):
+                return json.dumps(payload)
+
+        outcome = asyncio.run(access_operator.handle(
+            method="POST", authorization=f"Bearer {secret}", request=Body(),
+            secret=access_operator.configured_secret(worker.env), kv=worker.kv,
+            authority=worker.ledger, load_policy=access_config.load_policy))
+        assert outcome.status == 200, outcome.body
+        return outcome.body
+
+    monkeypatch.setattr(revoke_api_key, "post_key_state", post)
     result = revoke_api_key.main([access_keys.fingerprint(SECRET), "--put"])
     response = worker.call()
 
@@ -226,8 +234,8 @@ def test_operator_revoke_refuses_the_friends_key(friends_worker, monkeypatch, ca
     assert result == 0
     assert response.status == 403
     assert response.json()["error"]["code"] == "key_revoked"
-    assert [command[4] for command in commands] == ["get", "put"]
-    assert SECRET not in output.out + output.err + " ".join(sum(commands, []))
+    assert sent == [{"action": "revoke", "fingerprint": access_keys.fingerprint(SECRET)}]
+    assert SECRET not in output.out + output.err + json.dumps(sent)
     assert worker.produced == []
     assert not any(name.startswith("count:") for name in worker.binding.values)
 

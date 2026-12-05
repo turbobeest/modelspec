@@ -67,6 +67,16 @@ class CreditsObject(DurableObject):
         self._put(_KEY_STATE_PREFIX + key_state_name(fingerprint),
                   json.dumps(record))
 
+    async def create_key_state(self, fingerprint: str, data: Any) -> bool:
+        """Write a key's first row, in one step. False, and nothing written,
+        when the key already has a row (active or revoked)."""
+        name = _KEY_STATE_PREFIX + key_state_name(fingerprint)
+        if self._get(name):
+            return False
+        record = json.loads(data) if isinstance(data, str) else dict(data)
+        self._put(name, json.dumps(record))
+        return True
+
     async def retire_key_state(self, fingerprint: str, reason: str) -> None:
         """Mark a key revoked in its authoritative row, saying why."""
         name = _KEY_STATE_PREFIX + key_state_name(fingerprint)

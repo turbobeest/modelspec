@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Revoke a ModelSpec API key by its SHA-256 fingerprint."""
+"""Revoke a ModelSpec API key by its SHA-256 fingerprint.
+
+The Worker's operator route marks the key revoked in the authoritative key
+state (the ledger Durable Object) and then in the ACCESS KV cache. `--put`
+needs the operator secret in OPERATOR_KEY_SECRET.
+"""
 
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import re
-import shlex
-import subprocess
 import sys
-from dataclasses import replace
 from pathlib import Path
 
 SCRIPTS_ROOT = Path(__file__).resolve().parent
@@ -18,123 +18,20 @@ if str(SCRIPTS_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_ROOT))
 
 from api_key_operator import (  # noqa: E402
-    DEFAULT_WRANGLER_CONFIG,
-    WORKER_SRC,
+    DEFAULT_API_BASE,
+    OPERATOR_SECRET_ENV,
     OperatorKeyError,
-    access_binding,
-    wrangler_target,
+    key_state_url,
+    operator_secret,
+    post_key_state,
 )
 
-if str(WORKER_SRC) not in sys.path:
-    sys.path.insert(0, str(WORKER_SRC))
-
-import access_config  # noqa: E402
-import access_keys  # noqa: E402
-
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
-# token_urlsafe(24) is 32 characters. 16 avoids redacting short words after the prefix.
-_SECRET_BODY = r"[A-Za-z0-9_\-]{16,}"
 
 
-def _wrangler_env() -> dict[str, str]:
-    # Wrangler asks about metrics when it sees a terminal, then exits non-zero
-    # when that prompt cannot be shown. These two variables skip the prompt.
-    # Closed stdin means a captured run is not a terminal.
-    env = dict(os.environ)
-    env["CI"] = "1"
-    env["WRANGLER_SEND_METRICS"] = "false"
-    return env
-
-
-def _secret_pattern() -> re.Pattern[str]:
-    policy = access_config.load_policy()
-    prefixes = [
-        re.escape(prefix) for prefix in (policy.live_prefix, policy.sandbox_prefix) if prefix
-    ]
-    return re.compile(f"(?:{'|'.join(prefixes)}){_SECRET_BODY}")
-
-
-def _json_object_end(text: str, start: int) -> int | None:
-    depth = 0
-    in_string = False
-    escaped = False
-    for index in range(start, len(text)):
-        char = text[index]
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
-            continue
-        if char == '"':
-            in_string = True
-        elif char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return index + 1
-    return None
-
-
-def _looks_like_stored_key(blob: str) -> bool:
-    try:
-        data = json.loads(blob)
-    except ValueError:
-        return False
-    return (
-        isinstance(data, dict)
-        and isinstance(data.get("key_id"), str)
-        and isinstance(data.get("tier"), str)
-        and data["tier"] != ""
-    )
-
-
-def _redact(text: str) -> str:
-    """Remove live secrets and stored key records from text Wrangler printed."""
-    redacted = _secret_pattern().sub("[redacted]", text)
-    pieces: list[str] = []
-    index = 0
-    while index < len(redacted):
-        start = redacted.find("{", index)
-        if start < 0:
-            pieces.append(redacted[index:])
-            break
-        end = _json_object_end(redacted, start)
-        if end is not None and _looks_like_stored_key(redacted[start:end]):
-            pieces.append(redacted[index:start])
-            pieces.append("[redacted]")
-            index = end
-            continue
-        pieces.append(redacted[index : start + 1])
-        index = start + 1
-    return "".join(pieces)
-
-
-def _run_wrangler(command: list[str]) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        env=_wrangler_env(),
-        check=False,
-    )
-    if result.returncode != 0:
-        stderr = _redact(result.stderr or "").strip()
-        detail = f"wrangler exited {result.returncode}"
-        if stderr:
-            detail = f"{detail}: {stderr}"
-        raise OperatorKeyError(detail)
-    return result
-
-
-def _commands(fingerprint: str, config: Path) -> tuple[list[str], str]:
-    name = access_keys.storage_name_from_fingerprint(fingerprint)
-    get = ["npx", "wrangler", "kv", "key", "get", name, *wrangler_target(config)]
-    return get, name
+def revoke_payload(fingerprint: str) -> dict[str, str]:
+    """The operator-route body for a revocation."""
+    return {"action": "revoke", "fingerprint": fingerprint}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -143,9 +40,13 @@ def main(argv: list[str] | None = None) -> int:
         "fingerprint", help="full SHA-256 fingerprint printed when the key was issued"
     )
     parser.add_argument(
-        "--config", type=Path, default=DEFAULT_WRANGLER_CONFIG, help="Wrangler config path"
+        "--api-base", default=DEFAULT_API_BASE, help="Worker origin that serves the operator route"
     )
-    parser.add_argument("--put", action="store_true", help="mark the remote KV record inactive")
+    parser.add_argument(
+        "--put",
+        action="store_true",
+        help=f"revoke through the Worker's operator route (needs {OPERATOR_SECRET_ENV})",
+    )
     args = parser.parse_args(argv)
 
     if _FINGERPRINT.fullmatch(args.fingerprint) is None:
@@ -155,51 +56,25 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     try:
-        get_command, name = _commands(args.fingerprint, args.config)
+        url = key_state_url(args.api_base)
+        secret = operator_secret() if args.put else None
     except OperatorKeyError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    if not args.put:
-        print("Wrangler lookup command:")
-        print("  " + shlex.join(get_command))
-        print("Re-run this script with --put to mark the record inactive.")
+    if secret is None:
+        print(f"Operator route: POST {url}")
+        print("Re-run this script with --put to revoke the key.")
         return 0
 
     try:
-        fetched = _run_wrangler(get_command)
-        record = access_keys.KeyRecord.from_json(fetched.stdout.strip())
-        if record.key_id != args.fingerprint[: access_keys.KEY_ID_LENGTH]:
-            raise OperatorKeyError(
-                f"stored key id {record.key_id!r} does not match fingerprint "
-                f"{args.fingerprint[:12]!r}"
-            )
-        value = json.dumps(replace(record, active=False).to_json())
-        put_command = [
-            "npx",
-            "wrangler",
-            "kv",
-            "key",
-            "put",
-            name,
-            "--value",
-            value,
-            *wrangler_target(args.config),
-        ]
-        _run_wrangler(put_command)
-    except (
-        OSError,
-        subprocess.CalledProcessError,
-        access_keys.StoredKeyError,
-        OperatorKeyError,
-    ) as exc:
-        print(
-            f"error: Wrangler did not revoke the key record: {_redact(str(exc))}",
-            file=sys.stderr,
-        )
+        post_key_state(revoke_payload(args.fingerprint), api_base=args.api_base, secret=secret)
+    except OperatorKeyError as exc:
+        print(f"error: the key was not fully revoked: {exc}", file=sys.stderr)
+        print("Run the same command again; revocation is safe to repeat.", file=sys.stderr)
         return 1
 
-    print(f"Revoked API key record {args.fingerprint[:12]} in {access_binding(args.config)}.")
+    print(f"Revoked API key {args.fingerprint[:12]} in the ledger key state and ACCESS.")
     return 0
 
 

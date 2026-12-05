@@ -386,13 +386,21 @@ python scripts/issue_api_key.py \
   --put
 ```
 
-The command generates the same `live_` key and KV record as
-`api/worker/src/access_keys.py`. It prints the secret once and prints the
-Wrangler command separately. Store the secret in 1Password. With `--put`, the
-script writes the displayed record to the `ACCESS` binding. Without `--put`, it
-only prints the command, and the generated key is not stored. The default tier
-is `free`; use `--tier <name>` only for a tier in
-`api/worker/tiers.json`.
+The command generates the same `live_` key and record as
+`api/worker/src/access_keys.py`. It prints the secret once. Store the secret in
+1Password. With `--put`, the script sends the record (never the secret) to the
+Worker's operator route, `POST /internal/keys/state`, which writes the
+authoritative key state in the `CREDITS` ledger object and then the `ACCESS`
+KV cache. Without `--put`, it only prints the record, and the generated key is
+not stored. The default tier is `free`; use `--tier <name>` only for a tier in
+`api/worker/tiers.json`. `--api-base` points the scripts at another Worker,
+such as staging.
+
+`--put` needs the operator secret in the environment variable
+`OPERATOR_KEY_SECRET`, the same value as the Worker secret of that name. Read
+it from 1Password for the one command, for example with `op run`. The scripts
+never print it. The route exists only while the Worker secret is set: unset,
+it answers 404 and the scripts store nothing.
 
 Save the full SHA-256 fingerprint from the output. Revoke the key by fingerprint:
 
@@ -400,8 +408,9 @@ Save the full SHA-256 fingerprint from the output. Revoke the key by fingerprint
 python scripts/revoke_api_key.py <fingerprint> --put
 ```
 
-Revocation marks the existing record inactive, so the Worker returns
-`key_revoked`. Neither command writes the secret to a file.
+Revocation marks the key revoked in the ledger key state and then in the KV
+record, so the Worker returns `key_revoked`. A revocation that stops between
+the two is finished by running the command again. Neither command writes the secret to a file.
 
 ### The MODEL-9 lesson, applied
 
