@@ -510,10 +510,21 @@ def test_auth_check_returns_only_status_without_data_or_usage(entry, data, monke
     env.X402_ENABLED = "true"
     env.CREDITS = ExplodingKV()
 
-    def no_ledger(*args):
-        pytest.fail("authentication must not open the credit ledger")
+    class KeyStateOnly:
+        """The ledger object answers the authoritative key state and nothing else."""
 
-    monkeypatch.setattr(entry.credits, "ledger_from_env", no_ledger)
+        def __init__(self):
+            self.reads = 0
+
+        async def key_state(self, fingerprint):
+            self.reads += 1
+            return None
+
+        def __getattr__(self, name):
+            pytest.fail(f"authentication must not use the credit ledger: {name}")
+
+    authority = KeyStateOnly()
+    monkeypatch.setattr(entry.credits, "ledger_from_env", lambda env: authority)
     for _ in range(12):
         response = _call(entry, env, _auth_request(key, header=header))
         assert response.status == 200
@@ -522,6 +533,7 @@ def test_auth_check_returns_only_status_without_data_or_usage(entry, data, monke
         assert not any(name.startswith("ratelimit") for name in response.headers)
     assert binding.values == before
     assert binding.ops == [("get", access_keys.storage_name(key))] * 12
+    assert authority.reads == 12
     assert data.reads == 0
 
 

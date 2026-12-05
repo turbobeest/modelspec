@@ -154,7 +154,7 @@ would be swapped behind.
 | 429 | `rate_limited` | a window is spent |
 | 500 | `tier_not_configured` | the key names a tier the table does not carry. Ours, not the caller's |
 | 500 | `access_not_configured` | a key was presented and no applicable tier-table source is available, including the generated bundle. Ours |
-| 503 | `access_store_not_configured` | a live key was presented and no `ACCESS` KV namespace is bound, so it cannot be checked. Refused, never served as anonymous |
+| 503 | `access_store_not_configured` | a live key was presented and no `ACCESS` KV namespace is bound, or the authoritative key state could not be read, so it cannot be checked. Refused, never served as anonymous. Retry later |
 | 400 | `sandbox_not_available` | a `test_` key on `/v1/policy-check`. The sandbox holds no synthetic policy data and touches no live data |
 
 `missing_api_key` only occurs with enforcement on. The table is
@@ -296,6 +296,25 @@ namespace was created 2026-09-18 and is bound in `wrangler.jsonc`. Production
 `ACCESS_ENFORCED=true` and `BILLING_ENABLED=true`; Checkout claim issues keys
 through MODEL-73. A presented live key is checked against the store. These
 configuration values do not describe the current inventory of issued keys.
+
+### Authoritative key state (MODEL-619)
+
+Whether a key is active is authoritative in the credit ledger Durable Object
+(`CREDITS`), not in KV. Claim and rotation run inside that object and write a
+key's state there first, then its KV record. KV is a cache of the record.
+
+Every presented live key is read from both, at the same time
+(`access_keys.resolve`):
+
+- revoked in either place: `403 key_revoked`;
+- active in the ledger and not yet in the local KV copy: served from the
+  ledger's record, so a newly claimed key works at once;
+- no ledger state (keys issued before this change): the KV record decides;
+- the ledger state cannot be read: `503 access_store_not_configured`, for
+  every presented live key whatever KV says. Sandbox and keyless requests do
+  not read key state and are unaffected.
+
+Tier changes are written to both, and never revive a revoked key.
 
 With no `ACCESS` binding the Worker would hand the gate `access_kv.UnboundKV`,
 which refuses every read. A presented live key is then refused 503

@@ -11,7 +11,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import access_keys as keys
-from access_keys import storage_name, storage_name_from_fingerprint
 import credits
 from access_config import AccessPolicy, PolicyError, load_policy
 from access_kv import CloudflareKV
@@ -56,13 +55,20 @@ def _within_redelivery(since: str, now: datetime) -> bool:
     return 0 <= credits._elapsed(since, now) <= credits.REDELIVERY_SECONDS
 
 
+def _authority(ledger: Any) -> Any:
+    """The ledger as the authoritative key state, or None when none is bound."""
+    if ledger is None or isinstance(ledger, credits.UnboundLedger):
+        return None
+    return ledger
+
+
 async def _still_live(kv: Any, ledger: Any, fingerprint_hex: str) -> bool:
     """A key may be shown again only while its row is active and it is unrotated.
 
     Claim and rotate run inside the ledger object, which reads the key row it
     wrote itself; a missing row is treated as revoked.
     """
-    record = await keys.lookup_fingerprint(kv, fingerprint_hex)
+    record = await keys.resolve_fingerprint(kv, fingerprint_hex, authority=ledger)
     if record is None or not record.active:
         return False
     moved = await ledger.rotation_state(credits.holder_from_fingerprint(fingerprint_hex))
@@ -402,7 +408,8 @@ async def link_current_checkout(kv: Any, stored: SubscriptionRecord, *,
             return "stale"
         attached = await attach_existing_key(
             kv, fingerprint_hex=key_fingerprint,
-            subscription_id=stored.subscription_id, tier=stored.tier, policy=policy)
+            subscription_id=stored.subscription_id, tier=stored.tier, policy=policy,
+            authority=_authority(ledger))
         if attached is not None:
             fields: dict[str, Any] = {
                 "key_fingerprint": key_fingerprint,
@@ -421,7 +428,8 @@ async def link_current_checkout(kv: Any, stored: SubscriptionRecord, *,
 
 async def attach_existing_key(kv: Any, *, fingerprint_hex: str,
                               subscription_id: str, tier: str,
-                              policy: AccessPolicy, set_tier: bool = True
+                              policy: AccessPolicy, set_tier: bool = True,
+                              authority: Any = None
                               ) -> keys.KeyRecord | None:
     """Point this subscription at an already-issued key. Does not mint.
 
@@ -434,7 +442,8 @@ async def attach_existing_key(kv: Any, *, fingerprint_hex: str,
     if record is None:
         return None
     if set_tier and record.tier != tier:
-        moved = await keys.set_tier(kv, fingerprint_hex, tier, policy=policy)
+        moved = await keys.set_tier(kv, fingerprint_hex, tier, policy=policy,
+                                    authority=authority)
         if moved is not None:
             record = moved
     ref_raw = await kv.get(keyref_name(fingerprint_hex))
@@ -455,6 +464,7 @@ async def record_entitlement(kv: Any, *, subscription_id: str, customer_id: str,
                              plan_name: str = "",
                              plan_credits: int = 0, key_fingerprint: str = "",
                              promote: bool = True,
+                             authority: Any = None,
                              ) -> tuple[str, SubscriptionRecord]:
     """Record (or refresh) the paid entitlement. Does not mint a key.
 
@@ -474,11 +484,12 @@ async def record_entitlement(kv: Any, *, subscription_id: str, customer_id: str,
         if bound and not existing.key_fingerprint:
             attached = await attach_existing_key(
                 kv, fingerprint_hex=bound, subscription_id=subscription_id,
-                tier=tier, policy=policy, set_tier=promote)
+                tier=tier, policy=policy, set_tier=promote, authority=authority)
         if promote and (existing.tier != tier or existing.status != STATUS_ACTIVE):
             target_fp = bound or existing.key_fingerprint
             if target_fp:
-                moved = await keys.set_tier(kv, target_fp, tier, policy=policy)
+                moved = await keys.set_tier(kv, target_fp, tier, policy=policy,
+                                            authority=authority)
                 if moved is None and attached is None:
                     return "missing_key", existing
             updated = replace(
@@ -532,7 +543,7 @@ async def record_entitlement(kv: Any, *, subscription_id: str, customer_id: str,
     if key_fingerprint:
         attached = await attach_existing_key(
             kv, fingerprint_hex=key_fingerprint, subscription_id=subscription_id,
-            tier=tier, policy=policy, set_tier=promote)
+            tier=tier, policy=policy, set_tier=promote, authority=authority)
         if attached is not None:
             stored = replace(stored, key_fingerprint=key_fingerprint,
                              key_id=attached.key_id, pending_monthly=0)
@@ -608,7 +619,8 @@ async def set_subscription_tier(kv: Any, subscription_id: str, tier: str, *,
         if current.tier == tier and not key_differs and not binding_moved:
             return "unchanged"
         if current.key_fingerprint:
-            updated = await keys.set_tier(kv, current.key_fingerprint, tier, policy=policy)
+            updated = await keys.set_tier(kv, current.key_fingerprint, tier, policy=policy,
+                                          authority=_authority(ledger))
             if updated is None:
                 return "missing_key"
         status = (STATUS_INACTIVE if tier == policy.billing.downgrade_tier
@@ -736,7 +748,7 @@ async def _consume_claim_serialized(kv: Any, session_id: str, *, now: datetime,
         fingerprint_hex = stored.key_fingerprint or session.key_fingerprint
         if pack and payment and payment.get("holder"):
             fingerprint_hex = str(payment["holder"]).removeprefix("key:")
-        record = await keys.lookup_fingerprint(kv, fingerprint_hex)
+        record = await keys.resolve_fingerprint(kv, fingerprint_hex, authority=ledger)
         if record is None:
             return None
         secret = ""
@@ -744,10 +756,10 @@ async def _consume_claim_serialized(kv: Any, session_id: str, *, now: datetime,
         nonce = str(selected.get("nonce") or "") if selected is not None else ""
         if selected is not None and not nonce:
             previous_fp = selected["holder"].removeprefix("key:")
-            previous = await keys.lookup_fingerprint(kv, previous_fp)
-            if previous is not None:
-                await kv.put(storage_name_from_fingerprint(previous_fp),
-                             json.dumps(replace(previous, active=False).to_json()))
+            # Revoked in the authoritative store first, whether or not this
+            # location's cache holds its record yet.
+            await ledger.retire_key_state(previous_fp, "claim-reissue")
+            await keys.revoke_fingerprint(kv, previous_fp, authority=ledger)
         if not nonce:
             nonce = secrets.token_hex(32)
         secret = _claim_secret(policy, nonce)
@@ -776,15 +788,16 @@ async def _consume_claim_serialized(kv: Any, session_id: str, *, now: datetime,
                             kind="pack" if pack else "monthly", units=amount, tx=session_id)
 
     if not bound:
-        await kv.put(storage_name(secret), json.dumps(record.to_json()))
+        await keys.store(kv, fingerprint_hex, record, authority=ledger)
     elif needs_attachment:
         await attach_existing_key(
             kv, fingerprint_hex=fingerprint_hex, subscription_id=subscription_id,
-            tier=stored.tier, policy=policy)
+            tier=stored.tier, policy=policy, authority=_authority(ledger))
     if bound and pack:
         mapping = _pack_mapping(session, policy)
         if mapping is not None:
-            await keys.set_tier(kv, fingerprint_hex, mapping.tier, policy=policy)
+            await keys.set_tier(kv, fingerprint_hex, mapping.tier, policy=policy,
+                                authority=_authority(ledger))
     else:
         await _write_sub(kv, replace(
             stored, pending_monthly=0 if pack else stored.pending_monthly))
@@ -851,7 +864,7 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
     holder = credits.holder_from_fingerprint(fingerprint_hex)
     transition = await ledger.rotation_state(holder)
     if transition is None:
-        record = await keys.lookup(kv, current_key)
+        record = await keys.resolve(kv, current_key, authority=ledger)
         if record is None or not record.active:
             return None
         ref_raw = await kv.get(keyref_name(fingerprint_hex))
@@ -879,11 +892,14 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
     new_fp = keys.fingerprint(secret)
     issued = replace(record, key_id=keys.key_id(secret),
                      created_at=transition["created_at"], active=True)
+    rotation_mark = "rotation:" + keys.fingerprint(transition["nonce"])
     if transition["stage"] == "prepared":
-        current = await keys.lookup(kv, current_key)
+        current = await keys.resolve(kv, current_key, authority=ledger)
         if current is not None and not current.active:
             # Revoked since this rotation was prepared: never resurrect it
-            # through a successor.
+            # through a successor. (A rotation that stopped after its own
+            # ledger move resumes from the persisted `transferred` stage and
+            # does not come through here.)
             return None
         if current is not None:
             record = current
@@ -925,16 +941,21 @@ async def _rotate_serialized(kv: Any, current_key: str, *, now: datetime,
             issued = replace(issued, tier=tier)
             if sub.status == STATUS_INACTIVE and entitled is not True:
                 await ledger.clear_monthly(holder)
-        await kv.put(storage_name(secret), json.dumps(issued.to_json()))
+        await keys.store(kv, new_fp, issued, authority=ledger)
         await _write_keyref(kv, new_fp, transition["subscription_id"])
         if owns_subscription:
             await ledger.note_key_binding(holder, new_fp)
             await _write_sub(kv, replace(sub, key_fingerprint=new_fp,
                                         key_id=issued.key_id))
         await ledger.transfer(holder, credits.holder_from_fingerprint(new_fp))
+        # The next ledger call revokes the old key in the authoritative store.
+        # These are two calls, not one write. `transfer` persists the
+        # `transferred` stage, so if the rotation stops between them a retry
+        # resumes after the move and the revocation below writes the row.
+        await ledger.retire_key_state(fingerprint_hex, rotation_mark)
         transition = {**transition, "stage": "transferred"}
-    await kv.put(storage_name(current_key),
-                 json.dumps(replace(record, active=False).to_json()))
+    await keys.store(kv, fingerprint_hex, replace(record, active=False),
+                     authority=ledger)
     completed: dict[str, Any] = {"stage": "complete"}
     if transition.get("retry"):
         # Only a rotation started with an Idempotency-Key can be redelivered.
@@ -959,27 +980,22 @@ def _rotation_secret(policy: AccessPolicy, current_key: str, nonce: str) -> str:
 
 
 async def _retire_voided_key(kv: Any, void_fp: str, live_fp: str,
-                             subscription_id: str) -> None:
+                             subscription_id: str, *, ledger: Any = None) -> None:
     """After the ledger moved a purchase to its replacement: point the
     subscription at the live key and revoke the voided key's row. Idempotent."""
     if subscription_id:
-        live = await keys.lookup_fingerprint(kv, live_fp)
+        live = await keys.resolve_fingerprint(kv, live_fp, authority=ledger)
         await _write_keyref(kv, live_fp, subscription_id)
         sub = await load_subscription(kv, subscription_id)
         if sub is not None and sub.key_fingerprint == void_fp and live is not None:
             await _write_sub(kv, replace(sub, key_fingerprint=live_fp, key_id=live.key_id))
-    voided = await keys.lookup_fingerprint(kv, void_fp)
-    if voided is not None and voided.active:
-        await kv.put(storage_name_from_fingerprint(void_fp),
-                     json.dumps(replace(voided, active=False).to_json()))
+    await keys.revoke_fingerprint(kv, void_fp, authority=ledger)
 
 
-async def _drop_unfinished(kv: Any, secret: str) -> None:
+async def _drop_unfinished(kv: Any, secret: str, *, ledger: Any = None) -> None:
     """Revoke the row of a replacement that will never be finished. Nobody
     holds its key: it was never returned."""
-    orphan = await keys.lookup(kv, secret)
-    if orphan is not None and orphan.active:
-        await kv.put(storage_name(secret), json.dumps(replace(orphan, active=False).to_json()))
+    await keys.revoke(kv, secret, authority=ledger)
 
 
 async def _replace_claimed_key(kv: Any, ledger: Any, payment_id: str,
@@ -990,8 +1006,10 @@ async def _replace_claimed_key(kv: Any, ledger: Any, payment_id: str,
 
     A key is shown once (ToS): a retry never shows the earlier key again.
     It mints a replacement and revokes the earlier key, so a buyer whose
-    reply was lost still ends with exactly one working key. The ledger moves
-    the funds and retires the earlier key in one write. The retry checks (the
+    reply was lost still ends with exactly one working key. One ledger write
+    moves the funds and records the earlier key as void; the next ledger call
+    revokes its key state, and a retry finishes that if the claim stopped
+    between the two. The retry checks (the
     window, the earlier key unused, unrevoked and unrotated) apply on every
     path, a resumed replacement included; a replacement that fails them is
     dropped, never finished. A used key is never revoked: the retry is
@@ -1002,7 +1020,8 @@ async def _replace_claimed_key(kv: Any, ledger: Any, payment_id: str,
         return None
     old_fp = holder.removeprefix("key:")
     if selected.get("void"):
-        await _retire_voided_key(kv, str(selected["void"]), old_fp, subscription_id)
+        await _retire_voided_key(kv, str(selected["void"]), old_fp, subscription_id,
+                                 ledger=ledger)
         await ledger.clear_claim_void(payment_id)
         stored = await load_subscription(kv, subscription_id) or stored
     reissue = str(selected.get("reissue") or "")
@@ -1013,7 +1032,7 @@ async def _replace_claimed_key(kv: Any, ledger: Any, payment_id: str,
             or (stored.key_fingerprint or "") != old_fp
             or not await _still_live(kv, ledger, old_fp)):
         if reissue:
-            await _drop_unfinished(kv, _claim_secret(policy, reissue))
+            await _drop_unfinished(kv, _claim_secret(policy, reissue), ledger=ledger)
         # The window is over for good: keep only the stage.
         await ledger.drop_claim_nonce(payment_id)
         return None
@@ -1023,18 +1042,22 @@ async def _replace_claimed_key(kv: Any, ledger: Any, payment_id: str,
             return None
     secret = _claim_secret(policy, reissue)
     new_fp = keys.fingerprint(secret)
-    old_record = await keys.lookup_fingerprint(kv, old_fp)
+    old_record = await keys.resolve_fingerprint(kv, old_fp, authority=ledger)
     template = old_record or keys.KeyRecord(
         key_id="", tier=stored.tier,
         owner=f"stripe:{stored.customer_id or subscription_id}", created_at="",
         label=(subscription_id if subscription_id.startswith("pack:")
                else f"subscription:{subscription_id}"))
     record = replace(template, key_id=keys.key_id(secret), created_at=at, active=True)
-    await kv.put(storage_name(secret), json.dumps(record.to_json()))
+    await keys.store(kv, new_fp, record, authority=ledger)
     if not await ledger.reissue_claim(payment_id, credits.holder_from_fingerprint(new_fp), at):
-        await _drop_unfinished(kv, secret)
+        await _drop_unfinished(kv, secret, ledger=ledger)
         return None
-    await _retire_voided_key(kv, old_fp, new_fp, subscription_id)
+    # A separate ledger call from the move. `reissue_claim` records the earlier
+    # key as `void`; if the claim stops before this line, the next retry
+    # revokes it through `_retire_voided_key` before anything else.
+    await ledger.retire_key_state(old_fp, "claim-retry")
+    await _retire_voided_key(kv, old_fp, new_fp, subscription_id, ledger=ledger)
     await ledger.clear_claim_void(payment_id)
     current = replace(stored, key_fingerprint=new_fp, key_id=record.key_id)
     return ClaimResult(record=replace(current, pending_monthly=0), issued=secret,
@@ -1062,7 +1085,7 @@ async def _redeliver_rotation(kv: Any, current_key: str, holder: str,
         void_fp = str(transition["void"])
         ref_raw = await kv.get(keyref_name(void_fp))
         sub_id = KeyRef.from_json(ref_raw).subscription_id if ref_raw else ""
-        await _retire_voided_key(kv, void_fp, live_fp, sub_id)
+        await _retire_voided_key(kv, void_fp, live_fp, sub_id, ledger=ledger)
         await ledger.clear_rotation_void(holder)
     stored = str(transition.get("retry") or "")
     if not nonce or not stored:
@@ -1076,7 +1099,8 @@ async def _redeliver_rotation(kv: Any, current_key: str, holder: str,
             or not _within_redelivery(str(transition.get("completed_at") or ""), now)
             or not await _still_live(kv, ledger, previous_fp)):
         if reissue:
-            await _drop_unfinished(kv, _rotation_secret(policy, current_key, reissue))
+            await _drop_unfinished(
+                kv, _rotation_secret(policy, current_key, reissue), ledger=ledger)
         await ledger.end_redelivery(holder)
         return None
     if not reissue:
@@ -1085,17 +1109,20 @@ async def _redeliver_rotation(kv: Any, current_key: str, holder: str,
             return None
     secret = _rotation_secret(policy, current_key, reissue)
     new_fp = keys.fingerprint(secret)
-    previous = await keys.lookup_fingerprint(kv, previous_fp)
+    previous = await keys.resolve_fingerprint(kv, previous_fp, authority=ledger)
     template = previous or keys.KeyRecord.from_json(json.dumps(transition["key_record"]))
     issued = replace(template, key_id=keys.key_id(secret), created_at=at, active=True)
     ref_raw = await kv.get(keyref_name(previous_fp))
     subscription_id = KeyRef.from_json(ref_raw).subscription_id if ref_raw else ""
-    await kv.put(storage_name(secret), json.dumps(issued.to_json()))
+    await keys.store(kv, new_fp, issued, authority=ledger)
     if not await ledger.reissue_rotation(holder, credits.holder_from_fingerprint(previous_fp),
                                          credits.holder_from_fingerprint(new_fp), at):
-        await _drop_unfinished(kv, secret)
+        await _drop_unfinished(kv, secret, ledger=ledger)
         return None
-    await _retire_voided_key(kv, previous_fp, new_fp, subscription_id)
+    # A separate ledger call from the move; a stop here is repaired by the
+    # next retry, which revokes the recorded `void` key first.
+    await ledger.retire_key_state(previous_fp, "rotation-retry")
+    await _retire_voided_key(kv, previous_fp, new_fp, subscription_id, ledger=ledger)
     await ledger.clear_rotation_void(holder)
     return secret, issued
 

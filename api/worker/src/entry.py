@@ -599,6 +599,15 @@ def _access_store(env):
     return access_kv.CloudflareKV(binding)
 
 
+def _key_authority(env):
+    """The authoritative key state: the ledger Durable Object, or None unbound.
+
+    KV holds a cache of each key record. Revocation and new keys are written
+    to the ledger object first, and every keyed request reads both.
+    """
+    return billing.key_authority(credits.ledger_from_env(env))
+
+
 def _billing_unconfigured(service_commit: str):
     """The tier table is missing, so Checkout/webhook cannot map a price."""
     outcome = billing._refusal(
@@ -1017,7 +1026,7 @@ class Default(WorkerEntrypoint):
             outcome = await access.gate(
                 api_key=access_keys.extract(lambda name: request.headers.get(name)),
                 enforced=True, require_key=True, require_live_data=True,
-                kv=_access_store(self.env),
+                kv=_access_store(self.env), authority=_key_authority(self.env),
                 load_policy=lambda: access_config.load_policy(self.env),
                 anonymous=authenticated, live=authenticated,
                 sandbox=lambda: access.refusal(
@@ -1095,6 +1104,7 @@ class Default(WorkerEntrypoint):
                         api_key=api_key,
                         enforced=access.enforcement(getattr(self.env, ACCESS_ENFORCED_VAR, None)),
                         kv=_access_store(self.env), load_policy=lambda: access_config.load_policy(self.env),
+                        authority=_key_authority(self.env),
                         anonymous=allowed, live=allowed,
                         sandbox=lambda: access.refusal(access.SANDBOX_NOT_AVAILABLE, "Use a live key for vocabulary.", envelope={}),
                         skip_limits=skip_catalog_limits,
@@ -1427,7 +1437,7 @@ class Default(WorkerEntrypoint):
             api_key=access_keys.extract(lambda name: request.headers.get(name)),
             enforced=access.enforcement(getattr(self.env, ACCESS_ENFORCED_VAR, None)),
             require_key=require_key,
-            kv=_access_store(self.env),
+            kv=_access_store(self.env), authority=_key_authority(self.env),
             load_policy=lambda: access_config.load_policy(self.env),
             anonymous=anonymous, live=live, sandbox=sandbox, envelope=envelope,
             limits_for=self._limits_for(api_key),
@@ -1851,7 +1861,8 @@ class Default(WorkerEntrypoint):
                 return _json_response(*x402._error(
                     envelope, 401, x402.MISSING_HOLDER,
                     "A credit balance requires an active live API key."))
-            record = await access_keys.lookup(_access_store(self.env), api_key)
+            record = await access_keys.resolve(
+                _access_store(self.env), api_key, authority=_key_authority(self.env))
         except Exception:
             return _json_response(*x402._error(
                 envelope, 503, x402.CREDITS_STORE_NOT_CONFIGURED,
@@ -1989,7 +2000,8 @@ class Default(WorkerEntrypoint):
             secret=str(getattr(self.env, STRIPE_SECRET_KEY_VAR, "") or "") or None,
             origin=origin, kv=kv, policy=policy, service_commit=service_commit,
             http=_stripe_http,
-            api_key=access_keys.extract(lambda name: header(name)))
+            api_key=access_keys.extract(lambda name: header(name)),
+            authority=_key_authority(self.env))
         return _json_response(outcome.status, outcome.body, outcome.headers)
 
     async def _rank(self, payload, service_commit: str, origin: str):
