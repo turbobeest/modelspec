@@ -1215,8 +1215,9 @@ async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
                  idempotency_key: str | None = None) -> Outcome:
     """Not gated by `BILLING_ENABLED`: an existing key holder must always be able to rotate.
 
-    MODEL-618: with an `Idempotency-Key`, a retry that presents the same key
-    and header within the redelivery window gets the same new key.
+    MODEL-618: with an `Idempotency-Key` (16 to 255 characters), a retry
+    that presents the same key and header within the window gets a fresh new
+    key, and the previous, never-used new key is revoked.
     """
     endpoint = "billing.rotate"
     if isinstance(kv, UnboundKV):
@@ -1232,9 +1233,13 @@ async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
         return _refusal(
             INVALID_REQUEST, "sandbox keys are not stored and cannot be rotated",
             service_commit=service_commit, endpoint=endpoint)
-    if idempotency_key is not None and len(str(idempotency_key).strip()) > 255:
+    retry_header = str(idempotency_key or "").strip()
+    if retry_header and not (
+            store.RETRY_KEY_MIN <= len(retry_header) <= store.RETRY_KEY_MAX):
         return _refusal(
-            INVALID_REQUEST, "Idempotency-Key is at most 255 characters",
+            INVALID_REQUEST,
+            f"Idempotency-Key must be {store.RETRY_KEY_MIN} to {store.RETRY_KEY_MAX} "
+            "characters; use a random value, such as a UUID",
             service_commit=service_commit, endpoint=endpoint)
     try:
         record = await keys.lookup(kv, key)

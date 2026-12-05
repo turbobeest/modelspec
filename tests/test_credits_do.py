@@ -1115,8 +1115,8 @@ def test_the_object_drops_claim_and_rotation_nonces_when_the_window_ends():
     assert state.payments["claim:fresh"]["claim"]["nonce"] == "a" * 64
     assert state.payments["claim:stale"]["claim"] == {"stage": "complete"}
     assert state.payments["claim:open"]["claim"]["nonce"] == "c" * 64
-    # A replacement already started is left to finish.
-    assert state.payments["claim:resuming"]["claim"]["reissue"] == "f" * 64
+    # An unfinished replacement ends with its window: dropped, never finished.
+    assert state.payments["claim:resuming"]["claim"] == {"stage": "complete"}
     assert state.accounts["key:r-fresh"].rotation["nonce"] == "d"
     assert state.accounts["key:r-stale"].rotation == {"stage": "complete"}
 
@@ -1173,12 +1173,12 @@ def test_a_lost_rotate_reply_is_redelivered_through_the_object():
         await ledger.set_monthly(holder, 100, "in_rotate_do", "Solo")
         first = await billing.rotate(api_key=key, kv=kv, policy=policy, now=now,
                                      service_commit="test", ledger=ledger,
-                                     idempotency_key="do-retry")
+                                     idempotency_key="do-retry-0123456789")
         assert first.status == 200
         restarted = _ledger(credits_do.CreditsObject(ctx, env))
         retry = await billing.rotate(api_key=key, kv=kv, policy=policy, now=now,
                                      service_commit="test", ledger=restarted,
-                                     idempotency_key="do-retry")
+                                     idempotency_key="do-retry-0123456789")
         assert retry.status == 200 and retry.body["key"] != first.body["key"]
         assert not (await access_keys.lookup(kv, first.body["key"])).active
         assert first.body["key"] not in json.dumps(ctx.storage.sql.table)
@@ -1188,7 +1188,7 @@ def test_a_lost_rotate_reply_is_redelivered_through_the_object():
         assert (await restarted.reserve(new_holder, 1)).ok
         again = await billing.rotate(api_key=key, kv=kv, policy=policy, now=now,
                                      service_commit="test", ledger=restarted,
-                                     idempotency_key="do-retry")
+                                     idempotency_key="do-retry-0123456789")
         assert again.status == 403
         assert await restarted.rotation_state(holder) == {"stage": "complete"}
     asyncio.run(scenario())

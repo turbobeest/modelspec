@@ -818,6 +818,27 @@ def _completed_claim(claim: dict[str, Any] | None) -> dict[str, Any]:
     return done
 
 
+def _ended_claim(claim: dict[str, Any]) -> dict[str, Any]:
+    ended: dict[str, Any] = {"stage": "complete"}
+    if claim.get("void"):
+        ended.update(void=claim["void"], holder=claim.get("holder", ""))
+    return ended
+
+
+def _ended_rotation(rotation: dict[str, Any]) -> dict[str, Any]:
+    ended: dict[str, Any] = {"stage": "complete"}
+    if rotation.get("void"):
+        ended["void"] = rotation["void"]
+    return ended
+
+
+def _in_window(since: Any, at: str) -> bool:
+    if not since:
+        return False
+    clock = datetime.fromisoformat(at.replace("Z", "+00:00")) if at else datetime.now(UTC)
+    return 0 <= _elapsed(str(since), clock) <= REDELIVERY_SECONDS
+
+
 @dataclass
 class LedgerState:
     """The whole ledger. One object, so every mutation is ordered against every other."""
@@ -879,7 +900,11 @@ class LedgerState:
             "holder": holder, "units": int(units), "tx": tx,
             "kind": "pack", "source": source, "expires_at": expiry,
         }
-        self._acc(holder).packs.append(_PackGrant(
+        acc = self._acc(holder)
+        # A top-up bought with this key proves it is in the buyer's hands:
+        # no retry may replace it any more (MODEL-618).
+        self._first_draw(acc)
+        acc.packs.append(_PackGrant(
             grant_id=payment_id, remaining=int(units),
             expires_at=expiry, source=source or "pack"))
         return CreditResult(True, "", int(units))
@@ -952,37 +977,37 @@ class LedgerState:
         rec.pop("pending", None)
 
     def drop_claim_nonce(self, payment_id: str) -> None:
+        """End a claim's replacement window, and drop any unfinished
+        replacement (MODEL-618). A pending cleanup of a voided key is kept."""
         rec = self.payments.get(payment_id)
         if not rec:
             return
         claim = rec.get("claim")
-        if not isinstance(claim, dict) or claim.get("reissue") or not (
-                claim.get("nonce") or claim.get("shown_at")):
+        if not isinstance(claim, dict) or not (
+                claim.get("nonce") or claim.get("shown_at") or claim.get("reissue")):
             return
-        # Also ends a replacement window (MODEL-618): only the stage is kept.
-        rec["claim"] = {"stage": "complete"}
+        rec["claim"] = _ended_claim(claim)
         rec.pop("pending", None)
 
     def expire_redelivery(self, now: datetime | None = None) -> None:
         """End replacement windows that have run out (MODEL-618).
 
-        A replacement already started is left to finish, so a buyer is never
-        stranded halfway. A rotation nonce needs the old key to derive
-        anything; it is dropped with the window.
+        An unfinished replacement is dropped with its window, never completed
+        later. Only a pending cleanup of a key already voided is kept.
         """
         clock = now or datetime.now(UTC)
         for rec in self.payments.values():
             claim = rec.get("claim")
             if (isinstance(claim, dict) and claim.get("stage") == "complete"
-                    and claim.get("shown_at") and not claim.get("reissue")
+                    and claim.get("shown_at")
                     and _elapsed(claim["shown_at"], clock) > REDELIVERY_SECONDS):
-                rec["claim"] = {"stage": "complete"}
+                rec["claim"] = _ended_claim(claim)
         for acc in self.accounts.values():
             rotation = acc.rotation
             if (isinstance(rotation, dict) and rotation.get("stage") == "complete"
-                    and rotation.get("completed_at") and not rotation.get("reissue")
+                    and rotation.get("completed_at")
                     and _elapsed(rotation["completed_at"], clock) > REDELIVERY_SECONDS):
-                acc.rotation = {"stage": "complete"}
+                acc.rotation = _ended_rotation(rotation)
 
     def note_claim_shown(self, payment_id: str, shown_at: str) -> None:
         """The key was shown: drop its nonce and open the replacement window.
@@ -1410,7 +1435,7 @@ class LedgerState:
         acc = self.accounts.get(holder)
         if acc is not None and acc.rotation is not None and (
                 acc.rotation.get("stage") == "complete"):
-            acc.rotation = {"stage": "complete"}
+            acc.rotation = _ended_rotation(acc.rotation)
 
     def _first_draw(self, acc: _Account) -> None:
         """The new key reached a paid call (even a refused one): it is in the
@@ -1439,52 +1464,79 @@ class LedgerState:
             acc.bound_fingerprint = new_fp
         acc.issued_by = issued_by
 
-    def begin_claim_reissue(self, payment_id: str, nonce: str) -> str:
-        """Record the nonce of a replacement claim key; resume any started one."""
+    def begin_claim_reissue(self, payment_id: str, nonce: str, at: str = "") -> str:
+        """Record the nonce of a replacement claim key, or return the one
+        already started. Refused for a used key or after the window."""
         claim = (self.payments.get(payment_id) or {}).get("claim")
-        if not isinstance(claim, dict) or claim.get("stage") != "complete":
+        if (not isinstance(claim, dict) or claim.get("stage") != "complete"
+                or claim.get("used") or not _in_window(claim.get("shown_at"), at)):
             return ""
         if not claim.get("reissue"):
             claim["reissue"] = str(nonce)
         return str(claim["reissue"])
 
-    def reissue_claim(self, payment_id: str, new_holder: str) -> bool:
-        """One write: the funds move to the replacement and the old key funds
-        nothing (it becomes an alias). The nonce is dropped again."""
+    def reissue_claim(self, payment_id: str, new_holder: str, at: str = "") -> bool:
+        """One write: the funds move to the replacement and the earlier key
+        funds nothing (it becomes an alias). Refused, and the unfinished
+        replacement dropped, if the earlier key was used or the window ended.
+        The earlier key's hash stays as `void` until its row is revoked."""
         rec = self.payments.get(payment_id) or {}
         claim = rec.get("claim")
         if not isinstance(claim, dict) or not claim.get("reissue"):
             return False
+        if claim.get("used") or not _in_window(claim.get("shown_at"), at):
+            claim.pop("reissue", None)
+            return False
         old = str(claim.get("holder") or "")
         if old and old != new_holder:
             self._move_issue(old, new_holder, f"claim:{payment_id}")
+            claim["void"] = old.removeprefix("key:")
         claim["holder"] = new_holder
         rec["holder"] = new_holder
         claim.pop("reissue", None)
-        claim.pop("used", None)
         return True
 
-    def begin_rotation_reissue(self, holder: str, nonce: str) -> str:
+    def clear_claim_void(self, payment_id: str) -> None:
+        claim = (self.payments.get(payment_id) or {}).get("claim")
+        if isinstance(claim, dict):
+            claim.pop("void", None)
+            if set(claim) <= {"stage", "holder"}:
+                claim.pop("holder", None)
+
+    def begin_rotation_reissue(self, holder: str, nonce: str, at: str = "") -> str:
         acc = self.accounts.get(holder)
         rotation = acc.rotation if acc is not None else None
-        if not isinstance(rotation, dict) or rotation.get("stage") != "complete":
+        if (not isinstance(rotation, dict) or rotation.get("stage") != "complete"
+                or not rotation.get("nonce") or rotation.get("used")
+                or not _in_window(rotation.get("completed_at"), at)):
             return ""
         if not rotation.get("reissue"):
             rotation["reissue"] = str(nonce)
         return str(rotation["reissue"])
 
-    def reissue_rotation(self, holder: str, previous: str, new_holder: str) -> bool:
+    def reissue_rotation(self, holder: str, previous: str, new_holder: str,
+                         at: str = "") -> bool:
         """One write: the never-used successor's account moves to its
-        replacement, which the old key's rotation now names."""
+        replacement, which the old key's rotation now names. Refused, and the
+        unfinished replacement dropped, if that successor was used or the
+        window ended."""
         acc = self.accounts.get(holder)
         rotation = acc.rotation if acc is not None else None
         if not isinstance(rotation, dict) or not rotation.get("reissue"):
             return False
+        if rotation.get("used") or not _in_window(rotation.get("completed_at"), at):
+            rotation.pop("reissue", None)
+            return False
         if previous and previous != new_holder:
             self._move_issue(previous, new_holder, f"rotation:{holder}")
+            rotation["void"] = previous.removeprefix("key:")
         rotation["nonce"] = rotation.pop("reissue")
-        rotation.pop("used", None)
         return True
+
+    def clear_rotation_void(self, holder: str) -> None:
+        acc = self.accounts.get(holder)
+        if acc is not None and isinstance(acc.rotation, dict):
+            acc.rotation.pop("void", None)
 
     def reserve(self, holder: str, units: int = 1, now: str = "",
                 overage_cap: int = 0) -> ReserveResult:
@@ -2017,14 +2069,21 @@ class Ledger(Protocol):
 
     async def end_redelivery(self, holder: str) -> None: ...
 
-    async def begin_claim_reissue(self, payment_id: str, nonce: str) -> str: ...
+    async def begin_claim_reissue(self, payment_id: str, nonce: str,
+                                  at: str = "") -> str: ...
 
-    async def reissue_claim(self, payment_id: str, new_holder: str) -> bool: ...
+    async def reissue_claim(self, payment_id: str, new_holder: str,
+                            at: str = "") -> bool: ...
 
-    async def begin_rotation_reissue(self, holder: str, nonce: str) -> str: ...
+    async def clear_claim_void(self, payment_id: str) -> None: ...
+
+    async def begin_rotation_reissue(self, holder: str, nonce: str,
+                                     at: str = "") -> str: ...
 
     async def reissue_rotation(self, holder: str, previous: str,
-                               new_holder: str) -> bool: ...
+                               new_holder: str, at: str = "") -> bool: ...
+
+    async def clear_rotation_void(self, holder: str) -> None: ...
 
     async def settlement(self, holder: str, reservation_id: int) -> str: ...
 
@@ -2160,22 +2219,33 @@ class MemoryLedger:
         async with self._lock:
             self.state.end_redelivery(holder)
 
-    async def begin_claim_reissue(self, payment_id: str, nonce: str) -> str:
+    async def begin_claim_reissue(self, payment_id: str, nonce: str,
+                                  at: str = "") -> str:
         async with self._lock:
-            return self.state.begin_claim_reissue(payment_id, nonce)
+            return self.state.begin_claim_reissue(payment_id, nonce, at)
 
-    async def reissue_claim(self, payment_id: str, new_holder: str) -> bool:
+    async def reissue_claim(self, payment_id: str, new_holder: str,
+                            at: str = "") -> bool:
         async with self._lock:
-            return self.state.reissue_claim(payment_id, new_holder)
+            return self.state.reissue_claim(payment_id, new_holder, at)
 
-    async def begin_rotation_reissue(self, holder: str, nonce: str) -> str:
+    async def clear_claim_void(self, payment_id: str) -> None:
         async with self._lock:
-            return self.state.begin_rotation_reissue(holder, nonce)
+            self.state.clear_claim_void(payment_id)
+
+    async def begin_rotation_reissue(self, holder: str, nonce: str,
+                                     at: str = "") -> str:
+        async with self._lock:
+            return self.state.begin_rotation_reissue(holder, nonce, at)
 
     async def reissue_rotation(self, holder: str, previous: str,
-                               new_holder: str) -> bool:
+                               new_holder: str, at: str = "") -> bool:
         async with self._lock:
-            return self.state.reissue_rotation(holder, previous, new_holder)
+            return self.state.reissue_rotation(holder, previous, new_holder, at)
+
+    async def clear_rotation_void(self, holder: str) -> None:
+        async with self._lock:
+            self.state.clear_rotation_void(holder)
 
     async def settlement(self, holder: str, reservation_id: int) -> str:
         async with self._lock:
@@ -2397,17 +2467,26 @@ class UnboundLedger:
     async def end_redelivery(self, holder: str) -> None:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
-    async def begin_claim_reissue(self, payment_id: str, nonce: str) -> str:
+    async def begin_claim_reissue(self, payment_id: str, nonce: str,
+                                  at: str = "") -> str:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
-    async def reissue_claim(self, payment_id: str, new_holder: str) -> bool:
+    async def reissue_claim(self, payment_id: str, new_holder: str,
+                            at: str = "") -> bool:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
-    async def begin_rotation_reissue(self, holder: str, nonce: str) -> str:
+    async def clear_claim_void(self, payment_id: str) -> None:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
+    async def begin_rotation_reissue(self, holder: str, nonce: str,
+                                     at: str = "") -> str:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
     async def reissue_rotation(self, holder: str, previous: str,
-                               new_holder: str) -> bool:
+                               new_holder: str, at: str = "") -> bool:
+        raise StoreNotConfigured("CREDITS Durable Object is not bound")
+
+    async def clear_rotation_void(self, holder: str) -> None:
         raise StoreNotConfigured("CREDITS Durable Object is not bound")
 
     async def settlement(self, holder: str, reservation_id: int) -> str:
@@ -2584,18 +2663,28 @@ class DurableLedger:
     async def end_redelivery(self, holder: str) -> None:
         await self._call("end_redelivery", holder)
 
-    async def begin_claim_reissue(self, payment_id: str, nonce: str) -> str:
-        return str(await self._call("begin_claim_reissue", payment_id, nonce))
+    async def begin_claim_reissue(self, payment_id: str, nonce: str,
+                                  at: str = "") -> str:
+        return str(await self._call("begin_claim_reissue", payment_id, nonce, at))
 
-    async def reissue_claim(self, payment_id: str, new_holder: str) -> bool:
-        return bool(await self._call("reissue_claim", payment_id, new_holder))
+    async def reissue_claim(self, payment_id: str, new_holder: str,
+                            at: str = "") -> bool:
+        return bool(await self._call("reissue_claim", payment_id, new_holder, at))
 
-    async def begin_rotation_reissue(self, holder: str, nonce: str) -> str:
-        return str(await self._call("begin_rotation_reissue", holder, nonce))
+    async def clear_claim_void(self, payment_id: str) -> None:
+        await self._call("clear_claim_void", payment_id)
+
+    async def begin_rotation_reissue(self, holder: str, nonce: str,
+                                     at: str = "") -> str:
+        return str(await self._call("begin_rotation_reissue", holder, nonce, at))
 
     async def reissue_rotation(self, holder: str, previous: str,
-                               new_holder: str) -> bool:
-        return bool(await self._call("reissue_rotation", holder, previous, new_holder))
+                               new_holder: str, at: str = "") -> bool:
+        return bool(await self._call("reissue_rotation", holder, previous,
+                                     new_holder, at))
+
+    async def clear_rotation_void(self, holder: str) -> None:
+        await self._call("clear_rotation_void", holder)
 
     async def settlement(self, holder: str, reservation_id: int) -> str:
         return str(await self._call("settlement", holder, int(reservation_id)))

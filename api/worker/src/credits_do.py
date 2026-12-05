@@ -84,30 +84,42 @@ class CreditsObject(DurableObject):
         state.end_redelivery(str(holder))
         self._save(state)
 
-    async def begin_claim_reissue(self, payment_id: str, nonce: str) -> str:
+    async def begin_claim_reissue(self, payment_id: str, nonce: str, at: str = "") -> str:
         state = self._stored()
-        result = state.begin_claim_reissue(str(payment_id), str(nonce))
+        result = state.begin_claim_reissue(str(payment_id), str(nonce), str(at or ""))
         self._save(state)
         return result
 
-    async def reissue_claim(self, payment_id: str, new_holder: str) -> bool:
-        """One ledger write: funds move, the old key funds nothing (MODEL-618)."""
+    async def reissue_claim(self, payment_id: str, new_holder: str, at: str = "") -> bool:
+        """One ledger write: funds move, the earlier key funds nothing (MODEL-618)."""
         state = self._stored()
-        ok = state.reissue_claim(str(payment_id), str(new_holder))
+        ok = state.reissue_claim(str(payment_id), str(new_holder), str(at or ""))
         self._save(state)
         return ok
 
-    async def begin_rotation_reissue(self, holder: str, nonce: str) -> str:
+    async def clear_claim_void(self, payment_id: str) -> None:
         state = self._stored()
-        result = state.begin_rotation_reissue(str(holder), str(nonce))
+        state.clear_claim_void(str(payment_id))
+        self._save(state)
+
+    async def begin_rotation_reissue(self, holder: str, nonce: str, at: str = "") -> str:
+        state = self._stored()
+        result = state.begin_rotation_reissue(str(holder), str(nonce), str(at or ""))
         self._save(state)
         return result
 
-    async def reissue_rotation(self, holder: str, previous: str, new_holder: str) -> bool:
+    async def reissue_rotation(self, holder: str, previous: str, new_holder: str,
+                               at: str = "") -> bool:
         state = self._stored()
-        ok = state.reissue_rotation(str(holder), str(previous), str(new_holder))
+        ok = state.reissue_rotation(str(holder), str(previous), str(new_holder),
+                                    str(at or ""))
         self._save(state)
         return ok
+
+    async def clear_rotation_void(self, holder: str) -> None:
+        state = self._stored()
+        state.clear_rotation_void(str(holder))
+        self._save(state)
 
     async def settlement(self, holder: str, reservation_id: int) -> str:
         """Read-only: what became of one reservation (MODEL-617)."""

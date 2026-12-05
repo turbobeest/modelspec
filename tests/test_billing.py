@@ -4010,3 +4010,112 @@ def test_an_oversized_idempotency_key_is_refused_before_rotation(policy):
         assert (await keys.lookup(kv, key)).active
         assert await ledger.rotation_state(_billing_holder(key)) is None
     run(scenario())
+
+
+
+class _DiesBeforeReplacing(credits.MemoryLedger):
+    """The Worker stops after recording a replacement nonce, before the move."""
+    armed = True
+
+    async def reissue_claim(self, payment_id, new_holder, at=""):
+        if self.armed:
+            self.armed = False
+            raise OSError("fixture isolate stopped")
+        return await super().reissue_claim(payment_id, new_holder, at)
+
+    async def reissue_rotation(self, holder, previous, new_holder, at=""):
+        if self.armed:
+            self.armed = False
+            raise OSError("fixture isolate stopped")
+        return await super().reissue_rotation(holder, previous, new_holder, at)
+
+
+@pytest.mark.parametrize("later", [timedelta(seconds=60), timedelta(days=3)])
+def test_an_unfinished_claim_replacement_never_revokes_a_key_used_since(policy, later):
+    async def scenario():
+        kv, ledger = MemoryKV(), _DiesBeforeReplacing()
+        assert (await apply(kv, policy, payload("checkout.session.completed",
+                                               checkout_obj(), "evt_claim_died"),
+                            ledger=ledger)).status == 200
+        k1 = (await _claim_at(kv, ledger, policy, T0)).body["key"]
+        holder = _billing_holder(k1)
+        with pytest.raises(OSError, match="isolate stopped"):
+            await _claim_at(kv, ledger, policy, T0 + timedelta(seconds=5))
+        # The buyer keeps using K1, and tops it up.
+        reserved = await ledger.reserve(holder, 1)
+        assert reserved.ok and await ledger.commit(holder, reserved.reservation_id)
+        assert (await ledger.credit(holder, "pack:topup", 50, "tx_topup")).credited
+        before = (await ledger.balance(holder)).available
+        retry = await _claim_at(kv, ledger, policy, T0 + later)
+        assert retry.status == 410 and "key" not in retry.body
+        assert (await keys.lookup(kv, k1)).active
+        assert _active_keys(kv) == [keys.key_id(k1)]
+        assert (await ledger.balance(holder)).available == before
+        sub = await billing.store.load_subscription(kv, SUB)
+        assert sub.key_fingerprint == keys.fingerprint(k1)
+        assert all("reissue" not in (rec.get("claim") or {})
+                   for rec in ledger.state.payments.values())
+    run(scenario())
+
+
+def test_an_unfinished_claim_replacement_is_dropped_after_the_window(policy):
+    async def scenario():
+        kv, ledger = MemoryKV(), _DiesBeforeReplacing()
+        assert (await apply(kv, policy, payload("checkout.session.completed",
+                                               checkout_obj(), "evt_claim_late"),
+                            ledger=ledger)).status == 200
+        k1 = (await _claim_at(kv, ledger, policy, T0)).body["key"]
+        funded = (await ledger.balance(_billing_holder(k1))).available
+        with pytest.raises(OSError, match="isolate stopped"):
+            await _claim_at(kv, ledger, policy, T0 + timedelta(seconds=5))
+        retry = await _claim_at(kv, ledger, policy, LATER)
+        assert retry.status == 410
+        assert _active_keys(kv) == [keys.key_id(k1)]
+        assert (await ledger.balance(_billing_holder(k1))).available == funded
+    run(scenario())
+
+
+@pytest.mark.parametrize("later", [timedelta(seconds=60), timedelta(days=3)])
+def test_an_unfinished_rotate_replacement_never_revokes_a_successor_used_since(policy, later):
+    async def scenario():
+        kv, ledger = MemoryKV(), _DiesBeforeReplacing()
+        key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
+        await ledger.set_monthly(_billing_holder(key), 100, "in_rotate_died", "Solo")
+        successor = (await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                          service_commit=COMMIT, ledger=ledger,
+                                          idempotency_key=RETRY)).body["key"]
+        with pytest.raises(OSError, match="isolate stopped"):
+            await billing.rotate(api_key=key, kv=kv, policy=policy,
+                                 now=T0 + timedelta(seconds=5), service_commit=COMMIT,
+                                 ledger=ledger, idempotency_key=RETRY)
+        holder = _billing_holder(successor)
+        reserved = await ledger.reserve(holder, 1)
+        assert reserved.ok and await ledger.commit(holder, reserved.reservation_id)
+        retry = await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0 + later,
+                                     service_commit=COMMIT, ledger=ledger,
+                                     idempotency_key=RETRY)
+        assert retry.status == 403 and "key" not in retry.body
+        assert (await keys.lookup(kv, successor)).active
+        assert _active_keys(kv) == [keys.key_id(successor)]
+        assert (await ledger.balance(holder)).available == 99
+    run(scenario())
+
+
+@pytest.mark.parametrize("header", ["short", "x" * 15])
+def test_a_short_idempotency_key_is_refused_before_rotation(policy, header):
+    async def scenario():
+        kv, ledger = MemoryKV(), credits.MemoryLedger()
+        key, _ = await keys.issue(kv, tier="paid", owner="fixture", now=T0, policy=policy)
+        refused = await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                       service_commit=COMMIT, ledger=ledger,
+                                       idempotency_key=header)
+        assert refused.status == 400
+        assert refused.body["error"]["code"] == "invalid_request"
+        assert "16" in refused.body["error"]["message"]
+        assert (await keys.lookup(kv, key)).active
+        assert await ledger.rotation_state(_billing_holder(key)) is None
+        ok = await billing.rotate(api_key=key, kv=kv, policy=policy, now=T0,
+                                  service_commit=COMMIT, ledger=ledger,
+                                  idempotency_key="x" * 16)
+        assert ok.status == 200
+    run(scenario())
