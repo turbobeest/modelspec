@@ -23,6 +23,7 @@ from decimal import Decimal
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
 
+import body_json
 import credits
 import sale_alerts
 from cdp_auth import auth_from_env
@@ -210,7 +211,7 @@ def _maybe_b64_json(value: str) -> dict[str, Any]:
             text = base64.b64decode(text, validate=False).decode("utf-8")
         except Exception as exc:
             raise ValueError("payment header is not JSON or base64 JSON") from exc
-    data = json.loads(text)
+    data = body_json.loads(text)
     if not isinstance(data, dict):
         raise ValueError("payment payload is not an object")
     return data

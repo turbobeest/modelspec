@@ -108,6 +108,17 @@ def test_a_body_outside_the_schema_is_refused_with_the_reason(body, fragment) ->
     assert fragment in outcome.body["error"]["message"]
 
 
+
+@pytest.mark.parametrize("call", ["submit", "withdraw"])
+@pytest.mark.parametrize("depth", [100, 1500])
+def test_a_malformed_body_is_a_400_before_the_store(call, depth) -> None:
+    raw = ('{"note":' + "[" * depth + "]" * depth + "}").encode()
+    outcome = asyncio.run(getattr(fb, call)(
+        raw=raw, address=ADDRESS, origin=None, allowed_origins=SITE,
+        store=_on(), now=NOW))
+    assert outcome.status == 400
+    assert outcome.body["error"]["code"] == "invalid_request"
+
 def test_a_page_keeps_its_path_and_loses_its_query() -> None:
     parsed = fb.parse({**MINIMAL, "client": "page", "page": "/decide/?spec=abc#answer"})
     assert parsed.page == "/decide/"
