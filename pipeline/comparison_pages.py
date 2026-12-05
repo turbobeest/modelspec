@@ -102,11 +102,14 @@ def _missing(model: dict, entry: dict | None) -> str:
 
 
 def comparison_page(template: dict, decision: dict, comparison: dict, as_of: date,
-                    *, model_names: dict[str, str] | None = None) -> str:
+                    *, model_names: dict[str, str] | None = None,
+                    evidence_as_of: date | None = None) -> str:
+    # MODEL-631: visible "as of" claims never predate the image's newest evidence.
+    shown = max(as_of, evidence_as_of) if evidence_as_of else as_of
     pair = tuple(sorted(model["model"] for model in comparison["models"]))
     names = {model: (model_names or {}).get(model) or model for model in pair}
     job = _job_name(template)
-    title = f'{names[pair[0]]} vs {names[pair[1]]} for {job}, as of {as_of.isoformat()}'
+    title = f'{names[pair[0]]} vs {names[pair[1]]} for {job}, as of {shown.isoformat()}'
     bands = decision.get("bands") or {}
     entries = {row["model"]: row for band in ("best", "rest", "thin")
                for row in bands.get(band, [])}
@@ -127,7 +130,7 @@ def comparison_page(template: dict, decision: dict, comparison: dict, as_of: dat
             body += (f'<p>The evidence separates them: {r.esc(names[leader["model"]])} leads for '
                      f'{r.esc(job)}, with {_probability(leader, "p_best", include_article=True)} '
                      'chance of being the best model in the full lineup for this job, '
-                     f'as of {as_of.isoformat()}.</p>')
+                     f'as of {shown.isoformat()}.</p>')
             separation_note = ('Separation from this challenger need not mean a unique best '
                                'model across that lineup. ')
         if challenger["p_beats_leader"] is None:
@@ -202,12 +205,13 @@ def comparison_page(template: dict, decision: dict, comparison: dict, as_of: dat
     }
     return build._use_case_shell(title, template["purpose"], pair_path(template, pair), body,
                                 as_of, indexable=indexable, article=True, collection="compare",
-                                extra_nodes=[dataset])
+                                extra_nodes=[dataset], evidence_as_of=evidence_as_of)
 
 
 def write_examples(tree: Path, catalogue: dict, decisions: list[dict], as_of: date,
                    snapshot, registry, *, public_root: Path) -> dict:
     names = {model.model_id: model.display_name for model in build.load_models(public_root)}
+    evidence_as_of = build.evidence_as_of(snapshot, as_of)
     paths = ["/compare/"]
     sections = []
     for template, decision in zip(catalogue["templates"], decisions, strict=True):
@@ -229,6 +233,7 @@ def write_examples(tree: Path, catalogue: dict, decisions: list[dict], as_of: da
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(comparison_page(
                 template, decision, comparison, as_of, model_names=names,
+                evidence_as_of=evidence_as_of,
             ), encoding="utf-8")
             paths.append(path)
             links.append(f'<li><a href="{r.esc(path)}">{r.esc(names.get(pair[0], pair[0]))} '
@@ -242,6 +247,7 @@ def write_examples(tree: Path, catalogue: dict, decisions: list[dict], as_of: da
     index.write_text(build._use_case_shell(
         "Model comparisons", "Dated comparisons for jobs from the public Decide templates.",
         "/compare/", "".join(sections), as_of, indexable=True, article=False, collection="compare",
+        evidence_as_of=evidence_as_of,
     ), encoding="utf-8")
     return {"sitemap_paths": paths, "sitemap_dates": {path: as_of.isoformat() for path in paths}}
 

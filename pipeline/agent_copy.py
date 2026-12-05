@@ -174,7 +174,10 @@ def cli_text(root: Path = ROOT) -> dict[str, Any]:
         "access": ACCESS,
         "privacy": CLI_PRIVACY,
         "package_warning": PACKAGE_WARNING,
-        "coverage": ("Bundled public coverage summary, {as_of}: {models} catalogue cards, "
+        # MODEL-631: say the date and that the bundle does not refresh after release.
+        "coverage": ("Bundled public coverage summary, from the frozen public data image "
+                     "dated {as_of}; it is fixed at this CLI release and not refreshed: "
+                     "{models} catalogue cards, "
                      "{providers} catalogue providers, {benchmarks} benchmarks. {summary} "
                      "Current coverage may differ. See https://modelspec.dev/api/coverage.json."),
         "answers": ("Ask about model requirements, sourced capability evidence, cost, context, "
