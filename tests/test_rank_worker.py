@@ -774,6 +774,28 @@ def test_worker_refuses_unrepresentable_rank_numbers(entry, number, field, enfor
     assert field in body["error"]["message"]
 
 
+
+def _nested(depth: int) -> str:
+    return '{"use_case":"coding","constraints":' + "[" * depth + "]" * depth + "}"
+
+
+@pytest.mark.parametrize("path,raw", [
+    ("/v1/rank", _nested(100)),
+    ("/v1/rank", _nested(7000)),
+    ("/v1/decide", _nested(100)),
+    ("/v1/decide", _nested(12000)),
+    ("/v1/policy-check", _nested(100)),
+    ("/v1/policy-check", _nested(12000)),
+], ids=["rank-100", "rank-7000", "decide-100", "decide-12000",
+        "policy-100", "policy-12000"])
+def test_worker_answers_every_malformed_body_with_400(entry, path, raw) -> None:
+    worker = entry.Default()
+    worker.env = _entry_env(ACCESS_ENFORCED="false", X402_ENABLED="false")
+    response = asyncio.run(worker.fetch(_Req(path, raw)))
+    body = json.loads(response.body)
+    assert response.status == 400
+    assert body["error"]["code"] == "invalid_request"
+
 def test_unranged_benchmark_clamps_before_image_generation_ranking():
     candidate = ranking.Candidate(
         "lab/image", "Synthetic image model", "Example", "image-gen",

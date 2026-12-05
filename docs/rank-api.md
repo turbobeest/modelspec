@@ -195,6 +195,8 @@ The endpoint is not removed; existing callers keep working.
 inputs. It is **not** a quality verdict on the composite, and `verified` is not a
 certificate.
 
+**Order.** `result` is ordered by the unrounded total behind `score`, highest first; only exactly equal totals fall back to `display_name` (case-insensitive), then `model_id`, so two rows can print the same 2 dp `score` in either order (MODEL-620).
+
 `authoring_guide` is the **recommended** model's card guide (`result[0]`),
 always present on a 200 and a 422. It is not on each row, so the CLI
 byte-identity of `result` holds. The Worker copies what

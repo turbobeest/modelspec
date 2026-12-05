@@ -239,6 +239,16 @@ def score(candidate: Candidate, profile: dict[str, Any],
     quality someone will trade for price is a property of the person, not of the
     use case, so it belongs in the query rather than in the table. See MODEL-30.
     """
+    return _score_with_total(candidate, profile, cost_weight, min_coverage)[0]
+
+
+def _score_with_total(candidate: Candidate, profile: dict[str, Any],
+                      cost_weight: float | None = None,
+                      min_coverage: float | None = None) -> tuple[dict[str, Any], float]:
+    """The published row and the unrounded total it rounds (MODEL-620).
+
+    Ordering reads the unrounded total; the row carries only rounded values.
+    """
     evidence = _benchmark_evidence(candidate.benchmark_scores, profile,
                                   min_coverage=min_coverage)
     contributions = evidence["benchmark_contributions"]
@@ -297,7 +307,7 @@ def score(candidate: Candidate, profile: dict[str, Any],
     other = cap + cost + ctx + type_bonus
     total = max(0.0, min(100.0, bench + other))
     upper = max(0.0, min(100.0, evidence["benchmark_upper_bound"] + other))
-    return {
+    return ({
         "model_id": candidate.model_id,
         "display_name": candidate.display_name,
         "provider": candidate.provider,
@@ -326,7 +336,7 @@ def score(candidate: Candidate, profile: dict[str, Any],
             "cited_facts": candidate.cited_facts,
             "cited_benchmarks": candidate.cited_benchmarks}
            if candidate.cited_facts or candidate.cited_benchmarks else {}),
-    }
+    }, total)
 
 
 def _basis(contributing: int, verified: int, coverage: float) -> str:
@@ -380,11 +390,17 @@ def rank_report(candidates: list[Candidate], profile_key: str, limit: int = 25,
         pool = [c for c in pool if c.open_weights]
     if hardware_id:
         pool = [c for c in pool if hardware_id in c.fits]
-    scored = [score(c, profile, cost_weight, min_benchmark_coverage) for c in pool]
+    pairs = [_score_with_total(c, profile, cost_weight, min_benchmark_coverage)
+             for c in pool]
+    scored = [row for row, _ in pairs]
     disclosure = unranked_candidates(pool, scored, profile)
-    ranked = [r for r in scored if r["rank_status"] == "ranked"]
+    # MODEL-620: order on the unrounded total, so two rows that print the same
+    # 2 dp score keep their true order; only exactly equal totals fall through
+    # to display name, then model id.
+    ranked_pairs = [(row, total) for row, total in pairs if row["rank_status"] == "ranked"]
+    ranked_pairs.sort(key=lambda p: (-p[1], p[0]["display_name"].lower(), p[0]["model_id"]))
+    ranked = [row for row, _ in ranked_pairs]
     unranked = [r for r in scored if r["rank_status"] == "unranked"]
-    ranked.sort(key=lambda r: (-r["score"], r["display_name"].lower(), r["model_id"]))
     unranked.sort(key=lambda r: (r["display_name"].lower(), r["model_id"]))
     for position, result in enumerate(ranked, 1):
         result["rank"] = position

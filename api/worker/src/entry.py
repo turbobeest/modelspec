@@ -78,6 +78,7 @@ import billing_stripe
 import access_sandbox
 import billing
 import billing_page
+import body_json
 import credits
 import decide_service
 import decision_link
@@ -1218,7 +1219,7 @@ class Default(WorkerEntrypoint):
             return _json_response(service.HTTP_PAYLOAD_TOO_LARGE, response)
 
         try:
-            payload = json.loads(raw) if raw.strip() else None
+            payload = body_json.loads(raw) if raw.strip() else None
         except ValueError as exc:
             if path == "/v1/hardware-fit":
                 status, body = _hardware_fit_error(
@@ -1908,7 +1909,7 @@ class Default(WorkerEntrypoint):
             payload = None
             if raw.strip():
                 try:
-                    payload = json.loads(raw)
+                    payload = body_json.loads(raw)
                 except ValueError as exc:
                     bad = billing._refusal(
                         billing.INVALID_REQUEST, f"the body is not valid JSON: {exc}",
@@ -1954,7 +1955,7 @@ class Default(WorkerEntrypoint):
         payload = None
         if raw.strip():
             try:
-                payload = json.loads(raw)
+                payload = body_json.loads(raw)
             except ValueError as exc:
                 bad = billing._refusal(
                     billing.INVALID_REQUEST, f"the body is not valid JSON: {exc}",
@@ -2086,7 +2087,7 @@ class Default(WorkerEntrypoint):
             raw = await request.text()
             if len(raw.encode()) > decision_link.MAX_TOKEN_CHARS + 256:
                 return _json_response(413, {"error": {"message": "Decision link is too large."}}, headers)
-            payload = json.loads(raw)
+            payload = body_json.loads(raw)
             if not isinstance(payload, dict):
                 raise decision_link.LinkRefusal(404, "This decision link is invalid.")
             capsule = decision_link.verify(payload.get("token"), payload.get("decision_id"), key)
