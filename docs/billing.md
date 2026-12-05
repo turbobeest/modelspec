@@ -206,6 +206,10 @@ python scripts/issue_api_key.py --owner <operator-label> --tier friends --put
 python scripts/revoke_api_key.py <full-sha256-fingerprint> --put
 ```
 
+Both write the authoritative key state through the Worker's operator route and
+need the operator secret in `OPERATOR_KEY_SECRET` (see
+[rank-api.md](rank-api.md#issue-an-operator-key)).
+
 For monthly reporting, `scripts/friends_usage_summary.py --month YYYY-MM`
 reads the ACCESS store and lists per-key admitted request counts, including
 revoked friends keys. It prints key ids and active status, without owner

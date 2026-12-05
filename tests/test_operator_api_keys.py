@@ -1,11 +1,17 @@
-"""Operator-issued API keys use the Worker's storage contract (MODEL-166)."""
+"""Operator-issued API keys use the Worker's storage contract (MODEL-166).
+
+Since MODEL-627 the scripts write through the Worker's operator route, which
+writes the authoritative key state and the KV cache. `post_key_state` is
+stubbed here; `tests/test_operator_key_state.py` runs the route itself.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import io
 import json
-import subprocess
 import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -20,7 +26,9 @@ import access_config  # noqa: E402
 import access_keys  # noqa: E402
 from access_kv import MemoryKV  # noqa: E402
 
-from scripts import issue_api_key, revoke_api_key  # noqa: E402
+from scripts import api_key_operator, issue_api_key, revoke_api_key  # noqa: E402
+
+OPERATOR_SECRET = "operator-fixture-not-a-real-secret"
 
 
 def test_an_operator_key_round_trips_through_the_worker_lookup() -> None:
@@ -46,11 +54,26 @@ def test_an_operator_key_round_trips_through_the_worker_lookup() -> None:
     }
 
 
+def _stub_post(monkeypatch: pytest.MonkeyPatch, module: object, answer: object = None):
+    calls: list[dict[str, object]] = []
+
+    def post(payload, *, api_base, secret, **kwargs):
+        calls.append({"payload": payload, "api_base": api_base, "secret": secret})
+        if isinstance(answer, Exception):
+            raise answer
+        return answer or {}
+
+    monkeypatch.setattr(module, "post_key_state", post)
+    return calls
+
+
 def test_issue_prints_the_secret_once_and_nowhere_else(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     secret = "live_OPERATOR_TEST_SECRET"
     monkeypatch.setattr(access_keys, "mint", lambda policy: secret)
+    monkeypatch.delenv(api_key_operator.OPERATOR_SECRET_ENV, raising=False)
+    calls = _stub_post(monkeypatch, issue_api_key)
 
     result = issue_api_key.main(["--owner", "x402-smoke"])
 
@@ -60,59 +83,82 @@ def test_issue_prints_the_secret_once_and_nowhere_else(
     assert output.out.count(secret) == 1
     assert f"API key: {secret}" in output.out
     assert "Store it in 1Password now." in output.out
-    command = next(line for line in output.out.splitlines() if "wrangler kv key put" in line)
-    assert secret not in command
-    assert "--binding ACCESS" in command
-    assert "--remote" in command
-    assert "api/worker/wrangler.jsonc" in command
-    assert access_keys.storage_name(secret) in command
+    assert "POST https://api.modelspec.dev/internal/keys/state" in output.out
+    assert "Not stored." in output.out
+    assert calls == []
 
 
-def test_issue_put_runs_the_printed_wrangler_command_without_the_secret(
+def test_issue_put_sends_the_record_without_the_secret(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     secret = "live_OPERATOR_PUT_TEST_SECRET"
-    calls: list[list[str]] = []
     monkeypatch.setattr(access_keys, "mint", lambda policy: secret)
+    monkeypatch.setenv(api_key_operator.OPERATOR_SECRET_ENV, OPERATOR_SECRET)
+    calls = _stub_post(monkeypatch, issue_api_key, {"issued": True})
 
-    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0, "", "")
+    result = issue_api_key.main(["--owner", "x402-smoke", "--label", "smoke", "--put"])
 
-    monkeypatch.setattr(issue_api_key.subprocess, "run", run)
+    output = capsys.readouterr()
+    assert result == 0
+    assert len(calls) == 1
+    payload = calls[0]["payload"]
+    assert payload["action"] == "issue"
+    assert payload["fingerprint"] == access_keys.fingerprint(secret)
+    assert payload["record"]["key_id"] == access_keys.key_id(secret)
+    assert payload["record"]["active"] is True
+    assert payload["record"]["owner"] == "x402-smoke"
+    assert calls[0]["secret"] == OPERATOR_SECRET
+    assert calls[0]["api_base"] == "https://api.modelspec.dev"
+    assert secret not in json.dumps(payload)
+    assert output.out.count(secret) == 1
+    assert OPERATOR_SECRET not in output.out + output.err
+    assert "ledger key state and ACCESS" in output.out
+
+
+def test_issue_put_without_the_operator_secret_prints_no_key(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(api_key_operator.OPERATOR_SECRET_ENV, raising=False)
+    calls = _stub_post(monkeypatch, issue_api_key)
 
     result = issue_api_key.main(["--owner", "x402-smoke", "--put"])
 
     output = capsys.readouterr()
-    assert result == 0
-    assert len(calls) == 1
-    assert secret not in " ".join(calls[0])
-    assert output.out.count(secret) == 1
+    assert result == 2
+    assert "OPERATOR_KEY_SECRET is not set" in output.err
+    assert "live_" not in output.out
+    assert calls == []
 
 
-def test_issue_put_targets_the_named_wrangler_environment(
+def test_issue_put_reports_a_refused_write(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    secret = "live_OPERATOR_STAGING_TEST_SECRET"
-    calls: list[list[str]] = []
-    monkeypatch.setattr(access_keys, "mint", lambda policy: secret)
+    monkeypatch.setenv(api_key_operator.OPERATOR_SECRET_ENV, OPERATOR_SECRET)
+    _stub_post(monkeypatch, issue_api_key,
+               issue_api_key.OperatorKeyError("key-state route answered 401 unauthorised"))
 
-    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0, "", "")
-
-    monkeypatch.setattr(issue_api_key.subprocess, "run", run)
-
-    result = issue_api_key.main(
-        ["--owner", "x402-smoke", "--env", "staging", "--put"]
-    )
+    result = issue_api_key.main(["--owner", "x402-smoke", "--put"])
 
     output = capsys.readouterr()
-    assert result == 0
-    assert len(calls) == 1
-    assert calls[0][calls[0].index("--env") + 1] == "staging"
-    assert secret not in " ".join(calls[0])
-    assert "--env staging" in output.out
+    assert result == 1
+    assert "the key may not be stored" in output.err
+    assert OPERATOR_SECRET not in output.out + output.err
+
+
+@pytest.mark.parametrize("base", ["http://api.modelspec.dev", "ftp://x", "not a url"])
+def test_scripts_refuse_a_cleartext_api_base(
+    base: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(api_key_operator.OPERATOR_SECRET_ENV, OPERATOR_SECRET)
+    calls = _stub_post(monkeypatch, issue_api_key)
+
+    result = issue_api_key.main(["--owner", "x402-smoke", "--api-base", base, "--put"])
+
+    output = capsys.readouterr()
+    assert result == 2
+    assert "https://" in output.err
+    assert "live_" not in output.out
+    assert calls == []
 
 
 def test_issue_refuses_a_tier_that_the_worker_does_not_know(
@@ -126,121 +172,46 @@ def test_issue_refuses_a_tier_that_the_worker_does_not_know(
     assert "live_" not in output.out
 
 
-def test_revoke_marks_the_stored_record_inactive(
+def test_revoke_put_sends_only_the_fingerprint(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    secret = "live_OPERATOR_REVOKE_TEST_SECRET"
-    issued = issue_api_key.build_key(owner="x402-smoke", label="smoke", secret=secret)
-    fingerprint = access_keys.fingerprint(secret)
-    calls: list[list[str]] = []
-
-    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        calls.append(command)
-        if command[4] == "get":
-            return subprocess.CompletedProcess(command, 0, issued.value + "\n", "")
-        return subprocess.CompletedProcess(command, 0, "", "")
-
-    monkeypatch.setattr(revoke_api_key.subprocess, "run", run)
+    fingerprint = access_keys.fingerprint("live_OPERATOR_REVOKE_TEST_SECRET")
+    monkeypatch.setenv(api_key_operator.OPERATOR_SECRET_ENV, OPERATOR_SECRET)
+    calls = _stub_post(monkeypatch, revoke_api_key, {"revoked": True})
 
     result = revoke_api_key.main([fingerprint, "--put"])
 
     output = capsys.readouterr()
     assert result == 0
     assert output.err == ""
-    assert [command[4] for command in calls] == ["get", "put"]
-    stored = json.loads(calls[1][calls[1].index("--value") + 1])
-    assert stored == {**json.loads(issued.value), "active": False}
-    assert secret not in output.out + output.err + " ".join(sum(calls, []))
-
-    kv = MemoryKV()
-    asyncio.run(kv.put(issued.name, json.dumps(stored)))
-    record = asyncio.run(access_keys.lookup(kv, secret))
-    assert record is not None and record.active is False
+    assert [call["payload"] for call in calls] == [
+        {"action": "revoke", "fingerprint": fingerprint}]
+    assert OPERATOR_SECRET not in output.out
 
 
-def test_revoke_put_runs_wrangler_noninteractively(
+def test_revoke_without_put_sends_nothing(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    secret = "live_OPERATOR_REVOKE_ENV_SECRET"
-    issued = issue_api_key.build_key(owner="x402-smoke", label="smoke", secret=secret)
-    fingerprint = access_keys.fingerprint(secret)
-    monkeypatch.setenv("CI", "0")
-    monkeypatch.setenv("WRANGLER_SEND_METRICS", "true")
-    monkeypatch.setenv("MODELSPEC_WRANGLER_ENV_SENTINEL", "kept")
-    seen: list[dict[str, object]] = []
+    calls = _stub_post(monkeypatch, revoke_api_key)
 
-    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        env = kwargs.get("env")
-        seen.append(
-            {
-                "verb": command[4],
-                "stdin": kwargs.get("stdin"),
-                "ci": env["CI"] if isinstance(env, dict) else None,
-                "metrics": env["WRANGLER_SEND_METRICS"] if isinstance(env, dict) else None,
-                "sentinel": (
-                    env["MODELSPEC_WRANGLER_ENV_SENTINEL"] if isinstance(env, dict) else None
-                ),
-            }
-        )
-        if command[4] == "get":
-            return subprocess.CompletedProcess(command, 0, issued.value + "\n", "")
-        return subprocess.CompletedProcess(command, 0, "", "")
+    result = revoke_api_key.main(["a" * 64])
 
-    monkeypatch.setattr(revoke_api_key.subprocess, "run", run)
-
-    result = revoke_api_key.main([fingerprint, "--put"])
-
-    output = capsys.readouterr()
     assert result == 0
-    assert output.err == ""
-    assert [call["verb"] for call in seen] == ["get", "put"]
-    for call in seen:
-        assert call["stdin"] is subprocess.DEVNULL
-        assert call["ci"] == "1"
-        assert call["metrics"] == "false"
-        assert call["sentinel"] == "kept"
+    assert "--put" in capsys.readouterr().out
+    assert calls == []
 
 
-@pytest.mark.parametrize("failing_verb", ["get", "put"])
-def test_revoke_put_reports_redacted_wrangler_stderr(
-    failing_verb: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_revoke_put_without_the_operator_secret_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    secret = "live_OPERATOR_SHOULD_NOT_LEAK"
-    issued = issue_api_key.build_key(owner="x402-smoke", label="smoke", secret=secret)
-    fingerprint = access_keys.fingerprint(secret)
-    leaked = json.dumps({**json.loads(issued.value), "owner": "leaked-owner-marker"})
-    stderr = "\n".join(
-        [
-            "Would you like to send usage metrics to Cloudflare?",
-            '{"error":"Authentication error","code":10000}',
-            f"echoed secret {secret}",
-            f"echoed value {leaked}",
-        ]
-    )
-    calls: list[str] = []
+    monkeypatch.setenv(api_key_operator.OPERATOR_SECRET_ENV, "  ")
+    calls = _stub_post(monkeypatch, revoke_api_key)
 
-    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        calls.append(command[4])
-        if command[4] == failing_verb:
-            stdout = json.dumps({**json.loads(issued.value), "owner": "stdout-owner-marker"})
-            return subprocess.CompletedProcess(command, 1, stdout, stderr)
-        return subprocess.CompletedProcess(command, 0, issued.value + "\n", "")
+    result = revoke_api_key.main(["a" * 64, "--put"])
 
-    monkeypatch.setattr(revoke_api_key.subprocess, "run", run)
-
-    result = revoke_api_key.main([fingerprint, "--put"])
-
-    output = capsys.readouterr()
-    assert result == 1
-    assert calls == (["get"] if failing_verb == "get" else ["get", "put"])
-    assert "wrangler exited 1:" in output.err
-    assert "Would you like to send usage metrics to Cloudflare?" in output.err
-    assert "Authentication error" in output.err
-    assert secret not in output.err
-    assert "leaked-owner-marker" not in output.err
-    assert "stdout-owner-marker" not in output.err
-    assert fingerprint not in output.err
-    assert "[redacted]" in output.err
+    assert result == 2
+    assert "OPERATOR_KEY_SECRET is not set" in capsys.readouterr().err
+    assert calls == []
 
 
 @pytest.mark.parametrize("fingerprint", ["short", "g" * 64, "A" * 64])
@@ -254,7 +225,53 @@ def test_revoke_refuses_anything_but_a_sha256_fingerprint(
     assert "64 lowercase hexadecimal characters" in output.err
 
 
-def test_scripts_read_the_access_binding_from_wrangler() -> None:
-    assert issue_api_key.access_binding() == "ACCESS"
-    assert revoke_api_key.access_binding() == "ACCESS"
+class _Answer(io.BytesIO):
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_post_key_state_sends_the_secret_only_as_a_bearer_header() -> None:
+    seen = []
+
+    def opener(request, timeout):
+        seen.append(request)
+        return _Answer(b'{"revoked": true, "key_id": "aaaaaaaaaaaa"}')
+
+    body = api_key_operator.post_key_state(
+        {"action": "revoke", "fingerprint": "a" * 64},
+        api_base="https://api.modelspec.test/", secret=OPERATOR_SECRET, opener=opener)
+
+    assert body == {"revoked": True, "key_id": "aaaaaaaaaaaa"}
+    request = seen[0]
+    assert request.full_url == "https://api.modelspec.test/internal/keys/state"
+    assert request.get_method() == "POST"
+    assert request.get_header("Authorization") == f"Bearer {OPERATOR_SECRET}"
+    assert OPERATOR_SECRET not in request.data.decode()
+
+
+def test_post_key_state_names_the_refusal_without_the_secret() -> None:
+    def opener(request, timeout):
+        raise urllib.error.HTTPError(
+            request.full_url, 409, "Conflict", {},
+            io.BytesIO(b'{"error": {"code": "key_exists", "message": "exists"}}'))
+
+    with pytest.raises(api_key_operator.OperatorKeyError) as caught:
+        api_key_operator.post_key_state(
+            {"action": "issue"}, api_base="https://api.modelspec.test",
+            secret=OPERATOR_SECRET, opener=opener)
+
+    assert "409 key_exists" in str(caught.value)
+    assert OPERATOR_SECRET not in str(caught.value)
+
+
+def test_scripts_target_the_operator_route_and_keep_the_access_binding() -> None:
+    assert api_key_operator.access_binding() == "ACCESS"
+    assert api_key_operator.OPERATOR_SECRET_ENV == "OPERATOR_KEY_SECRET"
+    assert api_key_operator.key_state_url("http://127.0.0.1:8787") == (
+        "http://127.0.0.1:8787/internal/keys/state")
     assert access_config.load_policy().live_prefix == "live_"

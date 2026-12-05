@@ -63,7 +63,7 @@ token. The connector cannot see them.
 | Zone `sparksandsawdust.com` | Cloudflare Registrar since 2026-03-13 | Worker `sparksandsawdust-com` (modified 2026-10-03). Email Routing MX. `hello@sparksandsawdust.com` is the DMCA contact in `docs/legal/dmca.md` | **Jamie decides the owner** (HEY JAMIE list) |
 | Email Routing | per zone, with destinations per account | `sales@modelspec.dev` is published in 17 places. `hello@sparksandsawdust.com` is legal | recreate rules. Jamie re-verifies each destination address by email |
 | Turnstile widget | account | site key in repo variable `TURNSTILE_SITE_KEY`, secret in Worker secret `TURNSTILE_SECRET` | new widget after the move. Hostname-allowlisted widgets keep working across accounts until then |
-| Worker secrets | Worker settings | names from the code: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `TURNSTILE_SECRET`, `VISIT_TOKEN_HMAC_KEY`, `VISITOR_HMAC_KEY`, `CDP_API_KEY_ID`, `CDP_API_KEY_SECRET`, `PUSHOVER_APP_TOKEN`, `PUSHOVER_USER_KEY`, `MODELSPEC_SNAPSHOT_KEY` (synced by CI), and when their features are on `SIGNALS_HMAC_SECRET`, `SIGNALS_READ_KEY`, `DECISION_LINK_HMAC_KEY`, `FEEDBACK_LIMIT_PEPPER`. New: `LEDGER_ADMIN_SECRET` | *read token*: `wrangler secret list` on each Worker is the authoritative list. Jamie sets them |
+| Worker secrets | Worker settings | names from the code: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `TURNSTILE_SECRET`, `VISIT_TOKEN_HMAC_KEY`, `VISITOR_HMAC_KEY`, `CDP_API_KEY_ID`, `CDP_API_KEY_SECRET`, `PUSHOVER_APP_TOKEN`, `PUSHOVER_USER_KEY`, `MODELSPEC_SNAPSHOT_KEY` (synced by CI), and when their features are on `SIGNALS_HMAC_SECRET`, `SIGNALS_READ_KEY`, `DECISION_LINK_HMAC_KEY`, `FEEDBACK_LIMIT_PEPPER`, `OPERATOR_KEY_SECRET` (operator key scripts). New: `LEDGER_ADMIN_SECRET` | *read token*: `wrangler secret list` on each Worker is the authoritative list. Jamie sets them |
 | Worker vars | wrangler.jsonc | production switches and x402 settings | travel with the config |
 | GitHub secrets | repo-level | `CLOUDFLARE_ACCOUNT_ID` (deploy-sites, coverage-slo, rank-api, mcp), `CLOUDFLARE_API_MODELSPEC_TOKEN` (rank-api, mcp), `CLOUDFLARE_API_TOKEN` (deploy-sites, coverage-slo). `modelspec-data` holds no Cloudflare secret | new values (Jamie) |
 | Account plan and add-ons | account | Python Workers and Durable Objects run on the old account's Workers plan | *read token*. The new account needs the same Workers plan before the first deploy |
@@ -364,7 +364,7 @@ until the zone is active.
    at most 120. `POST /internal/ledger/unseal` with `{}` cancels a drain. From here on
    the old Worker refuses billing writes before they touch KV, and Stripe
    retries its webhooks. Run no key script (`scripts/issue_api_key.py`,
-   `scripts/revoke_api_key.py`) until step 7: they write KV directly.
+   `scripts/revoke_api_key.py`) until step 7: they write key state.
 
    ```bash
    H='authorization: Bearer '"$LEDGER_ADMIN_SECRET"
