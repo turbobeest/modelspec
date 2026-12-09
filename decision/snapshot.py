@@ -60,6 +60,7 @@ from decision.excluded import (
     excluded_sources,
     removed_text_hit,
 )
+from decision.fact_state import FACT_STATES, FactState, has_value, is_state
 from decision.json_stream import JSONStreamReader
 from decision.citation import fact_citation, ref_states
 from decision.model import (
@@ -89,10 +90,8 @@ ED25519_SIGNATURE_ALG = "ed25519"
 PUBLIC_KEY_SET_PATH = Path(__file__).with_name("snapshot_keys.json")
 UNPROVISIONED_SIGNATURE_STATUS = "unsigned (ed25519 key not yet provisioned)"
 
-FactState = Literal["known", "unknown", "not_disclosed", "requires_contract"]
 Lifecycle = Literal["active", "deprecated", "retired"]
 Directness = Literal["direct", "proxy"]
-FACT_STATES = ("known", "unknown", "not_disclosed", "requires_contract")
 LIFECYCLES = ("active", "deprecated", "retired")
 
 #: A number facet may hold these literals instead of a number (MODEL-133).
@@ -606,7 +605,7 @@ def check_snapshot_offering_regions(content: Mapping[str, Any]) -> None:
                 continue
             check_identity_region(identity_region(str(cand.get("id") or "")))
             stored = by_local.get(local)
-            if stored is not None and stored[0] == "known" and isinstance(stored[1], str):
+            if stored is not None and has_value(stored[0]) and isinstance(stored[1], str):
                 check_identity_region(stored[1])
 
 
@@ -1696,11 +1695,11 @@ class _Compiler:
                 # cited or verified, whatever its references or verdicts; not a gap.
                 self._reject((sid, facet_id), HELD_LISTED, source_ids)
                 continue
-            if state == "unknown":
+            if is_state(state, "unknown"):
                 self.rejected[(sid, facet_id)] = ("unknown", tuple(
                     self.sources.get(s, s) for s in source_ids))
                 continue
-            if state == "known" and self._repeats_a_member(facet_id, f.get("value")):
+            if has_value(state) and self._repeats_a_member(facet_id, f.get("value")):
                 self._reject((sid, facet_id), "quarantined (repeated member)", source_ids)
                 continue
             if is_reconfirmation(f) and reconfirmation_problem(
@@ -1770,7 +1769,7 @@ class _Compiler:
             if measurement is not None:
                 self.measurements.setdefault(sid, {})[facet_id] = measurement.model_dump(
                     mode="json")
-            row[facet_id] = [state, f.get("value") if state == "known" else None, source_ids]
+            row[facet_id] = [state, f.get("value") if has_value(state) else None, source_ids]
             if f.get("effective_from") is not None or f.get("effective_until") is not None:
                 self.price_periods.setdefault(sid, []).append((
                     _date(f.get("effective_from")), _date(f.get("effective_until")),
@@ -1948,7 +1947,7 @@ class _Compiler:
             self._check_identity(oid, facet_id, value)
             row.setdefault(facet_id, ["known", value, []])
         stored = row.get("offering.region")
-        if stored is not None and stored[0] == "known" and isinstance(stored[1], str):
+        if stored is not None and has_value(stored[0]) and isinstance(stored[1], str):
             check_identity_region(stored[1])
 
     def _check_identity(self, oid: str, facet_id: str, value: str) -> None:
@@ -2498,7 +2497,7 @@ class _Compiler:
         if sid in self.jurisdiction_null_ok:
             return True
         stored = self.facts.get(sid, {}).get(facet_id)
-        return bool(stored and stored[0] == "known" and stored[1])
+        return bool(stored and has_value(stored[0]) and stored[1])
 
     def jurisdiction_coverage(self, premier: Iterable[str]) -> JurisdictionCoverage:
         """Count premier models whose lab jurisdiction is known, an explicit null, or a gap.
@@ -2517,7 +2516,7 @@ class _Compiler:
                 explicit += 1
                 continue
             stored = self.facts.get(mid, {}).get(FACET)
-            if stored and stored[0] == "known" and stored[1]:
+            if stored and has_value(stored[0]) and stored[1]:
                 known += 1
                 continue
             gap += 1
@@ -3375,7 +3374,7 @@ class LoadedSnapshot:
 
         self._facet_bits = {
             facet_id: _FacetBitsets(
-                (row, fv.value) for row, fv in by_row.items() if fv.state == "known"
+                (row, fv.value) for row, fv in by_row.items() if has_value(fv.state)
             )
             for facet_id, by_row in facts.items()
         }

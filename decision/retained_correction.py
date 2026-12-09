@@ -68,6 +68,8 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date
 from typing import Any
 
+from decision.fact_state import has_value, is_state
+
 RULE = "two-readers-retained-correction@1"
 DECIDED_BY = "orchestrator 2026-11-26 (MODEL-573, J11)"
 _HEX = re.compile(r"[0-9a-f]{64}")
@@ -151,8 +153,8 @@ def correction_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
         return "a ruled or cleared fact is not corrected"
     # MODEL-607: a correction files a known value, or ``not_disclosed`` (no value) on two
     # readers' agreed absence; the agreement below must be on exactly that.
-    absent = fact.get("state") == "not_disclosed" and fact.get("value") is None
-    if not absent and (fact.get("state") != "known" or fact.get("value") is None):
+    absent = is_state(fact.get("state"), "not_disclosed") and fact.get("value") is None
+    if not absent and (not has_value(fact.get("state")) or fact.get("value") is None):
         return "a correction files a known value or an agreed absence"
     if absent and any(not isinstance(r, Mapping) or r.get("value") is not None
                       or r.get("finding") != "not_stated"
@@ -360,8 +362,8 @@ def confirmation_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
     cleared = "clearing_epoch" in block
     # MODEL-603: a confirmation is of a known value, or of a filed not_disclosed that two
     # readers of distinct families agree the page does not state (never a cleared one).
-    absent = fact.get("state") == "not_disclosed" and fact.get("value") is None
-    if not absent and (fact.get("state") != "known" or fact.get("value") is None):
+    absent = is_state(fact.get("state"), "not_disclosed") and fact.get("value") is None
+    if not absent and (not has_value(fact.get("state")) or fact.get("value") is None):
         return "a confirmation is of a known value or a filed not_disclosed"
     if absent and cleared:
         return "an absence is not confirmed through a clearing"

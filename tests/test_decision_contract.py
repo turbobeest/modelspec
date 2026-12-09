@@ -12,6 +12,7 @@ Facet validation uses the real MODEL-133 registry.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import subprocess
@@ -29,9 +30,11 @@ sys.path.insert(0, str(REPO_ROOT))
 from decision import contract as c  # noqa: E402
 from decision import decide  # noqa: E402
 from decision.registry import facet as registry_facet  # noqa: E402
+from decision.schema import output_enums, widened  # noqa: E402
 
 DOC = REPO_ROOT / "docs" / "decision-contract.md"
 SCHEMA = REPO_ROOT / "docs" / "decision-contract.schema.json"
+BASELINE = REPO_ROOT / "tests" / "fixtures" / "contract-output-enums.json"
 
 
 def test_offering_identifiers_serialize_in_pre_212_compatibility_mode() -> None:
@@ -1197,3 +1200,132 @@ def test_every_decision_names_the_feedback_endpoint_the_worker_serves() -> None:
     assert pointer.request_schema == feedback_service.SCHEMA_URL
     assert tuple(pointer.ratings) == feedback_service.RATINGS
     assert pointer.cli.startswith("modelspec feedback ")
+
+
+def _enum_problem_message(entries: list) -> str:
+    widenings = [e for e in entries if e[2] != ["regenerate the baseline"]]
+    stale = [e for e in entries if e[2] == ["regenerate the baseline"]]
+    parts = []
+    if widenings:
+        parts.append(
+            f"A published output enum gained a value: {widenings}. That needs a contract major "
+            "(MODEL-59), and a contract major is Jamie's decision (AGENTS.md): do not widen "
+            "without it. After an approved major bump, run "
+            "`python -m decision.schema --enum-baseline`."
+        )
+    if stale:
+        parts.append(
+            f"The baseline is out of date: {stale}. Run "
+            "`python -m decision.schema --enum-baseline` and review the fixture's diff."
+        )
+    return " ".join(parts)
+
+
+def test_an_output_enum_cannot_widen_without_a_major() -> None:
+    """MODEL-59: a new value in a published output enum needs a contract major."""
+    entries = widened(json.loads(BASELINE.read_text()), output_enums())
+    assert entries == [], _enum_problem_message(entries)
+
+
+def test_the_check_names_a_widened_enum() -> None:
+    now = copy.deepcopy(base := output_enums())
+    path = next(iter(now["decision"]["enums"]))
+    now["decision"]["enums"][path].append("new_value")
+    assert widened(base, now) == [("decision", path, ["new_value"])]
+
+
+def test_a_major_bump_needs_a_new_baseline() -> None:
+    now = copy.deepcopy(base := output_enums())
+    now["decision"]["major"] += 1
+    assert widened(base, now) == [("decision", "major", ["regenerate the baseline"])]
+
+
+def test_a_path_new_in_the_current_enums_needs_a_new_baseline() -> None:
+    now = copy.deepcopy(base := output_enums())
+    now["decision"]["enums"]["Decision.brand_new"] = ["a", "b"]
+    assert widened(base, now) == [("decision", "Decision.brand_new", ["regenerate the baseline"])]
+
+
+def test_a_removed_value_needs_a_new_baseline() -> None:
+    now = copy.deepcopy(base := output_enums())
+    path = next(p for p, v in now["decision"]["enums"].items() if len(v) > 1)
+    now["decision"]["enums"][path].pop()
+    assert widened(base, now) == [("decision", path, ["regenerate the baseline"])]
+
+
+def test_a_removed_path_needs_a_new_baseline() -> None:
+    now = copy.deepcopy(base := output_enums())
+    path = next(iter(now["comparison"]["enums"]))
+    del now["comparison"]["enums"][path]
+    assert widened(base, now) == [("comparison", path, ["regenerate the baseline"])]
+
+
+def test_the_failure_message_does_not_tell_a_reader_to_bump_the_major_alone() -> None:
+    msg = _enum_problem_message([("decision", "Decision.status", ["x"])])
+    assert "Jamie" in msg and "do not widen" in msg and "--enum-baseline" in msg
+    stale = _enum_problem_message([("decision", "Decision.status", ["regenerate the baseline"])])
+    assert "out of date" in stale and "review the fixture's diff" in stale
+
+
+def test_the_schema_walk_reads_inline_nested_nullable_and_array_enums() -> None:
+    from decision.schema import _collect_enums
+    schema = {
+        "properties": {
+            "outer": {
+                "type": "object",
+                "properties": {"inner": {"enum": ["b", "a"]}},
+            },
+            "maybe": {"anyOf": [{"enum": ["y", "x"]}, {"type": "null"}]},
+            "many": {"type": "array", "items": {"enum": ["p", "q"]}},
+            "ref": {"$ref": "#/$defs/Other"},
+            "one": {"const": "only"},
+        }
+    }
+    out: dict[str, set[str]] = {}
+    _collect_enums(schema, "Root", out)
+    assert out == {
+        "Root.outer.inner": {"a", "b"},
+        "Root.maybe": {"x", "y"},
+        "Root.many": {"p", "q"},
+        "Root.one": {"only"},
+    }
+
+
+def _run_enum_baseline(monkeypatch, path: Path) -> int:
+    from decision import schema
+    monkeypatch.setattr(schema, "ENUM_BASELINE_PATH", path)
+    return schema.main(["--enum-baseline"])
+
+
+def test_enum_baseline_refuses_to_hide_a_widening_at_the_same_major(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    now = output_enums()
+    old = copy.deepcopy(now)
+    path = next(iter(old["decision"]["enums"]))
+    old["decision"]["enums"][path] = old["decision"]["enums"][path][:-1] or ["gone"]
+    target = tmp_path / "enums.json"
+    target.write_text(json.dumps(old))
+    assert _run_enum_baseline(monkeypatch, target) == 1
+    assert json.loads(target.read_text()) == old
+    assert "widened" in capsys.readouterr().out
+
+
+def test_enum_baseline_writes_for_a_new_path_and_after_a_major_change(
+    tmp_path, monkeypatch
+) -> None:
+    now = output_enums()
+    target = tmp_path / "enums.json"
+    old = copy.deepcopy(now)
+    del old["decision"]["enums"][next(iter(old["decision"]["enums"]))]
+    target.write_text(json.dumps(old))
+    assert _run_enum_baseline(monkeypatch, target) == 0
+    assert json.loads(target.read_text()) == now
+    old = copy.deepcopy(now)
+    old["decision"]["major"] -= 1
+    old["decision"]["enums"][next(iter(old["decision"]["enums"]))] = ["gone"]
+    target.write_text(json.dumps(old))
+    assert _run_enum_baseline(monkeypatch, target) == 0
+    assert json.loads(target.read_text()) == now
+    fresh = tmp_path / "none.json"
+    assert _run_enum_baseline(monkeypatch, fresh) == 0 and fresh.is_file()

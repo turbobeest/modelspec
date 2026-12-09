@@ -64,6 +64,7 @@ from decision.contract import (
 )
 from decision.coverage import class_counts, estimate_models as _estimate_models, lineup as _lineup
 from decision.engine import decide
+from decision.fact_state import has_value
 from decision.filter import _INDEPENDENT as INDEPENDENT_MEASURERS
 from decision.refinements import evidence_state as refinement_evidence_state
 from decision.templates import load_catalogue
@@ -181,7 +182,7 @@ def _facet_row(facet: Any, snapshot: Any, subjects: Iterable[str], unit_definiti
     measured: list[Mapping[str, Any]] = []
     for cid in subjects:
         fact = snapshot.fact(cid, facet.id)
-        if fact.state == "known" and fact.value is not None:
+        if has_value(fact.state) and fact.value is not None:
             values.append(fact.value)
             if fact.measurement is not None:
                 measured.append(fact.measurement)

@@ -27,6 +27,8 @@ from typing import Any
 
 from pydantic import JsonValue
 
+from decision.fact_state import has_value
+
 TEMPLATE = "cited-reader-prompt@1"
 #: The only inputs a reader prompt is made from.
 INPUT_FIELDS = ("url", "facet", "facet_definition", "subject_name", "page")
@@ -252,7 +254,7 @@ def logged_filed_value(filed: Mapping[str, Any] | None) -> tuple[bool, Any]:
     value as it is filed (a known fact's ``value``, never a projection with its dates);
     ``(False, None)`` when it logs none. Every reader of ``filed_value`` compares through this
     one function (MODEL-491)."""
-    if filed is not None and filed.get("state") == "known" and "value" in filed:
+    if filed is not None and has_value(filed.get("state")) and "value" in filed:
         return True, filed["value"]
     return False, None
 

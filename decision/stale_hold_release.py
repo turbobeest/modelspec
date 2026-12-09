@@ -45,6 +45,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from decision.fact_state import has_value
 from decision.model import STALE_HOLD_RELEASE_METHOD
 
 RULE = "two-family-stale-hold-release@1"
@@ -246,7 +247,7 @@ def release_problem(fact: Mapping[str, Any], subject: str, key: Sequence[str],
             or hold.get("verdict_date") != str(verdict.get("date")):
         return "the release block names another verdict"
     value = fact.get("value")
-    if fact.get("state") != "known" or value is None:
+    if not has_value(fact.get("state")) or value is None:
         return "a release files a known value"
     index = _first_index(log, hold.get("agreement"))
     if index is None:

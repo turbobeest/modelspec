@@ -15,6 +15,7 @@ from math import frexp, isclose, isfinite, log2
 from typing import TYPE_CHECKING, Literal
 
 from decision.contract import EvidenceQualifiers, Objective, Preference, Tolerance
+from decision.fact_state import has_value
 from decision.refinements import is_refinement_key
 
 NO_COMPLETE_OBJECTIVE_VALUES = "no complete objective values"
@@ -303,7 +304,7 @@ def _read(snapshot: SnapshotIndex, cid: str, facet: str,
                 else (estimate.value, (), (), estimate, None))
     if selector is None:
         fact = snapshot.fact(cid, facet)
-        value = _number(fact.value) if fact.state == "known" else None
+        value = _number(fact.value) if has_value(fact.state) else None
         return value, fact.sources, (), None, fact.interval if value is not None else None
     if selector.direct and not snapshot.direct_for(selector.benchmark_id, selector.domains):
         return None, (), (), None, None
@@ -424,7 +425,7 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
             norm = Normalisation(0.0, 1.0, "max")
             for cid in cids:
                 fact = snapshot.fact(cid, facet)
-                if fact.state == "known":
+                if has_value(fact.state):
                     satisfied = fact.value == preference.prefer
                     raw_value = 1.0 if satisfied else 0.0
                     status: Literal["satisfied", "not_satisfied", "unknown"] = (

@@ -50,6 +50,7 @@ from decision.contract import (
     SpecError,
     WithEstate,
 )
+from decision.fact_state import has_value
 from decision.registry import default as default_registry
 
 COVERAGE = plans_module.MODELS_COVERED
@@ -124,7 +125,7 @@ class Catalogue:
         fits, maybe = set(), set()
         for cid in self.bare:
             fact = self.snapshot.fact(cid, FITS)
-            if fact.state == "known" and fact.value:
+            if has_value(fact.state) and fact.value:
                 fits.add(cid)
             elif self.snapshot.fact(cid, WEIGHTS).value != "closed_weights":
                 maybe.add(cid)
@@ -313,7 +314,7 @@ def _mark(computed: Any, cid: str, current: Reach, access: Access | None) -> Est
     cost = None
     if kind == "provider":
         fact = computed.fact(cid, "offering.cost_per_task")
-        cost = fact.value if fact.state == "known" else None
+        cost = fact.value if has_value(fact.state) else None
     else:
         cost = 0
     coverage = None

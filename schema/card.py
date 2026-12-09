@@ -57,6 +57,8 @@ from .enums import (
 )
 from .yaml_loader import load_yaml_unique
 
+from decision.fact_state import has_value
+
 
 # ═══════════════════════════════════════════════════════════════
 # Section 1: Identity
@@ -946,7 +948,7 @@ class ModelCard(BaseModel):
                 if not isinstance(fact, dict) or fact.get("facet") != facet:
                     continue
                 value = fact.get("value")
-                if fact.get("state") != "known" or not isinstance(value, list):
+                if not has_value(fact.get("state")) or not isinstance(value, list):
                     continue
                 filed = {v for v in value if v in names.values()}
                 for name in sorted(legacy - filed):
