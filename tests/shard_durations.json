@@ -177,6 +177,8 @@
   "tests/test_evidence_reread.py": 0.12,
   "tests/test_exempt_credits.py": 0.174,
   "tests/test_export.py": 0.007,
+  "tests/test_fact_state.py": 0.3,
+  "tests/test_fact_state_guard.py": 2.0,
   "tests/test_feedback.py": 1.669,
   "tests/test_feedback_digest.py": 0.017,
   "tests/test_feedback_page.py": 0.009,
