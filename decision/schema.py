@@ -45,21 +45,26 @@ _VERSION_PATHS = frozenset({
 })
 
 
-def _closed_values(node: object) -> set[str]:
-    """Every enum or constant value in one property schema, not following `$ref`."""
-    found: set[str] = set()
+def _collect_enums(node: object, path: str, out: dict[str, set[str]]) -> None:
+    """Add every enum or constant under ``node`` to ``out``, keyed by schema path.
+
+    Does not follow ``$ref`` (a definition is its own owner). An inline object's
+    own ``properties`` extend the path with the property name.
+    """
     if isinstance(node, dict):
         if "enum" in node:
-            found.update(str(v) for v in node["enum"])
+            out.setdefault(path, set()).update(str(v) for v in node["enum"])
         if "const" in node:
-            found.add(str(node["const"]))
+            out.setdefault(path, set()).add(str(node["const"]))
         for key, child in node.items():
-            if key not in ("enum", "const", "properties", "$ref"):
-                found |= _closed_values(child)
+            if key == "properties":
+                for name, sub in child.items():
+                    _collect_enums(sub, f"{path}.{name}", out)
+            elif key not in ("enum", "const", "$ref", "$defs"):
+                _collect_enums(child, path, out)
     elif isinstance(node, list):
         for child in node:
-            found |= _closed_values(child)
-    return found
+            _collect_enums(child, path, out)
 
 
 def _refs(node: object) -> set[str]:
@@ -85,17 +90,14 @@ def _contract_enums(model: type) -> dict[str, list[str]]:
         if f"$defs/{name}" not in owners:
             owners[f"$defs/{name}"] = defs[name]
             pending |= _refs(defs[name]) - {n.removeprefix("$defs/") for n in owners}
-    enums: dict[str, list[str]] = {}
+    found: dict[str, set[str]] = {}
     for owner, body in owners.items():
-        own = _closed_values({k: v for k, v in body.items() if k != "properties"})
-        if own:
-            enums[owner] = sorted(own)
-        for prop, sub in body.get("properties", {}).items():
-            path = f"{owner}.{prop}"
-            values = _closed_values(sub)
-            if values and path not in _VERSION_PATHS:
-                enums[path] = sorted(values)
-    return dict(sorted(enums.items()))
+        _collect_enums(body, owner, found)
+    return {
+        path: sorted(values)
+        for path, values in sorted(found.items())
+        if path not in _VERSION_PATHS
+    }
 
 
 def output_enums() -> dict[str, dict]:
@@ -106,23 +108,33 @@ def output_enums() -> dict[str, dict]:
     }
 
 
-def widened(baseline: dict, current: dict) -> list[tuple[str, str, list[str]]]:
-    """Output enums that gained values while the contract major stayed the same.
+_REGENERATE = ["regenerate the baseline"]
 
-    A different major yields one entry asking for a new baseline. A path only in
-    `current`, a path only in `baseline` and a removed value are not widenings.
+
+def widened(baseline: dict, current: dict) -> list[tuple[str, str, list[str]]]:
+    """How the current output enums differ from the baseline, per contract.
+
+    A different major yields one entry asking for a new baseline and nothing else
+    for that contract. Otherwise a path whose values grew is a widening
+    `(contract, path, [new values])`; a path only on one side, or whose values
+    only shrank, asks for a new baseline `(contract, path, ["regenerate the baseline"])`.
+    The baseline mirrors the contract exactly. Paths are in sorted order.
     """
     found: list[tuple[str, str, list[str]]] = []
     for key, _model, _version in _OUTPUT_CONTRACTS:
         old, new = baseline[key], current[key]
         if old["major"] != new["major"]:
-            found.append((key, "major", ["regenerate the baseline"]))
+            found.append((key, "major", list(_REGENERATE)))
             continue
-        for path, values in new["enums"].items():
-            if path in old["enums"]:
-                added = sorted(set(values) - set(old["enums"][path]))
-                if added:
-                    found.append((key, path, added))
+        for path in sorted(set(old["enums"]) | set(new["enums"])):
+            if path not in old["enums"] or path not in new["enums"]:
+                found.append((key, path, list(_REGENERATE)))
+                continue
+            added = sorted(set(new["enums"][path]) - set(old["enums"][path]))
+            if added:
+                found.append((key, path, added))
+            elif set(new["enums"][path]) != set(old["enums"][path]):
+                found.append((key, path, list(_REGENERATE)))
     return found
 
 
@@ -136,8 +148,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     if args.enum_baseline:
+        current = output_enums()
+        if ENUM_BASELINE_PATH.is_file():
+            grown = [
+                entry
+                for entry in widened(json.loads(ENUM_BASELINE_PATH.read_text(encoding="utf-8")), current)
+                if entry[2] != _REGENERATE
+            ]
+            if grown:
+                print(
+                    f"refusing to write {ENUM_BASELINE_PATH}: an output enum widened without a "
+                    f"contract major: {grown}. A major is Jamie's decision; bump it first."
+                )
+                return 1
         ENUM_BASELINE_PATH.write_text(
-            json.dumps(output_enums(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         print(f"wrote {ENUM_BASELINE_PATH}")
         return 0
