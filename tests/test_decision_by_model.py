@@ -15,7 +15,16 @@ from decision.engine import decide
 from decision.registry import facet as facets
 from decision.snapshot import SnapshotInputs, build_snapshot, load_built_snapshot
 from decision.why_not import why_not
-from tests.snapshot_records import SOURCES, evidence, fact, model, offering
+from tests.snapshot_records import (
+    SOURCES,
+    embedding_model,
+    evidence,
+    fact,
+    loaded_inputs,
+    model,
+    offering,
+    registry_with_not_applicable,
+)
 
 # model, context window (None: not published), quality, [(provider, price in, price out)]
 LINEUP = [
@@ -316,3 +325,29 @@ def test_why_not_does_not_extend_tie_to_outside_model():
     assert answer.summary == (
         "lab/c ranked #3 of 3 model(s). No single weight change puts it first."
     )
+
+
+# ── a fact that does not apply (MODEL-638) ─────────────────────────────────
+
+
+def test_a_model_its_fact_does_not_apply_to_is_eliminated_with_its_one_offering(tmp_path):
+    """Tool calling does not apply to a vectoriser: the embedding model and its one offering
+    are both eliminated, as a failed model is, and never may qualify."""
+    tools = "feature.tool_calling"
+    registry = registry_with_not_applicable(
+        tmp_path, {tools: {"vectoriser": "this kind of model returns vectors or scores, "
+                                         "not generated text"}})
+    index = loaded_inputs(SnapshotInputs(
+        models=[model("lab/alpha", facts=[*model("lab/alpha")["facts"],
+                                          fact("model", "lab/alpha", tools, True)]),
+                embedding_model("lab/embed")],
+        offerings=[offering("lab/alpha"), offering("lab/embed")], evidence=[], sources=SOURCES,
+    ), registry=registry)
+    for where in (["feature.tool_calling = true"], ["feature.tool_calling != true"]):
+        decision = _context_decision(index, where)
+        rows = {row.model: row for row in decision.by_model}
+        assert rows["lab/embed"].status == "eliminated"
+        assert [o.status for o in rows["lab/embed"].offerings] == ["eliminated"]
+        assert "lab/embed" not in {row.model for row in decision.may_qualify}
+        if where == ["feature.tool_calling = true"]:
+            assert rows["lab/alpha"].status == "ranked"

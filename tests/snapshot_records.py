@@ -237,6 +237,12 @@ def loaded_index(
     return LoadedSnapshot(built.envelope(None), include_archive=True, signature_verified=False)
 
 
+def loaded_inputs(inputs: SnapshotInputs, *, registry=None) -> LoadedSnapshot:
+    """``inputs`` built with ``registry`` (the shipped one when ``None``) and loaded, unsigned."""
+    built = build_snapshot(inputs, registry=registry)
+    return LoadedSnapshot(built.envelope(None), include_archive=True, signature_verified=False)
+
+
 def thirty_models(*, include_offerings=True) -> SnapshotInputs:
     """30 models, 3 offerings each, 40 benchmarks at two efforts.
 

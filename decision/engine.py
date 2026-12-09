@@ -139,7 +139,7 @@ def split_missing(ordered):
 def run_optimise(snapshot, filtered, spec, selectors, domains):
     penalties = {}
     for penalty in filtered.penalties:
-        for cid in penalty.failing + penalty.unknown:
+        for cid in penalty.failing + penalty.unknown + penalty.not_applicable:
             penalties.setdefault(cid, {})[penalty.condition] = penalty.penalty
     return optimise(
         snapshot,

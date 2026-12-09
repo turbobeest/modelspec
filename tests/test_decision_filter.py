@@ -17,6 +17,8 @@ from decision.filter import (
     UNVERIFIED_MAY_QUALIFY,
     Bits,
     FilterResult,
+    _leg_of,
+    _Run,
     bit_and,
     bit_not,
     bit_or,
@@ -30,27 +32,46 @@ from decision.snapshot import (
     CapabilityEstimateValue,
     EvidenceValue,
     FactValue,
+    SnapshotInputs,
     build_snapshot,
     load_snapshot,
 )
-from tests.snapshot_records import loaded_index, thirty_models
+from tests.snapshot_records import (
+    SOURCES,
+    embedding_model,
+    fact,
+    loaded_index,
+    loaded_inputs,
+    model,
+    offering,
+    registry_with_not_applicable,
+    thirty_models,
+)
 
-LEGS = ("pass", "fail", "unknown")
+LEGS = ("pass", "fail", "unknown", "not_applicable")
+NA = "not_applicable"
+# all: fail, then not applicable, then unknown, then pass. any: pass, then
+# unknown, then not applicable, then fail. not: swaps pass and fail only.
 AND = {
     ("pass", "pass"): "pass", ("pass", "fail"): "fail", ("pass", "unknown"): "unknown",
     ("fail", "pass"): "fail", ("fail", "fail"): "fail", ("fail", "unknown"): "fail",
     ("unknown", "pass"): "unknown", ("unknown", "fail"): "fail", ("unknown", "unknown"): "unknown",
+    ("pass", NA): NA, ("fail", NA): "fail", ("unknown", NA): NA, (NA, NA): NA,
+    (NA, "pass"): NA, (NA, "fail"): "fail", (NA, "unknown"): NA,
 }
 OR = {
     ("pass", "pass"): "pass", ("pass", "fail"): "pass", ("pass", "unknown"): "pass",
     ("fail", "pass"): "pass", ("fail", "fail"): "fail", ("fail", "unknown"): "unknown",
     ("unknown", "pass"): "pass", ("unknown", "fail"): "unknown", ("unknown", "unknown"): "unknown",
+    ("pass", NA): "pass", ("fail", NA): NA, ("unknown", NA): "unknown", (NA, NA): NA,
+    (NA, "pass"): "pass", (NA, "fail"): NA, (NA, "unknown"): "unknown",
 }
-NOT = {"pass": "fail", "fail": "pass", "unknown": "unknown"}
+NOT = {"pass": "fail", "fail": "pass", "unknown": "unknown", NA: NA}
 
 
 def _one(leg: str) -> Bits:
-    return {"pass": Bits(1, 0, 0), "fail": Bits(0, 1, 0), "unknown": Bits(0, 0, 1)}[leg]
+    return {"pass": Bits(1, 0, 0), "fail": Bits(0, 1, 0), "unknown": Bits(0, 0, 1),
+            NA: Bits(0, 0, 0, 1)}[leg]
 
 
 def _leg(bits: Bits) -> str:
@@ -58,6 +79,8 @@ def _leg(bits: Bits) -> str:
         return "pass"
     if bits.failing:
         return "fail"
+    if bits.not_applicable:
+        return NA
     return "unknown"
 
 
@@ -154,7 +177,7 @@ def evidence_row(benchmark: str, value: float, **kw: object) -> EvidenceValue:
 # ── truth tables ──────────────────────────────────────────────────────────
 
 
-def test_three_valued_truth_tables() -> None:
+def test_four_valued_truth_tables() -> None:
     for leg in LEGS:
         assert tri_not(leg) == NOT[leg]
         assert _leg(bit_not(_one(leg), 1)) == NOT[leg]
@@ -166,6 +189,11 @@ def test_three_valued_truth_tables() -> None:
             assert _leg(bit_or(_one(left), _one(right), 1)) == OR[(left, right)]
 
 
+def _unpack(bits: Bits, bit: int) -> Bits:
+    return Bits(bits.passing & bit, bits.failing & bit, bits.unknown & bit,
+                bits.not_applicable & bit)
+
+
 def test_bitset_ops_match_the_truth_table_on_every_bit() -> None:
     rng = random.Random(141)
     for _ in range(30):
@@ -174,25 +202,31 @@ def test_bitset_ops_match_the_truth_table_on_every_bit() -> None:
         legs_b = [rng.choice(LEGS) for _ in range(8)]
 
         def pack(legs: list[str]) -> Bits:
-            passing = failing = unknown = 0
+            passing = failing = unknown = not_applicable = 0
             for i, leg in enumerate(legs):
                 bit = 1 << i
                 if leg == "pass":
                     passing |= bit
                 elif leg == "fail":
                     failing |= bit
+                elif leg == NA:
+                    not_applicable |= bit
                 else:
                     unknown |= bit
-            return Bits(passing, failing, unknown)
+            return Bits(passing, failing, unknown, not_applicable)
 
         got_and = bit_and(pack(legs_a), pack(legs_b), universe)
         got_or = bit_or(pack(legs_a), pack(legs_b), universe)
+        got_not = bit_not(pack(legs_a), universe)
         for i, (left, right) in enumerate(zip(legs_a, legs_b, strict=True)):
             bit = 1 << i
-            assert _leg(Bits(got_and.passing & bit, got_and.failing & bit, got_and.unknown & bit)) \
-                == tri_and(left, right)
-            assert _leg(Bits(got_or.passing & bit, got_or.failing & bit, got_or.unknown & bit)) \
-                == tri_or(left, right)
+            assert _leg(_unpack(got_and, bit)) == tri_and(left, right)
+            assert _leg(_unpack(got_or, bit)) == tri_or(left, right)
+            assert _leg(_unpack(got_not, bit)) == tri_not(left)
+        for got in (got_and, got_or, got_not):
+            sets = (got.passing, got.failing, got.unknown, got.not_applicable)
+            assert sum(part.bit_count() for part in sets) == 8
+            assert got.passing | got.failing | got.unknown | got.not_applicable == universe
 
 
 # ── resolve ───────────────────────────────────────────────────────────────
@@ -1181,3 +1215,260 @@ def test_strict_capability_ceiling_excludes_estimate_at_threshold() -> None:
     assert answer.status == "answered"
     assert answer.answer.members == ["lab/a"]
     assert [row.offering.model for row in answer.results] == ["lab/a"]
+
+
+# ── not applicable (MODEL-638, design §8.3) ───────────────────────────────
+
+NA_SENTENCE = "this kind of model returns vectors or scores, not generated text"
+EMBEDDER = "lab/embed"
+VECTORISER = "lab/vector"
+VECTORISER_OFFERING = f"sambanova/{VECTORISER}/global/standard"
+TOOLS = "feature.tool_calling"
+OUTPUT = "model.max_output_tokens"
+
+
+def _card(mid: str, tools: object, output: object) -> dict:
+    """A text model with tool calling, an output cap, a commercial licence and a release date."""
+    def row(facet_id: str, value: object) -> dict:
+        if isinstance(value, FactValue):
+            return fact("model", mid, facet_id, None, state=value.state)
+        return fact("model", mid, facet_id, value)
+
+    return model(mid, facts=[
+        *model(mid)["facts"], row(TOOLS, tools), row(OUTPUT, output),
+        row("licence.commercial_use", "permitted"), row("model.release_date", "2025-01-01"),
+    ])
+
+
+@pytest.fixture(scope="module")
+def na_registry(tmp_path_factory):
+    """The shipped registry with two rules: tool calling and the output cap do not apply
+    to a vectoriser."""
+    return registry_with_not_applicable(
+        tmp_path_factory.mktemp("na"),
+        {TOOLS: {"vectoriser": NA_SENTENCE}, OUTPUT: {"vectoriser": NA_SENTENCE}},
+    )
+
+
+@pytest.fixture(scope="module")
+def na_index(na_registry):
+    """Three text models and an embedding model, none sold, so each is its own row. The
+    embedding model has no licence or release date: those are unknown for it."""
+    return loaded_inputs(SnapshotInputs(
+        models=[
+            _card("lab/alpha", True, 8000),
+            _card("lab/beta", False, 4000),
+            _card("lab/quiet", True, FactValue("not_disclosed")),
+            embedding_model(EMBEDDER),
+        ],
+        offerings=[], evidence=[], sources=SOURCES,
+    ), registry=na_registry)
+
+
+@pytest.fixture(scope="module")
+def na_sold_index(na_registry):
+    """A text model and an embedding model, each sold through one offering."""
+    return loaded_inputs(SnapshotInputs(
+        models=[_card("lab/alpha", True, 8000), embedding_model(VECTORISER)],
+        offerings=[offering("lab/alpha"), offering(VECTORISER)], evidence=[], sources=SOURCES,
+    ), registry=na_registry)
+
+
+def na_run(index, *where: str) -> FilterResult:
+    return filter_apply(resolve(spec_of(*where), facets=registry.facet), index)
+
+
+def reason(result: FilterResult, cid: str):
+    (found,) = [row for row in result.eliminated if row.candidate == cid]
+    return found
+
+
+LEAF_FORMS = (
+    f"{OUTPUT} = 4000",
+    f"{OUTPUT} != 4000",
+    f"{OUTPUT} < 4000",
+    f"{OUTPUT} <= 4000",
+    f"{OUTPUT} > 4000",
+    f"{OUTPUT} >= 4000",
+    f"{OUTPUT} in [1000, 9000]",
+    f"{OUTPUT} in {{4000, 8000}}",
+    f"{OUTPUT} not in {{4000, 8000}}",
+    f"known({OUTPUT})",
+    f"{OUTPUT} >= model(lab/alpha)",
+    f"{OUTPUT} >= best(1000)",
+)
+
+
+@pytest.mark.parametrize("text", LEAF_FORMS)
+def test_every_leaf_on_a_fact_that_does_not_apply_is_not_applicable(na_index, text) -> None:
+    resolved = resolve(spec_of(text), facets=registry.facet)
+    state = _Run(resolved, na_index)
+    state.anchor = state.universe
+    bits = state._eval(resolved.conditions[0])
+    assert _leg_of(bits, 1 << state.pos[EMBEDDER]) == "not_applicable"
+    for cid in ("lab/alpha", "lab/beta", "lab/quiet"):
+        assert _leg_of(bits, 1 << state.pos[cid]) != "not_applicable"
+    out = na_run(na_index, text)
+    assert EMBEDDER in names(out, "eliminated")
+    assert EMBEDDER not in names(out, "feasible") + names(out, "maybe")
+    assert reason(out, EMBEDDER).not_applicable is True
+    assert reason(out, EMBEDDER).unverified is False
+
+
+def test_a_negative_condition_does_not_pass_a_model_the_fact_does_not_apply_to(na_index):
+    for text in ("feature.tool_calling != true", "not(feature.tool_calling = true)"):
+        out = na_run(na_index, text)
+        assert EMBEDDER in names(out, "eliminated")
+        assert EMBEDDER not in names(out, "feasible") + names(out, "maybe")
+        assert reason(out, EMBEDDER).not_applicable is True
+
+
+@pytest.mark.parametrize("policy", ["pass", "list", "fail"])
+def test_the_unknown_policy_does_not_touch_it(na_index, policy):
+    out = na_run(na_index, f"feature.tool_calling = true unknown({policy})")
+    assert EMBEDDER in names(out, "eliminated") and EMBEDDER not in names(out, "maybe")
+    assert reason(out, EMBEDDER).not_applicable is True
+    assert reason(out, EMBEDDER).unverified is False
+
+
+def test_a_class_scope_keeps_the_model(na_index):
+    out = na_run(na_index, "any(model.class = vectoriser; feature.tool_calling = true)")
+    assert EMBEDDER in out.feasible
+
+
+def test_a_soft_condition_charges_the_full_penalty(na_index):
+    out = na_run(na_index, "feature.tool_calling = true soft(0.2)")
+    assert EMBEDDER in out.feasible and out.penalties[0].not_applicable == (EMBEDDER,)
+    assert out.penalties[0].failing == ("lab/beta",)
+    assert out.penalties[0].unknown == ()
+
+
+def test_the_engine_charges_a_soft_condition_on_a_fact_that_does_not_apply(na_index, monkeypatch):
+    from decision import engine
+
+    out = na_run(na_index, "feature.tool_calling = true soft(0.2)")
+    charged: dict = {}
+    monkeypatch.setattr(engine, "optimise",
+                        lambda *args, penalties, **kwargs: charged.update(penalties))
+    engine.run_optimise(na_index, out, SimpleNamespace(optimize=None), {}, frozenset())
+    assert charged == {
+        "lab/beta": {"feature.tool_calling = true soft(0.2)": 0.2},
+        EMBEDDER: {"feature.tool_calling = true soft(0.2)": 0.2},
+    }
+
+
+def test_the_elimination_names_the_fact_and_carries_no_value(na_index):
+    out = na_run(na_index, "feature.tool_calling = true")
+    gone = reason(out, EMBEDDER)
+    assert (gone.condition, gone.facet, gone.value, gone.threshold) == (
+        "feature.tool_calling = true", TOOLS, None, True)
+    assert gone.not_applicable is True and gone.unverified is False and gone.surface is None
+    failed = reason(out, "lab/beta")
+    assert failed.not_applicable is False and failed.value is False
+
+
+def test_an_offering_of_the_model_is_eliminated_the_same_way(na_index, na_sold_index):
+    """Review Focus 1: the offering answers its model's fact, so it leaves the same way."""
+    bare = reason(na_run(na_index, "feature.tool_calling = true"), EMBEDDER)
+    out = na_run(na_sold_index, "feature.tool_calling = true")
+    sold = reason(out, VECTORISER_OFFERING)
+    fields = ("condition", "value", "threshold", "facet", "unverified", "not_applicable",
+              "surface")
+    assert {f: getattr(sold, f) for f in fields} == {f: getattr(bare, f) for f in fields}
+    assert names(out, "feasible") == ["sambanova/lab/alpha/global/standard"]
+    assert names(out, "maybe") == []
+    # The bare model row is represented by its offering and is not reported.
+    assert VECTORISER not in names(out, "eliminated")
+
+
+def test_a_self_host_weights_fact_that_does_not_apply_is_not_unverified(na_index):
+    class NoWeights(RecordingSnapshot):
+        def fact(self, cid: str, facet_id: str):
+            if cid == EMBEDDER and facet_id == "model.weights_openness":
+                return FactValue("not_applicable")
+            return self.snapshot.fact(cid, facet_id)
+
+    out = na_run(NoWeights(na_index), "model.context_window >= 1")
+    gone = reason(out, EMBEDDER)
+    assert gone.condition == "model.weights_openness = open_weights unknown(fail)"
+    assert gone.not_applicable is True and gone.unverified is False
+    assert gone.value is None and gone.surface is None
+
+
+def test_a_reference_whose_own_fact_does_not_apply_is_an_unknown_reference(na_index):
+    """Review Focus 5: model(X) with X's fact not applicable answers as when X's is unknown."""
+    na_ref = na_run(na_index, f"{OUTPUT} >= model({EMBEDDER})")
+    unknown_ref = na_run(na_index, f"{OUTPUT} >= model(lab/quiet)")
+    for out in (na_ref, unknown_ref):
+        assert names(out, "feasible") == []
+        assert names(out, "maybe") == ["lab/alpha", "lab/beta", "lab/quiet"]
+        assert names(out, "eliminated") == [EMBEDDER]
+        assert reason(out, EMBEDDER).not_applicable is True
+    assert [row.unknown for row in na_ref.may_qualify] == [
+        row.unknown for row in unknown_ref.may_qualify]
+
+
+def test_best_ignores_rows_the_fact_does_not_apply_to(na_index):
+    out = na_run(na_index, f"{OUTPUT} >= best(5000)")
+    assert names(out, "feasible") == ["lab/alpha", "lab/beta"]
+    assert reason(out, EMBEDDER).not_applicable is True
+    assert names(out, "maybe") == ["lab/quiet"]
+
+
+@pytest.mark.parametrize(("condition", "disposition", "not_applicable"), [
+    # all: fail, then not applicable, then unknown, then pass.
+    ("all(feature.tool_calling = true; licence.commercial_use = permitted)", "eliminated", True),
+    ("all(feature.tool_calling = true; model.release_date >= 2020-01-01)", "eliminated", True),
+    ("all(feature.tool_calling = true; model.context_window >= 1000000)", "eliminated", False),
+    ("all(feature.tool_calling = true; model.context_window >= 1)", "eliminated", True),
+    ("all(feature.tool_calling = true unknown(pass); model.context_window >= 1)",
+     "eliminated", True),
+    ("all(feature.tool_calling = true; model.release_date >= 2020-01-01) unknown(pass)",
+     "eliminated", True),
+    # any: pass, then unknown, then not applicable, then fail.
+    ("any(feature.tool_calling = true; model.release_date >= 2020-01-01)", "maybe", False),
+    ("any(feature.tool_calling = true; model.context_window >= 1000000)", "eliminated", True),
+    ("any(feature.tool_calling = true; model.context_window >= 1)", "feasible", False),
+    ("any(feature.tool_calling = true unknown(pass); model.context_window >= 1000000)",
+     "eliminated", True),
+    ("any(feature.tool_calling = true; licence.commercial_use = permitted)", "eliminated", False),
+    # not: swaps pass and fail only.
+    ("not(all(feature.tool_calling = true; model.release_date >= 2020-01-01))",
+     "eliminated", True),
+    ("not(any(feature.tool_calling = true; model.release_date >= 2020-01-01))", "maybe", False),
+    ("not(any(feature.tool_calling = true; model.context_window >= 1000000))",
+     "eliminated", True),
+    ("not(any(all(feature.tool_calling = true; model.context_window >= 1); "
+     "model.context_window >= 1000000))", "eliminated", True),
+    ("not(any(all(feature.tool_calling = true; model.context_window >= 1); "
+     "model.context_window >= 1))", "eliminated", False),
+])
+def test_groups_carry_not_applicable_as_the_tables_say(na_index, condition, disposition,
+                                                       not_applicable):
+    out = na_run(na_index, condition)
+    assert {kind for kind in ("feasible", "maybe", "eliminated")
+            if EMBEDDER in names(out, kind)} == {disposition}
+    if disposition == "eliminated":
+        gone = reason(out, EMBEDDER)
+        assert gone.not_applicable is not_applicable
+        if not_applicable:
+            assert gone.unverified is False and gone.facet == TOOLS and gone.value is None
+    assert_partition(out, na_index.candidates())
+
+
+def test_a_may_qualify_row_the_next_condition_does_not_apply_to_is_eliminated(na_index):
+    out = na_run(na_index, "model.release_date >= 2020-01-01", "feature.tool_calling = true")
+    assert out.funnel[0].may_qualify == 1
+    assert names(out, "maybe") == []
+    assert reason(out, EMBEDDER).not_applicable is True
+    assert_partition(out, na_index.candidates())
+
+
+def test_the_funnel_adds_up_when_a_fact_does_not_apply(na_index):
+    out = na_run(na_index, "feature.tool_calling = true", f"{OUTPUT} >= 1")
+    assert_partition(out, na_index.candidates())
+    first, second = out.funnel
+    gone_first = [row for row in out.eliminated if row.condition == first.condition]
+    assert (first.before, first.after, first.may_qualify, len(gone_first)) == (4, 2, 0, 2)
+    assert (second.before, second.after, second.may_qualify) == (2, 1, 1)
+    assert len(out.feasible) + len(out.may_qualify) + len(out.eliminated) == 4
