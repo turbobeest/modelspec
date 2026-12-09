@@ -180,7 +180,7 @@ The shared Decision contract is 2.21 and the bounded projection is 1.5.
 The CLI error contract stays 2.0. It returns models in request order with
 sourced facts, offering facts and benchmark evidence from the current signed snapshot.
 It computes no ranking or winner. Human output uses one column per model,
-shows lifecycle and explicit unknown values, labels absent response records
+shows lifecycle and explicit unknown values (a fact that does not apply prints as not applicable with its reason), labels absent response records
 "not shown", keeps evidence with different measurement conditions on separate
 rows, and lists source URLs and omitted record counts.
 JSON output preserves the server body unchanged. This form is present in the

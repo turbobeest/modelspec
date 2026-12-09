@@ -576,6 +576,7 @@ function rankedRow(
   };
   const test = testsFor(spec, 1, [], "");
   const top = decision.top.find((candidate) => sameOffering(candidate.offering, result.offering));
+  // A ranked candidate's contributions arrive on `results[].contributions` (decision/explain.py); `top[].contributions` is kept for responses that carry them there.
   const noCredit = [...(top?.contributions ?? []), ...result.contributions].filter(
     (item) => item.preference_status === "not_applicable",
   );

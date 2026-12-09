@@ -1,6 +1,6 @@
 # Design: a "not applicable" fact state
 
-Status: adopted by the owner on 2026-12-09. Built in six pull requests, MODEL-636 to MODEL-641.
+Status: adopted by the owner on 2026-12-09. It is being built in six pull requests, MODEL-636 to MODEL-641, and this document arrived with the first. Until the fourth merges, the service does not send the state.
 
 It follows `docs/design/class-and-null-semantics.md` (MODEL-97, MODEL-98), which did the same job for the old card fields and never reached the decision engine.
 
@@ -12,30 +12,30 @@ What that does today:
 
 - **Customers see a gap that can never be filled.** A comparison shows "not disclosed" for an embedding model's maximum output.
 - **A requirement gives the wrong answer.** Tool calling is a capability fact, and the engine's rule for a capability fact with no value is to list the model under "may qualify" (`decision/filter.py`, `_unknown_disposition`). So a request that requires tool calling lists embedding models as "may qualify", for ever.
-- **Research time is wasted.** The data-fill pilot spent reader time on three such facts.
+- **Research time is wasted.** Readers are sent to look for facts that have no answer.
 - **Gaps are overstated.** On the 44 lineup models, 40 of the 327 "not disclosed" facts are of this kind (12%).
 
 ## 2. What the owner decided
 
-His words, 2026-12-09:
+Decided on 2026-12-09:
 
 1. "Not applicable" is a state in the contract, part of the analysis, never a null.
 2. If someone asks for something specifically and it does not apply to a model, the answer for that model is "not applicable".
 3. If someone prefers something and it does not apply, the model may still be the preferred model, and the text says what is delivered.
 
-He approved these proposals from the session ("looks good to me", 2026-12-09):
+Proposals he approved the same day:
 
 4. The state is derived when the data is built, from one table. It is never written on a card and never researched.
 5. One shared check for fact states, used everywhere in the engine.
 6. Ranking: a request that ranks on a single fact that does not apply to a model leaves that model out as "not applicable". In a weighted blend the model stays in and earns no credit for that part.
 7. A preference that does not apply earns no credit, the same as for a model that lacks the feature. It is not treated as unknown.
 
-He agreed these after asking how a stat is told "not applicable" from "not available" ("agreed. Let's add this complexity to the data population in hopes of improving the recommendations", 2026-12-09):
+Agreed after the question of how a stat is told "not applicable" from "not available":
 
 8. A stat applies whenever a true answer could exist for the model, including "no", "none" or "unlimited". It is "not applicable" only when no model of that kind could have a value. A stat that no lab publishes is still "not available".
 9. "Not applicable" is a rule a person writes once per stat and class. It is never a research result and never read from a blank. The fill loop may flag a stat it never finds for any model of a class; a person then rules, and the loop never marks it.
 
-Everything else in this document is the session's proposal. Section 11 lists the calls he should check. One of them changes something he was told: the table is new and keyed on the verified class, and it does not extend the old field table (section 8.1).
+Everything else in this document is the builder's proposal. Section 11 records the calls made on the owner's behalf. One differs from the first proposal: the table is new and keyed on the verified class, and it does not extend the old field table (section 8.1).
 
 ## 3. Goals
 
@@ -76,7 +76,7 @@ Everything else in this document is the session's proposal. Section 11 lists the
 
 1. **Write it on every card.** A script adds "not applicable" rows to each card. Simple plumbing. But thousands of generated rows must stay in step with the rule, every rule change needs a data pull request, and a card can drift from its class.
 2. **Derive it when the data is built** (chosen by the owner). One table; the build adds the facts for every model. All cards are covered at once, no data churn, nothing an agent can get wrong, and the entry check reads the same table. Cost: stale rows that cards already hold on these facts must be handled (section 8.2).
-3. **Work it out only when answering.** No data change, but each of the 25 places would have to consult the table. This is the scattered logic the audit found failing. Dropped.
+3. **Work it out only when answering.** No data change, but each of the 25 places would have to consult the table. Scattered logic of this kind is what fails today. Dropped.
 
 ## 8. The design
 
@@ -109,8 +109,8 @@ Version 1, measured on the data of 2026-12-09:
 
 Left out of version 1, each for a stated reason:
 
-- **Decision models** (class `decider`). The class also holds routers, which write text, and the lineup's decision model holds a verified structured-output value. In doubt, the facts apply.
-- **Context window** for classes that read no text, and **output speed** for classes that write none. No lineup model is affected, and speed measurement is on hold.
+- **Decision models** (class `decider`). The class also holds routers, which write text. In doubt, the facts apply.
+- **Context window** for classes that read no text, and **output speed** for classes that write none. No lineup model is affected.
 - **Media generators, forecasters, simulators and the rest.** None is in the lineup. Each gets its rows by a reviewed change when its class enters.
 
 How a stat and a class get into the table. A person asks three questions, in order:
@@ -194,38 +194,40 @@ Each place below shows the fact's label and the rule's sentence:
 ## 9. Data entry
 
 - The verification path (`decision/cited_change.py`) refuses to read or file a fact that does not apply to the model's class. The check runs before any reader is asked.
-- The pilot's fill tools (private) and any later fill queue read the same registry table and skip these facts.
-- The fill loop (design 3) reports candidates: a stat and a class for which its searches found no value on any model of the class. The report is a list for a person. A candidate becomes a rule only through the three questions of section 8.1 and a reviewed change to the table. The loop never writes the state, and a stat with no candidate rule stays "not available" and stays on the fill list.
+- Any fill queue reads the same registry table and skips these facts.
+- A later fill loop reports candidates: a stat and a class for which its searches found no value on any model of the class. The report is a list for a person. A candidate becomes a rule only through the three questions of section 8.1 and a reviewed change to the table. The loop never writes the state, and a stat with no candidate rule stays "not available" and stays on the fill list.
 - The 40 stale rows are removed from the private cards in one reviewed data pull request, where the build allows it. The build refuses to lose a row whose latest verdict failed, or a held listing that no longer resolves; such a row stays and is overridden as in 8.2.
-- The private check ("Approved answers on private data") then holds the count of overridden rows from rising.
+- The check on the private data then holds the count of overridden rows from rising.
 
 ## 10. Order of work and tests
 
 Order. Readers go first, the writer last:
 
-1. Site, CLI and MCP server accept the new versions and values. Deployed and released before anything sends them.
+1. Site and CLI accept the new versions and values. Deployed and released before anything sends them. The MCP server passes response bodies through unchanged and checks no version, so its types and tool descriptions change with the contract in step 4.
 2. Engine: one definition of the state list and the shared state check, with no change in behaviour.
 3. Engine: the registry table, the build rule, the condition and objective rules, the words.
 4. Contract, schema, OpenAPI and vocabulary, with the version majors. The Worker now sends the new state.
 5. Private data: remove the stale rows; then the count check.
-6. Re-run the audit's request corpus.
+6. Re-run the private request corpus.
 
-The audit corpus (427 oracle requests and 300 determinism requests) is private and stays private. It runs on this host against the private data through the local copy of the Worker. "Before" is engine main immediately before step 3 lands, on the same data commit. It is not a public CI test; public CI gets the tests below on the frozen image.
+A private corpus of 727 requests is run against the private data before and after. "Before" is engine main immediately before step 3 lands, on the same data commit. It is not a public CI test; public CI gets the tests below on the frozen image.
 
 Tests that must exist:
 
 - the table is valid against the public image, and against the private data in the private check;
 - each operator, each group form, `soft`, and each objective form on a fact that does not apply;
 - no such row in `may_qualify`, and none in a normalisation range;
-- every audit request that names none of the five facts returns the same ranking and scores as before;
+- every corpus request that names none of the five facts returns the same ranking and scores as before;
 - no module outside the shared check compares a fact state with a string;
 - generated files match their generators, and the enum guard holds;
 - site, CLI and MCP server render the state, and the deployed site accepts a 3.x decision.
 
-## 11. Calls for the owner to check
+## 11. Calls recorded for the owner
+
+These stand as written unless the owner corrects them.
 
 1. **Version majors.** Decision contract 3.0 and model comparison 2.0, and bounded response 2.0 if the builder finds its ranges widen.
-2. **The table in 8.1.** Five facts, two classes, 40 rows. It is new and keyed on the verified class; it does not extend the old field table, as he was first told. Decision models are left out.
+2. **The table in 8.1.** Five facts, two classes, 40 rows. It is new and keyed on the verified class; it does not extend the old field table, as first proposed. Decision models are left out.
 3. **Negative conditions.** `feature.tool_calling != true` and `not(feature.tool_calling = true)` both leave an embedding model out as "not applicable". The other possible reading is that such a model passes, because it has no tool calling.
 4. **Soft conditions.** The full penalty applies when the fact does not apply.
 5. **Facts that depend on another fact** are left for later (section 4). Until then they apply. The main case is the fine-tuning licence on a closed-weights model (blank on 22 of 23): some labs sell fine-tuning through their API, so a true answer can exist and a blank is "not available".

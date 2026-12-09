@@ -6,3 +6,7 @@ export function notApplicableLine(label: string, reason: string): string {
 export function noCreditLine(label: string): string {
   return `${label} does not apply to this model, so it earned no credit for that preference.`;
 }
+
+export function noWeightLine(): string {
+  return "not applicable, so it earns nothing here";
+}
