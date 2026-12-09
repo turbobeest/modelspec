@@ -12,8 +12,10 @@ from decision.fact_state import (
     FACT_STATES,
     AuthoredFactState,
     FactState,
+    does_not_apply,
     has_value,
     is_fact_state,
+    is_missing,
     is_state,
 )
 
@@ -45,3 +47,18 @@ def test_the_snapshot_reads_the_one_list():
 def test_each_literal_and_its_tuple_cannot_drift():
     assert set(typing.get_args(AuthoredFactState)) == set(AUTHORED_STATES)
     assert set(typing.get_args(FactState)) == set(FACT_STATES)
+
+
+def test_the_fifth_state_is_derived_not_authored():
+    assert AUTHORED_STATES == ("known", "unknown", "not_disclosed", "requires_contract")
+    assert FACT_STATES == AUTHORED_STATES + ("not_applicable",)
+    assert is_state("not_applicable", "not_applicable")
+    assert is_fact_state("not_applicable")
+
+
+def test_not_applicable_is_neither_a_value_nor_missing():
+    assert does_not_apply("not_applicable") and not has_value("not_applicable")
+    assert not does_not_apply("known") and not does_not_apply(None)
+    assert not is_missing("not_applicable") and not is_missing("known")
+    assert all(is_missing(s) for s in ("unknown", "not_disclosed", "requires_contract"))
+    assert not is_missing("verified") and not is_missing(None)

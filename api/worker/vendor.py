@@ -83,6 +83,7 @@ SOURCES = {
     Path("decision/model_comparison.py"): Path("decision/model_comparison.py"),
     Path("decision/next_move.py"): Path("decision/next_move.py"),
     Path("decision/normalise.py"): Path("decision/normalise.py"),
+    Path("decision/not_applicable.py"): Path("decision/not_applicable.py"),
     Path("decision/optimise.py"): Path("decision/optimise.py"),
     Path("decision/plans.py"): Path("decision/plans.py"),
     Path("decision/relax.py"): Path("decision/relax.py"),

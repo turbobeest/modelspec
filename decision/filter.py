@@ -1,8 +1,14 @@
-"""Three-valued filter (MODEL-141, design §6.2).
+"""Three-valued filter (MODEL-141, design §6.2), with a fourth outcome (MODEL-638).
 
 A condition is pass, fail or unknown for each candidate. ``all`` is Kleene AND:
 a fail wins over an unknown. ``any`` is Kleene OR: a pass wins over an unknown.
 ``not`` swaps pass and fail and leaves unknown unknown.
+
+A test on a fact that cannot exist for the candidate's class is not applicable.
+``all`` gives fail, else not applicable, else unknown. ``any`` gives pass, else
+unknown, else not applicable. ``not`` leaves it as it is. No unknown policy
+touches it: at the top level it eliminates the candidate and never makes it
+may qualify. A soft condition keeps the candidate and charges the full penalty.
 
 The unknown policy comes from the condition, otherwise from the facets that
 are unknown for that candidate. Capability moves the candidate to
@@ -59,11 +65,11 @@ from decision.contract import (
     Window,
     render_condition,
 )
-from decision.fact_state import has_value
+from decision.fact_state import does_not_apply, has_value, is_missing
 from decision.regions import guarantees_countries
 from decision.resolve import Resolved
 
-Leg = Literal["pass", "fail", "unknown"]
+Leg = Literal["pass", "fail", "unknown", "not_applicable"]
 UNVERIFIED_MAY_QUALIFY = "unverified: may qualify"
 _ELIMINATED_NOT_VERIFIED = " not verified; unknown(list)"
 
@@ -105,7 +111,10 @@ def _self_host_bare(reach, cid: str) -> bool:
 
 
 class _Missing:
-    """The reference model has no known value, so the comparison is unknown."""
+    """The reference model has no known value, so the comparison is unknown.
+
+    A reference whose own fact does not apply has no value either.
+    """
 
 
 _MISSING = _Missing()
@@ -113,11 +122,12 @@ _MISSING = _Missing()
 
 @dataclass(frozen=True)
 class Bits:
-    """Three disjoint bitsets over ``candidates()``. A hole is unknown."""
+    """Four disjoint bitsets over ``candidates()``. A hole is unknown."""
 
     passing: int = 0
     failing: int = 0
     unknown: int = 0
+    not_applicable: int = 0
 
 
 @dataclass(frozen=True)
@@ -160,6 +170,7 @@ class Elimination:
     threshold: Any
     facet: str | None
     unverified: bool = False
+    not_applicable: bool = False
 
     @property
     def condition(self) -> str:
@@ -190,6 +201,7 @@ class SoftPenalty:
     penalty: float
     failing: tuple[str, ...]
     unknown: tuple[str, ...]
+    not_applicable: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -210,12 +222,14 @@ def tri_not(leg: Leg) -> Leg:
         return "fail"
     if leg == "fail":
         return "pass"
-    return "unknown"
+    return leg
 
 
 def tri_and(left: Leg, right: Leg) -> Leg:
     if left == "fail" or right == "fail":
         return "fail"
+    if left == "not_applicable" or right == "not_applicable":
+        return "not_applicable"
     if left == "unknown" or right == "unknown":
         return "unknown"
     return "pass"
@@ -226,33 +240,49 @@ def tri_or(left: Leg, right: Leg) -> Leg:
         return "pass"
     if left == "unknown" or right == "unknown":
         return "unknown"
+    if left == "not_applicable" or right == "not_applicable":
+        return "not_applicable"
     return "fail"
 
 
 def bit_not(bits: Bits, universe: int) -> Bits:
-    return Bits(bits.failing & universe, bits.passing & universe, bits.unknown & universe)
+    return Bits(bits.failing & universe, bits.passing & universe, bits.unknown & universe,
+                bits.not_applicable & universe)
 
 
 def bit_and(left: Bits, right: Bits, universe: int) -> Bits:
     passing = left.passing & right.passing & universe
     failing = (left.failing | right.failing) & universe
-    return Bits(passing, failing, universe & ~passing & ~failing)
+    if not (left.not_applicable or right.not_applicable):
+        return Bits(passing, failing, universe & ~passing & ~failing)
+    not_applicable = (left.not_applicable | right.not_applicable) & universe & ~failing
+    return Bits(passing, failing, universe & ~passing & ~failing & ~not_applicable,
+                not_applicable)
 
 
 def bit_or(left: Bits, right: Bits, universe: int) -> Bits:
     passing = (left.passing | right.passing) & universe
     failing = left.failing & right.failing & universe
-    return Bits(passing, failing, universe & ~passing & ~failing)
+    if not (left.not_applicable or right.not_applicable):
+        return Bits(passing, failing, universe & ~passing & ~failing)
+    # Neither side passes or is unknown (a hole is unknown), and one does not apply.
+    not_applicable = ((left.not_applicable | left.failing)
+                      & (right.not_applicable | right.failing)
+                      & (left.not_applicable | right.not_applicable) & universe)
+    return Bits(passing, failing, universe & ~passing & ~failing & ~not_applicable,
+                not_applicable)
 
 
 def _as_bits(raw: Any, universe: int) -> Bits:
     passing = int(raw.passing) & universe
     failing = int(raw.failing) & universe
     unknown = int(raw.unknown) & universe
-    if (passing & failing) or (passing & unknown) or (failing & unknown):
+    not_applicable = int(raw.not_applicable) & universe
+    if ((passing & failing) or (passing & unknown) or (failing & unknown)
+            or not_applicable & (passing | failing | unknown)):
         raise ValueError("ids_where returned overlapping bitsets")
-    unknown |= universe & ~passing & ~failing
-    return Bits(passing, failing, unknown)
+    unknown |= universe & ~passing & ~failing & ~not_applicable
+    return Bits(passing, failing, unknown, not_applicable)
 
 
 def _measurers(qualifier: str | None) -> frozenset[str] | None:
@@ -314,10 +344,13 @@ def _shown(values: Sequence[Any], op: str | None) -> Any:
 
 
 def _collapse(bits: Bits, policy: str, universe: int) -> Bits:
+    """Apply an unknown policy. A row the fact does not apply to is not unknown."""
     if policy == "pass":
-        return Bits((bits.passing | bits.unknown) & universe, bits.failing & universe, 0)
+        return Bits((bits.passing | bits.unknown) & universe, bits.failing & universe, 0,
+                    bits.not_applicable)
     if policy == "fail":
-        return Bits(bits.passing & universe, (bits.failing | bits.unknown) & universe, 0)
+        return Bits(bits.passing & universe, (bits.failing | bits.unknown) & universe, 0,
+                    bits.not_applicable)
     return bits
 
 
@@ -326,6 +359,8 @@ def _leg_of(bits: Bits, bit: int) -> Leg:
         return "pass"
     if bits.failing & bit:
         return "fail"
+    if bits.not_applicable & bit:
+        return "not_applicable"
     return "unknown"
 
 
@@ -669,7 +704,9 @@ class _Run:
             threshold = (self._reference(cond) if isinstance(cond.value, ModelRef)
                          else self._best(cond))
             if threshold is _MISSING:
-                return Bits(0, 0, self.universe)
+                not_applicable = 0 if self._is_evidence(cond) else self._where(
+                    cond.facet, "known", None).not_applicable
+                return Bits(0, 0, self.universe & ~not_applicable, not_applicable)
         else:
             threshold = cond.value
         if self._is_evidence(cond):
@@ -712,7 +749,8 @@ class _Run:
 
     def _known(self, cond: Known) -> Bits:
         bits = self._where(cond.known, "known", None)
-        return Bits(bits.passing, self.universe & ~bits.passing, 0)
+        return Bits(bits.passing, self.universe & ~bits.passing & ~bits.not_applicable, 0,
+                    bits.not_applicable)
 
     def _presented(self, cond: Any, raw: Bits) -> Bits:
         explicit = getattr(cond, "unknown", None)
@@ -774,6 +812,7 @@ class _Run:
             penalty=cond.soft.penalty,
             failing=self._ids_of(raw.failing & lineup),
             unknown=self._ids_of(raw.unknown & lineup),
+            not_applicable=self._ids_of(raw.not_applicable & lineup),
         ))
 
     def _used(self, cond: Any, bits: int) -> None:
@@ -854,8 +893,7 @@ class _Run:
             child = cond.not_
             if child.soft is not None:
                 return cond
-            flipped: Leg = "unknown" if leg == "unknown" else ("fail" if leg == "pass" else "pass")
-            return self._decisive(child, bit, flipped)
+            return self._decisive(child, bit, tri_not(leg))
         children = _children(cond)
         if not children:
             return cond
@@ -1004,7 +1042,8 @@ class _Run:
                 candidate=cid, _condition=_SELF_HOST_CONDITION,
                 value=weights.value if has_value(weights.state) else None,
                 threshold="open_weights", facet="model.weights_openness",
-                unverified=not has_value(weights.state),
+                unverified=is_missing(weights.state),
+                not_applicable=does_not_apply(weights.state),
             ))
         feasible = self.lineup
         maybe = 0
@@ -1041,16 +1080,17 @@ class _Run:
             raw = self._eval(cond)
             if self.fact_used is not None or self.evidence_used is not None:
                 self._used(cond, feasible | maybe)
-            fe_pass, fe_fail, fe_unk = _split(raw, feasible)
-            _mb_pass, mb_fail, mb_unk = _split(raw, maybe)
+            fe_pass, fe_fail, fe_na, fe_unk = _split(raw, feasible)
+            _mb_pass, mb_fail, mb_na, mb_unk = _split(raw, maybe)
             fe_as_pass, fe_as_list, fe_as_fail = self._unknown_disposition(cond, fe_unk)
             _mb_as_pass, mb_as_list, mb_as_fail = self._unknown_disposition(cond, mb_unk)
             feasible = fe_pass | fe_as_pass
             new_maybe = fe_as_list
-            drop = mb_fail | mb_as_fail
+            drop = mb_fail | mb_as_fail | mb_na
             maybe = (maybe & ~drop) | new_maybe
-            new_elim = fe_fail | fe_as_fail | drop
+            new_elim = fe_fail | fe_as_fail | fe_na | drop
             unverified_bits = fe_as_fail | mb_as_fail
+            not_applicable_bits = fe_na | mb_na
             for cid in self._ids_of(new_maybe | mb_as_list):
                 found = unknown_facets.setdefault(cid, [])
                 for facet_id in self._unknown_facets(cond, 1 << self.pos[cid]):
@@ -1060,6 +1100,14 @@ class _Run:
                 unknown_facets.pop(cid, None)
             for cid in self._ids_of(new_elim):
                 bit = 1 << self.pos[cid]
+                if not_applicable_bits & bit:
+                    leaf = self._decisive(cond, bit, "not_applicable")
+                    eliminations.append(Elimination(
+                        candidate=cid, _condition=cond, value=None,
+                        threshold=self._threshold(leaf), facet=_facet_of(leaf),
+                        not_applicable=True,
+                    ))
+                    continue
                 unverified = bool(unverified_bits & bit) or self._leaf_was_unknown(cond, bit)
                 leg: Leg = "unknown" if unverified else "fail"
                 leaf = self._decisive(cond, bit, leg)
@@ -1098,11 +1146,12 @@ class _Run:
         )
 
 
-def _split(raw: Bits, mask: int) -> tuple[int, int, int]:
+def _split(raw: Bits, mask: int) -> tuple[int, int, int, int]:
     passing = raw.passing & mask
     failing = raw.failing & mask
-    unknown = mask & ~passing & ~failing
-    return passing, failing, unknown
+    not_applicable = raw.not_applicable & mask
+    unknown = mask & ~passing & ~failing & ~not_applicable
+    return passing, failing, not_applicable, unknown
 
 
 def apply(resolved: Resolved, index: Any, reach: Any = None, *,

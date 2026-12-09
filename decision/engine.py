@@ -41,8 +41,8 @@ from decision.contract import (
 from decision.fact_state import has_value
 from decision.filter import FilterResult, apply
 from decision.optimise import (
+    NO_COMPLETE_OBJECTIVE_VALUES,
     OBJECTIVE_GAP_PREFIX,
-    OPTIMISER_DIAGNOSTICS,
     SPAN_EPSILON,
     EvidenceSelector,
     OptimisedResult,
@@ -139,7 +139,7 @@ def split_missing(ordered):
 def run_optimise(snapshot, filtered, spec, selectors, domains):
     penalties = {}
     for penalty in filtered.penalties:
-        for cid in penalty.failing + penalty.unknown:
+        for cid in penalty.failing + penalty.unknown + penalty.not_applicable:
             penalties.setdefault(cid, {})[penalty.condition] = penalty.penalty
     return optimise(
         snapshot,
@@ -964,7 +964,8 @@ def _decide(
             binding = binding_constraint(filtered.funnel, requested)
             if binding:
                 relax = [binding]
-        if not relax and filtered.feasible and ordered.reason in OPTIMISER_DIAGNOSTICS:
+        # Only a missing value is a gap to name; NO_APPLICABLE_OBJECTIVE says itself.
+        if not relax and filtered.feasible and ordered.reason == NO_COMPLETE_OBJECTIVE_VALUES:
             relax = [_objective_gap(spec)]
         if not relax:
             relax = [ordered.reason or "no candidates in the snapshot"]

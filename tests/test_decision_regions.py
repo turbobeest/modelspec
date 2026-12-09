@@ -202,6 +202,50 @@ def test_a_missing_region_fact_is_an_unverified_governance_fail() -> None:
     assert row.condition == "offering.region in {SG}"
 
 
+def _region_does_not_apply(region: str) -> tuple[LoadedSnapshot, str]:
+    """One offering whose ``offering.region`` is stored ``not_applicable`` (MODEL-638). No
+    rule names an offering fact, so the state is written into the content by hand."""
+    built = build_snapshot(
+        SnapshotInputs(models=[model("lab/row")], offerings=[_offering("lab/row", region)],
+                       sources=SOURCES),
+        gate=False,
+    )
+    envelope = copy.deepcopy(built.envelope(None))
+    for section_name in ("lineup", "archive"):
+        column = envelope["content"][section_name]["facets"].get("offering.region")
+        if column is None:
+            continue
+        column["state"] = ["not_applicable"] * len(column["state"])
+        column["value"] = [None] * len(column["value"])
+        column["sources"] = [[] for _ in column["sources"]]
+    oid = f"lab-api/lab/row/{region}/standard"
+    envelope["content"]["fact_records"].get(oid, {}).pop("offering.region", None)
+    index = LoadedSnapshot(envelope, include_archive=True, signature_verified=False)
+    assert index.fact(oid, "offering.region").state == "not_applicable"
+    return index, oid
+
+
+@pytest.mark.parametrize("where", [
+    "offering.region in {SG}",
+    "offering.region not in {SG}",
+    EU_MEMBERS,
+    "all(offering.region in {SG}; offering.price.output >= 0)",
+    "any(offering.region in {SG}; offering.price.input > 100)",
+])
+@pytest.mark.parametrize("region", ["DE", "global"])
+def test_a_region_that_does_not_apply_is_eliminated_not_unverified(region, where) -> None:
+    index, oid = _region_does_not_apply(region)
+    result = _filter(index, where)
+    assert result.feasible == ()
+    assert result.may_qualify == ()
+    (row,) = result.eliminated
+    assert row.candidate == oid
+    assert row.not_applicable is True
+    assert row.unverified is False and row.surface is None
+    assert row.value is None and row.facet == "offering.region"
+    assert row.condition == where
+
+
 def test_a_region_gap_inside_all_stays_may_qualify_beside_another_unknown() -> None:
     index = index_of([("global", "global")])
     oid = "lab-api/lab/global/global/standard"

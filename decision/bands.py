@@ -252,7 +252,8 @@ def blend(
         for row in rows:
             contribution = row.contributions[index]
             model_id = model_of(row.candidate_id)
-            if contribution.value is None:
+            # A term that does not apply scores zero but is no value to order on.
+            if contribution.value is None or contribution.not_applicable:
                 continue
             if model_id not in best or contribution.value > best[model_id][0]:
                 best[model_id] = (contribution.value, contribution)
