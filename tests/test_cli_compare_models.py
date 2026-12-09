@@ -369,3 +369,11 @@ def test_compare_help_distinguishes_named_models_and_snapshot_forms():
     assert "POST /v1/compare-models" in text
     assert "2 to 4" in text
     assert "--spec" in text and "--template" in text and "--to" in text
+
+
+def test_a_fact_that_does_not_apply_prints_as_not_applicable():
+    assert cli._model_comparison_value({"state": "not_applicable", "value": None,
+        "not_applicable_reason": "this kind of model returns vectors or scores, not generated text"}) \
+        == "not applicable (this kind of model returns vectors or scores, not generated text)"
+    assert cli._model_comparison_value({"state": "not_applicable", "value": None}) == "not applicable"
+    assert cli._model_comparison_value({"state": "not_disclosed", "value": None}) == "unknown (not_disclosed)"

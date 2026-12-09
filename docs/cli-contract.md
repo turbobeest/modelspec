@@ -1,6 +1,6 @@
 # The ModelSpec CLI contract
 
-MODEL-307. `modelspec-dev` 1.1.0 is a thin keyed client for the hosted API.
+MODEL-307. `modelspec-dev` 1.2.0 is a thin keyed client for the hosted API.
 The command is `modelspec`. Version 0.2.0 was yanked. Release publication is
 an operator step after review; this repository does not publish to PyPI.
 
@@ -180,11 +180,11 @@ The shared Decision contract is 2.21 and the bounded projection is 1.5.
 The CLI error contract stays 2.0. It returns models in request order with
 sourced facts, offering facts and benchmark evidence from the current signed snapshot.
 It computes no ranking or winner. Human output uses one column per model,
-shows lifecycle and explicit unknown values, labels absent response records
+shows lifecycle and explicit unknown values (a fact that does not apply prints as not applicable with its reason), labels absent response records
 "not shown", keeps evidence with different measurement conditions on separate
 rows, and lists source URLs and omitted record counts.
 JSON output preserves the server body unchanged. This form is present in the
-repository; its package metadata is 1.1.0. Release publication requires operator
+repository; its package metadata is 1.2.0. Release publication requires operator
 review and is not established by the repository version.
 
 The snapshot form of `compare` requires exactly one of `--spec` and
@@ -364,6 +364,10 @@ error contract stays at 2.0. The decision API contract is unchanged. The
 server already returned this representation when a request set `fields`.
 
 ## Release notes
+
+### 1.2.0
+
+A minor release: `modelspec compare` prints `not applicable (<reason>)`, or `not applicable` when no reason is given, for a comparison fact in the `not_applicable` state. The service does not send that state yet, so no output changes today. The CLI error contract stays at 2.0.
 
 ### 1.1.0
 
