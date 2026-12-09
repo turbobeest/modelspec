@@ -1581,6 +1581,23 @@ def test_a_rejected_row_is_served_not_applicable_and_its_rejection_kept(na_regis
     assert not [gap for gap in audit.gaps if gap.subject == EMBED and gap.facet == TOOLS]
 
 
+@pytest.mark.parametrize("class_state", ["known", None])
+def test_a_replaced_row_leaves_no_measurement_for_its_fact(na_registry, class_state):
+    row = _tools("not_disclosed")
+    row["measurement"] = {
+        "measured_by": "ModelSpec", "method": "m", "method_url": "https://lab.example.com/m",
+        "workload": "w", "effort": "high", "reasoning_tokens": 0, "provenance": "live",
+        "run_id": "r", "vantage": "v", "n": 1, "time_slots": 1, "days": 1, "failure_rate": 0,
+        "median": 1.0, "iqr": [1.0, 1.0], "interval": [1.0, 1.0],
+        "window": {"start": "2026-09-20T00:00:00+00:00", "end": "2026-09-21T00:00:00+00:00"}}
+    audit = _na_audit(na_registry, row, class_state=class_state)
+    column = audit.snapshot.content["lineup"]["facets"][TOOLS]
+    measured = dict(zip(column["row"], column.get("measurement") or [None] * len(column["row"])))
+    at = [c["id"] for c in audit.snapshot.content["lineup"]["candidates"]].index(EMBED)
+    # Without a class the row is served as authored, measurement and all.
+    assert (measured[at] is None) is (class_state == "known")
+
+
 def test_a_verified_value_on_a_rule_fails_the_build(na_registry):
     with pytest.raises(SnapshotBuildError, match="holds a verified value"):
         build_snapshot(_na_inputs(_tools("known")), registry=na_registry, as_of=AS_OF)
