@@ -488,7 +488,7 @@ def _facet(**over):
 
 def test_registry_schema_versions_are_independent_compatibility_gates():
     expected = {
-        "facets": 3,
+        "facets": 4,
         "providers": 1,
         "harnesses": 1,
         "domains": 1,
@@ -503,7 +503,8 @@ def test_registry_schema_versions_are_independent_compatibility_gates():
 
 
 @pytest.mark.parametrize(("name", "version", "expected"), [
-    ("facets", 2, 3),
+    ("facets", 3, 4),
+    ("facets", 2, 4),
     ("providers", 2, 1),
 ])
 def test_registry_loader_rejects_an_incompatible_file_version(
@@ -550,6 +551,67 @@ def test_invalid_facets_are_rejected(tmp_path, entry, needle):
     _edit(root, "facets", lambda d: d["facets"].append(entry))
     with pytest.raises(RegistryError, match=re.escape(needle)):
         _load(root)
+
+
+_NA_SENTENCE = "this kind of model returns vectors or scores, not generated text"
+
+
+def _na_registry(tmp_path, entry):
+    root = _copy(tmp_path)
+    _edit(root, "facets", lambda d: d["facets"].append(entry))
+    return _load(root)
+
+
+def test_a_not_applicable_pair_round_trips_through_both_accessors(tmp_path):
+    loaded = _na_registry(tmp_path, _facet(not_applicable_to={"vectoriser": _NA_SENTENCE}))
+
+    assert dict(loaded.facet("model.example").not_applicable_to) == {"vectoriser": _NA_SENTENCE}
+    assert dict(loaded.not_applicable_facts("vectoriser")) == {"model.example": _NA_SENTENCE}
+    assert dict(loaded.not_applicable_facts("scorer")) == {}
+    assert dict(loaded.not_applicable_facts(None)) == {}
+    assert dict(loaded.not_applicable_facts("no-such-class")) == {}
+
+
+def test_not_applicable_to_cannot_be_changed_from_outside(tmp_path):
+    loaded = _na_registry(tmp_path, _facet(not_applicable_to={"vectoriser": _NA_SENTENCE}))
+
+    with pytest.raises(TypeError):
+        loaded.facet("model.example").not_applicable_to["scorer"] = "x"
+    with pytest.raises(TypeError):
+        loaded.not_applicable_facts("vectoriser")["model.other"] = "x"
+
+
+@pytest.mark.parametrize("entry,needle", [
+    (_facet(subject="offering", not_applicable_to={"vectoriser": _NA_SENTENCE}), "subject"),
+    (_facet(computed_by="MODEL-348", not_applicable_to={"vectoriser": _NA_SENTENCE}),
+     "computed_by"),
+    (_facet(not_applicable_to={"no-such-class": _NA_SENTENCE}), "no-such-class"),
+    (_facet(not_applicable_to={"vectoriser": ""}), "not_applicable_to"),
+    (_facet(not_applicable_to={"vectoriser": "x" * 121}), "120"),
+    (_facet(not_applicable_to={"vectoriser": "first line\nsecond line"}), "line break"),
+    (_facet(not_applicable_to={"vectoriser": "This kind of model has no text"}), "capital"),
+    (_facet(not_applicable_to={"vectoriser": "this kind of model has no text."}), "full stop"),
+    (_facet(not_applicable_to=["vectoriser"]), "not_applicable_to"),
+])
+def test_invalid_not_applicable_pairs_are_rejected(tmp_path, entry, needle):
+    with pytest.raises(RegistryError, match=re.escape(needle)) as caught:
+        _na_registry(tmp_path, entry)
+    assert "model.example" in str(caught.value)
+
+
+def test_not_applicable_to_is_refused_on_the_class_facet(tmp_path):
+    root = _copy(tmp_path)
+
+    def add(d):
+        next(f for f in d["facets"] if f["id"] == "model.class")["not_applicable_to"] = {
+            "vectoriser": _NA_SENTENCE}
+    _edit(root, "facets", add)
+    with pytest.raises(RegistryError, match="model.class"):
+        _load(root)
+
+
+def test_the_shipped_table_is_empty_until_the_contract_carries_the_state():
+    assert [f.id for f in reg.default().facets() if f.not_applicable_to] == []
 
 
 def test_provider_attestation_must_be_sourced_or_unknown(tmp_path):

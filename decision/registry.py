@@ -21,7 +21,7 @@ import datetime as _calendar
 import difflib
 import re
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import cache
 from pathlib import Path
@@ -64,10 +64,11 @@ CODING_TOOL_OPEN = "coding_tool:*"
 
 #: Each registry document has its own compatibility gate. Facets moved to v2
 #: when MODEL-173 added ``string`` to the closed ``value_type.kind`` range, and
-#: to v3 when MODEL-416 made every set facet declare ``value_type.unordered``;
-#: the other registry document contracts remain at v1.
+#: to v3 when MODEL-416 made every set facet declare ``value_type.unordered``,
+#: and to v4 when MODEL-638 added the optional ``not_applicable_to``; the other registry
+#: document contracts remain at v1.
 REGISTRY_SCHEMA_VERSIONS = {
-    "facets": 3,
+    "facets": 4,
     "providers": 1,
     "harnesses": 1,
     "domains": 1,
@@ -188,6 +189,11 @@ class Facet:
     #: read in ``def<v>`` (``cited_reader.epoch_root``); anything made before is judged by the
     #: version in force when it was made. It comes from this registry only, never a data line.
     epoch_versions: tuple[tuple[int, date], ...] = ()
+    #: Model classes for which this fact cannot exist, each with the rule's sentence (MODEL-638).
+    #: Empty (the default): the fact can exist for every class. Read it through
+    #: ``Registry.not_applicable_facts``. Not hashed: a mapping proxy is not hashable.
+    not_applicable_to: Mapping[str, str] = field(
+        default_factory=lambda: MappingProxyType({}), hash=False)
 
     @property
     def epoch_version(self) -> int:
@@ -411,6 +417,15 @@ class Registry:
 
     def facets(self) -> tuple[Facet, ...]:
         return tuple(self._facets.values())
+
+    def not_applicable_facts(self, class_id: str | None) -> Mapping[str, str]:
+        """Facet id to the rule's sentence, for each fact that cannot exist for ``class_id``."""
+        if class_id is None:
+            return MappingProxyType({})
+        return MappingProxyType({
+            facet.id: facet.not_applicable_to[class_id]
+            for facet in self._facets.values() if class_id in facet.not_applicable_to
+        })
 
     def units(self) -> tuple[Unit, ...]:
         return tuple(self._units.values())
@@ -672,6 +687,48 @@ def _value_labels(err: _Errors, where: str, raw: Any, vt: ValueType | None,
     return tuple(sorted((str(k), str(v)) for k, v in raw.items()))
 
 
+#: The longest sentence a ``not_applicable_to`` rule may carry.
+MAX_NOT_APPLICABLE_SENTENCE = 120
+
+
+def _not_applicable_to(err: _Errors, where: str, e: Mapping) -> dict[str, str]:
+    """``not_applicable_to``: model class id to the sentence saying why the fact cannot exist."""
+    raw = e.get("not_applicable_to")
+    if raw is None:
+        return {}
+    if e.get("subject") != "model":
+        err.add(where, "not_applicable_to applies only to a facet whose subject is model")
+        return {}
+    if e.get("id") == "model.class":
+        err.add(where, "not_applicable_to cannot be set on model.class, which names the class")
+        return {}
+    if e.get("computed_by") is not None:
+        err.add(where, "not_applicable_to cannot be set on a facet with computed_by")
+        return {}
+    if not isinstance(raw, dict) or not raw:
+        err.add(where, "not_applicable_to must map a class id to a sentence")
+        return {}
+    from api.classes import CLASS_BY_ID
+    out: dict[str, str] = {}
+    for class_id, sentence in raw.items():
+        if class_id not in CLASS_BY_ID:
+            err.add(where, f"not_applicable_to names {class_id!r}, which is not a model class")
+        elif not isinstance(sentence, str) or not sentence.strip():
+            err.add(where, f"not_applicable_to {class_id!r} needs a non-empty sentence")
+        elif len(sentence) > MAX_NOT_APPLICABLE_SENTENCE:
+            err.add(where, f"not_applicable_to {class_id!r} sentence is longer than "
+                           f"{MAX_NOT_APPLICABLE_SENTENCE} characters")
+        elif "\n" in sentence or "\r" in sentence:
+            err.add(where, f"not_applicable_to {class_id!r} sentence has a line break")
+        elif sentence[0].isupper():
+            err.add(where, f"not_applicable_to {class_id!r} sentence starts with a capital letter")
+        elif sentence.endswith("."):
+            err.add(where, f"not_applicable_to {class_id!r} sentence ends with a full stop")
+        else:
+            out[class_id] = sentence
+    return out
+
+
 def _load_facets(err: _Errors, root: Path, units: Mapping, kinds: Mapping, lists: Mapping) -> dict[str, Facet]:
     entries = _read(root, "facets", "facets")
     _unique(err, "facets.yaml", entries, FACET_ID, "dotted snake_case, such as model.context_window")
@@ -679,7 +736,7 @@ def _load_facets(err: _Errors, root: Path, units: Mapping, kinds: Mapping, lists
     optional = {
         "unit", "parameter", "required_qualifiers", "computed_by", "addressable",
         "label", "value_labels", "better", "identity", "definition_version",
-        "epoch_versions",
+        "epoch_versions", "not_applicable_to",
     }
     out: dict[str, Facet] = {}
     for e in entries:
@@ -758,6 +815,7 @@ def _load_facets(err: _Errors, root: Path, units: Mapping, kinds: Mapping, lists
                 epoch_versions = []
                 break
             epoch_versions.append((version, since))
+        not_applicable_to = _not_applicable_to(err, where, e)
         if vt is None or not isinstance(e.get("id"), str):
             continue
         out.setdefault(e["id"], Facet(
@@ -768,6 +826,7 @@ def _load_facets(err: _Errors, root: Path, units: Mapping, kinds: Mapping, lists
             computed_by=e.get("computed_by"), addressable=addressable,
             label=label, value_labels=value_labels, better=better, identity=identity,
             definition_version=definition_version, epoch_versions=tuple(epoch_versions),
+            not_applicable_to=MappingProxyType(not_applicable_to),
             preference_values=(
                 tuple(sorted(lists[vt.values_from]()))
                 if (

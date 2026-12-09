@@ -39,11 +39,19 @@
 #                           (parameter counts; a benchmark result, whose page
 #                           states its own). Prefer minimises a `lower` facet
 #                           and maximises the others (MODEL-297).
+#   not_applicable_to       optional, model facets only (not model.class, not a
+#                           computed_by facet): a map of model class id to the
+#                           sentence saying why the fact cannot exist for that
+#                           class. The sentence is 1 to 120 characters, one line,
+#                           starts in lower case and has no final full stop.
+#                           Absent (the default): the fact can exist for every
+#                           class (MODEL-638).
 #
-# A fact's state (known, unknown, not_disclosed, requires_contract) is separate
-# from its value and is not declared here.
+# A fact's state (known, unknown, not_disclosed, requires_contract,
+# not_applicable) is separate from its value. Only not_applicable is declared
+# here, through not_applicable_to; the others are not declared here.
 
-schema_version: 3
+schema_version: 4
 
 units:
   - id: gigabytes
