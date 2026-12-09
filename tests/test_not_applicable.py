@@ -9,6 +9,7 @@ import pytest
 from decision import registry as registry_module
 from decision.filter import strip_unverified_condition
 from decision.not_applicable import (
+    NO_REASON_RECORDED,
     comparison_text,
     elimination_suffix,
     preference_text,
@@ -16,7 +17,7 @@ from decision.not_applicable import (
     rule_class,
     signals_disagree,
 )
-from decision.snapshot import SnapshotInputs, build_snapshot, load_snapshot_bytes
+from decision.snapshot import FactValue, SnapshotInputs, build_snapshot, load_snapshot_bytes
 from tests.snapshot_records import (
     SOURCES,
     embedding_model,
@@ -116,6 +117,40 @@ def test_no_reason_for_a_fact_that_is_not_in_the_state(fixture_registry, cid, fa
     assert reason_for(fixture_registry, cid, facet_id) is None
 
 
-def test_no_reason_when_the_registry_names_no_pair_for_the_class(na_index):
+@pytest.fixture
+def registry_without_the_pair(na_index, tmp_path, monkeypatch):
+    """The registry at decision time names a pair, but not tool calling for the vectoriser."""
     _, index = na_index
-    assert reason_for(index, EMBED, TOOLS) is None
+    other = registry_with_not_applicable(tmp_path, {TOOLS: {"transcriber": SENTENCE}})
+    monkeypatch.setattr(registry_module, "default", lambda: other)
+    return index
+
+
+def test_the_fixed_sentence_when_the_registry_names_no_pair_for_the_class(
+        registry_without_the_pair):
+    assert reason_for(registry_without_the_pair, EMBED, TOOLS) == NO_REASON_RECORDED
+    assert NO_REASON_RECORDED == "no reason is recorded for this kind of model"
+
+
+class _ClasslessIndex:
+    """A snapshot whose model holds the state while its ``model.class`` fact names no class."""
+
+    def __init__(self, index, class_fact):
+        self._index, self._class_fact = index, class_fact
+
+    def fact(self, cid, facet_id):
+        return self._class_fact if facet_id == "model.class" else self._index.fact(cid, facet_id)
+
+    def model_of(self, cid):
+        return self._index.model_of(cid)
+
+
+@pytest.mark.parametrize("class_fact", [
+    FactValue(state="unknown"),
+    FactValue(state="known", value="no-such-class"),
+])
+def test_the_fixed_sentence_when_the_models_class_is_not_known(fixture_registry, class_fact):
+    index = _ClasslessIndex(fixture_registry, class_fact)
+    assert reason_for(index, EMBED, TOOLS) == NO_REASON_RECORDED
+    assert reason_for(index, EMBED_OFFERING, TOOLS) == NO_REASON_RECORDED
+    assert reason_for(index, EMBED, "model.context_window") is None
