@@ -720,6 +720,8 @@ def _not_applicable_to(err: _Errors, where: str, e: Mapping) -> dict[str, str]:
                            f"{MAX_NOT_APPLICABLE_SENTENCE} characters")
         elif "\n" in sentence or "\r" in sentence:
             err.add(where, f"not_applicable_to {class_id!r} sentence has a line break")
+        elif sentence != sentence.strip():
+            err.add(where, f"not_applicable_to {class_id!r} sentence has surrounding whitespace")
         elif sentence[0].isupper():
             err.add(where, f"not_applicable_to {class_id!r} sentence starts with a capital letter")
         elif sentence.endswith("."):
