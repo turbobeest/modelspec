@@ -507,6 +507,51 @@ def _counts(v: Mapping[str, Any], *, retire: bool = False) -> bool:
     return verification_row_counts(v, retire=retire)
 
 
+def bound_verdict(log: RankedLog, kind: str, rid: Any, inline: Any, value: Any, *,
+                  unordered: bool, facet: Any = None,
+                  logged: Sequence[str] | None = None) -> tuple[dict | None, bool]:
+    """The winning verification record of ``value`` (or ``None``), and whether it is unsure,
+    over ``log`` (``_Compiler._verification_log``): the build's own test, which the rule-15 gate
+    asks too (MODEL-638). ``logged`` is the value hashes ``log`` holds for ``(kind, rid)``,
+    when the caller has them indexed.
+
+    A record counts when its ``value_hash`` binds ``value``; for an
+    unordered facet, any order of the same members (MODEL-416). Past
+    ``LEGACY_ORDERINGS_MAX_MEMBERS`` a legacy hash of another order cannot
+    be found, so a newer failed outcome on a hash that does not bind might
+    still be this set's: the verdict is then unsure, and the value is held.
+    """
+    inline_record = None if inline is None else _as_dict(inline)
+    if inline_record is not None:
+        target = inline_record.get("target") or {}
+        if (rid is None or target.get("kind") != kind or target.get("id") != rid
+                or not _counts(inline_record, retire=log.retire)):
+            inline_record = None
+    inline_hash = (None if inline_record is None
+                   else inline_record.get("target", {}).get("value_hash"))
+    if logged is None:
+        logged = ([] if rid is None else
+                  [h for k, i, h in log if k == kind and i == str(rid)])
+    bound = matching_value_hashes(
+        value, [*logged, *([inline_hash] if inline_hash else [])], unordered=unordered)
+    entries = [] if inline_record is None else [
+        (str(inline_record["date"]), 0, inline_record, inline_hash in bound)]
+    entries += [(*log[(kind, str(rid), h)], h in bound) for h in logged]
+    # MODEL-577: a derived-recompute row decides only a derived facet, by the fact's own
+    # facet, not only its id: on a page fact it is never a second key, whatever the id says.
+    entries = [entry for entry in entries
+               if not _recompute_row(entry[2]) or (kind == "fact" and facet in DERIVED_FACETS)]
+    best = None
+    for entry in entries:
+        if entry[3] and (best is None or entry[:2] >= best[:2]):
+            best = entry
+    unsure = exceeds_legacy_orderings(value, unordered=unordered) and any(
+        not entry[3] and entry[2]["outcome"] != "verified"
+        and (best is None or entry[:2] > best[:2])
+        for entry in entries)
+    return (None if best is None else best[2]), unsure
+
+
 def fact_measurement_stale(fact: Mapping[str, Any], as_of: date | None) -> bool:
     """Whether a fact's measurement is stale on ``as_of``: the build's ``stale_measurement``
     test, which the site loader asks too (MODEL-491 review). No measurement, or no day, is never
@@ -1092,43 +1137,12 @@ class _Compiler:
 
     def _verdicts(self, kind: str, rid: Any, inline: Any, value: Any,
                   facet: Any = None) -> tuple[dict | None, bool]:
-        """The winning verification record (or ``None``), and whether it is unsure.
-
-        A record counts when its ``value_hash`` binds ``value``; for an
-        unordered facet, any order of the same members (MODEL-416). Past
-        ``LEGACY_ORDERINGS_MAX_MEMBERS`` a legacy hash of another order cannot
-        be found, so a newer failed outcome on a hash that does not bind might
-        still be this set's: the verdict is then unsure, and the value is held.
-        """
-        inline_record = None if inline is None else _as_dict(inline)
-        if inline_record is not None:
-            target = inline_record.get("target") or {}
-            if (rid is None or target.get("kind") != kind or target.get("id") != rid
-                    or not _counts(inline_record, retire=self.retire)):
-                inline_record = None
-        inline_hash = (None if inline_record is None
-                       else inline_record.get("target", {}).get("value_hash"))
+        """The winning verification record (or ``None``), and whether it is unsure: see
+        ``bound_verdict``."""
         logged = (self.logged_hashes.get((kind, str(rid)), [])
                   if rid is not None else [])
-        unordered = self._unordered(kind, facet)
-        bound = matching_value_hashes(
-            value, [*logged, *([inline_hash] if inline_hash else [])], unordered=unordered)
-        entries = [] if inline_record is None else [
-            (str(inline_record["date"]), 0, inline_record, inline_hash in bound)]
-        entries += [(*self.log[(kind, str(rid), h)], h in bound) for h in logged]
-        # MODEL-577: a derived-recompute row decides only a derived facet, by the fact's own
-        # facet, not only its id: on a page fact it is never a second key, whatever the id says.
-        entries = [entry for entry in entries
-                   if not _recompute_row(entry[2]) or (kind == "fact" and facet in DERIVED_FACETS)]
-        best = None
-        for entry in entries:
-            if entry[3] and (best is None or entry[:2] >= best[:2]):
-                best = entry
-        unsure = exceeds_legacy_orderings(value, unordered=unordered) and any(
-            not entry[3] and entry[2]["outcome"] != "verified"
-            and (best is None or entry[:2] > best[:2])
-            for entry in entries)
-        return (None if best is None else best[2]), unsure
+        return bound_verdict(self.log, kind, rid, inline, value,
+                             unordered=self._unordered(kind, facet), facet=facet, logged=logged)
 
     def _verification(self, kind: str, rid: Any, inline: Any, value: Any,
                       facet: Any = None) -> dict | None:
@@ -1178,7 +1192,8 @@ class _Compiler:
 
     # admission ---------------------------------------------------------------
 
-    def _source_ids(self, refs: Iterable[Any]) -> list[str]:
+    @staticmethod
+    def _source_ids(refs: Iterable[Any]) -> list[str]:
         return sorted({str(_as_dict(r)["source_id"]) for r in refs or ()})
 
     def _admit(self, kind: str, rid: Any, inline: Any, value: Any, source_ids: list[str],

@@ -744,12 +744,18 @@ def na_registry(tmp_path, monkeypatch):
 
 
 def na_card(data, *, model_type="embedding-text", class_state="known", class_value="vectoriser",
-            facts=True):
+            facts=True, outcome="verified", source="hf"):
+    """The card under test with a ``model.class`` row the build admits by default: its own id, a
+    registered source that retains copies (so it is not cited) and a verified verdict that binds
+    its value. ``outcome`` (``None`` for no verdict) and ``source`` change that."""
+    from tests.snapshot_records import fact
+
     data.fact = dict(data.fact, facet=NA_FACET, value=True) if facts else \
         dict(data.fact, facet="model.context_window")
     data.front = {"model_type": model_type}
     data.extra_facts = [] if class_state is None else [
-        dict(facet="model.class", value=class_value, state=class_state, sources=[])]
+        fact("model", SUBJECT, "model.class", class_value, state=class_state, source=source,
+             outcome=outcome)]
     data.write()
 
 
@@ -786,6 +792,66 @@ def test_the_same_fact_on_a_model_of_another_class_is_not_refused_by_the_check(d
 def test_a_model_whose_class_is_in_doubt_is_not_refused_by_the_check(data, na_registry, card):
     na_card(data, **card)
     assert run(facet=NA_FACET).reason != "not_applicable"
+
+
+def _held_listing(data):
+    from decision.held_list import HELD_FILE
+
+    path = data.root / HELD_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"subject": SUBJECT, "facet": "model.class"}) + "\n")
+
+
+@pytest.mark.parametrize("unserved", [
+    dict(outcome="mismatch"),                         # its verdict failed
+    dict(outcome=None),                               # it has no verdict
+    dict(source=None),                                # it names no source
+    dict(source="s1"),                                # it is cited: the build's own hold decides
+    "held",                                           # a held listing names it
+    "derivation",                                     # an owner's ruling or a cited change
+    "measurement",                                    # its staleness needs the build's day
+])
+def test_a_known_class_row_the_build_would_not_serve_is_not_refused_by_the_check(
+        data, na_registry, unserved):
+    if isinstance(unserved, dict):
+        na_card(data, **unserved)
+    else:
+        na_card(data)
+        if unserved == "held":
+            _held_listing(data)
+        else:
+            data.extra_facts[0][unserved] = {"owner_ruling": {}} if unserved == "derivation" \
+                else {"provenance": "fixture"}
+            data.write()
+    assert run(facet=NA_FACET).reason != "not_applicable"
+
+
+def test_a_known_class_row_on_an_excluded_source_is_not_refused_by_the_check(
+        data, na_registry, monkeypatch):
+    from decision import excluded
+
+    na_card(data)
+    monkeypatch.setattr(excluded, "excluded_sources",
+                        lambda: excluded.ExcludedSources(hosts=("huggingface.co",)))
+    assert run(facet=NA_FACET).reason != "not_applicable"
+
+
+@pytest.mark.parametrize("outcome", ["verified", "mismatch", None])
+def test_the_gate_refuses_exactly_when_the_build_derives_the_state(data, na_registry, outcome):
+    """The same ``model.class`` row and ``model_type``, built and gated: the fact is derived not
+    applicable in the snapshot exactly when the gate refuses to research it."""
+    from decision.fact_state import does_not_apply
+    from decision.snapshot import SnapshotInputs, build_snapshot, load_snapshot_bytes
+
+    na_card(data, outcome=outcome)
+    card = {"id": SUBJECT, "lifecycle": "active", "model_type": "embedding-text",
+            "facts": data.extra_facts}
+    built = build_snapshot(SnapshotInputs(models=[card], sources={"s1": URL, "hf": HF}),
+                           registry=na_registry)
+    index = load_snapshot_bytes(built.to_bytes(None), key=None, public_keys={})
+    derived = does_not_apply(index.fact(SUBJECT, NA_FACET).state)
+    assert derived == (outcome == "verified")
+    assert (run(facet=NA_FACET).reason == "not_applicable") == derived
 
 
 def test_a_fact_the_card_does_not_hold_is_refused_as_a_failed_lookup_with_no_refusal_line(

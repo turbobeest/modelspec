@@ -227,11 +227,11 @@ class Lookup:
     #: (the card's ``model_id``, the offering row's own provider, model, region and tier), the
     #: one the build keys it by (its stored ``id`` wins there) and the one the gate was asked for.
     fact_ids: tuple[str, ...] = ()
-    #: A card's class signals (MODEL-638): its ``model_type`` and its ``model.class`` row's state
-    #: and value. ``None`` for an offering, and where the card holds no such field or row.
+    #: A card's class signals (MODEL-638): its ``model_type`` and its ``model.class`` row, in the
+    #: shape the build reads it (``decision.snapshot.collect_repo``). ``None`` for an offering,
+    #: and where the card holds no such field or row.
     model_type: str | None = None
-    class_state: str | None = None
-    class_value: Any = None
+    class_fact: Mapping[str, Any] | None = None
 
     @property
     def registered_ids(self) -> tuple[str, ...]:
@@ -349,11 +349,12 @@ def lookup(subject: str, facet: str, data_dir: str | Path | None = None) -> Look
             ids = (f"{subject}#{facet}", f"{front.get('model_id') or subject}#{facet}",
                    facts[0].get("id"))
             klass = [f for f in front["facts"] if f.get("facet") == "model.class"]
-            klass = klass[0] if len(klass) == 1 else {}
+            model_id = front.get("model_id") or subject
+            klass = ({"subject": {"kind": "model", "id": model_id},
+                      "id": f"{model_id}#model.class", **klass[0]} if len(klass) == 1 else None)
             model_type = front.get("model_type")
             found = Lookup(name, facts[0], sources, redirects, "model", path, None, (name,),
-                           _ids(ids), model_type if isinstance(model_type, str) else None,
-                           klass.get("state"), klass.get("value"))
+                           _ids(ids), model_type if isinstance(model_type, str) else None, klass)
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError,
             yaml.YAMLError) as error:
         raise LookupFailed(f"{type(error).__name__}") from None
@@ -1194,6 +1195,61 @@ def _log_refusal(reason: str, *, subject: str, facet: str, source_id: str, fetch
                              fetched=fetched, at=now or datetime.now(UTC)))
 
 
+def _class_served(found: Lookup, subject: str) -> bool:
+    """Whether the snapshot build serves the card's ``model.class`` row as authored, so it derives
+    ``not_applicable`` from it (``decision.snapshot._Compiler._derive_not_applicable``), by the
+    parts of the build's test (``_Compiler._add_facts``, ``_Compiler._admit``) that need only the
+    card and the data files, through the build's own functions: the row is not cited, names no
+    excluded source, names at least one source and each is registered, and its winning verdict
+    binds its value and is ``verified`` (``snapshot.bound_verdict``).
+
+    The rest needs the build's own state (its day, its standing held list, an owner's ruling, a
+    clearing or a cited row's hold), so a row any of it could decide reads as not served: one a
+    held listing names, one with a ``derivation``, a ``measurement`` or a dated price, and one
+    that is cited. The gate then refuses no more than the build derives (MODEL-638)."""
+    import os
+
+    from decision.citation import fact_citation
+    from decision.excluded import excluded_sources
+    from decision.held_list import HELD_FILE
+    from decision.held_list import read as read_held
+    from decision.model import fact_verification_value, unordered_facet
+    from decision.owner_ruling import read_json_log
+    from decision.registry import default
+    from decision.snapshot import _Compiler, bound_verdict
+    from decision.sources import configured_copy_store, load_sources
+
+    row = found.class_fact or {}
+    if any(row.get(key) is not None for key in
+           ("derivation", "measurement", "effective_from", "effective_until")):
+        return False
+    root = Path(os.environ.get(DATA_DIR_ENV, "").strip() or ".")
+    model_id = (row.get("subject") or {}).get("id")
+    try:
+        if any(entry.get("facet") == "model.class" and entry.get("subject") in {subject, model_id}
+               for entry in read_held(root / HELD_FILE)):
+            return False
+        sources = {sid: str(source.url) for sid, source in
+                   load_sources(root / "registry" / "sources.yaml").items()}
+        if fact_citation(row, sources, configured_copy_store()) is not None:
+            return False
+        refs = row.get("sources") or ()
+        source_ids = _Compiler._source_ids(refs)
+        urls = [sources[s] for s in source_ids if s in sources]
+        extra = [url for ref in refs for url in ref.get("resolved_urls") or ()]
+        if not source_ids or len(urls) != len(source_ids) \
+                or any(excluded_sources().url(url) for url in [*urls, *extra]):
+            return False
+        log = _Compiler._verification_log(read_json_log(root / VERIFICATION_LOG),
+                                          retire=_PRIVATE.get())
+        record, unsure = bound_verdict(
+            log, "fact", row.get("id"), row.get("verification"), fact_verification_value(row),
+            unordered=unordered_facet(default().facet("model.class")), facet="model.class")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return not unsure and record is not None and record.get("outcome") == "verified"
+
+
 def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader],
                request: Request | None, allow_unchanged: bool,
                page: tuple[bytes, tuple[str, ...]] | None = None,
@@ -1221,14 +1277,16 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
         found = lookup(subject, facet)
     except LookupFailed as error:
         return _refuse("registry_lookup_failed", str(error))
-    if found.kind == "model":
+    if found.kind == "model" and found.class_fact is not None:
         # Before any page is fetched or reader asked: a fact the model's class cannot have is
-        # never researched. In doubt (the class signals missing or at odds) the fact applies.
+        # never researched. In doubt (the class signals missing or at odds, or a class row the
+        # build may not serve) the fact applies.
         from decision.not_applicable import rule_class
         from decision.registry import default
 
-        klass = rule_class(found.class_state, found.class_value, found.model_type)
-        if facet in default().not_applicable_facts(klass):
+        klass = rule_class(found.class_fact.get("state"), found.class_fact.get("value"),
+                           found.model_type)
+        if facet in default().not_applicable_facts(klass) and _class_served(found, subject):
             return _refuse("not_applicable", facet)
     # Up front, before any read or attempt: an unresolved verdict on this fact is not lifted here,
     # unless the caller asks for a clearing and the verdict may be cleared (MODEL-552).
