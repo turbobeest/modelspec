@@ -22,7 +22,9 @@ def has_value(state: object) -> bool:
 
 
 def is_state(state: object, *names: str) -> bool:
-    """True when ``state`` is one of ``names``; a name that is no state is a bug."""
+    """True when ``state`` is one of ``names``; no name, or a name that is no state, is a bug."""
+    if not names:
+        raise ValueError("is_state needs at least one state name")
     for name in names:
         if name not in FACT_STATES:
             raise ValueError(f"{name!r} is not a fact state")

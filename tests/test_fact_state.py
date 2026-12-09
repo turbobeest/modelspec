@@ -19,7 +19,7 @@ from decision.fact_state import (
 
 
 def test_only_known_has_a_value():
-    assert [has_value(s) for s in FACT_STATES] == [True, False, False, False]
+    assert [s for s in FACT_STATES if has_value(s)] == ["known"]
     assert not has_value(None) and not has_value("Known")
 
 
@@ -28,6 +28,8 @@ def test_is_state_refuses_a_name_that_is_not_a_state():
     assert not is_state("known", "unknown")
     with pytest.raises(ValueError):
         is_state("known", "verified")
+    with pytest.raises(ValueError):
+        is_state("known")
 
 
 def test_is_fact_state():

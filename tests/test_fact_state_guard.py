@@ -4,21 +4,26 @@ A module that writes ``fact.state == "known"`` hard-codes the list of states, so
 adding a state means finding every such line. This walks the syntax tree and
 fails on any such comparison; use ``has_value`` or ``is_state`` instead.
 
+It also checks every ``is_state(x, ...)`` call names only real fact states.
+
 Known limits: it does not see a state held in a local with another name, a
-membership test against a named set, or a positional row element such as
-``stored[0]``.
+membership test against a named set, a positional row element such as
+``stored[0]``, or a state wrapped in a call or method (``str(x.get("state"))``,
+``getattr(x, "state")``, ``x.state.lower()``). Only tracked files are walked.
 """
 
 from __future__ import annotations
 
 import ast
+import subprocess
 from pathlib import Path
+
+from decision.fact_state import FACT_STATES
 
 ROOT = Path(__file__).resolve().parent.parent
 WALKED = ("decision", "pipeline", "release_blog", "schema", "api")
-# The module itself, and the lab registry whose jurisdiction.state is a different set.
-SKIPPED_FILES = {"decision/fact_state.py", "decision/labs.py"}
-SKIPPED_DIRS = {"__pycache__", "node_modules", ".venv"}
+# The module itself, which defines the states.
+SKIPPED_FILES = {"decision/fact_state.py"}
 # The five fact-state names. Written here on purpose: this guard already knows the
 # fifth, which arrives after the four in decision/fact_state.py.
 STATE_NAMES = frozenset(
@@ -28,6 +33,16 @@ STATE_NAMES = frozenset(
 ALLOWED_FUNCTIONS = {
     # `state` here is the catalogue's evidence_state (unknown/empty/populated).
     ("api/class_fit.py", "_next_step"),
+    # `state` in these is the lab registry's own (known / not_disclosed / gap),
+    # not a fact state; a method is named Class.method.
+    # The lab registry's `state` of one lab, read to decide whether it names countries.
+    ("decision/labs.py", "Lab.codes"),
+    # The same lab-registry `state`: a sourced absence is `not_disclosed` with a note.
+    ("decision/labs.py", "Lab.explicit_null"),
+    # Validates a raw registry row's `jurisdiction.state` (known / not_disclosed / gap).
+    ("decision/labs.py", "_lab"),
+    # Checks each lab's registry `state` against its fetched source copies.
+    ("decision/labs.py", "check_lab_copies"),
 }
 
 
@@ -88,29 +103,72 @@ def violations(source: str, rel: str = "<snippet>") -> list[str]:
     """``file:line`` for each comparison of a fact state with a state name."""
     found: list[str] = []
 
-    def visit(node: ast.AST, function: str | None) -> None:
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            function = node.name
+    def visit(node: ast.AST, function: str | None, owner: str | None) -> None:
+        child_owner = None
+        if isinstance(node, ast.ClassDef):
+            child_owner = node.name
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            function = f"{owner}.{node.name}" if owner else node.name
         if (isinstance(node, ast.Compare) and _compares_a_state(node)
                 and (rel, function) not in ALLOWED_FUNCTIONS):
             found.append(f"{rel}:{node.lineno}")
         for child in ast.iter_child_nodes(node):
-            visit(child, function)
+            visit(child, function, child_owner)
 
-    visit(ast.parse(source), None)
+    visit(ast.parse(source), None, None)
     return found
 
 
-def _walked_files() -> list[Path]:
-    files = []
-    for top in WALKED:
-        for path in sorted((ROOT / top).rglob("*.py")):
-            if SKIPPED_DIRS & set(path.relative_to(ROOT).parts):
-                continue
-            if path.relative_to(ROOT).as_posix() in SKIPPED_FILES:
-                continue
-            files.append(path)
-    return files
+def _function_names(source: str) -> set[str]:
+    """Every function name in the source; a method is ``Class.method``."""
+    names: set[str] = set()
+
+    def visit(node: ast.AST, owner: str | None) -> None:
+        child_owner = None
+        if isinstance(node, ast.ClassDef):
+            child_owner = node.name
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            names.add(f"{owner}.{node.name}" if owner else node.name)
+        for child in ast.iter_child_nodes(node):
+            visit(child, child_owner)
+
+    visit(ast.parse(source), None)
+    return names
+
+
+def _is_real_state(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in FACT_STATES
+
+
+def is_state_problems(source: str, rel: str = "<snippet>") -> list[str]:
+    """``file:line`` for each ``is_state`` call whose names are not real fact states."""
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and (
+            (isinstance(node.func, ast.Name) and node.func.id == "is_state")
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == "is_state")
+        )):
+            continue
+        names = node.args[1:]
+        ok = bool(names) and not node.keywords and all(
+            _is_real_state(n)
+            or (isinstance(n, ast.IfExp) and _is_real_state(n.body) and _is_real_state(n.orelse))
+            for n in names
+        )
+        if not ok:
+            found.append(f"{rel}:{node.lineno}")
+    return found
+
+
+def _walked_files(root: Path = ROOT) -> list[Path]:
+    """Tracked Python files under the walked folders (generated copies are untracked)."""
+    listed = subprocess.check_output(
+        ["git", "-C", str(root), "ls-files", "-z", "--", *WALKED], text=True,
+    ).split("\0")
+    return [
+        root / name for name in sorted(listed)
+        if name.endswith(".py") and name not in SKIPPED_FILES
+    ]
 
 
 def test_no_module_compares_a_fact_state_with_a_string():
@@ -122,6 +180,65 @@ def test_no_module_compares_a_fact_state_with_a_string():
         "compare a fact state with has_value / is_state from decision.fact_state:\n"
         + "\n".join(found)
     )
+
+
+def test_every_is_state_call_names_real_fact_states():
+    found: list[str] = []
+    for path in _walked_files():
+        rel = path.relative_to(ROOT).as_posix()
+        found += is_state_problems(path.read_text(encoding="utf-8"), rel)
+    assert not found, "is_state names only constants from FACT_STATES:\n" + "\n".join(found)
+
+
+def test_is_state_check_catches_bad_names_and_accepts_good_ones():
+    good = [
+        'is_state(x, "unknown")',
+        'is_state(x, "known", "not_disclosed")',
+        'is_state(x, "not_disclosed" if v is None else "known")',
+        'fact_state.is_state(x, "unknown")',
+    ]
+    bad = [
+        'is_state(x, "not_applicable")',
+        'is_state(x, "verified")',
+        'is_state(x, name)',
+        'is_state(x, "known", other)',
+        'is_state(x, "known" if v else other)',
+        'is_state(x)',
+        'is_state(x, *names)',
+    ]
+    for snippet in good:
+        assert is_state_problems(snippet) == [], snippet
+    for snippet in bad:
+        assert is_state_problems(snippet) == ["<snippet>:1"], snippet
+
+
+def test_untracked_files_are_not_walked(tmp_path):
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    (tmp_path / "decision").mkdir()
+    (tmp_path / "api" / "worker" / "src" / "decision").mkdir(parents=True)
+    tracked = tmp_path / "decision" / "a.py"
+    tracked.write_text("x = 1\n")
+    (tmp_path / "decision" / "notes.txt").write_text("not python\n")
+    generated = tmp_path / "api" / "worker" / "src" / "decision" / "fact_state.py"
+    generated.write_text('fact.state == "known"\n')
+    subprocess.run(["git", "-C", str(tmp_path), "add", "decision/a.py"], check=True)
+    assert _walked_files(tmp_path) == [tracked]
+
+
+def test_every_allowlisted_function_exists():
+    stale = []
+    for rel, function in sorted(ALLOWED_FUNCTIONS):
+        names = _function_names((ROOT / rel).read_text(encoding="utf-8"))
+        if function not in names:
+            stale.append(f"{rel}:{function}")
+    assert not stale, f"allowlist entries that name no function: {stale}"
+
+
+def test_the_allowlist_names_a_method_as_class_dot_method():
+    source = 'class Lab:\n    def codes(self):\n        return self.state == "known"\n'
+    assert violations(source, "decision/labs.py") == []
+    assert violations(source, "decision/other.py") == ["decision/other.py:3"]
+    assert "Lab.codes" in _function_names(source)
 
 
 def test_the_checker_catches_each_operand_shape():
