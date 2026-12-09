@@ -103,9 +103,11 @@ const contributionSchema = z
     formula: nullableString.optional(),
     preferred_value: scalar.nullable().optional(),
     preference_status: z
-      .enum(["satisfied", "not_satisfied", "unknown"])
+      .enum(["satisfied", "not_satisfied", "unknown", "not_applicable"])
       .nullable()
       .optional(),
+    // 3.0: why the fact cannot exist for this model's class.
+    not_applicable_reason: z.string().optional(),
     refinement: facetId.nullish(),
   })
   .strip();
@@ -436,6 +438,10 @@ export const decisionSchema = z
                 .strip(),
             ),
             unknown_facets: z.array(facetId).optional(),
+            // 3.0: facets that cannot exist for this model's class, each with its reason.
+            not_applicable_facets: z
+              .array(z.object({ facet: facetId, reason: z.string() }).strip())
+              .optional(),
             hardware_estimates: z.array(z.object({
               device: z.string(),
               facet: facetId,
@@ -515,13 +521,14 @@ export const decisionSchema = z
       })
       .strip()
       .nullish(),
-    // Any 2.<minor> response is readable (MODEL-521 follow-up). A minor only
-    // adds optional fields, and every field the page reads that arrived in a
-    // 2.x minor is optional here with a fallback, so 2.0 is the floor. A major
-    // other than 1 or 2 is rejected. 1.x stays for saved decisions.
+    // Any 2.<minor> or 3.<minor> response is readable (MODEL-521 follow-up,
+    // MODEL-636). A minor only adds optional fields, and every field the page
+    // reads that arrived in a 2.x or 3.x minor is optional here with a
+    // fallback, so 2.0 is the floor. A major other than 1, 2 or 3 is rejected.
+    // 1.x stays for saved decisions.
     contract_version: z.union([
       z.enum(["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.10", "1.11", "1.12"]),
-      z.string().regex(/^2\.(0|[1-9][0-9]*)$/),
+      z.string().regex(/^[23]\.(0|[1-9][0-9]*)$/),
     ]),
     decision_id: z.string().regex(/^dec_[0-9A-Za-z]{8,}$/),
     snapshot: z.string().regex(/^snap_[A-Za-z0-9:._-]+$/),
@@ -570,6 +577,7 @@ export const decisionSchema = z
               value: scalar.nullable(),
               formula: nullableString.optional(),
               warnings: z.array(z.string().regex(/^[a-z0-9_]+$/)).optional(),
+              not_applicable: z.array(facetId).optional(),
             })
             .strip(),
         ),
@@ -589,6 +597,7 @@ export const decisionSchema = z
                     value: scalar.nullable(),
                     formula: nullableString.optional(),
                     warnings: z.array(z.string().regex(/^[a-z0-9_]+$/)).optional(),
+                    not_applicable: z.array(facetId).optional(),
                   })
                   .strip()
                   .nullable(),
@@ -603,6 +612,7 @@ export const decisionSchema = z
                       value: scalar.nullable(),
                       formula: nullableString.optional(),
                       warnings: z.array(z.string().regex(/^[a-z0-9_]+$/)).optional(),
+                      not_applicable: z.array(facetId).optional(),
                     })
                     .strip(),
                 ),

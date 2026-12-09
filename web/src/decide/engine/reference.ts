@@ -306,6 +306,10 @@ export interface Row {
   norm?: Weights;
   _q?: number;
   unrankedWhy?: string;
+  /** Facts that cannot exist for this model's class, each with its reason (contract 3.0). */
+  notApplicableFacets?: { facet: string; reason: string }[];
+  /** Preferences this model earned no credit on because the fact does not apply to it. */
+  noCreditFacets?: string[];
 }
 /** A qualifying row in engine rank order; hosted decisions may lack capability data. */
 export type RankedRow = Row & {

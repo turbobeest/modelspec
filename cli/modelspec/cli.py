@@ -403,6 +403,9 @@ def _comparison_text(body: dict[str, Any]) -> str:
 
 def _model_comparison_value(record: dict[str, Any]) -> str:
     state = record.get("state", "known")
+    if state == "not_applicable":
+        reason = record.get("not_applicable_reason")
+        return f"not applicable ({reason})" if reason else "not applicable"
     if state != "known" or record["value"] is None:
         return "unknown" if state in {"known", "unknown"} else f"unknown ({state})"
     shown = json.dumps(record["value"], ensure_ascii=False)

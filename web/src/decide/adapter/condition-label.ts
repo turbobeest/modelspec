@@ -166,10 +166,26 @@ function modifiers(condition: string): { core: string; notes: string[] } {
   return { core, notes };
 }
 
+const NOT_APPLICABLE_MARK = " does not apply to this model: ";
+
+/**
+ * Split the finished not-applicable sentence off an elimination's condition
+ * (`<condition>; <label> does not apply to this model: <reason>.`).
+ */
+function splitNotApplicable(condition: string): { rest: string; sentence: string | null } {
+  const mark = condition.indexOf(NOT_APPLICABLE_MARK);
+  const cut = mark < 0 ? -1 : condition.lastIndexOf("; ", mark);
+  return cut < 0
+    ? { rest: condition, sentence: null }
+    : { rest: condition.slice(0, cut), sentence: condition.slice(cut + 2) };
+}
+
 export function renderContractCondition(condition: string): string {
-  const { core, notes } = modifiers(condition);
+  const { rest, sentence } = splitNotApplicable(condition);
+  const { core, notes } = modifiers(rest);
   const text = renderCore(core);
-  return notes.length ? `${text} · ${notes.join(" · ")}` : text;
+  const rendered = notes.length ? `${text} · ${notes.join(" · ")}` : text;
+  return sentence === null ? rendered : `${rendered}; ${sentence}`;
 }
 
 function renderCore(condition: string): string {
