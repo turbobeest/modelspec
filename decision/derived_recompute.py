@@ -38,6 +38,7 @@ from typing import Any
 
 import yaml
 
+from decision.fact_state import has_value
 from decision.hardware import DeviceInput
 from decision.model import (
     DERIVED_FACETS,
@@ -269,7 +270,7 @@ def card_facts(root: Path, subject: str) -> dict[str, Mapping[str, Any]]:
 
 def _known(facts: Mapping[str, Mapping[str, Any]], facet: str) -> Mapping[str, Any]:
     fact = facts.get(facet)
-    if fact is None or fact.get("state") != "known":
+    if fact is None or not has_value(fact.get("state")):
         raise RecomputeRefusedError(f"input {facet} is not a known fact on the card")
     return fact
 

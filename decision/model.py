@@ -35,7 +35,7 @@ from pydantic import (
 )
 
 from decision.contract import NATIVE_EXCLUDE_IF, apply_exclude_if
-from decision.fact_state import AuthoredFactState
+from decision.fact_state import AuthoredFactState, has_value, is_state
 from schema.evidence import BenchmarkEvidence
 
 Text = Annotated[str, Field(min_length=1, pattern=r"\S", strict=True)]
@@ -513,7 +513,7 @@ def validate_price_schedules(facts: Iterable[Any]) -> None:
         value = _fact_field(fact, "value")
         if (_fact_field(subject, "kind") != "offering"
                 or not facet.startswith("offering.price.")
-                or _fact_field(fact, "state") != "known"
+                or not has_value(_fact_field(fact, "state"))
                 or type(value) not in (int, float) or not math.isfinite(value) or value < 0):
             raise ValueError(
                 "a dated price must be a known nonnegative numeric offering.price fact")
@@ -662,14 +662,14 @@ class Fact(Record):
             )
         if self.subject.kind == "provider":
             _registered(info, "provider", self.subject.id)
-        if self.state == "known":
+        if has_value(self.state):
             if self.value is None or not self.sources:
                 raise ValueError("a known fact requires a value and sources")
             _check_value(self.value, facet, _registry(info))
         elif self.value is not None:
             raise ValueError("only a known fact may have a value")
         if self.measurement is not None:
-            if self.state != "known" or self.value != self.measurement.median:
+            if not has_value(self.state) or self.value != self.measurement.median:
                 raise ValueError("a measured fact is known and its value is the median")
             if "modelspec_measurement" not in facet.permitted_source_kinds:
                 raise ValueError(f"facet {self.facet} does not admit a ModelSpec measurement")
@@ -1000,9 +1000,9 @@ class SubscriptionOffering(Record):
                 f"missing={missing}, extra={extra}"
             )
         for fact in self.facts:
-            if fact.state == "unknown" and fact.facet in self.PLAN_FACETS:
+            if is_state(fact.state, "unknown") and fact.facet in self.PLAN_FACETS:
                 continue
-            if fact.state != "known" and not fact.checked_sources:
+            if not has_value(fact.state) and not fact.checked_sources:
                 raise ValueError(
                     f"{fact.id}: a non-known subscription fact requires checked_sources"
                 )

@@ -13,6 +13,7 @@ from typing import Any, Sequence
 
 from api import classes as cls
 from decision.coverage import COVERAGE_URL, class_counts, estimate_models, lineup
+from decision.fact_state import has_value
 from decision.registry import default
 from decision.snapshot import build_from_repo, load_built_snapshot, load_snapshot
 from pipeline.load import Model, load_models
@@ -31,7 +32,7 @@ def from_snapshot(snapshot: Any, models: Sequence[Model]) -> dict[str, Any]:
         catalogue[cls.MODEL_TYPE_PLACEMENT[model_type]] += 1
     active = lineup(snapshot)
     for cid in active:
-        if snapshot.kind(cid) == "model" and snapshot.fact(cid, "model.class").state == "known":
+        if snapshot.kind(cid) == "model" and has_value(snapshot.fact(cid, "model.class").state):
             model = by_id[snapshot.model_of(cid)]
             board_types[model.front.get("model_type") or "miscellaneous"] += 1
 

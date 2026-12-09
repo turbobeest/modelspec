@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from decision.contract import TaskTokens
+from decision.fact_state import has_value
 from decision.hardware import (
     DECODE_EFFICIENCY_HIGH, DECODE_EFFICIENCY_LOW, DECODE_TPS, HARDWARE_FACETS,
     WEIGHTS_GB, DeviceInput, compute_fit, decode_estimate,
@@ -60,7 +61,7 @@ class HardwareComputed(Computed):
 
 def _price(fact: FactValue) -> float | None:
     value = fact.value
-    if fact.state != "known" or isinstance(value, bool) or not isinstance(value, int | float):
+    if not has_value(fact.state) or isinstance(value, bool) or not isinstance(value, int | float):
         return None
     return float(value)
 
@@ -176,7 +177,7 @@ class ComputedFacets:
         if total is not None and total <= 0:
             return unknown("verified total parameter count must be positive", capacity_assumption)
         fit = compute_fit(
-            weights_openness=openness.value if openness.state == "known" else None,
+            weights_openness=openness.value if has_value(openness.state) else None,
             parameters_total=total,
             devices=[DeviceInput(device_id, capacity, device["single_device_fit"],
                                  device["refusal_reason"])],

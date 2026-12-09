@@ -7,6 +7,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import json
 from pathlib import Path
 
+from decision.fact_state import has_value
 from decision.model_comparison import collect_models
 from pipeline import build, render as r
 
@@ -92,7 +93,7 @@ def _missing(model: dict, entry: dict | None) -> str:
     if entry:
         facts.extend(fact for offering in model["offerings"]
                      if offering["offering"] == entry["offering"] for fact in offering["facts"])
-    missing = [fact for fact in facts if fact["state"] != "known"]
+    missing = [fact for fact in facts if not has_value(fact["state"])]
     if not missing:
         return '<p>No missing facts reported for this model and selected offering.</p>'
     return '<ul>' + "".join(

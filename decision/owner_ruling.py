@@ -61,6 +61,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from decision.fact_state import has_value, is_state
+
 #: Who may rule. A ruling by anyone else is refused, by the filer and by the build.
 OWNERS = frozenset({"jamie"})
 RULINGS_FILE = "verification/owner-rulings.jsonl"
@@ -534,7 +536,7 @@ def ruling_problem(ruling: Any, *, attempts: Sequence[Mapping[str, Any]],
             return "unknown_facet", "the facet is not registered"
         if ruling["state"] not in STATES:
             return "value_invalid", f"the state is not one of {len(STATES)} a ruling may set"
-        if ruling["state"] == "not_disclosed":
+        if is_state(ruling["state"], "not_disclosed"):
             if ruling["value"] is not None:
                 return "value_invalid", "a not_disclosed ruling has no value"
         elif ruling["value"] is None or _value_fits(ruling["value"], facet) is not None:
@@ -638,7 +640,7 @@ def section_problem(ruling: Mapping[str, Any],
     facet = str(ruling.get("facet"))
     if is_board_facet(facet):
         return "section_invalid", "a board reading is not ruled on a retaining page here"
-    if ruling.get("state") != "known" or ruling.get("value") is None:
+    if not has_value(ruling.get("state")) or ruling.get("value") is None:
         return "value_invalid", "a ruling on a retaining page rules a known value, never an " \
             "absence"
     if not resolved:

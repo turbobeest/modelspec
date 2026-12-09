@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import typing
+
 import pytest
 
 from decision import fact_state, snapshot
-from decision.fact_state import FACT_STATES, has_value, is_fact_state, is_state
+from decision.fact_state import (
+    AUTHORED_STATES,
+    FACT_STATES,
+    AuthoredFactState,
+    FactState,
+    has_value,
+    is_fact_state,
+    is_state,
+)
 
 
 def test_only_known_has_a_value():
@@ -28,3 +38,8 @@ def test_is_fact_state():
 def test_the_snapshot_reads_the_one_list():
     assert snapshot.FACT_STATES is fact_state.FACT_STATES
     assert snapshot.FactState is fact_state.FactState
+
+
+def test_each_literal_and_its_tuple_cannot_drift():
+    assert set(typing.get_args(AuthoredFactState)) == set(AUTHORED_STATES)
+    assert set(typing.get_args(FactState)) == set(FACT_STATES)

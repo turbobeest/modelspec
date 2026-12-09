@@ -10,6 +10,7 @@ from pydantic import (
     BaseModel, ConfigDict, Field, RootModel, TypeAdapter, ValidationError, model_validator,
 )
 
+from decision.fact_state import has_value
 from decision.model import Verification
 
 VERSION = "2.0"
@@ -283,7 +284,7 @@ def check(payload: Any, snapshot: Any, expected_snapshot: str | None = None) -> 
     capacity = request.memory if request.memory is not None else device["memory_capacity_gb"]
     capacity_bytes = int(capacity * 1_000_000_000)
     context_max = snapshot.fact(request.model, "model.context_window")
-    if (context_max.state != "known" or type(context_max.value) not in (int, float)
+    if (not has_value(context_max.state) or type(context_max.value) not in (int, float)
             or not context_max.sources or not context_max.record_id):
         return unknown(("context", "verified model maximum context is missing"))
     if request.context > context_max.value:
@@ -299,7 +300,7 @@ def check(payload: Any, snapshot: Any, expected_snapshot: str | None = None) -> 
         if not device.get("single_device_fit", True):
             return unknown(("sku", device.get("refusal_reason")
                             or "SKU does not expose one usable memory pool"))
-        if openness.state != "known" or openness.value != "open_weights":
+        if not has_value(openness.state) or openness.value != "open_weights":
             return unknown(("model", "verified self-hostable open weights are missing"))
     if not exact:
         if records and not any(row["quantisation"] == request.quantisation for row in records):

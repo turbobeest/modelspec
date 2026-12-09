@@ -43,6 +43,7 @@ from decision.contract import (
     render_condition,
 )
 from decision.explain import facet_unit
+from decision.fact_state import has_value
 from decision.filter import _has_best, _Run, apply
 from decision.resolve import asks_for_retired, without
 
@@ -230,7 +231,7 @@ def _excluded_bits(run: _Run) -> tuple[int, int]:
             retired |= bit
         if index.kind(cid) == "model" and cid not in sold:
             weights = index.fact(cid, "model.weights_openness")
-            if weights.state != "known" or weights.value != "open_weights":
+            if not has_value(weights.state) or weights.value != "open_weights":
                 structural |= bit
     return retired, structural
 

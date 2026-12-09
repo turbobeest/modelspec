@@ -38,6 +38,7 @@ from decision.contract import (
     Truncated,
     spec_hash,
 )
+from decision.fact_state import has_value
 from decision.filter import FilterResult, apply
 from decision.optimise import (
     OBJECTIVE_GAP_PREFIX,
@@ -282,7 +283,7 @@ _INDEPENDENT_MEASURERS = frozenset({
 def _known_number(snapshot, cid: str, facet: str) -> float | None:
     value = snapshot.fact(cid, facet)
     if (
-        value.state != "known"
+        not has_value(value.state)
         or isinstance(value.value, bool)
         or not isinstance(value.value, int | float)
         or not isfinite(value.value)
