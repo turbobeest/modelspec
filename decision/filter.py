@@ -277,7 +277,7 @@ def _as_bits(raw: Any, universe: int) -> Bits:
     passing = int(raw.passing) & universe
     failing = int(raw.failing) & universe
     unknown = int(raw.unknown) & universe
-    not_applicable = int(getattr(raw, "not_applicable", 0)) & universe
+    not_applicable = int(raw.not_applicable) & universe
     if ((passing & failing) or (passing & unknown) or (failing & unknown)
             or not_applicable & (passing | failing | unknown)):
         raise ValueError("ids_where returned overlapping bitsets")

@@ -859,11 +859,24 @@ def test_snapshot_id_must_match_a_pinned_spec() -> None:
 def test_overlapping_bitsets_are_refused() -> None:
     class Overlap(RecordingSnapshot):
         def ids_where(self, facet_id: str, op: str, arg: object):
-            return SimpleNamespace(passing=1, failing=1, unknown=0)
+            return SimpleNamespace(passing=1, failing=1, unknown=0, not_applicable=0)
 
     index = Overlap(loaded_index({"lab/a": {"model.context_window": 1}}))
     resolved = resolve(spec_of("model.context_window >= 1"), facets=registry.facet)
     with pytest.raises(ValueError, match="overlapping"):
+        filter_apply(resolved, index)
+
+
+def test_an_index_result_without_the_fourth_set_is_an_error() -> None:
+    class ThreeSets(RecordingSnapshot):
+        def ids_where(self, facet_id: str, op: str, arg: object):
+            bits = super().ids_where(facet_id, op, arg)
+            return SimpleNamespace(passing=bits.passing, failing=bits.failing,
+                                   unknown=bits.unknown)
+
+    index = ThreeSets(loaded_index({"lab/a": {"model.context_window": 1}}))
+    resolved = resolve(spec_of("model.context_window >= 1"), facets=registry.facet)
+    with pytest.raises(AttributeError, match="not_applicable"):
         filter_apply(resolved, index)
 
 
@@ -1299,8 +1312,29 @@ LEAF_FORMS = (
 )
 
 
+#: The index as the engine hands it to the filter: bare, through ``ComputedFacets``
+#: (``with_computed``), through a ``BenchmarkExclusionView`` (``excluding_benchmarks``), and
+#: through the first over the second, the engine's own order.
+INDEX_VIEWS = ("snapshot", "computed", "benchmark_exclusion", "both")
+
+
+def _view(index, view: str):
+    from decision.capability import BenchmarkExclusionView, fit_capabilities
+    from decision.computed import with_computed
+
+    if view in ("benchmark_exclusion", "both"):
+        fit = fit_capabilities((), {}, as_of=date(2026, 9, 25))
+        index = BenchmarkExclusionView(index, frozenset({"bench_00"}), fit)
+    if view in ("computed", "both"):
+        index = with_computed(index, c.DEFAULT_TASK_TOKENS)
+    return index
+
+
+@pytest.mark.parametrize("view", INDEX_VIEWS)
 @pytest.mark.parametrize("text", LEAF_FORMS)
-def test_every_leaf_on_a_fact_that_does_not_apply_is_not_applicable(na_index, text) -> None:
+def test_every_leaf_on_a_fact_that_does_not_apply_is_not_applicable(na_index, text,
+                                                                    view) -> None:
+    na_index = _view(na_index, view)
     resolved = resolve(spec_of(text), facets=registry.facet)
     state = _Run(resolved, na_index)
     state.anchor = state.universe
@@ -1313,6 +1347,14 @@ def test_every_leaf_on_a_fact_that_does_not_apply_is_not_applicable(na_index, te
     assert EMBEDDER not in names(out, "feasible") + names(out, "maybe")
     assert reason(out, EMBEDDER).not_applicable is True
     assert reason(out, EMBEDDER).unverified is False
+
+
+@pytest.mark.parametrize("view", INDEX_VIEWS)
+def test_a_may_qualify_row_does_not_list_a_fact_that_does_not_apply_as_unknown(na_index, view):
+    out = na_run(_view(na_index, view),
+                 "any(feature.tool_calling = true; model.release_date >= 2020-01-01)")
+    (row,) = [row for row in out.may_qualify if row.candidate == EMBEDDER]
+    assert row.unknown == ("model.release_date",)
 
 
 def test_a_negative_condition_does_not_pass_a_model_the_fact_does_not_apply_to(na_index):
