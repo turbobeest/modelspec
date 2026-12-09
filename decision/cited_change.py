@@ -119,6 +119,7 @@ USER_AGENT = "ModelSpec-Cite-Read/1.0 (+https://modelspec.dev)"
 REFUSALS = (
     "registry_lookup_failed",
     "unknown_facet",
+    "not_applicable",
     "host_not_cite_only",
     "host_unreadable",
     "source_kind_not_permitted",
@@ -226,6 +227,11 @@ class Lookup:
     #: (the card's ``model_id``, the offering row's own provider, model, region and tier), the
     #: one the build keys it by (its stored ``id`` wins there) and the one the gate was asked for.
     fact_ids: tuple[str, ...] = ()
+    #: A card's class signals (MODEL-638): its ``model_type`` and its ``model.class`` row's state
+    #: and value. ``None`` for an offering, and where the card holds no such field or row.
+    model_type: str | None = None
+    class_state: str | None = None
+    class_value: Any = None
 
     @property
     def registered_ids(self) -> tuple[str, ...]:
@@ -342,8 +348,12 @@ def lookup(subject: str, facet: str, data_dir: str | Path | None = None) -> Look
             # The build keys a card fact by the card's ``model_id`` (and a stored id over it).
             ids = (f"{subject}#{facet}", f"{front.get('model_id') or subject}#{facet}",
                    facts[0].get("id"))
+            klass = [f for f in front["facts"] if f.get("facet") == "model.class"]
+            klass = klass[0] if len(klass) == 1 else {}
+            model_type = front.get("model_type")
             found = Lookup(name, facts[0], sources, redirects, "model", path, None, (name,),
-                           _ids(ids))
+                           _ids(ids), model_type if isinstance(model_type, str) else None,
+                           klass.get("state"), klass.get("value"))
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError,
             yaml.YAMLError) as error:
         raise LookupFailed(f"{type(error).__name__}") from None
@@ -1211,6 +1221,15 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
         found = lookup(subject, facet)
     except LookupFailed as error:
         return _refuse("registry_lookup_failed", str(error))
+    if found.kind == "model":
+        # Before any page is fetched or reader asked: a fact the model's class cannot have is
+        # never researched. In doubt (the class signals missing or at odds) the fact applies.
+        from decision.not_applicable import rule_class
+        from decision.registry import default
+
+        klass = rule_class(found.class_state, found.class_value, found.model_type)
+        if facet in default().not_applicable_facts(klass):
+            return _refuse("not_applicable", facet)
     # Up front, before any read or attempt: an unresolved verdict on this fact is not lifted here,
     # unless the caller asks for a clearing and the verdict may be cleared (MODEL-552).
     try:

@@ -74,12 +74,16 @@ class Data:
                          sources=[dict(source_id="s1", snapshot_ref="sha256:" + "0" * 64,
                                        cited_regions=["page"])], checked_sources=[])
         self.redirects = None
+        #: Card front-matter fields and fact rows beyond the one fact under test.
+        self.front: dict = {}
+        self.extra_facts: list = []
         self.write()
 
     def write(self):
         (self.root / "models/xai").mkdir(parents=True, exist_ok=True)
         (self.root / "registry").mkdir(exist_ok=True)
-        card = yaml.safe_dump({"display_name": "Grok X", "facts": [self.fact]}, sort_keys=False)
+        card = yaml.safe_dump({"display_name": "Grok X", **self.front,
+                               "facts": [self.fact, *self.extra_facts]}, sort_keys=False)
         (self.root / "models/xai/grok-x.md").write_text(f"---\n{card}---\nbody\n")
         (self.root / "registry/sources.yaml").write_text(
             yaml.safe_dump({"schema_version": 1, "sources": self.sources}))
@@ -720,3 +724,77 @@ def test_a_card_fact_is_held_under_the_cards_own_model_id(data):
                            "facts": [data.fact]}, sort_keys=False)
     (data.root / "models/xai/grok-x.md").write_text(f"---\n{card}---\nbody\n")
     refused("quarantined")
+
+
+# --- MODEL-638: a fact that does not apply to the model's class is refused before any read -------
+
+NA_FACET = "feature.tool_calling"
+
+
+@pytest.fixture
+def na_registry(tmp_path, monkeypatch):
+    """The registry the gate reads, with ``feature.tool_calling`` not applying to a vectoriser."""
+    from decision import registry
+    from tests.snapshot_records import registry_with_not_applicable
+
+    fixture = registry_with_not_applicable(
+        tmp_path / "registry-copy", {NA_FACET: {"vectoriser": "this kind of model has no tools"}})
+    monkeypatch.setattr(registry, "default", lambda: fixture)
+    return fixture
+
+
+def na_card(data, *, model_type="embedding-text", class_state="known", class_value="vectoriser",
+            facts=True):
+    data.fact = dict(data.fact, facet=NA_FACET, value=True) if facts else \
+        dict(data.fact, facet="model.context_window")
+    data.front = {"model_type": model_type}
+    data.extra_facts = [] if class_state is None else [
+        dict(facet="model.class", value=class_value, state=class_state, sources=[])]
+    data.write()
+
+
+def refusal_lines(data):
+    from decision.hold_evidence import REFUSALS_FILE
+
+    path = data.root / REFUSALS_FILE
+    return [json.loads(x) for x in path.read_text().splitlines()] if path.is_file() else []
+
+
+def test_a_fact_that_does_not_apply_is_refused_before_any_reader_or_fetch(data, na_registry):
+    na_card(data)
+    request, asked = serve(), []
+    readers = [Reader("a", "gpt-5", "1.0", lambda prompt: asked.append(prompt)),
+               Reader("b", "xai", "1.0", lambda prompt: asked.append(prompt))]
+    refused("not_applicable", facet=NA_FACET, readers=readers, request=request)
+    assert asked == [] and request.calls == [] and data.log() == []
+    (line,) = refusal_lines(data)
+    assert line["reason"] == "not_applicable" and line["fetched"] is False
+    assert line["fact_id"] == f"{SUBJECT}#{NA_FACET}"
+
+
+def test_the_same_fact_on_a_model_of_another_class_is_not_refused_by_the_check(data, na_registry):
+    na_card(data, model_type="chat", class_value="generator")
+    out = run(facet=NA_FACET)
+    assert out.reason != "not_applicable"
+
+
+@pytest.mark.parametrize("card", [
+    dict(model_type="chat"),                          # the two class signals disagree
+    dict(class_state="unknown", class_value=None),    # the model's class is not known
+    dict(class_state=None),                           # the card holds no class row
+])
+def test_a_model_whose_class_is_in_doubt_is_not_refused_by_the_check(data, na_registry, card):
+    na_card(data, **card)
+    assert run(facet=NA_FACET).reason != "not_applicable"
+
+
+def test_a_fact_the_card_does_not_hold_is_refused_as_a_failed_lookup_with_no_refusal_line(
+        data, na_registry):
+    na_card(data, facts=False)
+    refused("registry_lookup_failed", facet=NA_FACET)
+    assert refusal_lines(data) == [] and data.log() == []
+
+
+def test_with_the_shipped_registry_the_check_never_fires(data):
+    na_card(data)
+    assert run(facet=NA_FACET).reason != "not_applicable"
