@@ -61,6 +61,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from decision.fact_state import is_state
+
 #: The append-only clearing log, under the data directory.
 CLEARINGS_FILE = "verification/quarantine-clearings.jsonl"
 RULE = "quarantine-clearing@1"
@@ -1180,7 +1182,7 @@ def fact_chain(fact: Mapping[str, Any], subject: str, *, verdict: Mapping[str, A
     if has_ruling(fact) or (stored is not None and stored != location):
         return None
     value = fact.get("value")
-    if fact.get("state") != ("not_disclosed" if value is None else "known"):
+    if not is_state(fact.get("state"), "not_disclosed" if value is None else "known"):
         return None
     return _chain(fact, verdict=verdict, subject=subject, facet=facet,
                   ids=lambda rid: rid == location, value=value, clearings=clearings,

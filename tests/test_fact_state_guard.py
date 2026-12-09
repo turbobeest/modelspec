@@ -3,6 +3,10 @@
 A module that writes ``fact.state == "known"`` hard-codes the list of states, so
 adding a state means finding every such line. This walks the syntax tree and
 fails on any such comparison; use ``has_value`` or ``is_state`` instead.
+
+Known limits: it does not see a state held in a local with another name, a
+membership test against a named set, or a positional row element such as
+``stored[0]``.
 """
 
 from __future__ import annotations
@@ -37,6 +41,11 @@ def _is_state_constant(node: ast.AST) -> bool:
             and len(node.args) == 1
             and not node.keywords
             and _is_state_collection(node.args[0])
+        )
+    if isinstance(node, ast.IfExp):
+        return all(
+            isinstance(b, ast.Constant) and isinstance(b.value, str)
+            and b.value in STATE_NAMES for b in (node.body, node.orelse)
         )
     return _is_state_collection(node)
 
@@ -129,6 +138,8 @@ def test_the_checker_catches_each_operand_shape():
         'fact.state in frozenset({"known", "unknown"})',
         'fact.state in frozenset(("known",))',
         'a and b.state != "known"',
+        'fact.get("state") != ("not_disclosed" if v is None else "known")',
+        '("unknown" if v else "known") == fact.state',
     ]
     for snippet in snippets:
         assert violations(snippet) == ["<snippet>:1"], snippet
@@ -142,6 +153,8 @@ def test_the_checker_leaves_other_comparisons_alone():
         'fact.status == "known"',
         'fact.state in ("known", "verified")',
         'x == "known"',
+        'fact.state == ("verified" if v else "known")',
+        'fact.state == (a if v else "known")',
         'is_state(fact.state, "unknown")',
     ]
     for snippet in snippets:
