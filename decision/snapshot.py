@@ -60,6 +60,7 @@ from decision.excluded import (
     excluded_sources,
     removed_text_hit,
 )
+from decision.fact_state import FACT_STATES, FactState
 from decision.json_stream import JSONStreamReader
 from decision.citation import fact_citation, ref_states
 from decision.model import (
@@ -89,10 +90,8 @@ ED25519_SIGNATURE_ALG = "ed25519"
 PUBLIC_KEY_SET_PATH = Path(__file__).with_name("snapshot_keys.json")
 UNPROVISIONED_SIGNATURE_STATUS = "unsigned (ed25519 key not yet provisioned)"
 
-FactState = Literal["known", "unknown", "not_disclosed", "requires_contract"]
 Lifecycle = Literal["active", "deprecated", "retired"]
 Directness = Literal["direct", "proxy"]
-FACT_STATES = ("known", "unknown", "not_disclosed", "requires_contract")
 LIFECYCLES = ("active", "deprecated", "retired")
 
 #: A number facet may hold these literals instead of a number (MODEL-133).

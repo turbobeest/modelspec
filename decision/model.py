@@ -35,6 +35,7 @@ from pydantic import (
 )
 
 from decision.contract import NATIVE_EXCLUDE_IF, apply_exclude_if
+from decision.fact_state import AuthoredFactState
 from schema.evidence import BenchmarkEvidence
 
 Text = Annotated[str, Field(min_length=1, pattern=r"\S", strict=True)]
@@ -636,7 +637,7 @@ class Fact(Record):
     subject: SubjectRef
     facet: Text
     value: JsonValue = None
-    state: Literal["known", "unknown", "not_disclosed", "requires_contract"]
+    state: AuthoredFactState
     sources: list[SourceRef] = Field(default_factory=list)
     checked_sources: list[Text] = Field(default_factory=list)
     derivation: dict[str, JsonValue] | None = None

@@ -74,6 +74,7 @@ SOURCES = {
     Path("decision/estate.py"): Path("decision/estate.py"),
     Path("decision/excluded.py"): Path("decision/excluded.py"),
     Path("decision/explain.py"): Path("decision/explain.py"),
+    Path("decision/fact_state.py"): Path("decision/fact_state.py"),
     Path("decision/filter.py"): Path("decision/filter.py"),
     Path("decision/hardware.py"): Path("decision/hardware.py"),
     Path("decision/hardware_fit.py"): Path("decision/hardware_fit.py"),
