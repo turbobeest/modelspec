@@ -37,31 +37,36 @@ SCHEMA = REPO_ROOT / "docs" / "decision-contract.schema.json"
 BASELINE = REPO_ROOT / "tests" / "fixtures" / "contract-output-enums.json"
 
 
+#: Loads the contract as the Worker's older pydantic sees it: no native exclude_if.
+LEGACY_PYDANTIC = textwrap.dedent("""
+    import json
+    import pydantic
+    from pydantic.fields import FieldInfo
+
+    native_field = pydantic.Field
+    def legacy_field(*args, **kwargs):
+        predicate = kwargs.pop("exclude_if", None)
+        if predicate is not None:
+            extra = dict(kwargs.pop("json_schema_extra", None) or {})
+            extra["exclude_if"] = predicate
+            kwargs["json_schema_extra"] = extra
+        return native_field(*args, **kwargs)
+
+    pydantic.Field = legacy_field
+    # Hide native support from the feature probe while preserving the
+    # actual slots that pydantic needs to copy FieldInfo instances.
+    class LegacySlots(tuple):
+        def __contains__(self, name):
+            return name != "exclude_if" and super().__contains__(name)
+    FieldInfo.__slots__ = LegacySlots(FieldInfo.__slots__)
+    from decision import contract as c
+    assert c.NATIVE_EXCLUDE_IF is False
+""")
+
+
 def test_offering_identifiers_serialize_in_pre_212_compatibility_mode() -> None:
     """Run the Worker's serializer even when the test env has native exclude_if."""
-    script = textwrap.dedent("""
-        import json
-        import pydantic
-        from pydantic.fields import FieldInfo
-
-        native_field = pydantic.Field
-        def legacy_field(*args, **kwargs):
-            predicate = kwargs.pop("exclude_if", None)
-            if predicate is not None:
-                extra = dict(kwargs.pop("json_schema_extra", None) or {})
-                extra["exclude_if"] = predicate
-                kwargs["json_schema_extra"] = extra
-            return native_field(*args, **kwargs)
-
-        pydantic.Field = legacy_field
-        # Hide native support from the feature probe while preserving the
-        # actual slots that pydantic needs to copy FieldInfo instances.
-        class LegacySlots(tuple):
-            def __contains__(self, name):
-                return name != "exclude_if" and super().__contains__(name)
-        FieldInfo.__slots__ = LegacySlots(FieldInfo.__slots__)
-        from decision import contract as c
-        assert c.NATIVE_EXCLUDE_IF is False
+    script = LEGACY_PYDANTIC + textwrap.dedent("""
         field = c.OfferingRef.model_fields["api_model_id"]
         assert getattr(field, "exclude_if", None) is None
         assert callable(field.json_schema_extra["exclude_if"])
@@ -94,6 +99,144 @@ def test_offering_identifiers_serialize_in_pre_212_compatibility_mode() -> None:
             "nested": {"offering": offering, "facts": [], "contributions": [], "evidence": []},
         })
     assert json.loads(result.stdout) == expected
+
+
+# ── not_applicable: the fifth fact state (MODEL-639) ─────────────────────
+
+NA_SENTENCE = "this kind of model returns vectors or scores, not generated text"
+NA_OFFERING = {"model": "lab/alpha"}
+NA_FACETS = [{"facet": "feature.tool_calling", "reason": NA_SENTENCE}]
+
+#: Each type that gained a not-applicable field: a row without it, the field, and a row with it.
+NOT_APPLICABLE_FIELDS = [
+    ("Contribution", {"dimension": "feature.tool_calling"}, "not_applicable_reason",
+     {"dimension": "feature.tool_calling", "preference_status": "not_applicable",
+      "not_applicable_reason": NA_SENTENCE}),
+    ("CandidateValues", {"offering": NA_OFFERING}, "not_applicable_facets",
+     {"offering": NA_OFFERING, "not_applicable_facets": NA_FACETS}),
+    ("ModelOffering", {"offering": NA_OFFERING, "status": "ranked"}, "not_applicable_facets",
+     {"offering": NA_OFFERING, "status": "ranked", "not_applicable_facets": NA_FACETS}),
+    ("ModelEvidence", {"model": "lab/alpha", "status": "ranked", "offering": NA_OFFERING},
+     "not_applicable_facets",
+     {"model": "lab/alpha", "status": "ranked", "offering": NA_OFFERING,
+      "not_applicable_facets": NA_FACETS}),
+    ("ModelElimination", {"model": "lab/alpha", "condition": "feature.tool_calling = true"},
+     "not_applicable",
+     {"model": "lab/alpha", "condition": "feature.tool_calling = true",
+      "not_applicable": ["feature.tool_calling"]}),
+    ("OfferingElimination", {"offering": NA_OFFERING, "condition": "feature.tool_calling = true"},
+     "not_applicable",
+     {"offering": NA_OFFERING, "condition": "feature.tool_calling = true",
+      "not_applicable": ["feature.tool_calling"]}),
+    ("ComparisonFact",
+     {"facet": "feature.tool_calling", "state": "unknown", "value": None, "unit": None},
+     "not_applicable_reason",
+     {"facet": "feature.tool_calling", "state": "not_applicable", "value": None, "unit": None,
+      "not_applicable_reason": NA_SENTENCE}),
+]
+
+
+def test_the_three_contract_versions() -> None:
+    assert (c.CONTRACT_VERSION, c.MODEL_COMPARISON_VERSION, c.BOUNDED_VERSION) == (
+        "3.0", "2.0", "2.0")
+
+
+@pytest.mark.parametrize("name, empty, field, filled", NOT_APPLICABLE_FIELDS,
+                         ids=[entry[0] for entry in NOT_APPLICABLE_FIELDS])
+def test_a_not_applicable_field_is_left_out_until_it_is_filled(name, empty, field, filled) -> None:
+    model_type = getattr(c, name)
+    row = model_type.model_validate(empty)
+    assert field not in row.model_dump(mode="json", by_alias=True)
+    assert field not in json.loads(row.model_dump_json())
+    assert model_type.model_validate(filled).model_dump(mode="json")[field] == filled[field]
+
+
+def test_not_applicable_fields_are_left_out_on_the_workers_older_pydantic() -> None:
+    script = LEGACY_PYDANTIC + textwrap.dedent(f"""
+        out = []
+        for name, empty, field, filled in {NOT_APPLICABLE_FIELDS!r}:
+            model_type = getattr(c, name)
+            out.append([field in model_type.model_validate(empty).model_dump(mode="json"),
+                        field in model_type.model_validate(filled).model_dump(mode="json")])
+        print(json.dumps(out))
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=REPO_ROOT,
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [[False, True]] * len(NOT_APPLICABLE_FIELDS)
+
+
+def test_a_not_applicable_facet_names_the_facet_and_the_sentence() -> None:
+    entry = c.NotApplicableFacet.model_validate(NA_FACETS[0])
+    assert entry.model_dump(mode="json") == NA_FACETS[0]
+    with pytest.raises(ValueError):
+        c.NotApplicableFacet.model_validate({"facet": "feature.tool_calling"})
+    with pytest.raises(ValueError):
+        c.NotApplicableFacet.model_validate(NA_FACETS[0] | {"value": True})
+
+
+def test_the_comparison_fact_states_are_the_fact_states() -> None:
+    from typing import get_args
+
+    from decision.fact_state import FACT_STATES
+
+    assert set(get_args(c.ComparisonFact.model_fields["state"].annotation)) == set(FACT_STATES)
+    assert set(FACT_STATES) <= set(c.closed_values())
+
+
+NA_FACT = {"facet": "feature.tool_calling", "state": "not_applicable", "value": None,
+           "unit": None, "not_applicable_reason": NA_SENTENCE}
+
+
+def test_a_not_applicable_comparison_fact_carries_the_sentence_and_nothing_else() -> None:
+    fact = c.ComparisonFact.model_validate(NA_FACT)
+    assert fact.model_dump(mode="json") == {**NA_FACT, "record_id": None, "source_ids": []}
+
+
+@pytest.mark.parametrize("change, refusal", [
+    ({"value": True}, "carries no value"),
+    ({"value": False}, "carries no value"),
+    ({"source_ids": ["src-a"]}, "carries no value"),
+    ({"record_id": "rec-a"}, "carries no value"),
+    ({"not_applicable_reason": None}, "needs not_applicable_reason"),
+    ({"not_applicable_reason": ""}, "needs not_applicable_reason"),
+], ids=["value", "false-value", "sources", "record", "no-reason", "empty-reason"])
+def test_a_not_applicable_comparison_fact_is_refused_with_a_value_or_a_source(
+        change, refusal) -> None:
+    with pytest.raises(ValueError, match=refusal):
+        c.ComparisonFact.model_validate(NA_FACT | change)
+
+
+@pytest.mark.parametrize("state", ["known", "unknown", "not_disclosed", "requires_contract"])
+def test_only_a_not_applicable_comparison_fact_has_a_reason(state) -> None:
+    row = {"facet": "feature.tool_calling", "state": state, "value": None, "unit": None}
+    c.ComparisonFact.model_validate(row)
+    with pytest.raises(ValueError, match="only a not_applicable fact carries not_applicable_reason"):
+        c.ComparisonFact.model_validate(row | {"not_applicable_reason": NA_SENTENCE})
+
+
+def test_a_preference_on_a_fact_that_does_not_apply_validates() -> None:
+    row = c.Contribution.model_validate({
+        "dimension": "feature.tool_calling", "preferred_value": True,
+        "preference_status": "not_applicable", "not_applicable_reason": NA_SENTENCE,
+    })
+    dumped = row.model_dump(mode="json")
+    assert dumped["preference_status"] == "not_applicable"
+    assert dumped["not_applicable_reason"] == NA_SENTENCE
+    assert "not_applicable" in c.closed_values()
+
+
+def test_the_optimiser_spells_the_preference_status_through_the_contract() -> None:
+    import inspect
+
+    from decision import optimise
+
+    assert optimise.DimensionContribution.__annotations__["preference_status"] == (
+        "PreferenceStatus | None")
+    assert optimise.PreferenceStatus is c.PreferenceStatus
+    assert '"not_applicable"]' not in inspect.getsource(optimise)
 
 
 # ── the DPF example, the one every section below leans on ────────────────
@@ -226,7 +369,7 @@ def test_objective_terms_accept_evidence_qualifiers() -> None:
         measured_by="independent", effort="default"
     )
     assert '"qualifiers"' in c.canonical_json(spec)
-    assert c.CONTRACT_VERSION == "2.21"
+    assert c.CONTRACT_VERSION == "3.0"
 
 
 def test_relative_condition_names_the_model() -> None:
@@ -796,17 +939,17 @@ def test_named_comparison_keeps_complete_and_bounded_decision_versions() -> None
     from decision.bounded import project
 
     decision = c.Decision.model_validate(DECISION)
-    assert decision.model_dump(mode="json")["contract_version"] == "2.21"
+    assert decision.model_dump(mode="json")["contract_version"] == "3.0"
     bounded = project(decision, c.ResponseOptions(fields=["cost_per_task"]), not_applied=[])
-    assert bounded["bounded_version"] == "1.5"
-    assert bounded["projects_contract"] == "2.21"
+    assert bounded["bounded_version"] == "2.0"
+    assert bounded["projects_contract"] == "3.0"
     assert "contract_version" not in bounded
     c.BoundedDecision.model_validate(bounded)
 
 
 def test_named_comparison_has_an_independent_contract_version() -> None:
     raw = {
-        "comparison_version": "1.3",
+        "comparison_version": "2.0",
         "endpoint": "compare-models",
         "snapshot": "snap_compare",
         "models": [
@@ -819,10 +962,11 @@ def test_named_comparison_has_an_independent_contract_version() -> None:
     comparison = c.ModelComparison.model_validate(raw)
     assert comparison.model_dump(mode="json") == raw
     properties = c.ModelComparison.model_json_schema(mode="serialization")["properties"]
-    assert properties["comparison_version"]["const"] == "1.3"
+    assert properties["comparison_version"]["const"] == "2.0"
     assert "contract_version" not in properties
-    with pytest.raises(ValueError, match="comparison_version"):
-        c.ModelComparison.model_validate(raw | {"comparison_version": "2.0"})
+    for old_or_unknown in ("1.3", "3.0"):
+        with pytest.raises(ValueError, match="comparison_version"):
+            c.ModelComparison.model_validate(raw | {"comparison_version": old_or_unknown})
     with pytest.raises(ValueError, match="contract_version"):
         c.ModelComparison.model_validate(raw | {"contract_version": "2.16"})
 
@@ -1010,6 +1154,9 @@ def _samples() -> list:
                     records=["r1", "r2"], formula="(1 × 40,000 + 5 × 4,000) ÷ 1,000,000 = 0.06"),
         c.TaskTokens(input=40000, output=4000),
         c.CandidateValues(offering=result.offering),
+        c.NotApplicableFacet(facet="feature.tool_calling", reason=NA_SENTENCE),
+        c.CandidateValues(offering=result.offering, not_applicable_facets=[
+            c.NotApplicableFacet(facet="feature.tool_calling", reason=NA_SENTENCE)]),
         c.NumberOrigin(path="/results/0/rank", basis="ordinal"),
         c.CitedSource(id="src-board", url="https://board.example.org/results",
                       date=date(2026, 9, 20)),

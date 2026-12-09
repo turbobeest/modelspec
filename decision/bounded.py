@@ -1,6 +1,6 @@
-"""The bounded representation (1.5): opt-in HTTP projections of a complete 2.x Decision.
+"""The bounded representation (2.0): opt-in HTTP projections of a complete 3.x Decision.
 
-It is not a 2.x minor version. It omits lists every 2.x Decision carries, so it
+It is not a 3.x minor version. It omits lists every 3.x Decision carries, so it
 names itself with ``representation`` and ``bounded_version`` and points at the
 complete contract it projects with ``projects_contract``.
 """

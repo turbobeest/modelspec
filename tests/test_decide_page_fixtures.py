@@ -247,3 +247,40 @@ def test_the_bands_page_fixture_is_the_engines_answer():
         f"{path.name} is stale; regenerate with "
         "MODELSPEC_WRITE_FIXTURES=1 pytest tests/test_decide_page_fixtures.py"
     )
+
+
+# ── MODEL-639: the contract carries not_applicable; the shipped table sends none ──
+
+NOT_APPLICABLE_KEYS = {"not_applicable", "not_applicable_facets", "not_applicable_reason"}
+
+
+def _keys_and_strings(value, keys, strings):
+    if isinstance(value, dict):
+        keys.update(value)
+        for item in value.values():
+            _keys_and_strings(item, keys, strings)
+    elif isinstance(value, list):
+        for item in value:
+            _keys_and_strings(item, keys, strings)
+    elif isinstance(value, str):
+        strings.add(value)
+
+
+def test_the_shipped_registry_sends_only_the_new_versions():
+    """With the table of pairs empty, no response carries a not-applicable key or value."""
+    service, snapshot = _service(), _snapshot()
+    status, full = service.decide(_spec("full"), snapshot)
+    assert status == 200, full
+    assert full["eliminated"]["models"], "the spec must eliminate a model"
+    status, bounded = service.decide(_spec("full") | {"evidence_for": "lab/alpha"}, snapshot)
+    assert status == 200, bounded
+    assert bounded["model_evidence"]["model"] == "lab/alpha"
+    status, comparison = service.compare_models({"models": ["lab/alpha", "lab/delta"]}, snapshot)
+    assert status == 200, comparison
+    assert (full["contract_version"], bounded["bounded_version"],
+            comparison["comparison_version"]) == ("3.0", "2.0", "2.0")
+    for body in (full, bounded, comparison):
+        keys, strings = set(), set()
+        _keys_and_strings(json.loads(service.serialise(body)), keys, strings)
+        assert not keys & NOT_APPLICABLE_KEYS
+        assert "not_applicable" not in strings

@@ -1,9 +1,9 @@
 # The ModelSpec decision contract
 
-Contract version: **2.21**
+Contract version: **3.0**
 
 The opt-in bounded HTTP response is a separate representation with its own
-version, **bounded 1.5**. It does not carry a 2.x `contract_version`. See
+version, **bounded 2.0**. It does not carry a 3.x `contract_version`. See
 [Bounded HTTP responses for agents](#bounded-http-responses-for-agents-model-293).
 
 A **spec** asks for a decision. A **decision** is the engine's answer to one
@@ -683,7 +683,7 @@ best-band tie (`answer.members`). A `do_not_claim` line also names a tied
 
 ```json decision
 {
-  "contract_version": "2.21",
+  "contract_version": "3.0",
   "decision_id": "dec_01J8ZK3Q7Y",
   "snapshot": "snap_2026-09-24T06:00Z",
   "signature_verified": true,
@@ -826,7 +826,7 @@ best-band tie (`answer.members`). A `do_not_claim` line also names a tied
 
 | Field | Meaning |
 |---|---|
-| `contract_version` | `"2.21"`. |
+| `contract_version` | `"3.0"`. |
 | `decision_id` | `dec_<id>`. Cite it in outcome records. |
 | `snapshot` | The snapshot ID the decision was computed from. Never `latest`. |
 | `signature_verified` | `true` when this process verified either the pinned Ed25519 signature or the private Worker HMAC. |
@@ -1198,7 +1198,7 @@ offering rows, not unique models, and never changes the full `answer.members`.
 #### A separate representation, versioned on its own
 
 Any non-null control opts into `BoundedDecision`, the **bounded
-representation, version 1.5**. It is not a 2.x minor version. A bounded body
+representation, version 2.0**. It is not a 3.x minor version. A bounded body
 omits lists that every 2.x Decision always carries (`by_model`, `eliminated`,
 `number_origins` and the other explanation sections), and its rows omit fields
 a 2.x `Result` requires. Under the [versioning rule](#versioning-model-59) a
@@ -1206,17 +1206,17 @@ field that may be absent is a widening, so labelling such a body as a 2.x
 contract would need a major bump. It is a different representation instead:
 
 - `representation` is always `"bounded"`. Branch on it first.
-- `bounded_version` is the bounded representation's own version, `"1.5"`. It
+- `bounded_version` is the bounded representation's own version, `"2.0"`. It
   follows the same MODEL-59 rule on its own: widening any bounded field bumps
   its major.
 - `projects_contract` names the complete contract the body is projected from,
-  currently `"2.21"`. Every field the bounded body does carry has that
+  currently `"3.0"`. Every field the bounded body does carry has that
   contract's type and meaning.
 - A bounded body has **no** `contract_version`. A 2.x decoder that requires
   `contract_version` refuses it rather than misreading it as a complete
   Decision.
 
-Requests with only `limit`, or only `fields: null`, receive complete contract 2.21
+Requests with only `limit`, or only `fields: null`, receive complete contract 3.0
 responses. The decide page never sends `fields` or `evidence_for`, so its
 decoder never sees a bounded body and
 needs no change.
@@ -1249,8 +1249,8 @@ estate lists. A drill-down can remove exclusion records to fit its own budget.
 are shareable, and the link fits the existing byte budget. It is absent with
 the flag off and from complete decisions. Visibility and storage await Jamie's
 approval; see [the draft design](design/decision-link.md). Adding this optional
-field widens no existing field. Complete decisions are 2.21; the bounded
-representation is 1.5 after MODEL-384.
+field widens no existing field. Complete decisions are 3.0; the bounded
+representation is 2.0 after MODEL-639.
 
 `next_move` is optional and additive in bounded 1.2. It is present on
 `no_feasible`, `partial`, and an `answered` tie or null answer, and absent on
@@ -1442,6 +1442,12 @@ three current explanation levels. Regenerate the MCP public fixture with
 `python -m qa.decide_budget`; pytest also checks fresh public Worker responses against these budgets.
 
 #### Bounded representation change log
+
+- **bounded 2.0, MODEL-639:** A major. The `preference_status` of a
+  contribution gains the value `not_applicable`, and `model_evidence` adds
+  optional `not_applicable_facets` (`NotApplicableFacet`: `facet` and
+  `reason`), absent when empty. Contributions add the optional
+  `not_applicable_reason`. `projects_contract` is `"3.0"`.
 
 - **bounded 1.5, MODEL-384:** Adds optional `excluded_plans` records to the
   bounded answer and its `with_estate` block, and optional holding
@@ -1693,8 +1699,8 @@ restrict admission but cannot establish citation assurance.
 
 Evidence items and named-comparison evidence add the same optional citation
 field. No existing public response field becomes nullable or optional, and no
-closed value set widens. Complete decisions use 2.21 and named comparisons use
-1.3. The bounded representation remains 1.5 and projects complete contract 2.21.
+closed value set widens. Complete decisions use 3.0 and named comparisons use
+2.0. The bounded representation is 2.0 and projects complete contract 3.0.
 The snapshot format moves to 2 so older readers cannot label cited evidence as
 verified. The citation change left the rank envelope at 1.0; the current rank
 envelope is 2.0. The public export remains 3.0. Both already carry cited
@@ -1849,18 +1855,18 @@ off. A browser visit token does not admit this endpoint. Existing access
 quotas and billing apply at the `decide.full` credit weight. The CLI's named
 comparison and MCP `compare_models` tool call this endpoint.
 
-The named comparison has its own contract, version **1.3**, identified by
+The named comparison has its own contract, version **2.0**, identified by
 `comparison_version` on success and refusal bodies. It has no
 `contract_version`. Its fields follow the same MODEL-59 versioning rule:
 widening a comparison field bumps the comparison's major version.
-No Decision field changes range. The shared Decision contract is 2.21.
-The bounded projection is 1.5 with `projects_contract: "2.21"`.
+The shared Decision contract is 3.0.
+The bounded projection is 2.0 with `projects_contract: "3.0"`.
 
 The success response is a `ModelComparison` with these fields:
 
 | Field | Meaning |
 |---|---|
-| `comparison_version` | `"1.3"`, the named comparison's own contract version. |
+| `comparison_version` | `"2.0"`, the named comparison's own contract version. |
 | `endpoint` | `"compare-models"`. |
 | `snapshot` | The verified snapshot ID. |
 | `models` | One row per requested model, in caller order. |
@@ -2068,6 +2074,20 @@ Changes to a spec's inputs follow the same rule in reverse: refusing a spec
 that used to be accepted is a major change; accepting more is not.
 
 ## Change log
+
+- **3.0, MODEL-639:** A major for the `not_applicable` fact state: a fact that
+  cannot exist for a model's class. `preference_status` gains the value
+  `not_applicable`. Optional fields, each absent when empty: `not_applicable_facets`
+  (a list of `NotApplicableFacet`, each a `facet` and the rule's `reason`) on
+  `top[]` rows and on `by_model` offerings; `not_applicable` (the facet IDs) on
+  model and offering eliminations; `not_applicable_reason` on a contribution.
+  With no class rule in the registry, no response carries any of them.
+  Bounded moves 1.5 to 2.0 and projects 3.0. Named comparison moves 1.3 to 2.0.
+
+- **Comparison 2.0, MODEL-639:** A major. A `ComparisonFact` `state` gains
+  `not_applicable`. Such a fact carries the optional `not_applicable_reason`
+  (the rule's sentence) and never a value, `record_id`, `source_ids` or
+  `citation`; no other state carries the reason.
 
 - **MODEL-628, under 2.21 without a version change:** A `no_feasible`
   decision that ranks nothing only because a required value is unrecorded adds

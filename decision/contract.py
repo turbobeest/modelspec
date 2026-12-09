@@ -45,13 +45,19 @@ from pydantic import (
 )
 from pydantic.fields import FieldInfo
 
+from decision.fact_state import FactState, does_not_apply
+
+# 3.0, comparison 2.0 and bounded 2.0 widen ranges for the `not_applicable` fact
+# state (MODEL-639): `preference_status` and the comparison fact `state` gain the
+# value, and rows gain optional `not_applicable_facets`, `not_applicable` and
+# `not_applicable_reason`.
 # 2.21 and comparison 1.3 add the optional `verified_at` day to a shown fact (MODEL-521).
 # 2.20 lists invalid_request among the published decide HTTP refusal codes.
 # The service already returned it. The decision shape and every declared
 # range are unchanged. Bounded stays at BOUNDED_VERSION. Named comparison
 # stays at MODEL_COMPARISON_VERSION.
-CONTRACT_VERSION = "2.21"
-MODEL_COMPARISON_VERSION = "1.3"
+CONTRACT_VERSION = "3.0"
+MODEL_COMPARISON_VERSION = "2.0"
 
 # ── identifiers ────────────────────────────────────────────────────────────
 
@@ -145,7 +151,7 @@ ModelRowStatus = Literal["ranked", "may_qualify", "eliminated"]
 DateType = Literal["observed", "published"]
 Directness = Literal["direct", "proxy"]
 CapabilityLevel = Literal["required", "preferred"]
-PreferenceStatus = Literal["satisfied", "not_satisfied", "unknown"]
+PreferenceStatus = Literal["satisfied", "not_satisfied", "unknown", "not_applicable"]
 #: How an answer held up, as a person or an agent tells ModelSpec (MODEL-221).
 #: The same five values `api/worker/src/feedback_service.py` accepts.
 FeedbackRating = Literal["reliable", "unreliable", "trustworthy", "untrustworthy", "confusing"]
@@ -1369,6 +1375,13 @@ class BenchmarkExclusions(_Strict):
     estimate_changes: list[BenchmarkEstimateChange] = Field(default_factory=list)
 
 
+class NotApplicableFacet(_Strict):
+    """A fact that cannot exist for the model's class, with the rule's sentence. Added in 3.0."""
+
+    facet: FacetId
+    reason: str
+
+
 class Contribution(_ExcludeIf):
     raw_value: float | None = None
     unit: str | None = None
@@ -1385,6 +1398,9 @@ class Contribution(_ExcludeIf):
     preference_status: PreferenceStatus | None = None
     #: The refinement of ``dimension`` this contribution weighs. Added in 2.4.
     refinement: FacetId | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Why ``dimension`` cannot exist for this candidate's class. Added in 3.0.
+    not_applicable_reason: str | None = Field(
+        default=None, exclude_if=lambda value: value is None)
 
 
 class PlanPrice(_Strict):
@@ -1524,6 +1540,8 @@ class ModelElimination(_ExcludeIf):
     formula: str | None = None
     warnings: list[Code] = Field(default_factory=list, exclude_if=lambda value: not value,
                                  description="Assurance warnings for this row.")
+    #: The facts in ``condition`` that cannot exist for this model's class. Added in 3.0.
+    not_applicable: list[FacetId] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class OfferingElimination(_ExcludeIf):
@@ -1538,6 +1556,8 @@ class OfferingElimination(_ExcludeIf):
     formula: str | None = None
     warnings: list[Code] = Field(default_factory=list, exclude_if=lambda value: not value,
                                  description="Assurance warnings for this row.")
+    #: The facts in ``condition`` that cannot exist for this model's class. Added in 3.0.
+    not_applicable: list[FacetId] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class ModelEliminationGroup(_Strict):
@@ -1817,6 +1837,10 @@ class CandidateValues(_ExcludeIf):
     evidence: list[DomainEvidence] = Field(default_factory=list)
     unknown_facets: list[FacetId] = Field(
         default_factory=list, exclude_if=lambda value: not value)
+    #: Facts that cannot exist for this model's class; never also under ``unknown_facets``.
+    #: Added in 3.0.
+    not_applicable_facets: list[NotApplicableFacet] = Field(
+        default_factory=list, exclude_if=lambda value: not value)
     hardware_estimates: list[HardwareEstimate] = Field(
         default_factory=list, exclude_if=lambda value: not value)
 
@@ -1994,6 +2018,10 @@ class ModelOffering(_ExcludeIf):
     reason: str | None = None
     warnings: list[Code] = Field(default_factory=list, exclude_if=lambda value: not value,
                                  description="Assurance warnings for this row.")
+    #: Facts that cannot exist for this model's class; never also under ``unknown``.
+    #: Added in 3.0.
+    not_applicable_facets: list[NotApplicableFacet] = Field(
+        default_factory=list, exclude_if=lambda value: not value)
 
 
 class ModelRow(_Strict):
@@ -2190,7 +2218,7 @@ ProjectedResult = create_model(
 )
 
 
-class ModelEvidence(_Strict):
+class ModelEvidence(_ExcludeIf):
     model: ModelId
     status: ModelRowStatus
     offering: OfferingRef
@@ -2200,6 +2228,10 @@ class ModelEvidence(_Strict):
     unknown: list[str] = Field(default_factory=list)
     reasons: list[str] = Field(default_factory=list)
     warnings: list[Code] = Field(default_factory=list)
+    #: Facts that cannot exist for this model's class; never also under ``unknown``.
+    #: Added in bounded 2.0.
+    not_applicable_facets: list[NotApplicableFacet] = Field(
+        default_factory=list, exclude_if=lambda value: not value)
 
 
 class MemberEvidence(_Strict):
@@ -2231,16 +2263,17 @@ class BoundedExplanation(_Strict):
     fetch: str | None = None
 
 
-#: The bounded representation is versioned on its own, not as a 2.x minor:
+#: The bounded representation is versioned on its own, not as a 3.x minor:
 #: it omits lists a complete Decision always carries (MODEL-59), so it never
 #: claims a `contract_version`. `projects_contract` names the complete contract
-#: its fields are projected from.
-BOUNDED_VERSION = "1.5"
+#: its fields are projected from. 2.0 widens `preference_status` and adds the
+#: optional `not_applicable_facets` to `model_evidence` (MODEL-639).
+BOUNDED_VERSION = "2.0"
 
 BoundedDecision = create_model(
     "BoundedDecision", __base__=_Strict,
     representation=(Literal["bounded"], ...),
-    bounded_version=(Literal["1.5"], ...),
+    bounded_version=(Literal[BOUNDED_VERSION], ...),
     projects_contract=(Decision.model_fields["contract_version"].annotation, ...),
     **{name: (Decision.model_fields[name].annotation, ...) for name in (
         "decision_id", "snapshot", "signature_verified", "spec_hash", "explain", "status", "answer",
@@ -2308,13 +2341,30 @@ class ModelComparisonRequest(_Strict):
 
 class ComparisonFact(_ExcludeIf):
     facet: FacetId
-    state: Literal["known", "unknown", "not_disclosed", "requires_contract"]
+    state: FactState
     value: Any
     unit: str | None
     record_id: str | None = None
     source_ids: list[str] = Field(default_factory=list)
     citation: FactCitation | None = Field(default=None, exclude_if=lambda value: value is None)
     verified_at: Day | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The rule's sentence for a fact in the ``not_applicable`` state, and only there.
+    #: Added in comparison 2.0.
+    not_applicable_reason: str | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _not_applicable_has_a_reason_and_no_record(self) -> ComparisonFact:
+        if not does_not_apply(self.state):
+            if self.not_applicable_reason is not None:
+                raise ValueError("only a not_applicable fact carries not_applicable_reason")
+            return self
+        if not self.not_applicable_reason:
+            raise ValueError("a not_applicable fact needs not_applicable_reason")
+        if (self.value is not None or self.record_id is not None or self.source_ids
+                or self.citation is not None or self.verified_at is not None):
+            raise ValueError("a not_applicable fact carries no value, record or sources")
+        return self
 
 
 class ComparisonOffering(_Strict):
@@ -2376,7 +2426,7 @@ CONTRACT_TYPES: tuple[type[BaseModel], ...] = (
     BestRef, Compare, Window, InSet, Known, AnyOf, AllOf, NotOf,
     InventoryProfile, ProfileOffering, LocalModel, Hardware, Budget,
     Decision, Result, OfferingRef, DomainEvidence, EvidenceItem, Estimate,
-    BenchmarkEstimateChange, BenchmarkExclusions, Contribution,
+    BenchmarkEstimateChange, BenchmarkExclusions, NotApplicableFacet, Contribution,
     MayQualify, Eliminated, FunnelStep, ModelElimination, OfferingElimination,
     Truncated, TieBreakers, SeparatedAnswer, TiedAnswer,
     DimensionEstimate, BandEntry, Bands, BlendTerm,
@@ -2407,7 +2457,7 @@ def closed_values() -> list[str]:
     values: list[str] = []
     for alias in (Op, UnknownPolicy, MeasuredByQualifier, MeasuredBy, Explain, Status, DateType,
                   Directness, CapabilityLevel, PreferenceStatus, TaskType, ModelRowStatus,
-                  AccessKind, FeedbackRating, RowField):
+                  AccessKind, FeedbackRating, RowField, FactState):
         values.extend(str(v) for v in typing.get_args(alias))
     values.extend(QUALIFIER_KEYWORDS)
     return sorted(set(values))
