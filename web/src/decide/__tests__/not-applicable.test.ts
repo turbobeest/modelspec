@@ -3,14 +3,12 @@ import compactJson from "../__fixtures__/compact-full.json";
 import notApplicableFull from "../__fixtures__/not-applicable-full.json";
 import { decisionSchema } from "../adapter/contract";
 
-const fixture = compactJson;
-
 it.each(["3.0", "3.7"])("accepts decision contract %s", (v) => {
-  expect(decisionSchema.safeParse({ ...fixture, contract_version: v }).success).toBe(true);
+  expect(decisionSchema.safeParse({ ...compactJson, contract_version: v }).success).toBe(true);
 });
 
 it.each(["4.0", "0.9", "2", "2.", "2.x", "2.01", "2.1.1", "12.1"])("refuses %s", (v) => {
-  expect(decisionSchema.safeParse({ ...fixture, contract_version: v }).success).toBe(false);
+  expect(decisionSchema.safeParse({ ...compactJson, contract_version: v }).success).toBe(false);
 });
 
 it("keeps the not-applicable fields", () => {

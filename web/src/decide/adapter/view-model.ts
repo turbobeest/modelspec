@@ -575,6 +575,10 @@ function rankedRow(
     speed: norm.speed * spec.w.speed,
   };
   const test = testsFor(spec, 1, [], "");
+  const top = decision.top.find((candidate) => sameOffering(candidate.offering, result.offering));
+  const noCredit = [...(top?.contributions ?? []), ...result.contributions].filter(
+    (item) => item.preference_status === "not_applicable",
+  );
   return {
     m: model,
     offs: [
@@ -610,6 +614,12 @@ function rankedRow(
     score: parts.cap + parts.cost + parts.speed,
     parts,
     norm,
+    ...(top?.not_applicable_facets?.length
+      ? { notApplicableFacets: top.not_applicable_facets }
+      : {}),
+    ...(noCredit.length
+      ? { noCreditFacets: [...new Set(noCredit.map((item) => item.dimension.replace(/^-/, "")))] }
+      : {}),
   };
 }
 

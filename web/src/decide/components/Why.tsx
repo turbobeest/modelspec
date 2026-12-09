@@ -12,6 +12,8 @@ import {
   status,
   reason,
 } from "../adapter";
+import { facetName } from "../adapter/condition-label";
+import { noCreditLine, notApplicableLine } from "../adapter/not-applicable";
 import { priceStaleLabel } from "../adapter/staleness";
 import { useVocab } from "../vocabulary/context";
 import type { AdapterDecision, Evidence, Row, Spec } from "../adapter";
@@ -270,6 +272,16 @@ export function Why({
                 : "Excluded models are not ranked."}
             </p>
           )}
+          {(row.noCreditFacets ?? []).map((facet) => (
+            <p className="contribution not-applicable" key={"credit-" + facet}>
+              {noCreditLine(facetName(facet))}
+            </p>
+          ))}
+          {(row.notApplicableFacets ?? []).map((item) => (
+            <p className="muted" key={"na-" + item.facet}>
+              {notApplicableLine(facetName(item.facet), item.reason)}
+            </p>
+          ))}
           <p className="muted">
             The outline is the weight you set; the fill is the share it earns.
             Conditions filter. They never add points.
