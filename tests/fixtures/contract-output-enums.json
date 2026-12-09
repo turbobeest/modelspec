@@ -2,6 +2,7 @@
   "bounded": {
     "enums": {
       "$defs/Contribution.preference_status": [
+        "not_applicable",
         "not_satisfied",
         "satisfied",
         "unknown"
@@ -119,12 +120,13 @@
         "partial"
       ]
     },
-    "major": 1
+    "major": 2
   },
   "comparison": {
     "enums": {
       "$defs/ComparisonFact.state": [
         "known",
+        "not_applicable",
         "not_disclosed",
         "requires_contract",
         "unknown"
@@ -141,11 +143,12 @@
         "compare-models"
       ]
     },
-    "major": 1
+    "major": 2
   },
   "decision": {
     "enums": {
       "$defs/Contribution.preference_status": [
+        "not_applicable",
         "not_satisfied",
         "satisfied",
         "unknown"
@@ -260,6 +263,6 @@
         "partial"
       ]
     },
-    "major": 2
+    "major": 3
   }
 }

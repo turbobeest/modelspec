@@ -564,7 +564,7 @@
           "title": "Answer"
         },
         "bounded_version": {
-          "const": "1.5",
+          "const": "2.0",
           "title": "Bounded Version",
           "type": "string"
         },
@@ -679,7 +679,7 @@
           "title": "Pick"
         },
         "projects_contract": {
-          "const": "2.21",
+          "const": "3.0",
           "title": "Projects Contract",
           "type": "string"
         },
@@ -907,6 +907,13 @@
             "$ref": "#/$defs/HardwareEstimate"
           },
           "title": "Hardware Estimates",
+          "type": "array"
+        },
+        "not_applicable_facets": {
+          "items": {
+            "$ref": "#/$defs/NotApplicableFacet"
+          },
+          "title": "Not Applicable Facets",
           "type": "array"
         },
         "offering": {
@@ -1295,6 +1302,18 @@
           "title": "Facet",
           "type": "string"
         },
+        "not_applicable_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Not Applicable Reason"
+        },
         "record_id": {
           "anyOf": [
             {
@@ -1319,7 +1338,8 @@
             "known",
             "unknown",
             "not_disclosed",
-            "requires_contract"
+            "requires_contract",
+            "not_applicable"
           ],
           "title": "State",
           "type": "string"
@@ -1585,13 +1605,26 @@
           "default": null,
           "title": "Normalisation"
         },
+        "not_applicable_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Not Applicable Reason"
+        },
         "preference_status": {
           "anyOf": [
             {
               "enum": [
                 "satisfied",
                 "not_satisfied",
-                "unknown"
+                "unknown",
+                "not_applicable"
               ],
               "type": "string"
             },
@@ -2171,8 +2204,8 @@
           "type": "array"
         },
         "contract_version": {
-          "const": "2.21",
-          "default": "2.21",
+          "const": "3.0",
+          "default": "3.0",
           "title": "Contract Version",
           "type": "string"
         },
@@ -3804,8 +3837,8 @@
       "additionalProperties": false,
       "properties": {
         "comparison_version": {
-          "const": "1.3",
-          "default": "1.3",
+          "const": "2.0",
+          "default": "2.0",
           "title": "Comparison Version",
           "type": "string"
         },
@@ -3892,6 +3925,14 @@
           "pattern": "^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$",
           "title": "Model",
           "type": "string"
+        },
+        "not_applicable": {
+          "items": {
+            "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z0-9_-]+)*$",
+            "type": "string"
+          },
+          "title": "Not Applicable",
+          "type": "array"
         },
         "offering": {
           "anyOf": [
@@ -4045,6 +4086,13 @@
           "title": "Model",
           "type": "string"
         },
+        "not_applicable_facets": {
+          "items": {
+            "$ref": "#/$defs/NotApplicableFacet"
+          },
+          "title": "Not Applicable Facets",
+          "type": "array"
+        },
         "offering": {
           "$ref": "#/$defs/OfferingRef"
         },
@@ -4115,6 +4163,13 @@
           ],
           "default": null,
           "title": "Cost Per Task"
+        },
+        "not_applicable_facets": {
+          "items": {
+            "$ref": "#/$defs/NotApplicableFacet"
+          },
+          "title": "Not Applicable Facets",
+          "type": "array"
         },
         "offering": {
           "$ref": "#/$defs/OfferingRef"
@@ -4431,6 +4486,27 @@
       "title": "NextMove",
       "type": "object"
     },
+    "NotApplicableFacet": {
+      "additionalProperties": false,
+      "description": "A fact that cannot exist for the model's class, with the rule's sentence. Added in 3.0.",
+      "properties": {
+        "facet": {
+          "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z0-9_-]+)*$",
+          "title": "Facet",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "facet",
+        "reason"
+      ],
+      "title": "NotApplicableFacet",
+      "type": "object"
+    },
     "NotOf": {
       "additionalProperties": false,
       "properties": {
@@ -4656,6 +4732,14 @@
           ],
           "default": null,
           "title": "Formula"
+        },
+        "not_applicable": {
+          "items": {
+            "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z0-9_-]+)*$",
+            "type": "string"
+          },
+          "title": "Not Applicable",
+          "type": "array"
         },
         "offering": {
           "$ref": "#/$defs/OfferingRef"
@@ -6671,5 +6755,5 @@
   ],
   "description": "Generated from decision/contract.py by `python -m decision.schema`. Do not edit by hand. The prose is docs/decision-contract.md.",
   "title": "ModelSpec decision contract",
-  "x-contract-version": "2.21"
+  "x-contract-version": "3.0"
 }
