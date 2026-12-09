@@ -60,7 +60,15 @@ from decision.excluded import (
     excluded_sources,
     removed_text_hit,
 )
-from decision.fact_state import AUTHORED_STATES, FACT_STATES, FactState, has_value, is_state
+from decision.fact_state import (
+    AUTHORED_STATES,
+    FACT_STATES,
+    NOT_APPLICABLE,
+    FactState,
+    does_not_apply,
+    has_value,
+    is_state,
+)
 from decision.json_stream import JSONStreamReader
 from decision.citation import fact_citation, ref_states
 from decision.model import (
@@ -275,15 +283,22 @@ class _Drivers(dict[tuple[str, str], tuple[CapabilityDriverValue, ...]]):
 
 @dataclass(frozen=True)
 class Bitset3:
-    """Three disjoint bitsets over ``candidates()``: bit ``i`` is candidate ``i``."""
+    """Disjoint bitsets over ``candidates()``: bit ``i`` is candidate ``i``.
+
+    ``not_applicable`` holds the candidates the fact cannot exist for (MODEL-638): a test on
+    it neither passes, fails nor is unknown for them.
+    """
 
     passing: int
     failing: int
     unknown: int
+    not_applicable: int = 0
 
     def __post_init__(self) -> None:
-        if self.passing & self.failing or self.passing & self.unknown or self.failing & self.unknown:
-            raise ValueError("a Bitset3's three sets must be disjoint")
+        if (self.passing & self.failing or self.passing & self.unknown
+                or self.failing & self.unknown
+                or self.not_applicable & (self.passing | self.failing | self.unknown)):
+            raise ValueError("a Bitset3's sets must be disjoint")
 
 
 @runtime_checkable
@@ -1004,6 +1019,11 @@ class _Compiler:
         self.hardware_fit: list[dict[str, Any]] = []
         #: Premier models whose lab recorded a sourced null jurisdiction.
         self.jurisdiction_null_ok: set[str] = set()
+        #: Facet -> card rows (admitted or rejected) a derived ``not_applicable`` replaced
+        #: (MODEL-638). Counts for the audit and the log, never the content.
+        self.not_applicable_overrode: Counter[str] = Counter()
+        #: Models whose ``model.class`` fact and ``model_type`` name two different classes.
+        self.class_signals_disagree = 0
 
     # verification ------------------------------------------------------------
 
@@ -1884,6 +1904,41 @@ class _Compiler:
         facts = self._inherit_jurisdiction(
             mid, self._authored_facts(mid, "model", m.get("facts")))
         self._add_facts(mid, "model", facts)
+        self._derive_not_applicable(mid, m)
+
+    def _derive_not_applicable(self, mid: str, raw: Any) -> None:
+        """Store ``not_applicable`` for each fact the registry says cannot exist for this
+        model's class (MODEL-638, ``decision.not_applicable``).
+
+        The class counts only when the served ``model.class`` fact and the card's
+        ``model_type`` name the same one. A verified value on such a fact fails the build:
+        the table or the card is wrong. Any other row, admitted or rejected, is replaced and
+        counted; its rejection stays recorded. An offering answers through its model.
+        """
+        if self.registry is None:
+            return
+        from decision.not_applicable import rule_class, signals_disagree
+
+        row = self.facts[mid]
+        state, value = (row["model.class"][:2] if "model.class" in row
+                        else ("unknown", None))
+        model_type = _as_dict(raw).get("model_type")
+        model_type = model_type if isinstance(model_type, str) else None
+        if signals_disagree(state, value, model_type):
+            self.class_signals_disagree += 1
+        rules = self.registry.not_applicable_facts(rule_class(state, value, model_type))
+        for facet_id in sorted(rules):
+            stored = row.get(facet_id)
+            if stored is not None and has_value(stored[0]):
+                raise SnapshotBuildError(
+                    f"{mid}: {facet_id} holds a verified value, but the registry says it does "
+                    "not apply to this model's class; fix the table or the card")
+            self._check_facet(facet_id, "model")
+            if stored is not None or (mid, facet_id) in self.rejected:
+                self.not_applicable_overrode[facet_id] += 1
+            row[facet_id] = [NOT_APPLICABLE, None, []]
+            self.fact_records.get(mid, {}).pop(facet_id, None)
+            self.measurements.get(mid, {}).pop(facet_id, None)
 
     def _inherit_jurisdiction(self, mid: str, facts: list[Any]) -> list[Any]:
         """Copy the lab's jurisdiction onto this model, or fail if they disagree.
@@ -2481,12 +2536,16 @@ class _Compiler:
         return out
 
     def _jurisdiction_required(self, sid: str, facet_id: str) -> bool:
-        """True when this subject's lab registry makes a null jurisdiction a gap."""
+        """True when this subject's lab registry makes a null jurisdiction a gap. A fact that
+        does not apply to the model (MODEL-638) is never required."""
         from decision.labs import FACET, lab_id_of
 
         if facet_id != FACET or sid not in self.subjects:
             return False
         if self.subjects[sid]["kind"] != "model":
+            return False
+        stored = self.facts.get(sid, {}).get(facet_id)
+        if stored is not None and does_not_apply(stored[0]):
             return False
         return lab_id_of(sid) in self.labs
 
@@ -2573,12 +2632,17 @@ class BuildAudit:
     ``rejected`` maps (subject, facet) to the reason a fact stayed out: the
     same reasons the completeness gate prints, for every facet, not only the
     guaranteed ones. ``excluded`` counts every record kept out, by subject.
+    ``not_applicable_overrode`` counts, by facet, the card rows a derived
+    ``not_applicable`` replaced, and ``class_signals_disagree`` the models whose
+    ``model.class`` fact and ``model_type`` name different classes (MODEL-638).
     """
 
     snapshot: Snapshot
     gaps: tuple[Gap, ...]
     rejected: Mapping[tuple[str, str], str]
     excluded: Mapping[str | None, Mapping[str, int]]
+    not_applicable_overrode: Mapping[str, int] = field(default_factory=dict)
+    class_signals_disagree: int = 0
 
 
 def audit_build(inputs: SnapshotInputs, *, registry: Any, premier: Iterable[str],
@@ -2592,6 +2656,8 @@ def audit_build(inputs: SnapshotInputs, *, registry: Any, premier: Iterable[str]
         gaps=gaps,
         rejected={key: reason for key, (reason, _urls) in c.rejected.items()},
         excluded={sid: dict(counts) for sid, counts in c.excluded.items()},
+        not_applicable_overrode=dict(sorted(c.not_applicable_overrode.items())),
+        class_signals_disagree=c.class_signals_disagree,
     )
 
 
@@ -2639,6 +2705,15 @@ def _compile(inputs: SnapshotInputs, registry: Any, guard: ExcludedSources | Non
         # Public CI logs carry counts only: never a card id or a source URL.
         logger.warning("%d hardware cards cite %d unregistered source URLs",
                        *c.unregistered_hardware)
+    if c.not_applicable_overrode:
+        # Counts and facet ids only: never a model id.
+        logger.info(
+            "%d card rows replaced by not_applicable (%s)",
+            sum(c.not_applicable_overrode.values()),
+            "; ".join(f"{facet} {n}" for facet, n in sorted(c.not_applicable_overrode.items())))
+    if c.class_signals_disagree:
+        logger.warning("%d models whose model.class fact and model_type name different classes; "
+                       "nothing is derived for them", c.class_signals_disagree)
     return c
 
 
@@ -2717,7 +2792,8 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
 
     * Cards (``models/``): ``lifecycle`` (else the v1 ``status``: deprecated and
       sunset map to ``deprecated``, everything else to ``active``), v2 ``facts``,
-      and ``benchmarks.evidence`` rows. ``benchmarks.scores`` is never read.
+      ``model_type`` (``decision.not_applicable``'s second signal) and
+      ``benchmarks.evidence`` rows. ``benchmarks.scores`` is never read.
     * Metered offerings: ``offerings/<provider>/<lab>/<model>.yaml``, each a list.
     * Subscription offerings: ``offerings/subscriptions/<provider>.yaml``, each a list.
     * Sources: canonical ``registry/sources.yaml``; see ``verification/README.md``.
@@ -2748,7 +2824,8 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
         for f in front.get("facts") or []:
             facts.append({"subject": {"kind": "model", "id": mid},
                           "id": f"{mid}#{f.get('facet')}", **f})
-        models.append({"id": mid, "lifecycle": lifecycle, "facts": facts})
+        models.append({"id": mid, "lifecycle": lifecycle, "facts": facts,
+                       "model_type": front.get("model_type")})
         for row in card.evidence:
             evidence.append({"subject": {"kind": "model", "id": mid}, **row})
     offerings = []
@@ -3378,6 +3455,12 @@ class LoadedSnapshot:
             )
             for facet_id, by_row in facts.items()
         }
+        #: Facet -> the rows it does not apply to (MODEL-638), offerings included.
+        self._not_applicable: dict[str, int] = {}
+        for facet_id, by_row in facts.items():
+            bits = _or_all(1 << row for row, fv in by_row.items() if does_not_apply(fv.state))
+            if bits:
+                self._not_applicable[facet_id] = bits
 
         self._evidence = _Evidence({cid: rows for section in sections
                                     for cid, rows in section["evidence"].items()},
@@ -3479,9 +3562,10 @@ class LoadedSnapshot:
         Operators: ``=`` (or ``==``), ``!=``, ``<``, ``<=``, ``>``, ``>=``,
         ``between`` (a (low, high) pair, inclusive), ``in``, ``not_in``,
         ``contains``, ``contains_all``, ``contains_any`` (on set facets) and
-        ``known``. Any state but ``known`` is unknown; ``known`` itself is
-        never unknown. ``unbounded`` exceeds every number; ``not_offered``
-        fails every ordered comparison.
+        ``known``. A ``not_applicable`` row is in ``not_applicable`` for every
+        operator, ``known`` included; any other state but ``known`` is unknown;
+        ``known`` itself is never unknown. ``unbounded`` exceeds every number;
+        ``not_offered`` fails every ordered comparison.
 
         Membership on ``offering.region`` uses the countries the stored name
         guarantees. A name that guarantees none is unknown, not a fail.
@@ -3494,8 +3578,9 @@ class LoadedSnapshot:
                 return self._region_membership(op, arg)
         column = self._facet_bits.get(facet_id)
         known = 0 if column is None else column.known
+        not_applicable = self._not_applicable.get(facet_id, 0)
         if op == "known":
-            return Bitset3(known, self._all & ~known, 0)
+            return Bitset3(known, self._all & ~known & ~not_applicable, 0, not_applicable)
         passing = None if column is None else column.passing(op, arg)
         if passing is None:
             passing = 0
@@ -3504,14 +3589,15 @@ class LoadedSnapshot:
                 if _holds(by_row[row].value, op, arg):
                     passing |= 1 << row
         failing = known & ~passing
-        unknown = self._all & ~known
+        unknown = self._all & ~known & ~not_applicable
         if facet_id == "model.fits_hardware" and op in {
             "contains", "contains_all", "contains_any",
         }:
-            indeterminate = self._hardware_indeterminate(column, op, arg) & ~passing
+            indeterminate = (self._hardware_indeterminate(column, op, arg)
+                             & ~passing & ~not_applicable)
             unknown |= indeterminate
             failing &= ~indeterminate
-        return Bitset3(passing, failing, unknown)
+        return Bitset3(passing, failing, unknown, not_applicable)
 
     def _region_membership(self, op: str, arg: Any) -> Bitset3:
         """Pass, fail, or unknown for a residency test on ``offering.region``.
@@ -3524,6 +3610,7 @@ class LoadedSnapshot:
 
         column = self._facet_bits.get("offering.region")
         known = 0 if column is None else column.known
+        not_applicable = self._not_applicable.get("offering.region", 0)
         by_row = self._facts.get("offering.region", {})
         passing = failing = unguaranteed = 0
         for row in self._rows(known):
@@ -3536,8 +3623,8 @@ class LoadedSnapshot:
                 passing |= bit
             else:
                 failing |= bit
-        unknown = (self._all & ~known) | unguaranteed
-        return Bitset3(passing, failing, unknown)
+        unknown = (self._all & ~known & ~not_applicable) | unguaranteed
+        return Bitset3(passing, failing, unknown, not_applicable)
 
     def _hardware_indeterminate(self, fits: _FacetBitsets | None, op: str, arg: Any) -> int:
         """Rows whose fit on a named device is unknown and could still satisfy ``op``.

@@ -6,8 +6,14 @@ speed test (``tests/test_decision_filter.py``) loads the 30-model one.
 
 from __future__ import annotations
 
+import shutil
+from collections.abc import Mapping
 from datetime import date
+from pathlib import Path
 
+import yaml
+
+from decision import registry as registry_module
 from decision.model import evidence_verification_value, value_hash
 from decision.snapshot import (
     EvidenceValue,
@@ -64,6 +70,31 @@ def model(mid, *, lifecycle="active", facts=None, context=128000):
     if not any(row["facet"] == "model.weights_openness" for row in records):
         records.append(fact("model", mid, "model.weights_openness", "open_weights"))
     return {"id": mid, "lifecycle": lifecycle, "facts": records}
+
+
+def embedding_model(mid, *rows, model_type="embedding-text", class_state="known"):
+    """A synthetic embedding card: a ``model.class`` fact naming ``vectoriser`` (unless
+    ``class_state`` says otherwise, or is ``None`` for no row), a ``model_type``, and ``rows``."""
+    klass = [] if class_state is None else [fact(
+        "model", mid, "model.class", "vectoriser" if class_state == "known" else None,
+        state=class_state)]
+    card = model(mid, facts=[*model(mid)["facts"], *klass, *rows])
+    return {**card, "model_type": model_type}
+
+
+def registry_with_not_applicable(root: Path, rules: Mapping[str, Mapping[str, str]]):
+    """A copy of the shipped registry, under ``root``, whose facets carry ``rules`` (facet id
+    to class id to sentence) as ``not_applicable_to``, loaded the way the build loads one."""
+    repo = Path(__file__).resolve().parents[1]
+    copy = root / "registry"
+    shutil.copytree(repo / "registry", copy)
+    path = copy / "facets.yaml"
+    data = yaml.safe_load(path.read_text())
+    for entry in data["facets"]:
+        if entry["id"] in rules:
+            entry["not_applicable_to"] = dict(rules[entry["id"]])
+    path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
+    return registry_module.load(copy, repo_root=repo)
 
 
 def offering(mid, provider="sambanova", *, price=3.0, batch="not_offered", facts=None):
