@@ -196,9 +196,9 @@ def test_is_state_check_catches_bad_names_and_accepts_good_ones():
         'is_state(x, "known", "not_disclosed")',
         'is_state(x, "not_disclosed" if v is None else "known")',
         'fact_state.is_state(x, "unknown")',
+        'is_state(x, "not_applicable")',
     ]
     bad = [
-        'is_state(x, "not_applicable")',
         'is_state(x, "verified")',
         'is_state(x, name)',
         'is_state(x, "known", other)',

@@ -179,6 +179,11 @@ def test_facts_validate_against_the_real_facet_registry() -> None:
         )
 
 
+def test_a_card_cannot_author_the_state(context):
+    with pytest.raises(ValidationError):
+        Fact.model_validate(fact_data(state="not_applicable", value=None), context=context)
+
+
 @pytest.mark.parametrize("state", ["unknown", "not_disclosed", "requires_contract"])
 def test_non_known_facts_have_no_value(context, state):
     with pytest.raises(ValidationError, match="value"):

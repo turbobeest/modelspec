@@ -677,6 +677,13 @@ def test_an_unregistered_facet_fails_loudly():
                               evidence=[]), registry=REGISTRY, as_of=AS_OF)
 
 
+def test_a_card_cannot_author_not_applicable():
+    facts = [fact("model", "lab/alpha", "model.context_window", None, state="not_applicable")]
+    with pytest.raises(SnapshotBuildError, match="unknown state"):
+        build_snapshot(inputs(models=[model("lab/alpha", facts=facts)], offerings=[],
+                              evidence=[]), registry=REGISTRY, as_of=AS_OF)
+
+
 def test_an_offering_of_an_unknown_model_fails_loudly():
     with pytest.raises(SnapshotBuildError, match="lab/ghost"):
         build_snapshot(inputs(offerings=[offering("lab/ghost")]), registry=REGISTRY, as_of=AS_OF)

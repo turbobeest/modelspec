@@ -80,6 +80,7 @@ SOURCES = {
     Path("decision/hardware_fit.py"): Path("decision/hardware_fit.py"),
     Path("decision/json_stream.py"): Path("decision/json_stream.py"),
     Path("decision/model.py"): Path("decision/model.py"),
+    Path("decision/not_applicable.py"): Path("decision/not_applicable.py"),
     Path("decision/model_comparison.py"): Path("decision/model_comparison.py"),
     Path("decision/next_move.py"): Path("decision/next_move.py"),
     Path("decision/normalise.py"): Path("decision/normalise.py"),

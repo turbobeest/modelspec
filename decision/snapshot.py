@@ -60,7 +60,7 @@ from decision.excluded import (
     excluded_sources,
     removed_text_hit,
 )
-from decision.fact_state import FACT_STATES, FactState, has_value, is_state
+from decision.fact_state import AUTHORED_STATES, FACT_STATES, FactState, has_value, is_state
 from decision.json_stream import JSONStreamReader
 from decision.citation import fact_citation, ref_states
 from decision.model import (
@@ -1667,7 +1667,7 @@ class _Compiler:
                     # (MODEL-610): the fact is held as of that date, not a gap. Its sources are
                     # never read, as for the gap below.
                     self._check_facet(facet_id, kind)
-                    if state not in FACT_STATES:
+                    if state not in AUTHORED_STATES:
                         raise SnapshotBuildError(
                             f"{sid}: {facet_id} has an unknown state {state!r}")
                     if facet_id in row or (sid, facet_id) in self.rejected:
@@ -1685,7 +1685,7 @@ class _Compiler:
                     raise SnapshotBuildError(
                         f"{sid}: a dated price must belong to its actual metered offering owner")
             self._check_facet(facet_id, kind)
-            if state not in FACT_STATES:
+            if state not in AUTHORED_STATES:
                 raise SnapshotBuildError(f"{sid}: {facet_id} has an unknown state {state!r}")
             if facet_id in row or (sid, facet_id) in self.rejected:
                 raise SnapshotBuildError(f"{sid}: {facet_id} is stated twice")
