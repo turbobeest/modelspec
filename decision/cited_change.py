@@ -229,7 +229,7 @@ class Lookup:
     fact_ids: tuple[str, ...] = ()
     #: A card's class signals (MODEL-638): its ``model_type`` and its ``model.class`` row, in the
     #: shape the build reads it (``decision.snapshot.collect_repo``). ``None`` for an offering,
-    #: and where the card holds no such field or row.
+    #: and where the card holds no such field or row or no ``model_id``.
     model_type: str | None = None
     class_fact: Mapping[str, Any] | None = None
 
@@ -349,9 +349,11 @@ def lookup(subject: str, facet: str, data_dir: str | Path | None = None) -> Look
             ids = (f"{subject}#{facet}", f"{front.get('model_id') or subject}#{facet}",
                    facts[0].get("id"))
             klass = [f for f in front["facts"] if f.get("facet") == "model.class"]
-            model_id = front.get("model_id") or subject
+            # A file with no ``model_id`` is not a card the build reads (``load_models``).
+            model_id = front.get("model_id")
             klass = ({"subject": {"kind": "model", "id": model_id},
-                      "id": f"{model_id}#model.class", **klass[0]} if len(klass) == 1 else None)
+                      "id": f"{model_id}#model.class", **klass[0]}
+                     if len(klass) == 1 and model_id else None)
             model_type = front.get("model_type")
             found = Lookup(name, facts[0], sources, redirects, "model", path, None, (name,),
                            _ids(ids), model_type if isinstance(model_type, str) else None, klass)

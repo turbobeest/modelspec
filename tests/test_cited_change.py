@@ -752,7 +752,7 @@ def na_card(data, *, model_type="embedding-text", class_state="known", class_val
 
     data.fact = dict(data.fact, facet=NA_FACET, value=True) if facts else \
         dict(data.fact, facet="model.context_window")
-    data.front = {"model_type": model_type}
+    data.front = {"model_id": SUBJECT, "model_type": model_type}
     data.extra_facts = [] if class_state is None else [
         fact("model", SUBJECT, "model.class", class_value, state=class_state, source=source,
              outcome=outcome)]
@@ -810,6 +810,7 @@ def _held_listing(data):
     "held",                                           # a held listing names it
     "derivation",                                     # an owner's ruling or a cited change
     "measurement",                                    # its staleness needs the build's day
+    "model_id",                                       # the file is no card the build reads
 ])
 def test_a_known_class_row_the_build_would_not_serve_is_not_refused_by_the_check(
         data, na_registry, unserved):
@@ -819,6 +820,9 @@ def test_a_known_class_row_the_build_would_not_serve_is_not_refused_by_the_check
         na_card(data)
         if unserved == "held":
             _held_listing(data)
+        elif unserved == "model_id":
+            del data.front["model_id"]
+            data.write()
         else:
             data.extra_facts[0][unserved] = {"owner_ruling": {}} if unserved == "derivation" \
                 else {"provenance": "fixture"}
