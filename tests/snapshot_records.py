@@ -238,7 +238,8 @@ def loaded_index(
 
 
 def loaded_inputs(inputs: SnapshotInputs, *, registry=None) -> LoadedSnapshot:
-    """``inputs`` built with ``registry`` (the shipped one when ``None``) and loaded, unsigned."""
+    """``inputs`` built with ``registry`` and loaded, unsigned. With ``None`` the build has no
+    registry, so nothing is derived ``not_applicable``."""
     built = build_snapshot(inputs, registry=registry)
     return LoadedSnapshot(built.envelope(None), include_archive=True, signature_verified=False)
 

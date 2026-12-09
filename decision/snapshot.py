@@ -24,8 +24,8 @@ builds it, gates it and loads it:
   public clients when their respective keys are set. The same inputs and keys
   give the same bytes.
 * ``load_snapshot`` checks the hash and verifies either the Worker's HMAC or a
-  pinned Ed25519 signature, then builds the in-memory index: three-valued
-  bitsets over the candidates, per facet value.
+  pinned Ed25519 signature, then builds the in-memory index: disjoint pass,
+  fail, unknown and not-applicable bitsets over the candidates, per facet value.
 
 Inputs are MODEL-134's records (``decision.model``) or their serialised dicts;
 the builder reads them by field name, so either works.
@@ -3584,7 +3584,7 @@ class LoadedSnapshot:
         return tuple(sorted(row.record_id for row in self._evidence[cid] if row.cited))
 
     def ids_where(self, facet_id: str, op: str, arg: Any) -> Bitset3:
-        """Candidates passing, failing, or unknown on ``facet op arg``.
+        """Candidates passing, failing, unknown or not applicable on ``facet op arg``.
 
         Operators: ``=`` (or ``==``), ``!=``, ``<``, ``<=``, ``>``, ``>=``,
         ``between`` (a (low, high) pair, inclusive), ``in``, ``not_in``,
@@ -3627,11 +3627,11 @@ class LoadedSnapshot:
         return Bitset3(passing, failing, unknown, not_applicable)
 
     def _region_membership(self, op: str, arg: Any) -> Bitset3:
-        """Pass, fail, or unknown for a residency test on ``offering.region``.
+        """Pass, fail, unknown or not applicable for a residency test on ``offering.region``.
 
-        A missing fact stays unknown. A known name with no country guarantee
-        is unknown too, so a global offering is not eliminated. A known country
-        set that misses the request fails.
+        A missing fact stays unknown, and one that does not apply stays not applicable. A
+        known name with no country guarantee is unknown too, so a global offering is not
+        eliminated. A known country set that misses the request fails.
         """
         from decision.regions import countries_of, region_matches
 
