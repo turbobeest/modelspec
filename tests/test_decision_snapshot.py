@@ -1607,6 +1607,17 @@ def test_a_model_type_of_another_class_leaves_the_row_and_is_counted(
     assert audit.class_signals_disagree == disagree
 
 
+def test_a_registry_that_names_no_pair_counts_and_logs_nothing(caplog):
+    from decision.registry import default
+
+    with caplog.at_level("INFO", logger="decision.snapshot"):
+        audit = _na_audit(default(), _tools("not_disclosed"), model_type="llm-chat")
+    assert audit.class_signals_disagree == 0
+    assert audit.not_applicable_overrode == {}
+    assert not [r for r in caplog.records if "model_type" in r.getMessage()
+                or "not_applicable" in r.getMessage()]
+
+
 def test_the_models_offering_answers_not_applicable(na_registry):
     index = _index(build_snapshot(_na_inputs(), registry=na_registry, as_of=AS_OF))
     assert index.fact(EMBED_OFFERING, TOOLS) == NOT_APPLICABLE

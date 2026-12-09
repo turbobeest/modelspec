@@ -1067,8 +1067,11 @@ class _Compiler:
         #: Facet -> card rows (admitted or rejected) a derived ``not_applicable`` replaced
         #: (MODEL-638). Counts for the audit and the log, never the content.
         self.not_applicable_overrode: Counter[str] = Counter()
-        #: Models whose ``model.class`` fact and ``model_type`` name two different classes.
+        #: Models whose ``model.class`` fact and ``model_type`` name two different classes,
+        #: counted only when the registry names a pair.
         self.class_signals_disagree = 0
+        #: Whether the registry names any (facet, class) pair, read on the first model.
+        self._names_a_pair: bool | None = None
 
     # verification ------------------------------------------------------------
 
@@ -1928,9 +1931,17 @@ class _Compiler:
         The class counts only when the served ``model.class`` fact and the card's
         ``model_type`` name the same one. A verified value on such a fact fails the build:
         the table or the card is wrong. Any other row, admitted or rejected, is replaced and
-        counted; its rejection stays recorded. An offering answers through its model.
+        counted; its rejection stays recorded. An offering answers through its model. A
+        registry that names no pair derives, counts and reads nothing.
         """
         if self.registry is None:
+            return
+        if self._names_a_pair is None:
+            from api.classes import CLASS_BY_ID
+
+            self._names_a_pair = any(self.registry.not_applicable_facts(class_id)
+                                     for class_id in CLASS_BY_ID)
+        if not self._names_a_pair:
             return
         from decision.not_applicable import rule_class, signals_disagree
 
@@ -2649,7 +2660,8 @@ class BuildAudit:
     guaranteed ones. ``excluded`` counts every record kept out, by subject.
     ``not_applicable_overrode`` counts, by facet, the card rows a derived
     ``not_applicable`` replaced, and ``class_signals_disagree`` the models whose
-    ``model.class`` fact and ``model_type`` name different classes (MODEL-638).
+    ``model.class`` fact and ``model_type`` name different classes (MODEL-638). Both are
+    taken only when the registry names a pair; with none they stay empty and zero.
     """
 
     snapshot: Snapshot
