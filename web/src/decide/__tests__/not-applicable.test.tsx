@@ -28,7 +28,7 @@ it("says a fact does not apply, once, and gives no credit instead of 'unknown'",
   expect(within(panel).getAllByText(
     "Tool calling does not apply to this model, so it earned no credit for that preference.",
   )).toHaveLength(1);
-  expect(panel).not.toHaveTextContent("Tool calling unknown, so it earns nothing here");
+  expect(panel).not.toHaveTextContent("unknown, so it earns nothing here");
 });
 
 it("shows the eliminated row's condition unchanged", () => {
