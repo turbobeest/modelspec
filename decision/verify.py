@@ -102,6 +102,7 @@ from decision.derived_recompute import (
     is_derived_facet,
     recompute,
 )
+from decision.fact_state import is_state
 from decision.licence_rules import (
     LICENCE_CONDITION_RULE,
     LICENCE_READING_RULES,
@@ -256,7 +257,7 @@ class Claim:
         ``requires_contract`` by naming the subject while omitting the facet.
         ``unknown`` is not a filed value and cannot be verified.
         """
-        if fact.state == "unknown":
+        if is_state(fact.state, "unknown"):
             raise ValueError(f"{fact.id}: an unknown fact has no value to verify")
         return cls(
             target=TargetRef(kind="fact", id=fact.id),
@@ -8047,7 +8048,7 @@ def _kind_admitted(claim: Claim, facet, kind: str | None, publisher: str | None)
     if kind is None or not publisher:
         return False
     parts = claim.subject.split("/")
-    if (kind == "provider_terms" and claim.value is None and claim.state == "not_disclosed"
+    if (kind == "provider_terms" and claim.value is None and is_state(claim.state, "not_disclosed")
             and claim.field.startswith("offering.attestation.")
             and getattr(facet, "subject", None) == "offering" and len(parts) >= 4):
         # An attestation absence may rest on the provider's own terms only when that

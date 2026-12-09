@@ -9,6 +9,7 @@ from decision.contract import MODEL_COMPARISON_VERSION, FacetLookup
 from decision.credit import credit_text, is_epoch_url
 from decision.engine import offering_ref
 from decision.explain import DISPLAY_FACETS, source_ids, verified_at
+from decision.fact_state import has_value
 from decision.registry import facet as registry_facet
 from decision.snapshot import ExplanationIndex
 
@@ -44,7 +45,7 @@ def collect_models(
             }
             citation = (snapshot.record(found.record_id).get("citation")
                         if found.record_id is not None else None)
-            if found.state == "known" or citation is not None:
+            if has_value(found.state) or citation is not None:
                 row["record_id"] = found.record_id
                 row["source_ids"] = source_ids(snapshot, [found.record_id])
                 day = verified_at(snapshot, found.record_id)

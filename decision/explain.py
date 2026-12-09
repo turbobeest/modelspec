@@ -14,6 +14,7 @@ from decision.contract import (
     CITE_ONLY_WARNING,
 )
 from decision.credit import credit_text, is_epoch_url
+from decision.fact_state import has_value
 from decision.refinements import is_refinement_key, split_dimension
 from decision.regions import guarantees_countries, no_guarantee_reason
 from decision.filter import UNVERIFIED_MAY_QUALIFY, governance_unverified_suffix
@@ -848,11 +849,11 @@ def _full(decision, snapshot, ordered, requested, named, *, comparison=False):
         model_architecture = snapshot.fact(cid, "model.architecture")
         for facet in stored:
             if (facet in {"model.experts_per_token", "model.experts_total"}
-                    and model_architecture.state == "known"
+                    and has_value(model_architecture.state)
                     and model_architecture.value != "MoE"):
                 continue
             fact = snapshot.fact(cid, facet)
-            if fact.state != "known":
+            if not has_value(fact.state):
                 if facet in architecture:
                     unknown_facets.append(facet)
                 continue

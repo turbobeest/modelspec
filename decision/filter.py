@@ -59,6 +59,7 @@ from decision.contract import (
     Window,
     render_condition,
 )
+from decision.fact_state import has_value
 from decision.regions import guarantees_countries
 from decision.resolve import Resolved
 
@@ -470,7 +471,7 @@ class _Run:
         if self._is_domain(facet_id):
             return self._estimates(facet_id)[self.pos[cid]]
         fact = self.index.fact(cid, facet_id)
-        return fact.value if fact.state == "known" and fact.value is not None else None
+        return fact.value if has_value(fact.state) and fact.value is not None else None
 
     def _where(self, facet_id: str, op: str, arg: Any) -> Bits:
         """``facet_id op arg`` for every candidate, as ``ids_where`` answers it."""
@@ -555,7 +556,7 @@ class _Run:
         """True when ``cid``'s region name is known and guarantees no country."""
         fact = self.index.fact(cid, "offering.region")
         return (
-            fact.state == "known"
+            has_value(fact.state)
             and fact.value is not None
             and not guarantees_countries(fact.value)
         )
@@ -984,7 +985,7 @@ class _Run:
                 if (self.fact_used is not None
                         and (self.resolved.include_retired or not retired & bit)):
                     self.fact_used(cid, "model.weights_openness", (cid,))
-                if weights.state != "known" or weights.value != "open_weights":
+                if not has_value(weights.state) or weights.value != "open_weights":
                     no_route |= bit
         eliminations: list[Elimination] = []
         if self.resolved.include_retired:
@@ -1001,9 +1002,9 @@ class _Run:
             weights = self.index.fact(cid, "model.weights_openness")
             eliminations.append(Elimination(
                 candidate=cid, _condition=_SELF_HOST_CONDITION,
-                value=weights.value if weights.state == "known" else None,
+                value=weights.value if has_value(weights.state) else None,
                 threshold="open_weights", facet="model.weights_openness",
-                unverified=weights.state != "known",
+                unverified=not has_value(weights.state),
             ))
         feasible = self.lineup
         maybe = 0

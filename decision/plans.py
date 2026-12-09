@@ -33,6 +33,7 @@ from decision.contract import (
     PlanRoute,
     SpecError,
 )
+from decision.fact_state import has_value
 from decision.registry import CODING_TOOL, CODING_TOOL_OPEN
 from decision.registry import default as default_registry
 
@@ -62,7 +63,7 @@ MODELS_COVERED_RULE = "named directly in the plan's offering.subscription.models
 
 def _value(facts: Mapping[str, Any], facet: str) -> Any:
     fact = facts.get(facet)
-    if fact is None or fact.state != "known" or fact.value is None:
+    if fact is None or not has_value(fact.state) or fact.value is None:
         return None
     return fact.value
 

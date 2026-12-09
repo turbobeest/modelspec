@@ -20,6 +20,7 @@ from decision.compare import compare
 from decision.computed import COST_PER_TASK, with_computed
 from decision.contract import DEFAULT_TASK_TOKENS, Decision, TaskTokens, parse_spec
 from decision.engine import decide
+from decision.fact_state import has_value, is_state
 from decision.plans import PRICE, QUOTE, load_plans
 from decision.registry import default as default_registry
 from decision.snapshot import EvidenceValue, LoadedSnapshot, canonical_json
@@ -316,7 +317,7 @@ class _Compiler:
 
     def _fact(self, cid: str, facet_id: str, unit: str | None = None) -> Cited | None:
         found = self.after.fact(cid, facet_id)
-        if (found.state != "known" or found.record_id is None
+        if (not has_value(found.state) or found.record_id is None
                 or isinstance(found.value, bool) or not isinstance(found.value, int | float)):
             return None
         if unit is None:
@@ -405,18 +406,18 @@ class _Compiler:
 
     def hardware(self) -> HardwareFit | None:
         openness = self.after.fact(self.model_id, "model.weights_openness")
-        if openness.state != "known" or openness.value != "open_weights":
+        if not has_value(openness.state) or openness.value != "open_weights":
             return None
         fits = self.after.fact(self.model_id, "model.fits_hardware")
         indeterminate = self.after.fact(self.model_id, "model.hardware_fit_indeterminate")
         return HardwareFit(
             weights_openness=str(openness.value),
-            fits=sorted(fits.value) if fits.state == "known" and fits.value is not None else None,
-            fits_record=fits.record_id if fits.state == "known" else None,
+            fits=sorted(fits.value) if has_value(fits.state) and fits.value is not None else None,
+            fits_record=fits.record_id if has_value(fits.state) else None,
             indeterminate=(sorted(indeterminate.value)
-                           if indeterminate.state == "known" and indeterminate.value is not None
+                           if has_value(indeterminate.state) and indeterminate.value is not None
                            else None),
-            indeterminate_record=(indeterminate.record_id if indeterminate.state == "known"
+            indeterminate_record=(indeterminate.record_id if has_value(indeterminate.state)
                                   else None))
 
     def gaps(self, standings: Sequence[DomainStanding], claims: ClaimsVsEvidence,
@@ -428,7 +429,7 @@ class _Compiler:
                 continue
             subjects = ([self.model_id] if facet.subject == "model"
                         else offerings if facet.subject == "offering" else [])
-            missing = [cid for cid in subjects if self.after.fact(cid, facet.id).state == "unknown"]
+            missing = [cid for cid in subjects if is_state(self.after.fact(cid, facet.id).state, "unknown")]
             if missing:
                 unknown.append(UnknownFacet(facet=facet.id, subjects=missing))
         held: Counter[str] | None = Counter()
@@ -445,7 +446,7 @@ class _Compiler:
             if domain.id in estimated:
                 continue
             reason = inapplicable_reason(domain.id, model_class)
-            offered = (None if modalities.state != "known"
+            offered = (None if not has_value(modalities.state)
                        else not_offered_reason(domain.id, modalities.value))
             if reason is not None:
                 inapplicable.append(DomainGap(domain=domain.id, reason=reason))
@@ -563,7 +564,7 @@ def build_breakdown(
         raise BreakdownError(f"{model_id} is already in the before snapshot "
                              f"{before.snapshot_id}")
     found = after.fact(model_id, "model.class")
-    if found.state != "known" or not isinstance(found.value, str):
+    if not has_value(found.state) or not isinstance(found.value, str):
         raise BreakdownError(f"{model_id}: model.class is unknown")
     model_class = found.value
     c = _Compiler(model_id, after, before, registry)

@@ -77,6 +77,7 @@ from urllib.parse import urljoin
 
 import yaml
 from pydantic import JsonValue
+from decision.fact_state import has_value, is_state
 from schema.yaml_loader import load_yaml_unique
 
 from decision.cited_reader import (
@@ -1243,7 +1244,7 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
             return kept
         held = kept
     replaced_hold = False
-    if held and retaining and found.fact.get("state") == "known":
+    if held and retaining and has_value(found.fact.get("state")):
         from decision.owner_ruling import has_ruling as ruled
         from decision.retained_correction import is_correction, mismatch_on, owner_only
 
@@ -1296,7 +1297,7 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
 
         # MODEL-491 E4: a rule-16 confirmation of the filed value may be cleared from the epoch it
         # moved the record into; only the gate's retaining path asks, and only for that value.
-        confirmed = found.fact.get("value") if retaining and found.fact.get("state") == "known" \
+        confirmed = found.fact.get("value") if retaining and has_value(found.fact.get("state")) \
             and is_confirmation(found.fact) else None
         urls = {str(k): str(v.get("url")) for k, v in found.sources.items()
                 if isinstance(v, Mapping) and v.get("url")}
@@ -1457,7 +1458,7 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
         refusal = _check_silence(found, facet_def, source_id, page_bytes, history)
         if refusal is not None:
             return refusal
-        same = found.fact.get("state") == "not_disclosed" and filed is None
+        same = is_state(found.fact.get("state"), "not_disclosed") and filed is None
         if reconfirm and not same:
             return _refuse("value_differs", "the readers agree the page is silent and the fact "
                            "is filed with a value; a reconfirmation changes nothing")
@@ -1483,7 +1484,7 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
     problem = _value_fits(value, facet_def)
     if problem is not None:
         return _refuse("value_invalid", problem)
-    same = found.fact.get("state") == "known" \
+    same = has_value(found.fact.get("state")) \
         and _canonical(value, facet_def) == _canonical(filed, facet_def)
     if reconfirm:
         if not same:
@@ -1589,7 +1590,7 @@ def _absence_confirms(fact: Mapping[str, Any]) -> bool:
     still tested as any other (``retained_correction.confirmation_problem``)."""
     from decision.retained_correction import is_correction
 
-    return isinstance(fact, Mapping) and fact.get("state") == "not_disclosed" \
+    return isinstance(fact, Mapping) and is_state(fact.get("state"), "not_disclosed") \
         and fact.get("value") is None and not is_correction(fact)
 
 
@@ -1602,9 +1603,9 @@ def _absence_corrects(fact: Mapping[str, Any], *, correct: bool) -> bool:
 
     if not isinstance(fact, Mapping):
         return False
-    if is_correction(fact) and fact.get("state") == "not_disclosed" and fact.get("value") is None:
+    if is_correction(fact) and is_state(fact.get("state"), "not_disclosed") and fact.get("value") is None:
         return True
-    return correct and fact.get("state") == "known" and fact.get("value") is not None
+    return correct and has_value(fact.get("state")) and fact.get("value") is not None
 
 
 def _retained_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool,
@@ -1630,7 +1631,7 @@ def _retained_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool,
             if _absence_confirms(fact):
                 return "confirmation"
             return "correction" if _absence_corrects(fact, correct=correct) else None
-        same = fact.get("state") == "known" and _canonical(entry.get("agreed_value"), facet_def) \
+        same = has_value(fact.get("state")) and _canonical(entry.get("agreed_value"), facet_def) \
             == _canonical(fact.get("value"), facet_def)
         if same and not corrected:
             return "confirmation"
@@ -1691,7 +1692,7 @@ def _retained_outcome(subject: str, facet_def: Any, value: JsonValue, filed: Jso
     problem = _value_fits(value, facet_def)
     if problem is not None:
         return _refuse("value_invalid", problem)
-    same = found.fact.get("state") == "known" \
+    same = has_value(found.fact.get("state")) \
         and _canonical(value, facet_def) == _canonical(filed, facet_def)
     corrected = is_correction(found.fact)
     if same and replaced_hold:
@@ -3099,7 +3100,7 @@ def reread(fact: Mapping[str, Any], *, source_id: str, readers: Sequence[Reader]
                     request=request, allow_unchanged=True, page=fetched, retaining=retaining,
                     own_page=request is None, correct=block.get("rule") == CORRECTION_RULE,
                     accept_not_disclosed=not retaining
-                    and found.fact.get("state") == "not_disclosed")
+                    and is_state(found.fact.get("state"), "not_disclosed"))
     if not outcome.changed:
         return Reread("flagged", outcome.reason, None, outcome.detail)
     facet_def = _facet(facet)
@@ -3140,7 +3141,7 @@ def _reread_ruled(found: Lookup, subject: str, facet: str, source_id: str,
         return Reread("current")
     outcome = _gate(subject=subject, facet=facet, source_id=source_id, readers=readers,
                     request=request, allow_unchanged=True,
-                    accept_not_disclosed=found.fact.get("state") == "not_disclosed")
+                    accept_not_disclosed=is_state(found.fact.get("state"), "not_disclosed"))
     if not outcome.changed:
         return Reread("flagged", outcome.reason, None,
                       outcome.detail or (status.kind if status else "no standing ruling"))

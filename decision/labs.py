@@ -32,6 +32,8 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from decision.fact_state import has_value
+
 FACET = "origin.lab_jurisdiction"
 _CODE = re.compile(r"^[A-Z]{2}$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -97,7 +99,7 @@ def lab_id_of(model_id: str) -> str:
 
 def stated_codes(fact: Mapping[str, Any]) -> frozenset[str] | None:
     """A model's known jurisdiction set, or ``None`` when it states none."""
-    if str(fact.get("state")) != "known":
+    if not has_value(fact.get("state")):
         return None
     value = fact.get("value")
     if not isinstance(value, list):
