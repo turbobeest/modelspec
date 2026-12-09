@@ -376,3 +376,36 @@ def test_band_estimate_counts_direct_and_proxy_benchmarks_separately():
         assert estimate.dimension == "software_engineering"
         assert estimate.benchmarks == 3
         assert estimate.direct_benchmarks == 1
+
+
+def _weighted_row(model_id: str, output: float | None, params: float) -> OptimisedResult:
+    """Two weighted terms; ``output=None`` is an output cap that does not apply."""
+    cap = (DimensionContribution("model.max_output_tokens", None, 0.0, 1.0,
+                                 Normalisation(4000.0, 8000.0, "max"), interval=(0.0, 0.0),
+                                 not_applicable=True)
+           if output is None else
+           DimensionContribution("model.max_output_tokens", output, (output - 4000) / 4000,
+                                 1.0, Normalisation(4000.0, 8000.0, "max"),
+                                 interval=((output - 4000) / 4000,) * 2))
+    size = DimensionContribution("model.parameters_total", params, params, 1.0,
+                                 Normalisation(0.0, 1.0, "max"), interval=(params, params))
+    score = cap.value + size.value
+    return OptimisedResult(model_id, (cap, size), score, 0.0, (), (), (score, score))
+
+
+def test_a_term_that_does_not_apply_neither_leads_nor_joins_the_order_on_it() -> None:
+    rows = [_weighted_row("lab/long", 8000.0, 0.2), _weighted_row("lab/embed", None, 0.9)]
+
+    output, size = bands.blend(rows, lambda cid: cid, lambda _distributions: {})
+
+    assert (output.leaders, output.order, output.value) == (["lab/long"], ["lab/long"], 8000.0)
+    assert size.order == ["lab/embed", "lab/long"]
+    assert bands.published_variance(rows[1]) == 0.0
+
+
+def test_a_term_no_ranked_model_has_has_no_leader() -> None:
+    rows = [_weighted_row("lab/embed", None, 0.9), _weighted_row("lab/vector", None, 0.4)]
+
+    output, _size = bands.blend(rows, lambda cid: cid, lambda _distributions: {})
+
+    assert (output.leaders, output.order, output.value) == ([], [], None)

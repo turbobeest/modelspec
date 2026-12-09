@@ -8,10 +8,12 @@ from pathlib import Path
 import pytest
 
 from decision import optimise as optimise_module
-from decision.contract import EvidenceQualifiers, Objective
-from decision.engine import _score_distribution
+from decision.contract import NOT_COLLECTED_WARNING, EvidenceQualifiers, Objective, parse_spec
+from decision.engine import _score_distribution, decide, split_missing
 from decision.explain import normalisation_text
 from decision.optimise import (
+    NO_APPLICABLE_OBJECTIVE,
+    NO_COMPLETE_OBJECTIVE_VALUES,
     OPTIMISER_DIAGNOSTICS,
     DimensionContribution,
     EvidenceSelector,
@@ -19,8 +21,18 @@ from decision.optimise import (
     OptimisedResult,
     optimise,
 )
-from decision.snapshot import CapabilityEstimateValue, EvidenceValue, FactValue
-from tests.snapshot_records import loaded_index
+from decision.registry import facet as registry_facet
+from decision.snapshot import CapabilityEstimateValue, EvidenceValue, FactValue, SnapshotInputs
+from tests.snapshot_records import (
+    SOURCES,
+    embedding_model,
+    fact,
+    loaded_index,
+    loaded_inputs,
+    model,
+    offering,
+    registry_with_not_applicable,
+)
 
 
 def evidence_value(**overrides) -> EvidenceValue:
@@ -616,3 +628,274 @@ def test_multiple_soft_penalties_accumulate_and_can_change_the_winner():
     assert penalised.candidate_id == "a"
     assert penalised.score == pytest.approx(-0.2)
     assert penalised.soft_penalty == 1.2
+
+
+# ── not applicable (MODEL-638, design §8.4) ───────────────────────────────
+
+NA_SENTENCE = "this kind of model returns vectors or scores, not generated text"
+OUTPUT = "model.max_output_tokens"
+TOOLS = "feature.tool_calling"
+PARAMS = "model.parameters_total"
+EXPERTS = "model.experts_total"
+CONTEXT = "model.context_window"
+# The embedding models sort before the text models, so an ID tie-break alone
+# would put them first.
+EMBED, EMBED_TWO = "lab/a-embed", "lab/a-embed-two"
+LONG, SHORT, QUIET = "lab/b-long", "lab/c-short", "lab/d-quiet"
+VECTOR_OFFERING = "sambanova/lab/vector/global/standard"
+
+
+def _text_card(mid: str, output: object, tools: bool, params: float) -> dict:
+    """A text model: an output cap, tool calling, a size and an expert count."""
+    cap = (fact("model", mid, OUTPUT, None, state=output.state)
+           if isinstance(output, FactValue) else fact("model", mid, OUTPUT, output))
+    return model(mid, facts=[
+        *model(mid)["facts"], cap, fact("model", mid, TOOLS, tools),
+        fact("model", mid, PARAMS, params), fact("model", mid, EXPERTS, 8),
+    ])
+
+
+@pytest.fixture(scope="module")
+def na_index(tmp_path_factory):
+    """Three text models and three embedding models, one sold through an offering. The
+    output cap and tool calling do not apply to a vectoriser; no embedding model records
+    an expert count; every model has the same context window."""
+    rules = registry_with_not_applicable(
+        tmp_path_factory.mktemp("na"),
+        {TOOLS: {"vectoriser": NA_SENTENCE}, OUTPUT: {"vectoriser": NA_SENTENCE}},
+    )
+    return loaded_inputs(SnapshotInputs(
+        models=[
+            _text_card(LONG, 8000, True, 70),
+            _text_card(SHORT, 4000, False, 7),
+            _text_card(QUIET, FactValue("not_disclosed"), True, 0.2),
+            embedding_model(EMBED, fact("model", EMBED, PARAMS, 0.3)),
+            embedding_model(EMBED_TWO, fact("model", EMBED_TWO, PARAMS, 0.1)),
+            embedding_model("lab/vector", fact("model", "lab/vector", PARAMS, 0.5)),
+        ],
+        offerings=[offering("lab/vector")], evidence=[], sources=SOURCES,
+    ), registry=rules)
+
+
+def test_the_fixture_serves_the_output_cap_as_not_applicable(na_index):
+    for cid in (EMBED, EMBED_TWO, VECTOR_OFFERING):
+        assert na_index.fact(cid, OUTPUT).state == "not_applicable"
+        assert na_index.fact(cid, TOOLS).state == "not_applicable"
+    assert na_index.fact(QUIET, OUTPUT).state == "not_disclosed"
+
+
+@pytest.mark.parametrize("kind, order", [("max", [LONG, SHORT, QUIET]),
+                                         ("min", [SHORT, LONG, QUIET])])
+def test_max_and_min_remove_a_row_the_fact_does_not_apply_to(na_index, kind, order):
+    result = optimise(na_index, [LONG, SHORT, QUIET, EMBED, VECTOR_OFFERING],
+                      Objective(**{kind: OUTPUT}))
+
+    assert ids(result) == order
+    assert result.status == "partial"
+    assert result.missing == (QUIET,)
+    assert result.unknown == {QUIET: (OUTPUT,)}
+    assert result.not_applicable == ((EMBED, OUTPUT), (VECTOR_OFFERING, OUTPUT))
+
+
+def test_when_the_objective_applies_to_none_the_answer_is_no_feasible(na_index):
+    result = optimise(na_index, [EMBED, VECTOR_OFFERING], Objective(max=OUTPUT))
+
+    assert result.status == "no_feasible"
+    assert result.reason == NO_APPLICABLE_OBJECTIVE
+    assert result.reason in OPTIMISER_DIAGNOSTICS
+    assert result.results == ()
+    assert result.missing == ()
+    assert result.unknown == {}
+    assert result.not_applicable == ((EMBED, OUTPUT), (VECTOR_OFFERING, OUTPUT))
+
+
+def test_a_missing_value_still_names_the_gap_when_the_rest_do_not_apply(na_index):
+    result = optimise(na_index, [QUIET, EMBED], Objective(max=OUTPUT))
+
+    assert result.status == "no_feasible"
+    assert result.reason == NO_COMPLETE_OBJECTIVE_VALUES
+    assert result.missing == (QUIET,)
+    assert result.unknown == {QUIET: (OUTPUT,)}
+    assert result.not_applicable == ((EMBED, OUTPUT),)
+
+
+def test_the_first_lexicographic_step_removes_the_row(na_index):
+    result = optimise(na_index, [LONG, SHORT, EMBED],
+                      Objective(lexicographic=[{"max": OUTPUT}, {"max": PARAMS}]))
+
+    assert ids(result) == [LONG, SHORT]
+    assert result.status == "answered"
+    assert result.not_applicable == ((EMBED, OUTPUT),)
+
+
+def test_a_later_lexicographic_step_puts_the_row_after_every_row_with_a_value(na_index):
+    # Every row ties on the context window, and the tolerance ties the two output caps.
+    # The embedding model would lead on the last step, and on ID, were it tied there.
+    result = optimise(na_index, [LONG, SHORT, EMBED], Objective(lexicographic=[
+        {"max": CONTEXT}, {"max": OUTPUT, "within": 10000}, {"min": PARAMS}]))
+
+    assert ids(result) == [SHORT, LONG, EMBED]
+    assert result.status == "answered"
+    assert result.missing == ()
+    assert result.not_applicable == ()
+    last = result.results[-1]
+    assert last.contributions[1].not_applicable is True
+    assert last.contributions[1].value is None
+    assert last.warnings == ()
+
+
+def test_rows_a_later_step_does_not_apply_to_are_ordered_by_the_next_step(na_index):
+    """They tie on that step, so the existing tie-break applies: the next step, then ID."""
+    three = optimise(na_index, [LONG, EMBED, EMBED_TWO, VECTOR_OFFERING], Objective(
+        lexicographic=[{"max": CONTEXT}, {"max": OUTPUT}, {"max": PARAMS}]))
+    two = optimise(na_index, [LONG, VECTOR_OFFERING, EMBED_TWO, EMBED], Objective(
+        lexicographic=[{"max": CONTEXT}, {"max": OUTPUT}]))
+
+    assert ids(three) == [LONG, VECTOR_OFFERING, EMBED, EMBED_TWO]
+    assert ids(two) == [LONG, EMBED, EMBED_TWO, VECTOR_OFFERING]
+
+
+@pytest.mark.parametrize("term", [OUTPUT, f"-{OUTPUT}"])
+def test_a_weights_term_that_does_not_apply_contributes_zero(na_index, term):
+    result = optimise(na_index, [LONG, SHORT, EMBED, VECTOR_OFFERING],
+                      Objective(weights={term: 1, PARAMS: 1}))
+
+    assert result.status == "answered"
+    assert result.missing == ()
+    assert result.not_applicable == ()
+    rows = {row.candidate_id: row for row in result.results}
+    for cid, params in ((EMBED, 0.3), (VECTOR_OFFERING, 0.5)):
+        row = rows[cid]
+        output = row.contributions[0]
+        assert output.not_applicable is True
+        assert (output.raw_value, output.value, output.interval) == (None, 0.0, (0.0, 0.0))
+        assert row.contributions[1].not_applicable is False
+        assert isinstance(row.score, float)
+        assert row.score == pytest.approx((params - 0.3) / (70 - 0.3))
+        assert row.score_interval == (row.score, row.score)
+        assert "missing_objective_value" not in row.warnings
+    assert rows[LONG].contributions[0].not_applicable is False
+
+
+@pytest.mark.parametrize("term", [OUTPUT, f"-{OUTPUT}"])
+def test_a_row_no_weights_term_applies_to_scores_zero_and_is_ranked(na_index, term):
+    result = optimise(na_index, [LONG, SHORT, EMBED], Objective(weights={term: 1}))
+    alone = optimise(na_index, [EMBED, VECTOR_OFFERING], Objective(weights={term: 1}))
+
+    assert result.status == "answered"
+    assert EMBED in ids(result)
+    assert {row.candidate_id: row.score for row in result.results}[EMBED] == 0.0
+    assert alone.status == "answered"
+    assert ids(alone) == [EMBED, VECTOR_OFFERING]
+    assert [row.score for row in alone.results] == [0.0, 0.0]
+    assert all(row.warnings == () for row in alone.results)
+
+
+def test_a_term_that_does_not_apply_beside_a_missing_one_leaves_the_row_incomplete(na_index):
+    result = optimise(na_index, [LONG, EMBED], Objective(weights={OUTPUT: 1, EXPERTS: 1}))
+
+    assert result.status == "partial"
+    assert ids(result) == [LONG, EMBED]
+    assert result.missing == (EMBED,)
+    assert result.unknown == {EMBED: (EXPERTS,)}
+    row = result.results[1]
+    assert row.score is None
+    assert row.warnings == ("missing_objective_value",)
+
+
+def test_pareto_treats_a_dimension_that_does_not_apply_as_worst(na_index):
+    # Equal context windows: only the output cap separates the short model from the
+    # embedding model, and the short model's cap normalises to the floor, 0.0.
+    result = optimise(na_index, [LONG, SHORT, EMBED],
+                      Objective(pareto=[OUTPUT, f"-{CONTEXT}"]))
+
+    assert ids(result) == [LONG]
+    assert result.dominance == {SHORT: (LONG,), EMBED: (LONG, SHORT)}
+    assert result.missing == ()
+    assert result.not_applicable == ()
+
+
+def test_pareto_keeps_a_row_best_on_another_dimension(na_index):
+    result = optimise(na_index, [LONG, SHORT, EMBED, VECTOR_OFFERING],
+                      Objective(pareto=[OUTPUT, f"-{PARAMS}"]))
+
+    assert ids(result) == [EMBED, LONG, SHORT]
+    assert result.dominance == {VECTOR_OFFERING: (EMBED,)}
+    (output,) = [part for part in result.results[0].contributions if part.dimension == OUTPUT]
+    assert output.not_applicable is True
+    assert output.value is None
+
+
+def test_a_row_that_does_not_apply_stays_out_of_the_normalisation_range(na_index):
+    objective = Objective(weights={OUTPUT: 1})
+    without = optimise(na_index, [LONG, SHORT], objective)
+    with_row = optimise(na_index, [LONG, SHORT, EMBED], objective)
+
+    for result in (without, with_row):
+        norm = result.results[0].contributions[0].normalisation
+        assert (norm.minimum, norm.maximum) == (4000, 8000)
+    scores = {row.candidate_id: row.score for row in with_row.results}
+    assert scores[LONG] == without.results[0].score
+    assert scores[SHORT] == without.results[1].score
+
+
+def test_a_preference_that_does_not_apply_earns_nothing_without_a_warning(na_index):
+    result = optimise(na_index, [LONG, SHORT, EMBED, VECTOR_OFFERING],
+                      Objective(weights={TOOLS: {"prefer": True, "weight": 0.5}}))
+
+    assert result.status == "answered"
+    assert result.missing == ()
+    rows = {row.candidate_id: row for row in result.results}
+    for cid in (EMBED, VECTOR_OFFERING):
+        part = rows[cid].contributions[0]
+        assert (part.preference_status, part.value) == ("not_applicable", 0.0)
+        assert part.not_applicable is True
+        assert part.raw_value is None
+        assert part.sources == ()
+        assert rows[cid].score == 0.0
+        assert "unknown_preference_value" not in rows[cid].warnings
+    assert rows[LONG].contributions[0].preference_status == "satisfied"
+    assert rows[SHORT].contributions[0].preference_status == "not_satisfied"
+
+
+# ── the engine around the optimiser ──
+
+def _na_decide(index, where: list[str], optimize: dict):
+    spec = parse_spec({"spec_version": 1, "where": where, "optimize": optimize},
+                      facets=registry_facet)
+    return decide(spec, index, facets=registry_facet)
+
+
+def test_a_row_the_objective_removed_is_neither_ranked_nor_may_qualify(na_index):
+    stage, objective_unknown = split_missing(optimise(
+        na_index, [LONG, QUIET, EMBED], Objective(max=OUTPUT)))
+    assert ids(stage) == [LONG]
+    assert objective_unknown == {QUIET: [OUTPUT]}
+
+    decision = _na_decide(na_index, [], {"max": OUTPUT})
+    ranked = {row.offering.model for row in decision.results}
+    assert ranked == {LONG, SHORT}
+    assert [row.model for row in decision.may_qualify] == [QUIET]
+    assert NOT_COLLECTED_WARNING not in decision.warnings
+
+
+def test_an_objective_that_applies_to_no_remaining_model_says_so(na_index):
+    decision = _na_decide(na_index, [f"{PARAMS} < 0.4", f"{PARAMS} > 0.25"], {"max": OUTPUT})
+
+    assert decision.status == "no_feasible"
+    assert decision.results == []
+    assert decision.may_qualify == []
+    assert decision.relax == [NO_APPLICABLE_OBJECTIVE]
+    assert NOT_COLLECTED_WARNING not in decision.warnings
+
+
+def test_data_not_collected_counts_only_the_rows_missing_a_value(na_index):
+    decision = _na_decide(na_index, [f"{PARAMS} < 1"], {"max": OUTPUT})
+
+    assert decision.status == "no_feasible"
+    assert NOT_COLLECTED_WARNING in decision.warnings
+    assert decision._uncollected == (OUTPUT,)
+    assert [row.model for row in decision.may_qualify] == [QUIET]
+    assert decision.relax == [
+        "no model that meets the requirements has a value for " + OUTPUT
+    ]
