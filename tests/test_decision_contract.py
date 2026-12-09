@@ -12,6 +12,7 @@ Facet validation uses the real MODEL-133 registry.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import subprocess
@@ -29,9 +30,11 @@ sys.path.insert(0, str(REPO_ROOT))
 from decision import contract as c  # noqa: E402
 from decision import decide  # noqa: E402
 from decision.registry import facet as registry_facet  # noqa: E402
+from decision.schema import output_enums, widened  # noqa: E402
 
 DOC = REPO_ROOT / "docs" / "decision-contract.md"
 SCHEMA = REPO_ROOT / "docs" / "decision-contract.schema.json"
+BASELINE = REPO_ROOT / "tests" / "fixtures" / "contract-output-enums.json"
 
 
 def test_offering_identifiers_serialize_in_pre_212_compatibility_mode() -> None:
@@ -1197,3 +1200,39 @@ def test_every_decision_names_the_feedback_endpoint_the_worker_serves() -> None:
     assert pointer.request_schema == feedback_service.SCHEMA_URL
     assert tuple(pointer.ratings) == feedback_service.RATINGS
     assert pointer.cli.startswith("modelspec feedback ")
+
+
+def test_an_output_enum_cannot_widen_without_a_major() -> None:
+    """MODEL-59: a new value in a published output enum needs a contract major."""
+    grown = widened(json.loads(BASELINE.read_text()), output_enums())
+    assert grown == [], (
+        f"output enums widened without a major: {grown}. Bump the contract major in "
+        "decision/contract.py, then run `python -m decision.schema --enum-baseline`."
+    )
+
+
+def test_the_check_names_a_widened_enum() -> None:
+    now = copy.deepcopy(base := output_enums())
+    path = next(iter(now["decision"]["enums"]))
+    now["decision"]["enums"][path].append("new_value")
+    assert widened(base, now) == [("decision", path, ["new_value"])]
+
+
+def test_a_major_bump_needs_a_new_baseline() -> None:
+    now = copy.deepcopy(base := output_enums())
+    now["decision"]["major"] += 1
+    assert widened(base, now) == [("decision", "major", ["regenerate the baseline"])]
+
+
+def test_a_path_new_in_the_current_enums_is_not_a_widening() -> None:
+    now = copy.deepcopy(base := output_enums())
+    now["decision"]["enums"]["Decision.brand_new"] = ["a", "b"]
+    assert widened(base, now) == []
+
+
+def test_a_removed_value_or_path_is_not_a_widening() -> None:
+    now = copy.deepcopy(base := output_enums())
+    path = next(iter(now["decision"]["enums"]))
+    now["decision"]["enums"][path].pop()
+    del now["comparison"]["enums"][next(iter(now["comparison"]["enums"]))]
+    assert widened(base, now) == []

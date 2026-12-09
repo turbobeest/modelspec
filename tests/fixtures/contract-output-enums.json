@@ -1,0 +1,265 @@
+{
+  "bounded": {
+    "enums": {
+      "$defs/Contribution.preference_status": [
+        "not_satisfied",
+        "satisfied",
+        "unknown"
+      ],
+      "$defs/CoverageRefusal.kind": [
+        "out_of_coverage"
+      ],
+      "$defs/CoverageRefusal.url": [
+        "https://modelspec.dev/api/coverage.json"
+      ],
+      "$defs/EstateHold.kind": [
+        "device",
+        "plan",
+        "provider"
+      ],
+      "$defs/EstateMark.availability": [
+        "existing_subscribers_only",
+        "open",
+        "retired"
+      ],
+      "$defs/EstateMark.cost_basis": [
+        "list_price",
+        "owned_hardware",
+        "plan_included"
+      ],
+      "$defs/EvidenceItem.date_type": [
+        "observed",
+        "published"
+      ],
+      "$defs/EvidenceItem.directness": [
+        "direct",
+        "proxy"
+      ],
+      "$defs/EvidenceItem.measured_by": [
+        "benchmark_author",
+        "independent",
+        "modelspec",
+        "outcome_protocol",
+        "provider_self_report"
+      ],
+      "$defs/EvidenceItem.quality_flags": [
+        "contamination_warning",
+        "deprecated"
+      ],
+      "$defs/FactCitation.status": [
+        "cited"
+      ],
+      "$defs/FeedbackPointer.cli": [
+        "modelspec feedback <decision_id> --rating <rating>"
+      ],
+      "$defs/FeedbackPointer.endpoint": [
+        "https://api.modelspec.dev/v1/feedback"
+      ],
+      "$defs/FeedbackPointer.method": [
+        "POST"
+      ],
+      "$defs/FeedbackPointer.ratings": [
+        "confusing",
+        "reliable",
+        "trustworthy",
+        "unreliable",
+        "untrustworthy"
+      ],
+      "$defs/FeedbackPointer.request_schema": [
+        "https://modelspec.dev/api/feedback/v1.schema.json"
+      ],
+      "$defs/GainItem.status": [
+        "answered",
+        "no_feasible",
+        "partial"
+      ],
+      "$defs/ModelEvidence.status": [
+        "eliminated",
+        "may_qualify",
+        "ranked"
+      ],
+      "$defs/NextMove.kind": [
+        "ask_user",
+        "decide_by_testing",
+        "user_tiebreak"
+      ],
+      "$defs/PlanPrice.currency": [
+        "USD"
+      ],
+      "$defs/PlanPrice.period": [
+        "annual",
+        "monthly"
+      ],
+      "$defs/RelaxSingle.status": [
+        "found",
+        "none"
+      ],
+      "$defs/SeparatedAnswer.kind": [
+        "separated"
+      ],
+      "$defs/TiedAnswer.kind": [
+        "tied"
+      ],
+      "$defs/WithEstate.status": [
+        "answered",
+        "no_feasible",
+        "partial"
+      ],
+      "BoundedDecision.explain": [
+        "full",
+        "none",
+        "summary"
+      ],
+      "BoundedDecision.representation": [
+        "bounded"
+      ],
+      "BoundedDecision.status": [
+        "answered",
+        "no_feasible",
+        "partial"
+      ]
+    },
+    "major": 1
+  },
+  "comparison": {
+    "enums": {
+      "$defs/ComparisonFact.state": [
+        "known",
+        "not_disclosed",
+        "requires_contract",
+        "unknown"
+      ],
+      "$defs/ComparisonModel.lifecycle": [
+        "active",
+        "deprecated",
+        "retired"
+      ],
+      "$defs/FactCitation.status": [
+        "cited"
+      ],
+      "ModelComparison.endpoint": [
+        "compare-models"
+      ]
+    },
+    "major": 1
+  },
+  "decision": {
+    "enums": {
+      "$defs/Contribution.preference_status": [
+        "not_satisfied",
+        "satisfied",
+        "unknown"
+      ],
+      "$defs/CoverageRefusal.kind": [
+        "out_of_coverage"
+      ],
+      "$defs/CoverageRefusal.url": [
+        "https://modelspec.dev/api/coverage.json"
+      ],
+      "$defs/EstateHold.kind": [
+        "device",
+        "plan",
+        "provider"
+      ],
+      "$defs/EstateMark.availability": [
+        "existing_subscribers_only",
+        "open",
+        "retired"
+      ],
+      "$defs/EstateMark.cost_basis": [
+        "list_price",
+        "owned_hardware",
+        "plan_included"
+      ],
+      "$defs/EvidenceItem.date_type": [
+        "observed",
+        "published"
+      ],
+      "$defs/EvidenceItem.directness": [
+        "direct",
+        "proxy"
+      ],
+      "$defs/EvidenceItem.measured_by": [
+        "benchmark_author",
+        "independent",
+        "modelspec",
+        "outcome_protocol",
+        "provider_self_report"
+      ],
+      "$defs/EvidenceItem.quality_flags": [
+        "contamination_warning",
+        "deprecated"
+      ],
+      "$defs/FactCitation.status": [
+        "cited"
+      ],
+      "$defs/FeedbackPointer.cli": [
+        "modelspec feedback <decision_id> --rating <rating>"
+      ],
+      "$defs/FeedbackPointer.endpoint": [
+        "https://api.modelspec.dev/v1/feedback"
+      ],
+      "$defs/FeedbackPointer.method": [
+        "POST"
+      ],
+      "$defs/FeedbackPointer.ratings": [
+        "confusing",
+        "reliable",
+        "trustworthy",
+        "unreliable",
+        "untrustworthy"
+      ],
+      "$defs/FeedbackPointer.request_schema": [
+        "https://modelspec.dev/api/feedback/v1.schema.json"
+      ],
+      "$defs/GainItem.status": [
+        "answered",
+        "no_feasible",
+        "partial"
+      ],
+      "$defs/ModelOffering.status": [
+        "eliminated",
+        "may_qualify",
+        "ranked"
+      ],
+      "$defs/ModelRow.status": [
+        "eliminated",
+        "may_qualify",
+        "ranked"
+      ],
+      "$defs/PlanPrice.currency": [
+        "USD"
+      ],
+      "$defs/PlanPrice.period": [
+        "annual",
+        "monthly"
+      ],
+      "$defs/RelaxSingle.status": [
+        "found",
+        "none"
+      ],
+      "$defs/SeparatedAnswer.kind": [
+        "separated"
+      ],
+      "$defs/TiedAnswer.kind": [
+        "tied"
+      ],
+      "$defs/WithEstate.status": [
+        "answered",
+        "no_feasible",
+        "partial"
+      ],
+      "Decision.explain": [
+        "full",
+        "none",
+        "summary"
+      ],
+      "Decision.status": [
+        "answered",
+        "no_feasible",
+        "partial"
+      ]
+    },
+    "major": 2
+  }
+}
