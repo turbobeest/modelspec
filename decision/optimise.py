@@ -244,9 +244,10 @@ def _adjusted(row: OptimisedResult, i: int) -> float:
 
 
 def _standing(row: OptimisedResult, i: int) -> tuple[bool, float]:
-    """A row's place on one Pareto dimension: a fact that does not apply is worst."""
+    """A row's place on one Pareto dimension: a fact that does not apply is worst, and among
+    such rows the soft penalty still counts."""
     if row.contributions[i].not_applicable:
-        return False, 0.0
+        return False, -row.soft_penalty
     return True, _adjusted(row, i)
 
 
@@ -574,13 +575,14 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
                             missing=missing_ids, unknown=unknown, not_applicable=not_applicable)
     dominance = {}
     if objective.pareto is not None:
+        places = {row.candidate_id: tuple(_standing(row, i) for i in range(len(dimensions)))
+                  for row in complete}
         for row in complete:
             dominators = []
+            ours = places[row.candidate_id]
             for other in complete:
-                standings = [(_standing(other, i), _standing(row, i))
-                             for i in range(len(dimensions))]
-                if (all(theirs >= ours for theirs, ours in standings)
-                        and any(theirs > ours for theirs, ours in standings)):
+                theirs = places[other.candidate_id]
+                if theirs != ours and all(t >= o for t, o in zip(theirs, ours)):
                     dominators.append(other.candidate_id)
             if dominators:
                 dominance[row.candidate_id] = tuple(dominators)

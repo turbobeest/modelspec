@@ -815,6 +815,16 @@ def test_pareto_treats_a_dimension_that_does_not_apply_as_worst(na_index):
     assert result.not_applicable == ()
 
 
+def test_pareto_counts_the_penalty_between_rows_a_dimension_does_not_apply_to(na_index):
+    # Neither dimension applies to either embedding model: only the soft penalty separates them.
+    result = optimise(na_index, [EMBED, EMBED_TWO], Objective(pareto=[OUTPUT, TOOLS]),
+                      penalties={EMBED: {"rule": 1.1}})
+
+    assert ids(result) == [EMBED_TWO]
+    assert result.dominance == {EMBED: (EMBED_TWO,)}
+    assert result.not_applicable == ()
+
+
 def test_pareto_keeps_a_row_best_on_another_dimension(na_index):
     result = optimise(na_index, [LONG, SHORT, EMBED, VECTOR_OFFERING],
                       Objective(pareto=[OUTPUT, f"-{PARAMS}"]))
