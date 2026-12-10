@@ -4496,6 +4496,7 @@
           "type": "string"
         },
         "reason": {
+          "minLength": 1,
           "title": "Reason",
           "type": "string"
         }

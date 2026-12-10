@@ -548,31 +548,47 @@ def test_comparison_schema_accepts_every_facet_value_and_sparse_offering(
         spec: dict[str, Any]) -> None:
     """The schema describes contract values, not only the generator's examples."""
     contract = generator.decide_service.contract
-    old_values = [False, 1, 1.5, date(2026, 9, 26), "old", ["old"], None]
-    new_values = [True, 2, 2.5, date(2026, 9, 27), "new", ["new"], "known"]
+    #: A compared fact that does not apply: its sentence in place of the value (3.0).
+    not_applicable = object()
+    reason = "this kind of model returns vectors or scores, not generated text"
+    old_values = [False, 1, 1.5, date(2026, 9, 26), "old", ["old"], None, "old", not_applicable]
+    new_values = [True, 2, 2.5, date(2026, 9, 27), "new", ["new"], "known", not_applicable, "new"]
 
-    def decision(snapshot: str, value: Any):
+    def decision(snapshot: str, value: Any, cost: Any = None):
         offering = contract.OfferingRef(model="lab/value")
+        shown = (contract.CandidateValues(offering=offering, not_applicable_facets=[
+            contract.NotApplicableFacet(facet="model.test", reason=reason),
+        ]) if value is not_applicable else contract.CandidateValues(offering=offering, facts=[
+            contract.ShownFact(facet="model.test", value=value),
+        ]))
+        contributions = [] if cost is None else [
+            contract.Contribution(dimension="-offering.cost_per_task", value=0.0,
+                                  not_applicable_reason=reason)
+            if cost is not_applicable else
+            contract.Contribution(dimension="-offering.cost_per_task", value=1.0,
+                                  raw_value=cost, unit="usd_per_task",
+                                  records=["lab/value#price"])
+        ]
         return contract.Decision(
             decision_id="dec_" + snapshot.removeprefix("snap_")[:24],
             snapshot=snapshot,
             spec_hash="sha256:" + "1" * 64,
             explain="full",
             status="answered",
-            results=[contract.Result(rank=1, offering=offering)],
-            top=[contract.CandidateValues(offering=offering, facts=[
-                contract.ShownFact(facet="model.test", value=value),
-            ])],
+            results=[contract.Result(rank=1, offering=offering, contributions=contributions)],
+            top=[shown],
         )
 
     old_snapshot = "snap_" + "a" * 64
     new_snapshot = "snap_" + "b" * 64
     schema = spec["components"]["schemas"]["ComparisonResponse"]
-    for old_value, new_value in zip(old_values, new_values, strict=True):
-        result = generator.decide_service.compare_decisions(
-            decision(old_snapshot, old_value),
-            decision(new_snapshot, new_value),
-        )
+    cases = [(decision(old_snapshot, old_value), decision(new_snapshot, new_value))
+             for old_value, new_value in zip(old_values, new_values, strict=True)]
+    cases += [(decision(old_snapshot, "same", old_cost), decision(new_snapshot, "same", new_cost))
+              for old_cost, new_cost in ((0.1, not_applicable), (not_applicable, 0.2))]
+    sides = []
+    for old_decision, new_decision in cases:
+        result = generator.decide_service.compare_decisions(old_decision, new_decision)
         result["spec_snapshot_ignored"] = False
         response = {
             "contract_version": contract.CONTRACT_VERSION,
@@ -587,6 +603,10 @@ def test_comparison_schema_accepts_every_facet_value_and_sparse_offering(
             "model": "lab/value", "provider": None, "region": None, "tier": None,
         }
         assert generator._validate(serialized, schema, spec) == []
+        sides += [(change["kind"], side) for change in serialized["result"]["models"][0]["values"]
+                  for side in (change["old"], change["new"]) if "not_applicable_reason" in side]
+    assert sides == [(kind, {"not_applicable_reason": reason})
+                     for kind in ("facet", "facet", "cost_per_task", "cost_per_task")]
 
 
 def test_decision_and_comparison_refusals_keep_endpoint_contracts_separate(

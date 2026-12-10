@@ -1379,7 +1379,7 @@ class NotApplicableFacet(_Strict):
     """A fact that cannot exist for the model's class, with the rule's sentence. Added in 3.0."""
 
     facet: FacetId
-    reason: str
+    reason: str = Field(min_length=1)
 
 
 class Contribution(_ExcludeIf):

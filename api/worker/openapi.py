@@ -2436,7 +2436,16 @@ def _decision_schemas() -> dict[str, Any]:
     )
     facet_value.pop("default", None)
     facet_value.pop("title", None)
-    schemas["ComparisonFacetValue"] = {
+    # A side whose fact does not apply carries the rule's sentence in place of
+    # value, unit and records (decision 3.0).
+    not_applicable_value = {"$ref": "#/components/schemas/ComparisonNotApplicableValue"}
+    schemas["ComparisonNotApplicableValue"] = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["not_applicable_reason"],
+        "properties": {"not_applicable_reason": {"type": "string"}},
+    }
+    schemas["ComparisonFacetValue"] = {"oneOf": [{
         "type": "object",
         "additionalProperties": False,
         "required": ["value", "unit", "records"],
@@ -2445,8 +2454,8 @@ def _decision_schemas() -> dict[str, Any]:
             "unit": nullable_string,
             "records": records,
         },
-    }
-    schemas["ComparisonCostValue"] = {
+    }, not_applicable_value]}
+    schemas["ComparisonCostValue"] = {"oneOf": [{
         "type": "object",
         "additionalProperties": False,
         "required": ["value", "unit", "records"],
@@ -2455,7 +2464,7 @@ def _decision_schemas() -> dict[str, Any]:
             "unit": nullable_string,
             "records": records,
         },
-    }
+    }, not_applicable_value]}
     schemas["ComparisonCapabilityValue"] = {
         "type": "object",
         "additionalProperties": False,

@@ -3494,7 +3494,7 @@ components:
       description: A fact that cannot exist for the model's class, with the rule's sentence. Added in 3.0.
       properties:
         facet: {pattern: '^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*$', type: string}
-        reason: {type: string}
+        reason: {minLength: 1, type: string}
       required: [facet, reason]
       type: object
     DecisionNotOf:
@@ -4430,32 +4430,42 @@ components:
       properties:
         old: {$ref: '#/components/schemas/ComparisonOfferingRef'}
         new: {$ref: '#/components/schemas/ComparisonOfferingRef'}
+    ComparisonNotApplicableValue:
+      type: object
+      additionalProperties: false
+      required: [not_applicable_reason]
+      properties:
+        not_applicable_reason: {type: string}
     ComparisonFacetValue:
-      type: object
-      additionalProperties: false
-      required: [value, unit, records]
-      properties:
-        value: *id059
-        unit:
-          anyOf:
-          - {type: string}
-          - {type: 'null'}
-        records:
-          type: array
-          items: {type: string}
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required: [value, unit, records]
+        properties:
+          value: *id059
+          unit:
+            anyOf:
+            - {type: string}
+            - {type: 'null'}
+          records:
+            type: array
+            items: {type: string}
+      - {$ref: '#/components/schemas/ComparisonNotApplicableValue'}
     ComparisonCostValue:
-      type: object
-      additionalProperties: false
-      required: [value, unit, records]
-      properties:
-        value: {type: number, nullable: true}
-        unit:
-          anyOf:
-          - {type: string}
-          - {type: 'null'}
-        records:
-          type: array
-          items: {type: string}
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required: [value, unit, records]
+        properties:
+          value: {type: number, nullable: true}
+          unit:
+            anyOf:
+            - {type: string}
+            - {type: 'null'}
+          records:
+            type: array
+            items: {type: string}
+      - {$ref: '#/components/schemas/ComparisonNotApplicableValue'}
     ComparisonCapabilityValue:
       type: object
       additionalProperties: false

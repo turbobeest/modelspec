@@ -786,6 +786,35 @@ def test_a_row_the_objective_removed_is_an_elimination_with_its_funnel_step(na_i
     assert row.value is None
 
 
+def test_a_row_a_hard_condition_left_unknown_stays_listed_though_the_objective_cannot_rank_it(
+        na_built, monkeypatch):
+    """The objective examines only the rows the hard conditions kept.
+
+    Whether it should also remove a row a hard condition left unknown is MODEL-649's to decide;
+    until then this pins what the engine does and what the contract says.
+    """
+    registry, _ = na_built
+    inputs = not_applicable_inputs()
+    for card in inputs.models:
+        if card["id"] != EMBED:
+            card["facts"].append(fact("model", card["id"], "model.release_date", "2024-01-01"))
+    index = loaded_inputs(inputs, registry=registry)
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    decision = na_decide(index, where=["model.release_date >= 2020-01-01"],
+                         optimize={"max": OUTPUT})
+    assert decision.status == "partial"
+    assert _models(decision.results) == ["lab/alpha", "lab/beta"]
+    assert [(row.model, row.unknown) for row in decision.may_qualify] == [
+        (EMBED, ["model.release_date"])]
+    assert EMBED not in {row.model for row in decision.eliminated.models}
+    assert [step.condition for step in decision.eliminated.funnel] == [
+        "model.release_date >= 2020-01-01"]
+    assert_counts_add_up(decision)
+    ungated = na_decide(index, optimize={"max": OUTPUT})
+    assert [(row.model, row.condition) for row in ungated.eliminated.models] == [
+        (EMBED, "max model.max_output_tokens" + OUTPUT_SUFFIX)]
+
+
 def test_the_objective_funnel_step_is_absent_when_it_removed_no_row(na_index):
     decision = na_decide(na_index, "summary", optimize={"max": "model.context_window"})
     assert decision.eliminated.funnel == []

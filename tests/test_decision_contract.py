@@ -177,6 +177,25 @@ def test_a_not_applicable_facet_names_the_facet_and_the_sentence() -> None:
         c.NotApplicableFacet.model_validate(NA_FACETS[0] | {"value": True})
 
 
+def test_a_not_applicable_facet_without_a_sentence_is_refused_on_both_pydantic_paths() -> None:
+    with pytest.raises(ValueError, match="at least 1 character"):
+        c.NotApplicableFacet.model_validate(NA_FACETS[0] | {"reason": ""})
+    script = LEGACY_PYDANTIC + textwrap.dedent(f"""
+        try:
+            c.NotApplicableFacet.model_validate({NA_FACETS[0]!r} | {{"reason": ""}})
+        except ValueError as error:
+            print("refused" if "at least 1 character" in str(error) else str(error))
+        else:
+            print("accepted")
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=REPO_ROOT,
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "refused"
+
+
 def test_the_comparison_fact_states_are_the_fact_states() -> None:
     from typing import get_args
 
@@ -1418,6 +1437,25 @@ def test_the_doc_never_says_naming_a_fact_that_does_not_apply_is_enough() -> Non
         assert "comes out not applicable" in paragraph
     for paragraph in (unknown_values, soft):
         assert "(#facts-that-do-not-apply-model-639)" in paragraph
+
+
+def test_the_doc_scopes_the_objectives_removal_to_the_rows_the_hard_conditions_kept() -> None:
+    """The objective examines only the rows the hard conditions kept (MODEL-649 settles the rest)."""
+    section = " ".join(_doc_section("### Facts that do not apply (MODEL-639)").split())
+    objective = section.split("**The objective.**", 1)[1].split("Later `lexicographic` steps", 1)[0]
+    assert objective.startswith(
+        " `max`, `min` and the first step of `lexicographic` remove a model whose ranking fact "
+        "does not apply to it, from the rows the hard conditions kept.")
+    assert ("and `may_qualify` is 0. A model listed under `may_qualify` is not examined by the "
+            "objective: it stays listed whether or not the objective could rank it.") in objective
+    log = " ".join(_doc_section("## Change log").split())
+    assert ("`max`, `min` and a first `lexicographic` step remove a row their fact does not apply "
+            "to, from the rows the hard conditions kept, as an elimination") in log
+    design = " ".join((REPO_ROOT / "docs" / "design" / "not-applicable-state.md").read_text().split())
+    assert ("a model the fact does not apply to is removed from the rows the hard conditions "
+            "kept.") in design
+    assert ("A row a hard condition left unknown is not examined; whether the objective should "
+            "remove it too is open (MODEL-649) and is settled before the table holds a rule.") in design
 
 
 def test_doc_examples_are_valid() -> None:

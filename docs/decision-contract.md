@@ -1231,14 +1231,16 @@ even when one of its facts does not apply. Such a model is never listed in
 `near_misses`.
 
 **The objective.** `max`, `min` and the first step of `lexicographic` remove a
-model whose ranking fact does not apply to it. At `full` the removal is an
+model whose ranking fact does not apply to it, from the rows the hard
+conditions kept. At `full` the removal is an
 elimination whose `condition` is the objective, `max <facet>` or
 `min <facet>` (for `lexicographic`, the first step's direction and facet),
 with the same ending and `not_applicable`. From `summary`, the funnel gains
 one last step for the objective, present only when it removed a row. Its
 `condition` is that objective text, `before` is the count the hard conditions
 left, `after` is that count less the removed rows, and `may_qualify` is 0.
-Rows with no value for the objective stay counted in `after`. A removed row is
+A model listed under `may_qualify` is not examined by the objective: it stays
+listed whether or not the objective could rank it. Rows with no value for the objective stay counted in `after`. A removed row is
 never in `results` or `may_qualify`; at `full` it is listed in `eliminated`
 and `by_model`. When the objective removes every remaining row, the decision
 is `no_feasible`, `relax` is the one entry
@@ -2284,8 +2286,9 @@ that used to be accepted is a major change; accepting more is not.
   What a decision does with such a fact, and every text it uses, is in
   [Facts that do not apply](#facts-that-do-not-apply-model-639). In short: an
   elimination's `condition` ends with the rule's sentence; `max`, `min` and a
-  first `lexicographic` step remove a row their fact does not apply to, as an
-  elimination whose condition is the objective, with a last funnel step of its
+  first `lexicographic` step remove a row their fact does not apply to, from
+  the rows the hard conditions kept, as an elimination whose condition is the
+  objective, with a last funnel step of its
   own only when they removed a row; advice (`relax`, `relax_to`,
   `relax_single`, `constraint_costs`, `next_move`) never offers to verify such
   a fact and never counts a row the objective would then remove; a value in
