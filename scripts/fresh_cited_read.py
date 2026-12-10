@@ -84,6 +84,7 @@ from decision.cited_change import (
 from decision.cited_reader import normalised_text, sha256
 from decision.log_segments import LogChangedError, append_planned, log_lock, read_log_bytes
 from decision.model import DETERMINISTIC, SourceRef, TargetRef, VerificationActor
+from decision.page_lines import BLOCK_TAGS, SKIP_TAGS, VOID_TAGS, fold, is_hidden
 from decision.retention import cite_only_status, using_data_dir
 from decision.verify import Claim, Queue, Result, verify
 from scripts.file_owner_ruling import Refused as _OwnerRefused
@@ -132,15 +133,6 @@ class Plan:
     absent: int
 
 
-_TYPOGRAPHIC = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"',
-                              "–": "-", "—": "-", " ": " "})
-
-
-def fold(text: str) -> str:
-    """Case, whitespace and typographic quotes and dashes folded, for a span match."""
-    return re.sub(r"\s+", " ", text.translate(_TYPOGRAPHIC)).strip().casefold()
-
-
 class _Urls:
     """The registry's source URLs, the one thing ``verify`` asks before it answers ``cited``."""
 
@@ -180,9 +172,8 @@ class _Visible(HTMLParser):
     """The text a reader sees: no script, style, template or noscript, and nothing inside an
     element marked ``hidden``, ``aria-hidden="true"`` or ``display:none``."""
 
-    SKIP = frozenset({"script", "style", "template", "noscript", "head", "title"})
-    VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
-                      "meta", "source", "track", "wbr"})
+    SKIP = SKIP_TAGS
+    VOID = VOID_TAGS
 
     def __init__(self, *, hidden_too: bool = False) -> None:
         super().__init__(convert_charrefs=True)
@@ -191,19 +182,12 @@ class _Visible(HTMLParser):
         self.stack: list[tuple[str, bool, bool]] = []
         self.parts: list[str] = []
 
-    def _hidden(self, tag: str, attrs) -> bool:
-        found = {k.lower(): (v or "") for k, v in attrs}
-        style = re.sub(r"\s+", "", found.get("style", "").lower())
-        return tag in self.SKIP or "hidden" in found \
-            or found.get("aria-hidden", "").lower() == "true" \
-            or "display:none" in style or "visibility:hidden" in style
-
     #: Tags that start a new line of text; text inside any other tag runs on (``user<em>name``).
-    BLOCK = frozenset({"address", "article", "aside", "blockquote", "br", "dd", "details", "div",
-                       "dl", "dt", "figcaption", "figure", "footer", "form", "h1", "h2", "h3",
-                       "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre",
-                       "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead",
-                       "tr", "ul", "body", "html"})
+    BLOCK = BLOCK_TAGS
+
+    @staticmethod
+    def _hidden(tag: str, attrs) -> bool:
+        return is_hidden(tag, attrs)
 
     def handle_starttag(self, tag, attrs):
         if tag in self.BLOCK:

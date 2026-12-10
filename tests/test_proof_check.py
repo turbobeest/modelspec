@@ -1,0 +1,2693 @@
+"""MODEL-646: the code check of a cited reader's answer (docs/design/proof-of-a-value.md, 9.4).
+
+Every page here is invented: the model ``acme/widget-7b`` ("Widget 7B"), its sibling
+"Widget 7B Pro" and the host ``docs.acme.example``. Nothing calls a model or the network.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import re
+import socket
+import time
+from datetime import date, datetime
+from types import MappingProxyType
+from typing import Any
+
+import pytest
+
+from decision import proof
+from decision.page_lines import Line, PageLines, fold, page_lines
+from decision.proof import Answer, Checked, Context, Rule, Span, check_answer
+from decision.registry import PROOF_TYPE_RULES, default
+
+CONTEXT = "model.context_window"
+OUTPUT = "model.max_output_tokens"
+RELEASE = "model.release_date"
+NAMES = ("Widget 7B", "widget-7b")
+OTHERS = ("Widget 7B Pro",)
+TODAY = date(2026, 12, 9)
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    monkeypatch.setattr(socket.socket, "connect", lambda *a: pytest.fail("Network attempted"))
+
+
+def ctx(facet: str = CONTEXT, *, names=NAMES, others=OTHERS, related=None,
+        keeps_copies: bool = True) -> Context:
+    return Context(facet=facet, names=names, others=others, lab_source=True,
+                   related=related or {}, today=TODAY, keeps_copies=keeps_copies)
+
+
+def page(body: str, title: str = "Widget 7B - docs.acme.example"):
+    return page_lines(f"<html><head><title>{title}</title></head><body>{body}</body></html>"
+                      .encode())
+
+
+def ans(quote, *support, value=None) -> Answer:
+    return Answer(quote, tuple(support), value)
+
+
+def outcome(got: Checked) -> tuple:
+    return got.status, got.reason, got.check
+
+
+SPEC_TABLE = ("<h2>Widget 7B</h2><h3>Limits</h3>"
+              "<table><tr><th>Model</th><th>Context window</th><th>Max output</th></tr>"
+              "<tr><td>Widget 7B</td><td>128,000</td><td>8,192</td></tr></table>")
+
+
+# ── the listed tests ────────────────────────────────────────────────────────────────────
+
+
+def test_a_value_with_no_quote_is_failed_not_silent() -> None:
+    p = page("<p>Context window: 128,000 tokens</p>")
+    got = check_answer(ans(None, value=128000), p, ctx())
+    assert outcome(got) == ("failed", "no_proof", "answer")
+    assert got.value is None and got.spans == ()
+    silent = check_answer(ans(None), p, ctx())
+    assert silent == Checked("silent", None, None, None, None, ())
+
+
+def test_a_quote_not_on_the_page_is_no_proof() -> None:
+    p = page("<p>Context window: 128,000 tokens</p>")
+    got = check_answer(ans("Context window: 256,000 tokens", value=256000), p, ctx())
+    assert outcome(got) == ("failed", "no_proof", "on_page")
+    assert got.spans == ()  # no line to number
+    # words only in the title are not on a line either
+    assert outcome(check_answer(ans("docs.acme.example"), p, ctx())) == \
+        ("failed", "no_proof", "on_page")
+
+
+def test_a_quote_on_two_lines_cannot_tell() -> None:
+    p = page("<p>Context window: 128,000 tokens</p><p>Context window: 128,000 tokens</p>")
+    got = check_answer(ans("context window: 128,000 tokens", value=128000), p, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "on_page")
+    assert got.spans == ()
+
+
+def test_a_header_from_another_table_cannot_tell() -> None:
+    p = page("<table><tr><th>Model</th><th>Context window</th></tr>"
+             "<tr><td>Widget 7B</td><td>128,000</td></tr></table>"
+             "<table><tr><th>Model</th><th>Max output</th></tr>"
+             "<tr><td>Widget 7B</td><td>8,192</td></tr></table>")
+    got = check_answer(ans("Widget 7B | 8,192", "Model | Context window", value=8192),
+                       p, ctx(OUTPUT))
+    assert outcome(got) == ("failed", "cannot_tell", "bound")
+    # the same quote with its own table's header is proved
+    own = check_answer(ans("Widget 7B | 8,192", "Model | Max output", value=8192),
+                       p, ctx(OUTPUT))
+    assert outcome(own) == ("proved", None, None) and own.value == 8192
+
+
+def test_a_heading_that_is_not_the_nearest_cannot_tell() -> None:
+    p = page("<h2>Widget 7B</h2><h3>Limits</h3><p>Context window: 128,000 tokens</p>")
+    got = check_answer(ans("Context window: 128,000 tokens", "Widget 7B"), p, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "bound")
+    near = check_answer(ans("Context window: 128,000 tokens", "Limits"), p, ctx())
+    assert outcome(near) == ("proved", None, None)
+    assert [(s.role, s.line) for s in near.spans] == [("quote", 3), ("heading", 2)]
+
+
+def test_a_quote_naming_the_sibling_only_is_no_proof() -> None:
+    p = page("<p>Widget 7B Pro: 64K context window</p>", title="docs.acme.example")
+    got = check_answer(ans("Widget 7B Pro: 64K context window", value=64000), p, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+    # a title naming the model does not rescue a quote that names the sibling
+    titled = page("<p>Widget 7B Pro: 64K context window</p>", title="Widget 7B")
+    assert outcome(check_answer(ans("Widget 7B Pro: 64K context window"), titled, ctx())) == \
+        ("failed", "no_proof", "about_model")
+
+
+def test_the_other_direction_a_shorter_sibling_inside_the_name_is_excluded() -> None:
+    # The model is "Widget 7B Pro"; "Widget 7B" is its sibling. The longer name is matched
+    # first, so the sibling's name inside it does not count as naming the sibling.
+    p = page("<p>Widget 7B Pro: context window of 64,000 tokens</p>"
+             "<p>Widget 7B: context window of 32,000 tokens</p>", title="docs.acme.example")
+    pro = ctx(names=("Widget 7B Pro", "widget-7b-pro"), others=("Widget 7B",))
+    got = check_answer(ans("Widget 7B Pro: context window of 64,000 tokens"), p, pro)
+    assert outcome(got) == ("proved", None, None) and got.value == 64000
+    sibling = check_answer(ans("Widget 7B: context window of 32,000 tokens"), p, pro)
+    assert outcome(sibling) == ("failed", "no_proof", "about_model")
+
+
+def test_the_title_names_the_model_when_the_quote_does_not() -> None:
+    body = "<p>Context window: 128,000 tokens</p>"
+    got = check_answer(ans("Context window: 128,000 tokens", value=999), page(body), ctx())
+    assert outcome(got) == ("proved", None, None)
+    assert got.value == 128000  # code's reading stands, not the reader's
+    assert got.rule == "tokens@1"
+    untitled = check_answer(ans("Context window: 128,000 tokens"),
+                            page(body, title="docs.acme.example"), ctx())
+    assert outcome(untitled) == ("failed", "no_proof", "about_model")
+
+
+def test_a_value_out_of_range_is_sanity_and_carries_its_check() -> None:
+    low = check_answer(ans("Context window: 500 tokens"),
+                       page("<p>Context window: 500 tokens</p>"), ctx())
+    assert outcome(low) == ("failed", "sanity", "range")
+    assert low.value is None and low.rule == "tokens@1"
+    high = check_answer(ans("Context window: 200000000 tokens"),
+                        page("<p>Context window: 200000000 tokens</p>"), ctx())
+    assert outcome(high) == ("failed", "sanity", "range")
+    edge = check_answer(ans("Context window: 1,000 tokens"),
+                        page("<p>Context window: 1,000 tokens</p>"), ctx())
+    assert outcome(edge) == ("proved", None, None) and edge.value == 1000
+
+
+def test_output_above_the_filed_context_window_is_a_relation_failure() -> None:
+    p = page("<p>Maximum output tokens: 200,000</p><p>Context window: 128,000 tokens</p>")
+    got = check_answer(ans("Maximum output tokens: 200,000"), p,
+                       ctx(OUTPUT, related={CONTEXT: 128000}))
+    assert outcome(got) == ("failed", "sanity", "relation")
+    fits = check_answer(ans("Maximum output tokens: 200,000"), p,
+                        ctx(OUTPUT, related={CONTEXT: 256000}))
+    assert outcome(fits) == ("proved", None, None) and fits.value == 200000
+    # the relation is checked from its other side too
+    window = check_answer(ans("Context window: 128,000 tokens"), p,
+                          ctx(CONTEXT, related={OUTPUT: 200000}))
+    assert outcome(window) == ("failed", "sanity", "relation")
+
+
+def _read_iso_day(line, quote, header_cell, spec, context):
+    days = re.findall(r"\d{4}-\d{2}-\d{2}", quote)
+    return ("value", days[0]) if len(days) == 1 else ("no_proof", None)
+
+
+def test_a_date_after_today_is_sanity_future(monkeypatch) -> None:
+    # a stand-in rule reads one ISO day, so the sanity step is tested apart from date@1.
+    stand_in = Rule(about=lambda quote, header_cell, spec: "released" in fold(quote),
+                    read=_read_iso_day)
+    monkeypatch.setattr(proof, "RULES", {**proof.RULES, "date@1": stand_in})
+    p = page("<p>Widget 7B released 2027-01-15</p><p>Widget 7B released 2014-05-01</p>"
+             "<p>Widget 7B released 2026-11-01</p>")
+    future = check_answer(ans("Widget 7B released 2027-01-15"), p, ctx(RELEASE))
+    assert outcome(future) == ("failed", "sanity", "future") and future.value is None
+    early = check_answer(ans("Widget 7B released 2014-05-01"), p, ctx(RELEASE))
+    assert outcome(early) == ("failed", "sanity", "range")
+    good = check_answer(ans("Widget 7B released 2026-11-01"), p, ctx(RELEASE))
+    assert outcome(good) == ("proved", None, None) and good.value == "2026-11-01"
+
+
+def _strings(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (tuple, list)):
+        return [s for v in value for s in _strings(v)]
+    if dataclasses.is_dataclass(value):
+        return [s for f in dataclasses.fields(value) for s in _strings(getattr(value, f.name))]
+    return []
+
+
+@pytest.mark.parametrize("keeps_copies", [True, False])
+def test_spans_hold_line_numbers_and_lengths_never_words(keeps_copies: bool) -> None:
+    p = page(SPEC_TABLE)
+    quote = "Widget 7B | 128,000"
+    results = [
+        check_answer(ans(quote, "Model | Context window | Max output", "Limits"), p,
+                     ctx(keeps_copies=keeps_copies)),                       # proved
+        check_answer(ans(quote, "Model | Context window | Max output"), p,
+                     ctx(OUTPUT, keeps_copies=keeps_copies)),               # failed: about_fact
+        check_answer(ans(quote, "Widget 7B"), p, ctx(keeps_copies=keeps_copies)),  # bound
+    ]
+    assert [r.status for r in results] == ["proved", "failed", "failed"]
+    words = {quote, fold(quote), "Model | Context window | Max output", "Limits", "Widget 7B"}
+    for got in results:
+        held = _strings(got)
+        assert not any(w in s or fold(w) in s for w in words for s in held), held
+        assert all(isinstance(s, Span) for s in got.spans)
+    assert [(s.role, s.line, s.length) for s in results[0].spans] == [
+        ("quote", 4, len(fold(quote))),
+        ("header", 3, len("model | context window | max output")),
+        ("heading", 2, len("limits")),
+    ]
+    assert results[1].value is None and results[2].value is None
+
+
+def test_a_page_we_may_not_copy_gives_spans_with_no_hash(monkeypatch) -> None:
+    p = page(SPEC_TABLE)
+    a = ans("Widget 7B | 128,000", "Model | Context window | Max output", "Limits")
+    kept = check_answer(a, p, ctx(keeps_copies=True))
+    texts = ["Widget 7B | 128,000", "Model | Context window | Max output", "Limits"]
+    assert [s.sha256 for s in kept.spans] == [
+        hashlib.sha256(fold(t).encode()).hexdigest() for t in texts]
+
+    def no_hash(text: str) -> str:
+        raise AssertionError("a span of a cite-only page was hashed")
+
+    monkeypatch.setattr(proof, "_span_hash", no_hash)
+    cite_only = check_answer(a, p, ctx(keeps_copies=False))
+    assert outcome(cite_only) == ("proved", None, None)
+    assert [s.sha256 for s in cite_only.spans] == [None, None, None]
+    assert [(s.role, s.line, s.length) for s in cite_only.spans] == \
+        [(s.role, s.line, s.length) for s in kept.spans]
+
+
+# ── the rest of each step ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("answer", [
+    Answer(128000, (), None),                         # quote not a string
+    Answer("Context window: 128,000 tokens", ["Limits"], None),   # support not a tuple
+    Answer("Context window: 128,000 tokens", (3,), None),          # support not strings
+    Answer("Context window: 128,000 tokens", (), {1, 2}),          # value not JSON
+    Answer("Context window: 128,000 tokens", (), float("nan")),    # value not JSON
+    Answer("", (), None),                             # empty quote
+    Answer("   ", (), None),                          # a quote of nothing but space
+    Answer("x" * 301, (), None),                      # over 300 characters
+    Answer("Context window: 128,000 tokens", ("Limits", "Widget 7B", "Limits"), None),
+    Answer(None, ("Limits",), None),                  # support with no quote is not silence
+    {"quote": "Context window: 128,000 tokens", "support": [], "value": None},
+    None,
+])
+def test_a_malformed_answer_is_no_proof_answer(answer) -> None:
+    p = page("<h3>Limits</h3><p>Context window: 128,000 tokens</p>")
+    got = check_answer(answer, p, ctx())
+    assert got == Checked("failed", "no_proof", "answer", None, None, ())
+
+
+def test_a_quote_of_exactly_300_characters_is_an_answer() -> None:
+    quote = "Context window: 128,000 tokens. " + "the " * 66 + "its."  # words the gate knows
+    assert len(quote) == 300
+    got = check_answer(ans(quote), page(f"<p>{quote}</p>"), ctx())
+    assert outcome(got) == ("proved", None, None)
+
+
+def test_a_support_line_not_on_the_page_is_no_proof() -> None:
+    p = page("<h3>Limits</h3><p>Context window: 128,000 tokens</p>")
+    got = check_answer(ans("Context window: 128,000 tokens", "Specifications"), p, ctx())
+    assert outcome(got) == ("failed", "no_proof", "on_page")
+    assert [(s.role, s.line) for s in got.spans] == [("quote", 2)]
+    # a support line must be a whole line, not part of one
+    part = check_answer(ans("Context window: 128,000 tokens", "Limit"), p, ctx())
+    assert outcome(part) == ("failed", "no_proof", "on_page")
+
+
+def test_a_quote_beyond_what_the_reader_was_shown_is_no_proof(monkeypatch) -> None:
+    monkeypatch.setattr(proof, "MAX_PAGE_CHARS", 60)
+    p = page("<p>Some words that fill the shown page.</p><p>Context window: 128,000 tokens</p>")
+    got = check_answer(ans("Context window: 128,000 tokens"), p, ctx())
+    assert outcome(got) == ("failed", "no_proof", "on_page")
+
+
+def test_a_quote_on_a_header_line_cannot_tell() -> None:
+    # Chosen: a header row labels columns and never carries a value, even when the quote
+    # is the whole header line.
+    p = page("<table><tr><th>Context window</th><th>128,000 tokens</th></tr></table>")
+    assert p.lines[0].kind == "header"
+    got = check_answer(ans("Context window | 128,000 tokens"), p, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "bound")
+    assert [(s.role, s.line) for s in got.spans] == [("quote", 1)]
+
+
+def test_a_row_quote_without_its_tables_header_cannot_tell() -> None:
+    # Chosen: when the quote's table has a header row, the header must be given in support.
+    p = page(SPEC_TABLE)
+    got = check_answer(ans("Widget 7B | 128,000"), p, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "bound")
+    # a table with no header row has no header to give
+    bare = page("<table><tr><td>Context window</td><td>128,000 tokens</td></tr></table>")
+    assert outcome(check_answer(ans("Context window | 128,000 tokens"), bare, ctx())) == \
+        ("proved", None, None)
+
+
+def test_a_support_line_given_twice_cannot_tell() -> None:
+    p = page(SPEC_TABLE)
+    header = "Model | Context window | Max output"
+    got = check_answer(ans("Widget 7B | 128,000", header, header), p, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "bound")
+    heading = page("<h3>Limits</h3><p>Context window: 128,000 tokens</p>")
+    twice = check_answer(ans("Context window: 128,000 tokens", "Limits", "Limits"), heading, ctx())
+    assert outcome(twice) == ("failed", "cannot_tell", "bound")
+    assert [(s.role, s.line) for s in twice.spans] == [("quote", 2), ("heading", 1)]
+
+
+def test_the_header_cell_of_the_values_column_decides_the_fact() -> None:
+    p = page(SPEC_TABLE)
+    header = "Model | Context window | Max output"
+    window = check_answer(ans("Widget 7B | 128,000", header), p, ctx())
+    assert outcome(window) == ("proved", None, None) and window.value == 128000
+    # the maximum output's column is the one whose header holds its label (A12); this quote
+    # has no words in it, so nothing is read
+    output = check_answer(ans("Widget 7B | 128,000", header), p, ctx(OUTPUT))
+    assert outcome(output) == ("failed", "no_proof", "read")
+    assert output.rule == "tokens@1"
+    # the value is read from the cell under the bound header, not from the whole quote
+    last = check_answer(ans("128,000 | 8,192", header), p, ctx(OUTPUT))
+    assert outcome(last) == ("proved", None, None) and last.value == 8192
+
+
+def test_a_header_whose_cells_do_not_line_up_cannot_tell() -> None:
+    p = page("<table><tr><th>Context window</th></tr>"
+             "<tr><td>Widget 7B</td><td>128,000</td></tr></table>")
+    got = check_answer(ans("Widget 7B | 128,000", "Context window"), p, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "bound")
+
+
+def test_a_heading_naming_the_sibling_is_no_proof() -> None:
+    p = page("<h2>Widget 7B Pro</h2><p>Context window: 128,000 tokens</p>")
+    got = check_answer(ans("Context window: 128,000 tokens", "Widget 7B Pro"), p, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+
+
+def test_a_bound_heading_names_the_model() -> None:
+    p = page("<h2>Widget 7B</h2><p>Context window: 128,000 tokens</p>", title="docs.acme.example")
+    got = check_answer(ans("Context window: 128,000 tokens", "Widget 7B"), p, ctx())
+    assert outcome(got) == ("proved", None, None)
+
+
+def test_words_without_the_facts_label_are_no_proof() -> None:
+    p = page("<p>Widget 7B handles 128,000 tokens</p>")
+    got = check_answer(ans("Widget 7B handles 128,000 tokens"), p, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_fact")
+
+
+def test_two_readings_cannot_tell_and_none_is_no_proof() -> None:
+    p = page("<p>Context window: 128,000 or 256,000 tokens</p><p>Context window: very large</p>")
+    two = check_answer(ans("Context window: 128,000 or 256,000 tokens"), p, ctx())
+    assert outcome(two) == ("failed", "cannot_tell", "read")
+    none = check_answer(ans("Context window: very large"), p, ctx())
+    assert outcome(none) == ("failed", "no_proof", "read")
+    # the digits of a model name are not a number of tokens
+    named = page("<p>Widget 7B context window: 128,000 tokens</p>")
+    got = check_answer(ans("Widget 7B context window: 128,000 tokens"), named, ctx())
+    assert outcome(got) == ("proved", None, None) and got.value == 128000
+
+
+def test_a_facet_whose_rule_is_not_built_yet_does_not_raise(monkeypatch) -> None:
+    # every rule is built; the branch is kept for a rule named before its code exists.
+    assert "yes_no@1" in proof.RULES  # so the patch below is what takes it away
+    monkeypatch.setattr(proof, "RULES", {k: v for k, v in proof.RULES.items() if k != "yes_no@1"})
+    p = page("<p>Widget 7B supports streaming.</p>")
+    got = check_answer(ans("Widget 7B supports streaming.", value=True), p,
+                       ctx("feature.streaming"))
+    assert got == Checked("failed", "no_proof", "about_fact", None, None, got.spans)
+    assert [(s.role, s.line) for s in got.spans] == [("quote", 1)]
+    # steps 0 to 2 still decide first
+    assert outcome(check_answer(ans("absent words", value=True), p,
+                                ctx("feature.streaming"))) == ("failed", "no_proof", "on_page")
+
+
+def test_the_registry_is_read_from_the_argument(monkeypatch) -> None:
+    from decision import registry as reg
+    used = reg.default()
+
+    def refuse():
+        raise AssertionError("the default registry was read")
+
+    monkeypatch.setattr(reg, "default", refuse)
+    got = check_answer(ans("Context window: 128,000 tokens"),
+                       page("<p>Context window: 128,000 tokens</p>"), ctx(), registry=used)
+    assert outcome(got) == ("proved", None, None)
+
+
+def test_the_vocabulary_of_results() -> None:
+    assert proof.MAX_QUOTE_CHARS == 300 and proof.MAX_SUPPORT == 2
+    assert proof.STATUSES == ("proved", "silent", "failed")
+    assert proof.REASONS == ("no_proof", "cannot_tell", "sanity")
+    assert proof.CHECKS == ("answer", "on_page", "bound", "about_fact", "about_model", "read",
+                            "range", "future", "relation")
+    assert set(proof.RULES) == set(PROOF_TYPE_RULES)  # the four rules
+    assert proof.VARIANT_WORDS == (
+        "mini", "pro", "max", "plus", "lite", "turbo", "nano", "micro", "small", "medium", "large",
+        "xl", "ultra", "flash", "fast", "instruct", "chat", "vision", "preview", "embed",
+        "embedding", "code", "coder", "thinking", "reasoning", "base", "air", "distilled", "exp",
+        "experimental", "beta", "alpha", "next", "edge")
+
+
+# ── A4 to A9 ────────────────────────────────────────────────────────────────────────────
+
+CUT_TABLE = ("<table><tr><th>Model</th><th>Context window</th></tr>"
+             "<tr><td>Widget 7B</td><td>1,128,000</td></tr></table>")
+
+
+@pytest.mark.parametrize("quote, support, body", [
+    ("Context window: 1,000", (), "<p>Context window: 1,000,000 tokens</p>"),
+    ("Context window: 3276", (), "<p>Context window: 32768 tokens</p>"),
+    ("128,000", ("Model | Context window",), CUT_TABLE),
+    ("Widget 7B | 1,128", ("Model | Context window",), CUT_TABLE),
+    ("Context window: 128,000", (), "<p>Context window: 128,000x2 tokens</p>"),
+    ("ontext window: 128,000 tokens", (), "<p>Context window: 128,000 tokens</p>"),
+])
+def test_a_quote_that_cuts_a_number_is_no_proof(quote, support, body) -> None:
+    got = check_answer(ans(quote, *support), page(body), ctx())
+    assert outcome(got) == ("failed", "no_proof", "on_page")
+    assert got.value is None
+
+
+@pytest.mark.parametrize("line", ["Context window: 2,000 K tokens",
+                                  "Context window: 1,000 thousand tokens"])
+def test_a_scale_word_after_the_number_is_never_read_as_plain(line: str) -> None:
+    got = check_answer(ans(line), page(f"<p>{line}</p>"), ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "read")
+    # an abbreviation joined to its number is read decimal under R1, never as plain
+    joined = check_answer(ans("Context window: 128K tokens"),
+                          page("<p>Context window: 128K tokens</p>"), ctx())
+    assert outcome(joined) == ("proved", None, None) and joined.value == 128000
+
+
+def test_a_trimmed_quote_cannot_stand_without_its_label() -> None:
+    sibling = page("<p>Widget 7B Pro context window: 256,000 tokens</p>")  # title names Widget 7B
+    got = check_answer(ans("context window: 256,000 tokens"), sibling, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+    own = page("<p>Widget 7B context window: 128,000 tokens</p>", title="docs.acme.example")
+    got = check_answer(ans("128,000 tokens"), own, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_fact")  # no label of its own
+    # the span describes the quote itself
+    assert [(s.role, s.line, s.length) for s in got.spans] == [("quote", 1, len("128,000 tokens"))]
+
+
+def test_the_nearest_heading_decides_even_when_the_reader_leaves_it_out() -> None:
+    p = page("<h2>Widget 7B</h2><p>Context window: 128,000 tokens</p>"
+             "<h2>Widget 7B Pro</h2><p>Context window: 256,000 tokens</p>",
+             title="Widget 7B family")
+    got = check_answer(ans("Context window: 256,000 tokens"), p, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+    own = check_answer(ans("Context window: 128,000 tokens"), p, ctx())
+    assert outcome(own) == ("proved", None, None) and own.value == 128000
+
+
+def test_a_comparison_table_reads_this_models_column() -> None:
+    cmp = page("<table><tr><th>Spec</th><th>Widget 7B</th><th>Widget 7B Pro</th></tr>"
+               "<tr><td>Context window</td><td>128,000</td><td>256,000</td></tr></table>",
+               title="docs.acme.example")
+    header = "Spec | Widget 7B | Widget 7B Pro"
+    got = check_answer(ans("Context window | 128,000 | 256,000", header), cmp, ctx())
+    assert outcome(got) == ("proved", None, None) and got.value == 128000
+    # a quote that leaves out this model's column does not reach its value
+    swapped = page("<table><tr><th>Spec</th><th>Widget 7B Pro</th><th>Widget 7B</th></tr>"
+                   "<tr><td>Context window</td><td>256,000</td><td>128,000</td></tr></table>",
+                   title="docs.acme.example")
+    theirs = check_answer(ans("Context window | 256,000", "Spec | Widget 7B Pro | Widget 7B"),
+                          swapped, ctx())
+    assert outcome(theirs) == ("failed", "no_proof", "about_model")
+    none_ours = page("<table><tr><th>Spec</th><th>Widget 7B Pro</th></tr>"
+                     "<tr><td>Context window</td><td>256,000</td></tr></table>")
+    got = check_answer(ans("Context window | 256,000", "Spec | Widget 7B Pro"), none_ours, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+
+
+def test_a_value_in_the_siblings_row_is_no_proof() -> None:
+    rows = page("<table><tr><th>Model</th><th>Context window</th></tr>"
+                "<tr><td>Widget 7B</td><td>128,000</td></tr>"
+                "<tr><td>Widget 7B Pro</td><td>256,000</td></tr></table>")
+    header = "Model | Context window"
+    got = check_answer(ans("256,000", header), rows, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+    own = check_answer(ans("128,000", header), rows, ctx())
+    assert outcome(own) == ("proved", None, None) and own.value == 128000
+
+
+def test_one_sentence_naming_both_models_cannot_tell() -> None:
+    line = "Unlike Widget 7B, Widget 7B Pro has a 64,000 token context window."
+    got = check_answer(ans("Widget 7B Pro has a 64,000 token context window"),
+                       page(f"<p>{line}</p>"), ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "about_model")
+
+
+def test_a_line_that_names_two_models_cannot_tell() -> None:
+    p = page("<p>Widget 7B has a 200,000 token context window. "
+             "Widget 7B Pro has a 400,000 token context window.</p>")
+    first = check_answer(ans("Widget 7B has a 200,000 token context window."), p, ctx())
+    assert outcome(first) == ("failed", "cannot_tell", "about_model")
+    second = check_answer(ans("Widget 7B Pro has a 400,000 token context window."), p, ctx())
+    assert outcome(second) == ("failed", "cannot_tell", "about_model")
+
+
+def test_a_sentence_that_names_no_model_takes_the_rest_of_its_line() -> None:
+    p = page("<p>Widget 7B Pro is new. Its context window is 400,000 tokens.</p>")
+    got = check_answer(ans("Its context window is 400,000 tokens."), p, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+
+
+def _nested(levels: int) -> list:
+    value: list = []
+    inner = value
+    for _ in range(levels - 1):
+        inner.append([])
+        inner = inner[0]
+    return value
+
+
+def test_a_deeply_nested_value_does_not_raise() -> None:
+    p = page("<p>Context window: 128,000 tokens</p>")
+    got = check_answer(ans("Context window: 128,000 tokens", value=_nested(5000)), p, ctx())
+    assert got == Checked("failed", "no_proof", "answer", None, None, ())
+    assert outcome(check_answer(ans("Context window: 128,000 tokens", value=_nested(33)), p,
+                                ctx())) == ("failed", "no_proof", "answer")
+    assert outcome(check_answer(ans("Context window: 128,000 tokens", value=_nested(32)), p,
+                                ctx())) == ("proved", None, None)
+
+
+def test_a_quote_standing_twice_in_its_line_in_different_places_cannot_tell() -> None:
+    p = page("<table><tr><th>Model</th><th>Context window</th><th>Max output</th></tr>"
+             "<tr><td>Widget 7B</td><td>128,000</td><td>128,000</td></tr></table>")
+    got = check_answer(ans("128,000", "Model | Context window | Max output"), p, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "on_page")
+
+
+# ── A10 to A15 ──────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("line, quote", [
+    ("Widget 7B Pro (cf. Widget 7B) has a 256,000 token context window.",
+     "256,000 token context window"),
+    ("Widget 7B Pro (incl. Widget 7B tools) has a 256,000 token context window.",
+     "256,000 token context window"),
+    ("Widget 7B Pro, per Smith et al. Widget 7B notes, has 256,000 tokens context window.",
+     "256,000 tokens context window"),
+])
+def test_a_bracket_or_an_abbreviation_never_hides_the_sibling(line: str, quote: str) -> None:
+    got = check_answer(ans(quote), page(f"<p>{line}</p>"), ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "about_model")
+    headed = page(f"<h2>Widget 7B Pro</h2><p>{line}</p>")
+    assert outcome(check_answer(ans(quote), headed, ctx())) == \
+        ("failed", "cannot_tell", "about_model")
+
+
+@pytest.mark.parametrize("facet, line", [
+    (OUTPUT, "Max output: 128 (K) tokens"),
+    (OUTPUT, "Max output: 128 (thousand) tokens"),
+    (OUTPUT, "Max output tokens: 128-thousand"),
+    (OUTPUT, "Max output: 128/K tokens"),
+    (CONTEXT, "Context window: 1,000 (thousand) tokens"),
+    (CONTEXT, "Context window: 2,000-thousand tokens"),
+    (CONTEXT, "Context window: a 2-million-token window"),
+])
+def test_a_scale_after_a_bracket_hyphen_or_slash_is_never_plain(facet: str, line: str) -> None:
+    got = check_answer(ans(line), page(f"<p>{line}</p>"), ctx(facet))
+    assert outcome(got) == ("failed", "cannot_tell", "read")
+
+
+def test_a_name_that_runs_on_is_another_model() -> None:
+    run_on = page("<p>Widget 7B Pro.Its context window is 256,000 tokens.</p>")
+    got = check_answer(ans("Its context window is 256,000 tokens."), run_on, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+    mini = "Widget 7B Mini context window: 64,000 tokens"  # Mini is in no list
+    got = check_answer(ans(mini), page(f"<p>{mini}</p>"), ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+    version = "Widget 7B 2.5 context window: 64,000 tokens"
+    got = check_answer(ans(version), page(f"<p>{version}</p>"), ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+
+
+def test_a_marker_alone_names_the_sibling() -> None:
+    p = page("<p>Widget 7B is our small model. "
+             "The Pro version has a 400,000 token context window.</p>")
+    got = check_answer(ans("The Pro version has a 400,000 token context window."), p, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "about_model")
+    # a lower-case marker standing alone is a plain word: step 4 passes, and the read's gate
+    # (B10) refuses the words it does not know ("pro users get")
+    plain = page("<p>Widget 7B: pro users get a context window of 128,000 tokens.</p>")
+    got = check_answer(ans("context window of 128,000 tokens."), plain, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "read")
+    # right after the name, the marker runs on into the sibling's name, whatever its case
+    tip = page("<p>Widget 7B pro tip: the context window is 128,000 tokens.</p>")
+    got = check_answer(ans("the context window is 128,000 tokens."), tip, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+
+
+def test_a_contrast_word_before_the_name_cannot_tell() -> None:
+    line = "Unlike Widget 7B, it has a 256,000 token context window."
+    got = check_answer(ans(line), page(f"<p>{line}</p>"), ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "about_model")
+    for line in ["It has a larger context window of 256,000 tokens than Widget 7B.",
+                 "In contrast to Widget 7B it has a context window of 256,000 tokens."]:
+        got = check_answer(ans(line), page(f"<p>{line}</p>"), ctx())
+        assert outcome(got) == ("failed", "cannot_tell", "about_model"), line
+
+
+def test_the_rows_first_cell_and_the_header_cell_are_read_together() -> None:
+    p = page("<table><tr><th>Spec</th><th>Widget 7B</th></tr>"
+             "<tr><td>Widget 7B Pro context window</td><td>256,000</td></tr></table>")
+    got = check_answer(ans("Widget 7B Pro context window | 256,000", "Spec | Widget 7B"), p, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "about_model")
+
+
+def test_a_whole_row_with_two_value_cells_cannot_tell() -> None:
+    p = page("<table><tr><th>Feature</th><th>Value</th><th>Output limit</th></tr>"
+             "<tr><td>Context window</td><td>128,000</td><td>8,192</td></tr></table>")
+    header = "Feature | Value | Output limit"
+    got = check_answer(ans("Context window | 128,000 | 8,192", header), p, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "bound")
+    two = check_answer(ans("Context window | 128,000", header), p, ctx())
+    assert outcome(two) == ("proved", None, None) and two.value == 128000
+
+
+def test_the_text_around_a_quote_only_refuses() -> None:
+    more = page("<p>Context window: 128,000 or 200,000 tokens</p>")
+    got = check_answer(ans("Context window: 128,000"), more, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "read")
+    p = page("<p>Widget 7B context window: 128,000 tokens</p>")
+    assert outcome(check_answer(ans(":"), p, ctx())) == ("failed", "no_proof", "about_fact")
+    assert outcome(check_answer(ans(",000 tokens"), p, ctx())) == ("failed", "no_proof", "on_page")
+    # the quote alone reads the value; the whole line agrees, so it stands
+    agreed = check_answer(ans("context window: 128,000"), p, ctx())
+    assert outcome(agreed) == ("proved", None, None) and agreed.value == 128000
+    # a unit in the line that the quote leaves out refuses it
+    scaled = page("<p>Widget 7B context window: 128,000 K tokens</p>")
+    assert outcome(check_answer(ans("context window: 128,000"), scaled, ctx())) == \
+        ("failed", "cannot_tell", "read")
+
+
+# ── A17 to A21 ──────────────────────────────────────────────────────────────────────────
+
+FAMILY = "Widget 7B family - docs.acme.example"
+
+
+def table(*rows, header=None) -> str:
+    head = "" if header is None else "<tr>" + "".join(f"<th>{c}</th>" for c in header) + "</tr>"
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
+    return f"<table>{head}{body}</table>"
+
+
+@pytest.mark.parametrize("heading", ["Widget 7B-Mini", "Widget 7B_mini", "Widget 7B.2",
+                                     "Widget 7B-2.5", "Widget 7B-Instruct", "widget-7b-mini",
+                                     "Widget 7BPro", "Super-Widget 7B"])
+def test_a_name_joined_to_more_is_another_model(heading: str) -> None:
+    p = page(f"<h2>{heading}</h2><p>Context window: 64,000 tokens</p>", title=FAMILY)
+    got = check_answer(ans("Context window: 64,000 tokens"), p, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+
+
+def test_a_name_joined_to_more_in_a_table_or_an_id() -> None:
+    rows = page(table(["Widget 7B-Mini", "64,000"], header=["Model", "Context window"]),
+                title=FAMILY)
+    got = check_answer(ans("Widget 7B-Mini | 64,000", "Model | Context window"), rows, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+    cmp = page(table(["Context window", "64,000"], header=["Spec", "Widget 7B-Mini"]),
+               title=FAMILY)
+    got = check_answer(ans("Context window | 64,000", "Spec | Widget 7B-Mini"), cmp, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+    spark = "Widget Spark-Mini context window: 64,000 tokens"
+    got = check_answer(ans(spark), page(f"<p>{spark}</p>", title="Widget Spark docs"),
+                       ctx(names=("Widget Spark",), others=("Widget Spark Pro",)))
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+    # an id after its owner is this model's only when the whole id is listed (D18)
+    own = "acme/widget-7b context window: 128,000 tokens"
+    got = check_answer(ans(own), page(f"<p>{own}</p>", title=FAMILY), ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "bound")
+    got = check_answer(ans(own), page(f"<p>{own}</p>", title=FAMILY),
+                       ctx(names=NAMES + ("acme/widget-7b",)))
+    assert outcome(got) == ("proved", None, None) and got.value == 128000
+    pro = "acme/widget-7b-pro context window: 256,000 tokens"
+    got = check_answer(ans(pro), page(f"<p>{pro}</p>", title=FAMILY), ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+
+
+def test_a_unit_in_another_cell_refuses() -> None:
+    unit = page(table(["Widget 7B", "128", "K tokens"], header=["Model", "Max output", "Unit"]),
+                title=FAMILY)
+    for quote in ["Widget 7B | 128 | K tokens", "Widget 7B | 128"]:
+        got = check_answer(ans(quote, "Model | Max output | Unit"), unit, ctx(OUTPUT))
+        assert outcome(got) == ("failed", "cannot_tell", "read"), quote
+    in_header = page(table(["Widget 7B", "128"], header=["Model", "Max output (K tokens)"]),
+                     title=FAMILY)
+    got = check_answer(ans("Widget 7B | 128", "Model | Max output (K tokens)"), in_header,
+                       ctx(OUTPUT))
+    assert outcome(got) == ("failed", "cannot_tell", "read")
+    in_label = page(table(["Max output (K tokens)", "128"], header=["Feature", "Value"]),
+                    title=FAMILY)
+    got = check_answer(ans("Max output (K tokens) | 128", "Feature | Value"), in_label,
+                       ctx(OUTPUT))
+    assert outcome(got) == ("failed", "cannot_tell", "read")
+    notes = page(table(["Widget 7B", "8,192", "Preview"], header=["Model", "Max output", "Notes"]),
+                 title=FAMILY)
+    got = check_answer(ans("Widget 7B | 8,192 | Preview", "Model | Max output | Notes"), notes,
+                       ctx(OUTPUT))
+    assert outcome(got) == ("proved", None, None) and got.value == 8192
+
+
+def test_a_lower_case_marker_before_a_model_noun_names_the_sibling() -> None:
+    p = page("<p>Widget 7B is our small model. "
+             "The pro version has a 400,000 token context window.</p>", title=FAMILY)
+    got = check_answer(ans("The pro version has a 400,000 token context window."), p, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "about_model")
+
+
+def test_a_word_that_points_at_another_model_cannot_tell() -> None:
+    quote = "Its successor has a context window of 400,000 tokens."
+    same = page(f"<p>Widget 7B is retiring. {quote}</p>", title=FAMILY)
+    assert outcome(check_answer(ans(quote), same, ctx())) == \
+        ("failed", "cannot_tell", "about_model")
+    alone = page(f"<p>Widget 7B is retiring.</p><p>{quote}</p>", title=FAMILY)
+    assert outcome(check_answer(ans(quote), alone, ctx())) == \
+        ("failed", "cannot_tell", "about_model")
+    whole = "Widget 7B's successor has a 400,000 token context window."
+    assert outcome(check_answer(ans(whole), page(f"<p>{whole}</p>", title=FAMILY), ctx())) == \
+        ("failed", "cannot_tell", "about_model")
+    # in one place, a word that points at another model outranks a sibling's name (A22)
+    larger = page("<p>Widget 7B Pro is the larger model. "
+                  "Its context window is 400,000 tokens.</p>")
+    assert outcome(check_answer(ans("Its context window is 400,000 tokens."), larger, ctx())) == \
+        ("failed", "cannot_tell", "about_model")
+
+
+@pytest.mark.parametrize("body, quote, support, expected", [
+    ("<h2>Models</h2><p><b>Widget 7B Pro</b></p><ul><li>Context window: 256,000 tokens</li></ul>",
+     "Context window: 256,000 tokens", (), ("failed", "cannot_tell", "about_model")),
+    ("<h2>Widget 7B</h2><p>Widget 7B Pro</p><p>Context window: 256,000 tokens</p>",
+     "Context window: 256,000 tokens", (), ("failed", "cannot_tell", "about_model")),
+    ("<h2>Widget 7B Pro</h2><h3>Limits</h3><p>Context window: 256,000 tokens</p>",
+     "Context window: 256,000 tokens", (), ("failed", "no_proof", "about_model")),
+    ("<h1>Widget 7B</h1><h2>Compare with Widget 7B Pro</h2><p>Faster.</p><h2>Limits</h2>"
+     "<p>Context window: 128,000 tokens</p>",
+     "Context window: 128,000 tokens", (), ("proved", None, None)),
+    ("<h2>Models</h2><p><b>Widget 7B</b></p><ul><li>Context window: 128,000 tokens</li></ul>",
+     "Context window: 128,000 tokens", (), ("proved", None, None)),
+    (table(["Widget 7B Pro"], ["Context window", "256,000"], header=["Spec", "Value"]),
+     "Context window | 256,000", ("Spec | Value",), ("failed", "cannot_tell", "about_model")),
+    ("<table><caption>Widget 7B Pro</caption><tr><th>Spec</th><th>Value</th></tr>"
+     "<tr><td>Context window</td><td>256,000</td></tr></table>",
+     "Context window | 256,000", ("Spec | Value",), ("failed", "cannot_tell", "about_model")),
+    (table(["Released", "2026", "2026"], ["Context window", "128,000", "256,000"],
+           header=["Spec", "Widget 7B", "Widget 7B Pro"]),
+     "Context window | 128,000 | 256,000", ("Spec | Widget 7B | Widget 7B Pro",),
+     ("proved", None, None)),
+])
+def test_the_place_above_is_the_lead_line_and_the_naming_heading(body, quote, support,
+                                                                  expected) -> None:
+    got = check_answer(ans(quote, *support), page(body, title=FAMILY), ctx())
+    assert outcome(got) == expected
+    if expected[0] == "proved":
+        assert got.value == 128000
+
+
+def test_a_table_without_a_header_row_is_read_by_its_first_row() -> None:
+    p = page(table(["Spec", "Widget 7B Pro", "Widget 7B"],
+                   ["Context window", "256,000", "128,000"]), title=FAMILY)
+    got = check_answer(ans("Context window | 256,000"), p, ctx())
+    assert outcome(got) == ("failed", "no_proof", "about_model")
+    whole = check_answer(ans("Context window | 256,000 | 128,000"), p, ctx())
+    assert outcome(whole) == ("proved", None, None) and whole.value == 128000
+
+
+@pytest.mark.parametrize("keeps", ["no", 1, "yes", [True]])
+def test_the_hash_needs_keeps_copies_to_be_true(keeps) -> None:
+    p = page(SPEC_TABLE)
+    a = ans("Widget 7B | 128,000", "Model | Context window | Max output", "Limits")
+    got = check_answer(a, p, ctx(keeps_copies=keeps))
+    assert len(got.spans) == 3 and all(s.sha256 is None for s in got.spans)
+
+
+# ── A23 and A24 ─────────────────────────────────────────────────────────────────────────
+
+MODELS = "Models - docs.acme.example"  # a title that names no model
+
+
+@pytest.mark.parametrize("body, quote, support, expected", [
+    # the row above is another model's row: a neighbour, not a container
+    (table(["Widget 7B", "128,000"], ["Gizmo 3", "256,000"], header=["Model", "Context window"]),
+     "Gizmo 3 | 256,000", ("Model | Context window",), ("failed", "no_proof", "about_model")),
+    (table(["Widget 7B", "128,000"], ["Enterprise", "256,000"],
+           header=["Model", "Context window"]),
+     "Enterprise | 256,000", ("Model | Context window",), ("failed", "no_proof", "about_model")),
+    ("<p>Widget 7B is our small model.</p>"
+     "<p>Our flagship has a context window of 256,000 tokens.</p>",
+     "Our flagship has a context window of 256,000 tokens.", (),
+     ("failed", "no_proof", "about_model")),
+    ("<p>Widget 7B costs less.</p><p>For the enterprise plan:</p>"
+     "<p>Context window: 256,000 tokens</p>",
+     "Context window: 256,000 tokens", (), ("failed", "no_proof", "about_model")),
+    # a true value, refused by design: nothing but a neighbour names the model
+    ("<h2>Models</h2><p><b>Widget 7B</b></p><ul><li>Context window: 128,000 tokens</li></ul>",
+     "Context window: 128,000 tokens", (), ("failed", "no_proof", "about_model")),
+    # the quote's own row names the model
+    (table(["Widget 7B Pro", "256,000"], ["Widget 7B", "128,000"],
+           header=["Model", "Context window"]),
+     "Widget 7B | 128,000", ("Model | Context window",), ("proved", None, None)),
+])
+def test_a_line_above_may_refuse_but_never_names_this_model(body, quote, support,
+                                                            expected) -> None:
+    got = check_answer(ans(quote, *support), page(body, title=MODELS), ctx())
+    assert outcome(got) == expected
+    if expected[0] == "proved":
+        assert got.value == 128000
+
+
+def test_a_row_with_no_value_column_asks_its_cells_without_a_digit() -> None:
+    scaled = table(["Max output (K tokens)", "128"])
+    got = check_answer(ans("Max output (K tokens) | 128"), page(scaled, title=FAMILY),
+                       ctx(OUTPUT))
+    assert outcome(got) == ("failed", "cannot_tell", "read")
+    headed = page("<h2>Widget 7B</h2>" + scaled, title=MODELS)
+    got = check_answer(ans("Max output (K tokens) | 128"), headed, ctx(OUTPUT))
+    assert outcome(got) == ("failed", "cannot_tell", "read")
+    plain = page(table(["Max output", "8,192 tokens"]), title=FAMILY)
+    got = check_answer(ans("Max output | 8,192 tokens"), plain, ctx(OUTPUT))
+    assert outcome(got) == ("proved", None, None) and got.value == 8192
+    unit = page(table(["Max output", "128", "K tokens"]), title=FAMILY)
+    got = check_answer(ans("Max output | 128"), unit, ctx(OUTPUT))
+    assert outcome(got) == ("failed", "cannot_tell", "read")
+
+
+# ── what stands beside or above the value (D1 to D18) ────────────────────────────────────
+#
+# Each rule here may only refuse. Each test gives inputs the rule refuses and, beside them,
+# true inputs that prove.
+
+STREAMING = "feature.streaming"
+BATCH = "feature.batch"
+EFFORT = "feature.effort_controls"
+INPUT = "model.input_modalities"
+ABOUT_OTHER = ("failed", "no_proof", "about_model")
+ABOUT_BOTH = ("failed", "cannot_tell", "about_model")
+READ = ("failed", "cannot_tell", "read")
+WINDOW = "Context window: 128,000 tokens"
+BIGGER = "Context window: 256,000 tokens"
+
+
+def checked(body: str, quote: str, *support: str, facet: str = CONTEXT, title: str = FAMILY,
+            **kw) -> Checked:
+    return check_answer(ans(quote, *support), page(body, title=title), ctx(facet, **kw))
+
+
+def proves(got: Checked, value) -> bool:
+    return outcome(got) == ("proved", None, None) and got.value == value
+
+
+def test_d1_the_first_cell_under_a_subject_word_is_the_rows_subject() -> None:
+    head = ["Model", "Context window"]
+    for first in ("Gizmo 3", "Enterprise", "Extended"):
+        body = table(["Widget 7B", "128,000"], [first, "256,000"], header=head)
+        for quote in (f"{first} | 256,000", "256,000"):
+            assert outcome(checked(body, quote, "Model | Context window")) == ABOUT_OTHER, quote
+    body = table(["Widget 7B", "128,000"], ["Enterprise", "256,000"], header=head)
+    assert proves(checked(body, "Widget 7B | 128,000", "Model | Context window"), 128000)
+    assert proves(checked(body, "128,000", "Model | Context window"), 128000)
+    for word in ("Name", "Variant", "Version", "Tier", "Plan", "Edition", "Models"):
+        tiers = table(["Free", "8,000"], header=[word, "Context window"])
+        assert outcome(checked(tiers, "Free | 8,000", f"{word} | Context window")) == \
+            ABOUT_OTHER, word
+    # a first cell that is the fact's label, under a header that names no subject
+    spec = table(["Context window", "128,000"], header=["Spec", "Value"])
+    assert proves(checked(spec, "Context window | 128,000", "Spec | Value"), 128000)
+
+
+def test_d2_a_name_in_no_list_is_another_model() -> None:
+    for quote, facet in [("Gizmo 3 has a context window of 256,000 tokens.", CONTEXT),
+                         ("Widget 9X context window: 256,000 tokens", CONTEXT),
+                         ("Gizmo-3 context window: 256,000 tokens", CONTEXT),
+                         ("Gizmo 3 was launched on March 3, 2025.", RELEASE),
+                         ("Gizmo 3 released June 5, 2025", RELEASE)]:
+        got = checked(f"<h1>Widget 7B</h1><p>Widget 7B is small.</p><p>{quote}</p>", quote,
+                      facet=facet)
+        assert outcome(got) == ABOUT_OTHER, quote
+    both = "Widget 7B and Gizmo 3 have a context window of 128,000 tokens."
+    assert outcome(checked(f"<p>{both}</p>", both)) == ABOUT_BOTH
+    row = table(["Gizmo 3", "Context window", "256,000"])
+    assert outcome(checked(row, "Context window | 256,000")) == ABOUT_OTHER
+    # a label and its number, a month and a word that never begins a name are no names
+    assert proves(checked("<p>Max Output 8,192 tokens</p>", "Max Output 8,192 tokens",
+                          facet=OUTPUT), 8192)
+    assert proves(checked("<p>Input Context 128K</p>", "Input Context 128K"), 128000)
+    assert proves(checked("<p>Released March 5, 2026</p>", "Released March 5, 2026",
+                          facet=RELEASE), "2026-03-05")
+    assert proof._unlisted_name("See Table 2, Step 3 and Section 4.1 of Part 2", ctx()) is False
+    assert proof._unlisted_name("Sep 17: Widget 7B released", ctx()) is False
+    assert proof._unlisted_name("Compare it with Gizmo 3.", ctx()) is True
+    assert proof._unlisted_name("Compare it with Gizmo 3.", ctx(others=("Gizmo 3",))) is False
+    # an unlisted name in a heading between the naming place and the value: D22 (b) refuses
+    # the heading for its unknown words, as it does "For Gizmo 3:"
+    under = f"<h2>Widget 7B</h2><h3>Next to Gizmo 3</h3><p>{WINDOW}</p>"
+    assert outcome(checked(under, WINDOW)) == ABOUT_BOTH
+
+
+def test_d3_another_models_name_joined_to_more_or_as_an_id() -> None:
+    for heading in ("Gizmo 3-Mini", "Super-Gizmo 3", "Gizmo 3.5", "acme/gizmo-3"):
+        got = checked(f"<h2>{heading}</h2><p>Context window: 64,000 tokens</p>",
+                      "Context window: 64,000 tokens", others=("Gizmo 3",))
+        assert outcome(got) == ABOUT_OTHER, heading
+    for line in ("acme/gizmo-spark context window: 64,000 tokens",
+                 "gizmo-spark context window: 64,000 tokens",
+                 "Gizmo Spark-Mini context window: 64,000 tokens"):
+        got = checked(f"<p>{line}</p>", line, others=("Gizmo Spark",))
+        assert outcome(got) == ABOUT_OTHER, line
+    under = "<h2>Widget 7B</h2><p>Context window: 64,000 tokens</p>"
+    assert proves(checked(under, "Context window: 64,000 tokens", others=("Gizmo 3",)), 64000)
+
+
+def test_d4_more_ways_a_name_is_joined_to_more() -> None:
+    for heading in ("Widget 7B+", "widget-7b/mini", "Widget 7B (mini)", "Widget 7B (base)",
+                    "Widget 7B (Preview)", "Widget 7B [Pro]", "Widget 7B (v2)"):
+        got = checked(f"<h2>{heading}</h2><p>Context window: 64,000 tokens</p>",
+                      "Context window: 64,000 tokens")
+        assert outcome(got) == ABOUT_OTHER, heading
+    line = "Widget 7B+ context window: 64,000 tokens"
+    assert outcome(checked(f"<p>{line}</p>", line)) == ABOUT_OTHER
+    # a bracket that opens with anything else joins nothing
+    plain = f"<h2>Widget 7B (128K context)</h2><p>{WINDOW}</p>"
+    assert proves(checked(plain, WINDOW), 128000)
+
+
+@pytest.mark.parametrize("quote", [
+    "Our flagship has a context window of 256,000 tokens.",
+    "Its big brother has a context window of 256,000 tokens.",
+    "Its bigger brother has a context window of 256,000 tokens.",
+    "Its little brother has a context window of 256,000 tokens.",
+    "The follow-up has a context window of 256,000 tokens.",
+    "The follow up has a context window of 256,000 tokens.",
+    "The newer model has a context window of 256,000 tokens.",
+    "The older model has a context window of 256,000 tokens.",
+])
+def test_d5_more_words_that_point_at_another_model(quote: str) -> None:
+    body = f"<p>Widget 7B is our small model.</p><p>{quote}</p>"
+    assert outcome(checked(body, quote)) == ABOUT_BOTH
+    # where nothing but a neighbour names this model, the result stays no proof (A23)
+    assert outcome(checked(body, quote, title=MODELS)) == ABOUT_OTHER
+    same = "It has a context window of 128,000 tokens."
+    assert proves(checked(f"<p>Widget 7B is our small model.</p><p>{same}</p>", same), 128000)
+
+
+def test_d6_a_siblings_marker_near_a_model_noun() -> None:
+    quote = "The pro and mini versions have a 400,000 token context window."
+    one = f"<p>Widget 7B is our small model. {quote}</p>"
+    assert outcome(checked(one, quote)) == ABOUT_BOTH
+    apart = f"<p>Widget 7B is our small model.</p><p>{quote}</p>"
+    assert outcome(checked(apart, quote)) == ABOUT_OTHER
+    tier = "The pro-tier context window is 400,000 tokens."
+    assert outcome(checked(f"<p>{tier}</p>", tier)) == ABOUT_OTHER
+    for text, other in [("the pro and mini versions", True), ("the pro-tier limits", True),
+                        ("our pro or max models", True), ("a pro of the newest model", False),
+                        ("the pro, and every model", False), ("a pro at long documents", False),
+                        ("a pro. The model is small", False), ("pro | every model", False)]:
+        assert proof._naming(text, ctx())[1] is other, text
+    # a row names a model exactly when one of its cells does: the first row of a table with no
+    # header line is read as a header only then
+    first = table(["plan", "pro", "edition"], ["Context window", "128,000", ""])
+    assert proves(checked(first, "Context window | 128,000"), 128000)
+
+
+def test_d7_a_qualifier_before_a_qualified_noun() -> None:
+    plan = f"<p>Widget 7B costs less.</p><p>For the enterprise plan:</p><p>{BIGGER}</p>"
+    assert outcome(checked(plan, BIGGER)) == ABOUT_BOTH
+    assert outcome(checked(plan, BIGGER, title=MODELS)) == ABOUT_OTHER  # as before (A23)
+    for above in ("<p>Larger variant</p>", "<h3>Enterprise edition</h3>", "<h3>Free tier</h3>",
+                  "<p>Long-context version</p>"):
+        assert outcome(checked(f"<h2>Widget 7B</h2>{above}<p>{BIGGER}</p>", BIGGER)) == \
+            ABOUT_BOTH, above
+    line = "Widget 7B enterprise tier context window: 256,000 tokens"
+    assert outcome(checked(f"<p>{line}</p>", line)) == ABOUT_BOTH
+    # in a heading the name joined to "enterprise" is another model's name (D19)
+    assert outcome(checked(f"<h2>Widget 7B enterprise edition</h2><p>{BIGGER}</p>", BIGGER,
+                           title=MODELS)) == ABOUT_OTHER
+    # a neutral word before the noun, and "model", which is no qualified noun
+    for above in ("<h3>The current version</h3>", "<p>Our small model.</p>",
+                  "<p>The same limits on every plan.</p>"):
+        assert proves(checked(f"<h2>Widget 7B</h2>{above}<p>{WINDOW}</p>", WINDOW), 128000), above
+
+
+def test_d8_what_is_read_above_the_quote_only_to_refuse() -> None:
+    # (a) the nearest line above, whether or not it names a model
+    line = f"<h2>Widget 7B</h2><p>Its successor:</p><p>{BIGGER}</p>"
+    assert outcome(checked(line, BIGGER)) == ABOUT_BOTH
+    over = "<h2>Widget 7B</h2><p>Its successor:</p>" + \
+        table(["Context window", "256,000"], header=["Spec", "Value"])
+    assert outcome(checked(over, "Context window | 256,000", "Spec | Value")) == ABOUT_BOTH
+    # (b) a heading between the quote and the naming heading
+    heading = f"<h1>Widget 7B</h1><h2>The successor</h2><p>{BIGGER}</p>"
+    assert outcome(checked(heading, BIGGER)) == ABOUT_BOTH
+    # (c) a line that names a model in the opening text of a section above
+    opening = f"<h2>Widget 7B</h2><p>Widget 7B Pro</p><h3>Limits</h3><p>{BIGGER}</p>"
+    assert outcome(checked(opening, BIGGER)) == ABOUT_BOTH
+    top = f"<p>Widget 7B Pro</p><h3>Limits</h3><p>{BIGGER}</p>"
+    assert outcome(checked(top, BIGGER)) == ABOUT_BOTH
+    # a section that compares the model with a sibling ends at the next heading of its level
+    sibling = ("<h1>Widget 7B</h1><h2>Compare with Widget 7B Pro</h2><p>Faster.</p>"
+               f"<h2>Limits</h2><p>{WINDOW}</p>")
+    assert proves(checked(sibling, WINDOW), 128000)
+    plain = ("<h1>Widget 7B</h1><p>A small model.</p><h2>Limits</h2><p>See below.</p>"
+             f"<p>{WINDOW}</p>")
+    assert proves(checked(plain, WINDOW), 128000)
+
+
+def test_d9_the_line_below_may_refuse() -> None:
+    for below in ("(applies to Widget 7B Pro only)", "* Widget 7B Pro only",
+                  "† for the successor", "Note: Widget 7B Pro.", "Applies to Widget 7B Pro.",
+                  "Only on Widget 7B Pro.", "[Widget 7B Pro]", "Only on the enterprise plan."):
+        body = f"<h2>Widget 7B</h2><p>{BIGGER}</p><p>{below}</p>"
+        assert outcome(checked(body, BIGGER)) == ABOUT_BOTH, below
+    under = "<h2>Widget 7B</h2>" + table(["Context window", "256,000"], header=["Spec", "Value"]) \
+        + "<p>(applies to Widget 7B Pro only)</p>"
+    assert outcome(checked(under, "Context window | 256,000", "Spec | Value")) == ABOUT_BOTH
+    named = "Widget 7B context window: 256,000 tokens"
+    body = f"<p>{named}</p><p>(applies to Widget 7B Pro only)</p>"
+    assert outcome(checked(body, named)) == ABOUT_BOTH
+    # a note about this model, and a line that is no note
+    for below in ("(applies to Widget 7B only)", "Widget 7B Pro has more.", "(in tokens)"):
+        body = f"<h2>Widget 7B</h2><p>{WINDOW}</p><p>{below}</p>"
+        assert proves(checked(body, WINDOW), 128000), below
+
+
+def test_d10_more_places_are_asked_for_a_note_of_scale() -> None:
+    refuses = proof.RULES["tokens@1"].refuses
+    spec = proof._registry.default().facet(OUTPUT).proof
+    for plain in ("256,000", "256K", "8,192 tokens", "1.5M", "128 thousand"):
+        assert refuses(plain, spec) is False, plain
+    for note in ("x1000", "×1000 tokens", "1K = 1,000 tokens", "1M = 1,000,000 tokens"):
+        assert refuses(note, spec) is True, note
+    # (a) a cell outside the value's, also one that holds a digit
+    for scale, head in [("x1000", "Scale"), ("×1000 tokens", "Scale"),
+                        ("1K = 1,000 tokens", "Unit")]:
+        body = table(["Widget 7B", "128", scale], header=["Model", "Max output", head])
+        got = checked(body, "Widget 7B | 128", f"Model | Max output | {head}", facet=OUTPUT)
+        assert outcome(got) == READ, scale
+    assert outcome(checked(table(["Max output", "128", "x1000"]), "Max output | 128",
+                           facet=OUTPUT)) == READ
+    sizes = table(["Widget 7B", "256K", "8,192 tokens"],
+                  header=["Model", "Context window", "Max output"])
+    support = "Model | Context window | Max output"
+    assert proves(checked(sizes, "256K", support), 256000)
+    assert proves(checked(sizes, "8,192 tokens", support, facet=OUTPUT), 8192)
+    # (b) the first cell of the header over the row
+    compared = table(["Max output", "128", "256"],
+                     header=["Limits (K tokens)", "Widget 7B", "Widget 7B Pro"])
+    got = checked(compared, "Max output | 128", "Limits (K tokens) | Widget 7B | Widget 7B Pro",
+                  facet=OUTPUT)
+    assert outcome(got) == READ
+    labelled = table(["Max output", "128"], header=["Feature (K tokens)", "Value"])
+    assert outcome(checked(labelled, "Max output | 128", "Feature (K tokens) | Value",
+                           facet=OUTPUT)) == READ
+    first_row = table(["Spec (K tokens)", "Widget 7B"], ["Max output", "128"])
+    assert outcome(checked(first_row, "Max output | 128", facet=OUTPUT, title=MODELS)) == READ
+    # (c) the caption, a one-cell row above, the nearest heading above
+    rows = "<tr><th>Model</th><th>Max output</th></tr><tr><td>Widget 7B</td><td>128</td></tr>"
+    for caption, expected in [("Limits (K tokens)", READ), ("Limits", None)]:
+        got = checked(f"<table><caption>{caption}</caption>{rows}</table>", "Widget 7B | 128",
+                      "Model | Max output", facet=OUTPUT)
+        assert (outcome(got) == expected) if expected else proves(got, 128), caption
+    one_cell = table(["Unit: K tokens"], ["Max output", "128"])
+    assert outcome(checked(one_cell, "Max output | 128", facet=OUTPUT)) == READ
+    for heading, expected in [("Limits, in thousands of tokens", READ), ("Limits", None)]:
+        got = checked(f"<h2>{heading}</h2><table>{rows}</table>", "Widget 7B | 128",
+                      "Model | Max output", facet=OUTPUT)
+        assert (outcome(got) == expected) if expected else proves(got, 128), heading
+        # where the quote's line names no model the heading is read a step earlier, and its
+        # word "thousands" is no known word (D22 b): refused there, with the same reason
+        got = checked(f"<h2>{heading}</h2><p>Max output tokens: 128</p>",
+                      "Max output tokens: 128", facet=OUTPUT)
+        assert (outcome(got) == ABOUT_BOTH) if expected else proves(got, 128), heading
+
+
+def test_d11_the_relation_needs_a_whole_number() -> None:
+    body, quote = "<p>Max output tokens: 8,192</p>", "Max output tokens: 8,192"
+    for filed in (4096.0, "4096", "200000", 200000.5, True, [200000], {"value": 200000}):
+        got = checked(body, quote, facet=OUTPUT, related={CONTEXT: filed})
+        assert outcome(got) == ("failed", "sanity", "relation"), filed
+    for filed in (200000, 200000.0, 8192.0, None):
+        got = checked(body, quote, facet=OUTPUT, related={CONTEXT: filed})
+        assert proves(got, 8192), filed
+    window = checked("<p>Context window: 4,096 tokens</p>", "Context window: 4,096 tokens",
+                     related={OUTPUT: 8192.0})
+    assert outcome(window) == ("failed", "sanity", "relation")
+
+
+def test_d12_a_denial_beside_the_value() -> None:
+    head = ["Model", "Context window", "Max output tokens", "Notes"]
+    body = table(["Widget 7B", "128,000", "8,192", "Not available"], header=head)
+    for quote in ("Widget 7B | 128,000 | 8,192 | Not available", "Widget 7B | 128,000"):
+        assert outcome(checked(body, quote, " | ".join(head))) == READ, quote
+    # under a header that asks whether (E2); another column's "No" is that column's own value
+    for word in ("No", "Not here", "None", "N/A", "Unavailable", "Unsupported", "Disabled",
+                 "Never"):
+        body = table(["Widget 7B", "128,000", word],
+                     header=["Model", "Context window", "Supported"])
+        got = checked(body, "Widget 7B | 128,000", "Model | Context window | Supported")
+        assert outcome(got) == READ, word
+    # a cell under a fact's label is that fact's value, not a denial of this one
+    both = table(["Widget 7B", "Yes", "No"], header=["Model", "Streaming", "Batch API"])
+    support = "Model | Streaming | Batch API"
+    assert proves(checked(both, "Widget 7B | Yes | No", support, facet=STREAMING), True)
+    assert proves(checked(both, "Widget 7B | Yes | No", support, facet=BATCH), False)
+    plain = table(["Widget 7B", "128,000", "Small"], header=["Model", "Context window", "Extra"])
+    assert proves(checked(plain, "Widget 7B | 128,000", "Model | Context window | Extra"), 128000)
+
+
+def test_d13_a_row_with_no_header_is_one_statement() -> None:
+    not_ours = table(["Streaming", "Yes", "Not for Widget 7B"])
+    assert outcome(checked(not_ours, "Streaming | Yes", facet=STREAMING)) == READ
+    soon = table(["Input", "Text, image", "Coming soon"])
+    assert outcome(checked(soon, "Input | Text, image", facet=INPUT)) == READ
+    odd = table(["Max output", "8,192", "florb"])
+    assert outcome(checked(odd, "Max output | 8,192", facet=OUTPUT)) == READ
+    empty = table(["Max output", "128", ""])
+    assert proves(checked(empty, "Max output | 128", facet=OUTPUT), 128)
+    assert proves(checked(table(["Streaming", "Yes"]), "Streaming | Yes", facet=STREAMING), True)
+    # the label is still read only from the row's first cell
+    second = table(["Widget 7B", "Max output", "8,192"])
+    got = checked(second, "Widget 7B | Max output | 8,192", facet=OUTPUT)
+    assert got.status == "failed" and got.check == "read"
+
+
+def test_d14_the_first_cell_of_the_header_row_is_read_whole() -> None:
+    def under(first: str, facet: str = CONTEXT) -> Checked:
+        body = table(["Widget 7B", "1,000,000"], header=[first, "Context window"])
+        return checked(body, "Widget 7B | 1,000,000", f"{first} | Context window", facet=facet)
+
+    for first in ("Upcoming models", "Deprecated models", "Model (preview)", "Request",
+                  "Example request", "Average per request", "Model 2", "Parameter", "Field",
+                  "Argument"):
+        assert outcome(under(first)) == READ, first
+    for first in ("Model", "Models", "Name of the model", "Model name"):
+        assert proves(under(first), 1000000), first
+    blank = table(["Widget 7B", "1,000,000"], header=["", "Context window"])
+    assert proves(checked(blank, "Widget 7B | 1,000,000", "| Context window"), 1000000)
+    for first in ("Spec", "Specs", "Specification", "Feature", "Features", "Property",
+                  "Capability", "Capabilities", "Limit", "Limits"):
+        body = table(["Context window", "128,000"], header=[first, "Value"])
+        assert proves(checked(body, "Context window | 128,000", f"{first} | Value"), 128000), first
+    # "parameter" is known only where the fact is a yes or a no
+    listed = table(["input", "text"], header=["Parameter", "Type"])
+    assert outcome(checked(listed, "input | text", "Parameter | Type", facet=INPUT)) == READ
+    effort = table(["reasoning_effort", "✕"], header=["Parameter", "Widget 7B"])
+    assert proves(checked(effort, "reasoning_effort | ✕", "Parameter | Widget 7B", facet=EFFORT,
+                          title="docs.acme.example"), False)
+    for first in ("Field", "Fields", "Argument", "Arguments"):
+        body = table(["Streaming", "Yes"], header=[first, "Value"])
+        got = checked(body, "Streaming | Yes", f"{first} | Value", facet=STREAMING)
+        assert outcome(got) == READ, first
+    # a first cell that stands above the value is the value's own header cell: the rule reads
+    # that one whole (B10), with the fact's label known
+    for first, expected in [("Context window", None), ("Upcoming context window", READ),
+                            ("Context window (preview)", READ)]:
+        body = "<h2>Widget 7B</h2>" + table(["128,000", "8,192"], header=[first, "Max output"])
+        got = checked(body, "128,000", f"{first} | Max output")
+        assert (outcome(got) == expected) if expected else proves(got, 128000), first
+
+
+def test_d15_a_column_that_is_there_to_qualify() -> None:
+    def beside(cell: str, quote: str, head: str = "Notes") -> Checked:
+        body = table(["Widget 7B", "8,192", cell], header=["Model", "Max output", head])
+        return checked(body, quote, f"Model | Max output | {head}", facet=OUTPUT)
+
+    for cell in ("Broken", "Image input removed in v2", "1M in beta", "Not available", "2",
+                 "Fine-tuned", "See below"):
+        for quote in ("Widget 7B | 8,192", f"Widget 7B | 8,192 | {cell}"):
+            assert outcome(beside(cell, quote)) == READ, quote
+    for head in ("Note", "Status", "Availability", "Comments", "Comment", "Remarks", "Caveats",
+                 "Limitations", "Restrictions"):
+        assert outcome(beside("See below", "Widget 7B | 8,192", head)) == READ, head
+    for cell in ("Preview", "Beta", "GA", "Stable", "Generally available", "Available",
+                 "Active", "Current", "Latest", "New", "Yes", "(Preview)"):
+        assert proves(beside(cell, "Widget 7B | 8,192"), 8192), cell
+    assert proves(beside("Preview", "Widget 7B | 8,192 | Preview"), 8192)
+    # a column under any other header that is no fact's label is asked D10's and D12's questions
+    assert proves(beside("See below", "Widget 7B | 8,192", "Description"), 8192)
+    # but a "Tier" column narrows (D22 a), whether or not the quote covers its cell
+    assert outcome(beside("Max", "Widget 7B | 8,192", "Tier")) == ABOUT_BOTH
+
+
+def test_d16_two_columns_for_one_fact_cannot_tell() -> None:
+    twice = table(["Widget 7B", "Text", "Text, image"], header=["Model", "Input", "Input"])
+    for quote in ("Text, image", "Widget 7B | Text", "Widget 7B | Text | Text, image"):
+        got = checked(twice, quote, "Model | Input | Input", facet=INPUT)
+        assert outcome(got) == ("failed", "cannot_tell", "bound"), quote
+    compared = table(["Input", "Text", "Text, image"],
+                     header=["Spec", "Widget 7B", "Widget 7B Pro"])
+    got = checked(compared, "Input | Text", "Spec | Widget 7B | Widget 7B Pro", facet=INPUT)
+    assert proves(got, ["text"])
+    once = table(["Widget 7B", "Text, image", "Text"], header=["Model", "Input", "Output"])
+    assert proves(checked(once, "Text, image", "Model | Input | Output", facet=INPUT),
+                  ["image", "text"])
+
+
+def test_d17_on_a_row_with_no_header_the_value_stands_in_the_second_cell() -> None:
+    for cells in (["Context window", "-", "256,000"], ["Context window", "", "256,000"],
+                  ["Context window", "Model", "2026"], ["Context window", "Model", "256,000"]):
+        quote = re.sub(r"\s+", " ", " | ".join(cells))
+        assert outcome(checked(table(cells), quote)) == READ, quote
+    assert proves(checked(table(["Max output", "8,192"]), "Max output | 8,192", facet=OUTPUT),
+                  8192)
+    assert proves(checked(table(["Max output", "128", ""]), "Max output | 128", facet=OUTPUT), 128)
+    # a comparison table whose columns the check can name is unchanged
+    compared = table(["Spec", "Widget 7B Pro", "Widget 7B"],
+                     ["Context window", "256,000", "128,000"])
+    assert proves(checked(compared, "Context window | 256,000 | 128,000"), 128000)
+
+
+LISTED = NAMES + ("acme/widget-7b",)
+BOUND = ("failed", "cannot_tell", "bound")
+
+
+def test_d18_an_id_with_an_owner_is_this_models_only_when_listed() -> None:
+    own = "acme/widget-7b context window: 32K tokens"
+    assert outcome(checked(f"<p>{own}</p>", own)) == BOUND
+    assert proves(checked(f"<p>{own}</p>", own, names=LISTED), 32000)
+    small = "Context window: 8K tokens"
+    assert outcome(checked(f"<h2>acme/widget-7b</h2><p>{small}</p>", small)) == BOUND
+    assert proves(checked(f"<h2>acme/widget-7b</h2><p>{small}</p>", small, names=LISTED), 8000)
+    for owner in ("tinker-lab", "community", "quantized", "end-of-life"):
+        line = f"{owner}/widget-7b context window: 8K tokens"
+        for names in (NAMES, LISTED):
+            assert outcome(checked(f"<p>{line}</p>", line, names=names)) == BOUND, line
+            got = checked(f"<h2>{owner}/widget-7b</h2><p>{small}</p>", small, names=names)
+            assert outcome(got) == BOUND, owner
+    # in the title, and in the header of a comparison table
+    assert outcome(checked(f"<p>{small}</p>", small,
+                           title="tinker-lab/widget-7b - docs.acme.example")) == BOUND
+    compared = table(["Context window", "8K"], header=["Spec", "tinker-lab/widget-7b"])
+    assert outcome(checked(compared, "Context window | 8K", "Spec | tinker-lab/widget-7b",
+                           title=MODELS)) == BOUND
+    # no list of owner words is left
+    assert not hasattr(proof, "NOT_OWNER_PARTS") and not hasattr(proof, "NOT_OWNERS")
+    assert not hasattr(proof, "_owner_known")
+
+
+# ── three readings refuse less (E1 to E3); a name joined to a word the check does not know
+# is another model's (D19) ────────────────────────────────────────────────────────────────
+
+
+def test_e1_d1_leaves_a_comparison_table_alone() -> None:
+    head = ["Model", "Widget 7B", "Widget 7B Pro"]
+    body = table(["Context window", "128,000", "256,000"], ["Max output", "8,192", "16,384"],
+                 header=head)
+    assert proves(checked(body, "Context window | 128,000", " | ".join(head)), 128000)
+    assert proves(checked(body, "Max output | 8,192", " | ".join(head), facet=OUTPUT), 8192)
+    # the corner says what the columns are only where the row's first cell is the fact's label
+    tiers = ["Model", "Widget 7B context window", "Widget 7B Pro context window"]
+    body = table(["Enterprise", "256,000", "512,000"], header=tiers)
+    assert outcome(checked(body, "Enterprise | 256,000", " | ".join(tiers))) == ABOUT_BOTH
+    # and D1 is as it was where no header cell names a model
+    body = table(["Widget 7B", "128,000"], ["Gizmo 3", "256,000"],
+                 header=["Model", "Context window"])
+    assert outcome(checked(body, "Gizmo 3 | 256,000", "Model | Context window")) == ABOUT_OTHER
+    assert proves(checked(body, "Widget 7B | 128,000", "Model | Context window"), 128000)
+
+
+def test_e2_d12_asks_only_a_cell_under_a_header_that_asks_whether() -> None:
+    def beside(head: str, cell: str = "No") -> Checked:
+        body = table(["Widget 7B", "128,000", cell], header=["Model", "Context window", head])
+        return checked(body, "Widget 7B | 128,000", f"Model | Context window | {head}".strip())
+
+    assert proof.STATUS_HEADERS == proof.NOTE_HEADERS + (
+        "supported", "available", "enabled", "included", "access", "ga", "public")
+    # another column's cell is that column's own value
+    for head in ("Fine-tuning", "Vision", "Extra", "Batch API", "Is available"):
+        assert proves(beside(head), 128000), head
+    vision = table(["Widget 7B", "Yes", "Not supported"], header=["Model", "Streaming", "Vision"])
+    assert proves(checked(vision, "Widget 7B | Yes", "Model | Streaming | Vision",
+                          facet=STREAMING), True)
+    compared = table(["Streaming", "Yes", "No"], header=["Feature", "Widget 7B", "Widget 7B Pro"])
+    assert proves(checked(compared, "Streaming | Yes", "Feature | Widget 7B | Widget 7B Pro",
+                          facet=STREAMING), True)
+    # a header cell that asks whether, with marks or with nothing in it
+    for head in ("Supported", "Available", "Enabled", "Included", "GA", "Public",
+                 "Supported?", "Status", "Notes", "Availability", ""):
+        assert outcome(beside(head)) == READ, head
+        assert outcome(beside(head, "Not available")) == READ, head
+    # "Access" is a header that narrows as well (D22 a), which is asked first
+    assert outcome(beside("Access")) == ABOUT_BOTH
+    assert outcome(beside("Access", "Not available")) == ABOUT_BOTH
+    for head in ("Supported", "Available", "Enabled", "Included", "Access", "Public", ""):
+        assert proves(beside(head, "Yes"), 128000), head
+    head = ["Model", "Context window", "Max output tokens", "Notes"]
+    body = table(["Widget 7B", "128,000", "8,192", "Not available"], header=head)
+    assert outcome(checked(body, "Widget 7B | 128,000", " | ".join(head))) == READ
+    # on a row with no header D12 is as it was
+    assert outcome(checked(table(["Context window", "128,000", "No"]),
+                           "Context window | 128,000")) == READ
+
+
+def test_e3_the_places_d10_added_are_asked_a_narrower_question() -> None:
+    def beside(head: str, cell: str) -> Checked:
+        body = table(["Widget 7B", "128,000", cell], header=["Model", "Context window", head])
+        return checked(body, "Widget 7B | 128,000", f"Model | Context window | {head}")
+
+    # (a) a cell with a digit is asked for a note of scale and no more
+    for head, cell in [("Input price", "$3.00 / 1M tokens"), ("Speed", "85 tokens/sec"),
+                       ("Rate limit", "500 requests"), ("Max output", "200,000 (beta)"),
+                       ("Input price", "$3.00")]:
+        assert proves(beside(head, cell), 128000), cell
+    for head, cell in [("Scale", "x1000"), ("Scale", "×1000 tokens"),
+                       ("Unit", "1K = 1,000 tokens")]:
+        assert outcome(beside(head, cell)) == READ, cell
+    # a cell with no digit is asked in full, as before (A18)
+    for cell in ("characters", "K tokens", "planned", "deprecated"):
+        assert outcome(beside("Extra", cell)) == READ, cell
+    # (b) the header's first cell
+    compared = table(["Max output", "128", "256"],
+                     header=["Limits (K tokens)", "Widget 7B", "Widget 7B Pro"])
+    assert outcome(checked(compared, "Max output | 128",
+                           "Limits (K tokens) | Widget 7B | Widget 7B Pro", facet=OUTPUT)) == READ
+    # (c) the line above the table and the nearest heading: scale, and a status word
+    head = ["Model", "Context window", "Max output tokens"]
+    rows = table(["Widget 7B", "128,000", "8,192"], header=head)
+    for above in ("<p>Prices are per 1M tokens.</p>", "<h2>Pricing</h2>",
+                  "<h2>About the models</h2>", "<h2>Default limits</h2>",
+                  "<h2>Model parameters</h2>", "<p>All sizes are approximate.</p>"):
+        assert proves(checked(above + rows, "Widget 7B | 128,000", " | ".join(head)), 128000), above
+    # a heading with a word the check does not know is refused once the value is read (G2)
+    got = checked("<h2>Plans and limits</h2>" + rows, "Widget 7B | 128,000", " | ".join(head))
+    assert outcome(got) == ABOUT_BOTH
+    for above in ("<h2>Upcoming changes</h2>", "<h2>Deprecated features</h2>",
+                  "<h2>Limits, in thousands of tokens</h2>", "<p>Coming soon:</p>",
+                  "<h2>Legacy models</h2>", "<p>No longer offered.</p>"):
+        got = checked(above + rows, "Widget 7B | 128,000", " | ".join(head))
+        assert outcome(got) == READ, above
+    priced = table(["Widget 7B", "128,000", "$3.00"],
+                   header=["Model", "Context window", "Input price"])
+    assert proves(checked("<h2>Pricing</h2>" + priced, "Widget 7B | 128,000",
+                          "Model | Context window | Input price"), 128000)
+    one_cell = table(["Retired models"], ["Context window", "128,000"])
+    assert outcome(checked(one_cell, "Context window | 128,000")) == READ
+    # the status word is asked for every rule, the note of scale only where a size is read
+    line = "Widget 7B supports streaming."
+    for heading, expected in [("Deprecated features", READ), ("Upcoming changes", READ),
+                              ("About the models", None), ("Limits ×1000", None),
+                              # a word the check does not know, asked once the value is read (G2)
+                              ("Limits (K tokens)", ABOUT_BOTH)]:
+        got = checked(f"<h2>{heading}</h2><p>{line}</p>", line, facet=STREAMING)
+        assert (outcome(got) == expected) if expected else proves(got, True), heading
+    assert set(proof.STATUS_WORDS) < set(proof.QUALIFIERS)
+    assert proof.STATUS_WORDS == (
+        "planned", "coming soon", "soon", "upcoming", "roadmap", "not yet", "future", "expected",
+        "scheduled", "tentative", "proposed", "tbd", "tba", "tbc",
+        "deprecated", "retired", "removed", "discontinued", "sunset", "legacy", "no longer",
+        "previously", "formerly", "dropped", "broken", "withdrawn", "suspended", "paused",
+        "end of life", "eol")
+
+
+def test_d19_a_name_joined_to_an_unknown_word_is_another_models() -> None:
+    def under(heading: str) -> Checked:
+        return checked(f"<h2>{heading}</h2><p>{WINDOW}</p>", WINDOW, title=MODELS)
+
+    for heading in ("Widget 7B Realtime", "Widget 7B realtime", "Widget 7B for teams",
+                    "Widget 7B on Cloud Nine", "Quantized Widget 7B", "Fine-tuning Widget 7B",
+                    "Widget 7B 128K", "Widget 7B Realtime API", "WIDGET 7B REALTIME",
+                    # a sign on the name and a character a reader does not see are looked through
+                    "Widget 7B™ Realtime", "Widget 7B\u200bRealtime", "Widget 7B \u00adRealtime",
+                    # so is any capitalised word before it, a lab's name too: the check has no
+                    # list that tells "Acme" from "Quantized". The next four are true pages
+                    # REFUSED BY DESIGN until phase 4 passes the lab's name in ``ctx.names``;
+                    # when it does, these assertions flip.
+                    "Acme Widget 7B", "Acme® Widget 7B", "İstanbul Widget 7B",
+                    "Re\u0301sume\u0301 Widget 7B"):
+        assert outcome(under(heading)) == ABOUT_OTHER, heading
+    for heading in ("Widget 7B and Widget 7B Realtime", "Widget 7B Realtime and Widget 7B"):
+        assert outcome(under(heading)) == ABOUT_BOTH, heading
+    for heading in ("Widget 7B overview", "Widget 7B Model Card", "About Widget 7B",
+                    "Introducing Widget 7B", "The Widget 7B model", "Widget 7B family",
+                    "Widget 7B: our fastest model", "Widget 7B", "Widget 7B (128K context)",
+                    "Widget 7B context window", "Widget 7B - limits", "the new Widget 7B",
+                    "fine-tuned for Widget 7B", "Widget 7B™", "Widget 7B® overview",
+                    "Widget 7B's limits", "Models: Widget 7B", "die straße Widget 7B"):
+        assert proves(under(heading), 128000), heading
+    # the title's own segment
+    got = checked(f"<p>{WINDOW}</p>", WINDOW, title="Widget 7B Realtime - docs.acme.example")
+    assert outcome(got) == ABOUT_OTHER
+    got = checked(f"<p>{WINDOW}</p>", WINDOW, title="Widget 7B Model Card | Acme Docs")
+    assert proves(got, 128000)
+    # a lead line: with the heading that names this model, nothing says which is meant
+    item = f"<ul><li>{WINDOW}</li></ul>"
+    for lead in ("Widget 7B Realtime", "Widget 7B Realtime has these limits:",
+                 "Widget 7B for teams:"):
+        got = checked(f"<h2>Widget 7B</h2><p>{lead}</p>{item}", WINDOW)
+        assert outcome(got) == ABOUT_BOTH, lead
+    for lead in ("Widget 7B has these limits:", "Widget 7B Limits"):
+        got = checked(f"<h2>Widget 7B</h2><p>{lead}</p>{item}", WINDOW)
+        assert proves(got, 128000), lead
+    # the lead line of a section above (D8 c) is a lead line too
+    for opening, expected in [("Widget 7B Realtime is our speech model.", ABOUT_BOTH),
+                              ("Widget 7B is our fastest model.", None)]:
+        got = checked(f"<p>{opening}</p><h2>Limits</h2><p>{WINDOW}</p>", WINDOW)
+        assert (outcome(got) == expected) if expected else proves(got, 128000), opening
+    # the quote's own line is not D19's: the rule reads it whole
+    own = "Widget 7B Realtime context window: 128,000 tokens"
+    assert outcome(checked(f"<p>{own}</p>", own)) == READ
+    # a name that the line sets against another is refused as before, whatever joins it (A23)
+    got = checked(f"<p>Unlike Widget 7B:</p><p>{BIGGER}</p>", BIGGER, title=MODELS)
+    assert outcome(got) == ABOUT_BOTH
+    # the two lists are pinned word for word in the F3 test
+    # "turns": the corpus case denial-for-an-embedding-model, a true case that was proved
+    # before D19 and is proved with it
+    embed = ("<h1>Widget 7B Embed</h1><p>Widget 7B Embed turns text into vectors.</p>"
+             "<p>Streaming: not supported</p>")
+    got = check_answer(ans("Streaming: not supported"),
+                       page(embed, "Widget 7B Embed | Acme docs"),
+                       ctx(STREAMING, names=("Widget 7B Embed", "widget-7b-embed"),
+                           others=("Widget 7B Pro", "widget-7b-pro")))
+    assert proves(got, False)
+
+
+# ── four readings refuse less (F1 to F4); six refuse more (D20 to D24, and more of D9 and
+# D10) ──────────────────────────────────────────────────────────────────────────────────────
+
+PRICED = ["Model", "Context window", "Input price"]
+
+
+def test_f1_a_rates_unit_is_no_note_of_scale() -> None:
+    def beside(cell: str, head: str = "Input price") -> Checked:
+        body = table(["Widget 7B", "128,000", cell], header=["Model", "Context window", head])
+        return checked(body, "Widget 7B | 128,000", f"Model | Context window | {head}")
+
+    for cell in ("$3.00 per million tokens", "$3 / M tokens", "$3.00 / million tokens",
+                 "$0.003 per thousand tokens", "$3.00/M tokens", "$0.50 per K tokens"):
+        assert proves(beside(cell), 128000), cell
+    rows = table(["Widget 7B", "128,000", "$3.00"], header=PRICED)
+    for note in ("Prices are per million tokens.", "Prices per thousand tokens.",
+                 "Prices in $ per M tokens"):
+        got = checked(f"<p>{note}</p>" + rows, "Widget 7B | 128,000", " | ".join(PRICED))
+        assert proves(got, 128000), note
+        # as a heading its words are asked once the value is read: "per" is no known word (G2)
+        got = checked(f"<h2>{note}</h2>" + rows, "Widget 7B | 128,000", " | ".join(PRICED))
+        assert outcome(got) == ABOUT_BOTH, note
+        captioned = rows.replace("<table>", f"<table><caption>{note}</caption>")
+        assert proves(checked(captioned, "Widget 7B | 128,000", " | ".join(PRICED)), 128000), note
+    # a note of scale refuses as before
+    for note in ("All sizes in thousands of tokens.", "Limits (K tokens)", "Unit: K tokens"):
+        for above in (f"<p>{note}</p>", f"<h2>{note}</h2>"):
+            got = checked(above + rows, "Widget 7B | 128,000", " | ".join(PRICED))
+            assert outcome(got) == READ, above
+    assert outcome(beside("K tokens", "Unit")) == READ
+    assert outcome(beside("in thousands (1 = 1,000)", "Unit")) == READ
+    # the narrower question only: the full one still takes a rate's unit for a note of scale
+    spec = proof._registry.default().facet(CONTEXT).proof
+    for text in ("per million tokens", "$3 / M tokens"):
+        assert proof._tokens_refuses(text, spec) and not proof._tokens_scale(text, spec), text
+    assert proof._tokens_scale("in millions, per request", spec)
+
+
+def test_f2_another_models_name_is_not_found_inside_a_longer_word() -> None:
+    line = "Widget 7B maximum output tokens: 8,192"
+    got = checked(f"<h2>Widget 7B</h2><p>{line}</p>", line, facet=OUTPUT,
+                  title="Widget 7B - docs.acme.example", others=("Widget 7B Max",))
+    assert proves(got, 8192)
+    item = f"<ul><li>{WINDOW}</li></ul>"
+    for lead in ("Widget 7B provides these limits:", "Widget 7B produces text.",
+                 "Widget 7B processes text and images."):
+        got = checked(f"<h2>Widget 7B</h2><p>{lead}</p>{item}", WINDOW)
+        assert proves(got, 128000), lead
+    got = checked(f"<h2>Widget 7B</h2><p>Widget 7B Pro provides these limits:</p>{item}", WINDOW)
+    assert outcome(got) == ABOUT_BOTH
+    assert proof._naming("Widget 7B provides:", ctx()) == (True, False, False)
+    with_max = ctx(others=("Widget 7B Max",))
+    assert proof._naming("Widget 7B maximum", with_max) == (True, False, False)
+    # a digit or a mark after it is a match as before
+    for text in ("Widget 7B Pro2", "Widget 7B Pro-X", "Widget 7B Pro.", "Widget 7B Pro"):
+        assert proof._naming(text, ctx())[1] is True, text
+        got = checked(f"<h2>Widget 7B</h2><p>{text} has these limits:</p>{item}", WINDOW)
+        assert outcome(got) == ABOUT_BOTH, text
+    # the loop over this model's own names is as before: joined to a letter, it is another's
+    assert proof._naming("Widget 7Bs", ctx())[:2] == (False, True)
+
+
+def test_f3_d19s_lists_grow_and_one_word_leaves() -> None:
+    def under(heading: str) -> Checked:
+        return checked(f"<h2>{heading}</h2><p>{WINDOW}</p>", WINDOW, title=MODELS)
+
+    for heading in ("Widget 7B Technical Specifications", "Widget 7B Rate Limits",
+                    "Widget 7B Key Features", "Widget 7B Usage", "Announcing Widget 7B",
+                    "Widget 7B at a glance", "Widget 7B At A Glance", "Widget 7B Changelog",
+                    "Inside Widget 7B", "Hello Widget 7B"):
+        assert proves(under(heading), 128000), heading
+    got = checked(f"<p>{WINDOW}</p>", WINDOW, title="Widget 7B Highlights | Acme Docs")
+    assert proves(got, 128000)
+    item = f"<ul><li>{WINDOW}</li></ul>"
+    for lead in ("Widget 7B ships with these limits:", "Widget 7B delivers these limits:"):
+        assert proves(checked(f"<h2>Widget 7B</h2><p>{lead}</p>{item}", WINDOW), 128000), lead
+    # "at" left the list: a host's copy is another model's name
+    for heading in ("Widget 7B at Acme Cloud", "Widget 7B at a host", "Widget 7B at scale",
+                    "Widget 7B at a glances"):
+        assert outcome(under(heading)) == ABOUT_OTHER, heading
+    # three of the words that stay out on purpose
+    for heading in ("Widget 7B Developer", "Widget 7B Deep Research", "Run Widget 7B locally"):
+        assert outcome(under(heading)) == ABOUT_OTHER, heading
+    # the lists, word for word; after them each word added because a proved page needs it
+    assert proof.AFTER_NAME == (
+        "overview", "model", "card", "specifications", "specification", "specs", "spec",
+        "details", "features", "capabilities", "limits", "pricing", "api", "reference",
+        "documentation", "docs", "summary", "information", "info", "family", "parameters",
+        "properties", "release", "quickstart", "guide", "faq", "is", "has", "supports",
+        "offers", "provides", "includes", "can", "does", "accepts", "uses", "was", "will",
+        "comes", "handles", "returns", "lets", "also", "now", "and", "or",
+        "technical", "tech", "key", "rate", "highlights", "usage", "benchmarks", "performance",
+        "introduction", "description", "limitations", "basics", "launch", "announcement",
+        "availability", "datasheet", "faqs", "notes", "facts", "profile", "prices", "costs",
+        "billing", "quotas", "modalities", "safety", "evaluation", "results", "status",
+        "support", "license", "terms", "general", "quick", "changelog", "updates",
+        "ships", "gives", "brings", "delivers", "excels", "understands", "reads", "balances",
+        "sets", "gets", "powers", "answers", "became", "takes", "generates", "produces",
+        "processes", "outputs", "scores", "achieves", "combines") + ADDED_AFTER_NAME
+    assert proof.BEFORE_NAME == (
+        "the", "about", "introducing", "meet", "using", "with", "for", "of", "to", "in", "on",
+        "our", "new", "what", "is", "why", "and", "from", "by", "use", "try", "get", "see",
+        "announcing", "inside", "understanding", "exploring", "explore", "discover", "hello")
+
+
+#: The words D19's first list gained under C2, each named with the page that needs it:
+#: "turns" for the corpus case denial-for-an-embedding-model (see the D19 test).
+ADDED_AFTER_NAME = ("turns",)
+
+
+def test_f4_more_first_header_cells() -> None:
+    for first in ("Model ID", "Model IDs", "API model name", "Model family", "Model families"):
+        body = table(["widget-7b", "128,000"], ["widget-7b-pro", "256,000"],
+                     header=[first, "Context window"])
+        got = checked(body, "widget-7b | 128,000", f"{first} | Context window")
+        assert proves(got, 128000), first
+    # D15: a free-text note beside the value refuses
+    body = table(["Widget 7B", "128,000", "Fastest model"],
+                 header=["Model", "Context window", "Notes"])
+    assert outcome(checked(body, "Widget 7B | 128,000", "Model | Context window | Notes")) == READ
+
+
+def test_d20_a_bracket_directly_beside_the_name_is_looked_into() -> None:
+    def under(heading: str) -> Checked:
+        return checked(f"<h2>{heading}</h2><p>{WINDOW}</p>", WINDOW, title=MODELS)
+
+    for heading in ("Widget 7B (Realtime)", "Widget 7B [Quantized]", "Widget 7B (fine-tuned)",
+                    "(Quantized) Widget 7B", "[Quantized] Widget 7B", "Widget 7B(Realtime)",
+                    # marks inside the bracket are looked through for its first or last word
+                    "Widget 7B (*Realtime*)", "Widget 7B ((Realtime))", "(Realtime!) Widget 7B",
+                    # the price: "new" is no word that may follow the name
+                    "Widget 7B (new)"):
+        assert outcome(under(heading)) == ABOUT_OTHER, heading
+    for heading in ("Widget 7B (128K context)", "Widget 7B (widget-7b)", "Widget 7B (latest)",
+                    "Widget 7B overview (updated June 2026)",
+                    "Widget 7B: a fast model for everyday work", "(The new) Widget 7B",
+                    "Widget 7B (overview)", "(widget-7b) Widget 7B", "Widget 7B (~128K context)",
+                    "Widget 7B ()"):
+        assert proves(under(heading), 128000), heading
+    for title, expected in [("Widget 7B (Realtime) - docs.acme.example", ABOUT_OTHER),
+                            ("Widget 7B - Acme Docs", None), ("Widget 7B (latest) | Acme", None)]:
+        got = checked(f"<p>{WINDOW}</p>", WINDOW, title=title)
+        assert (outcome(got) == expected) if expected else proves(got, 128000), title
+    lead = "<h2>Widget 7B</h2><p><strong>Widget 7B (Realtime)</strong></p>"
+    got = checked(f"{lead}<ul><li>{WINDOW}</li></ul>", WINDOW,
+                  title="Widget 7B - docs.acme.example")
+    assert outcome(got) == ABOUT_BOTH
+
+
+def test_d21_one_model_two_values_in_one_table() -> None:
+    def rows(head: str, *pairs: tuple[str, str]) -> str:
+        return table(*(["Widget 7B", cell, value] for cell, value in pairs),
+                     header=["Model", head, "Context window"])
+
+    two = rows("Setting", ("Default", "128,000"), ("With the beta header", "1,000,000"))
+    support = "Model | Setting | Context window"
+    got = checked(two, "Widget 7B | With the beta header | 1,000,000", support)
+    assert outcome(got) == ABOUT_BOTH
+    assert checked(two, "Widget 7B | Default | 128,000", support).status == "failed"
+    # a row for each plan: both rows are refused
+    plans = rows("Plan", ("Free", "8,000"), ("Enterprise", "256,000"))
+    for quote in ("Widget 7B | Free | 8,000", "Widget 7B | Enterprise | 256,000"):
+        assert outcome(checked(plans, quote, "Model | Plan | Context window")) == ABOUT_BOTH, quote
+    # a second row that gives this model no second value: the same value, words in place of
+    # a value, another model's row
+    same = rows("Endpoint", ("chat", "128,000"), ("completions", "128,000"))
+    support = "Model | Endpoint | Context window"
+    assert proves(checked(same, "Widget 7B | chat | 128,000", support), 128000)
+    words = rows("Endpoint", ("chat", "128,000"), ("completions", "see the docs"))
+    assert proves(checked(words, "Widget 7B | chat | 128,000", support), 128000)
+    other = table(["Widget 7B", "June 2026", "128,000"], ["Widget 7B Pro", "June 2026", "256,000"],
+                  header=["Model", "Released", "Context window"])
+    got = checked(other, "Widget 7B | June 2026 | 128,000", "Model | Released | Context window")
+    assert proves(got, 128000)
+    # a first cell equal to the quote's row's, where the columns are the models
+    head = ["Spec", "Widget 7B", "Widget 7B Pro"]
+    twice = table(["Context window", "128,000", "256,000"],
+                  ["Context window", "200,000", "512,000"],
+                  ["Max output", "8,192", "16,384"], header=head)
+    assert outcome(checked(twice, "Context window | 128,000", " | ".join(head))) == ABOUT_BOTH
+    once = table(["Context window", "128,000", "256,000"], ["Max output", "8,192", "16,384"],
+                 header=head)
+    assert proves(checked(once, "Context window | 128,000", " | ".join(head)), 128000)
+    # the same for a yes or a no
+    feature = table(["Widget 7B", "chat", "Yes"], ["Widget 7B", "batch", "No"],
+                    header=["Model", "Endpoint", "Streaming"])
+    got = checked(feature, "Widget 7B | chat | Yes", "Model | Endpoint | Streaming",
+                  facet=STREAMING)
+    assert outcome(got) == ABOUT_BOTH
+
+
+def test_d22a_a_column_that_narrows() -> None:
+    def beside(cell: str, head: str = "Plan") -> Checked:
+        body = table(["Widget 7B", cell, "256,000"], ["Widget 7B Pro", cell, "512,000"],
+                     header=["Model", head, "Context window"])
+        return checked(body, f"Widget 7B | {cell} | 256,000", f"Model | {head} | Context window")
+
+    assert proof.NARROWING_HEADERS == proof.QUALIFIED_NOUNS + (
+        "subscription", "access", "mode", "option", "provider", "platform", "host", "region",
+        "deployment", "quantization")
+    assert outcome(beside("Enterprise")) == ABOUT_BOTH
+    assert outcome(beside("Extended", "Tier")) == ABOUT_BOTH
+    standard = table(["Widget 7B", "Standard", "128,000"],
+                     header=["Model", "Plan", "Context window"])
+    got = checked(standard, "Widget 7B | Standard | 128,000", "Model | Plan | Context window")
+    assert proves(got, 128000)
+    for head in proof.NARROWING_HEADERS:
+        assert outcome(beside("Enterprise", head.title())) == ABOUT_BOTH, head
+    # whether or not the quote covers the cell
+    def last(cell: str) -> Checked:
+        body = table(["Widget 7B", "256,000", cell], header=["Model", "Context window", "Plan"])
+        return checked(body, "Widget 7B | 256,000", "Model | Context window | Plan")
+
+    assert outcome(last("Enterprise")) == ABOUT_BOTH
+    # a dash, or neutral words and marks
+    for cell in ("Standard", "All", "(any)", "-", "—", "The standard", "–"):
+        assert proves(last(cell), 256000), cell
+    # a row with an empty cell binds to no header, as before: the rule's "empty" is not reached
+    assert outcome(last("")) == BOUND
+    assert proves(beside("Standard"), 256000)
+    # C2: "yes" under "Access", which is a status header too. The E2 test's "Access | Yes"
+    # beside a value proved before D22; under any other narrowing header "yes" does not pass
+    assert proof.ACCESS_FREE == ("yes",)
+    assert proves(beside("Yes", "Access"), 256000)
+    for head in ("Plan", "Quantization", "Subscription"):
+        assert outcome(beside("Yes", head)) == ABOUT_BOTH, head
+
+
+def test_d22b_a_heading_between_must_be_made_of_known_words() -> None:
+    def under(sub_heading: str) -> Checked:
+        body = f"<h2>Widget 7B</h2><h3>{sub_heading}</h3><p>{BIGGER}</p>"
+        return checked(body, BIGGER, title=MODELS)
+
+    for heading in ("Enterprise", "Extended context", "Free", "Realtime", "Long context",
+                    "128K", "Team"):
+        assert outcome(under(heading)) == ABOUT_BOTH, heading
+    for heading in ("Limits", "Technical details", "Model card", "Changelog", "2026 updates",
+                    "About the models", "Context window", "Widget 7B limits", "Standard",
+                    # C2: the pair D7 lets through, for the D7 test's "The current version"
+                    "The current version", "The standard tier"):
+        assert proves(under(heading), 256000), heading
+    # a qualified noun with no neutral word before it is no known word
+    for heading in ("Version 2", "Plans", "Tier"):
+        assert outcome(under(heading)) == ABOUT_BOTH, heading
+    # when only the title names the model, every ancestor heading is read
+    title = "Widget 7B - docs.acme.example"
+    got = checked(f"<h2>Enterprise</h2><p>{BIGGER}</p>", BIGGER, title=title)
+    assert outcome(got) == ABOUT_BOTH
+    got = checked(f"<h1>Enterprise</h1><h2>Limits</h2><p>{BIGGER}</p>", BIGGER, title=title)
+    assert outcome(got) == ABOUT_BOTH
+    got = checked(f"<h1>Model card</h1><h2>Limits</h2><p>{WINDOW}</p>", WINDOW, title=title)
+    assert proves(got, 128000)
+    # a tier's section ends at the next heading of its level: the limits are the model's own
+    body = f"<h2>Widget 7B</h2><h3>Enterprise</h3><p>x</p><h3>Limits</h3><p>{WINDOW}</p>"
+    assert proves(checked(body, WINDOW, title=MODELS), 128000)
+
+
+def test_d22c_a_short_lead_in_must_be_made_of_known_words() -> None:
+    def after(lead: str) -> Checked:
+        body = f"<h2>Widget 7B</h2><p>{lead}</p><ul><li>{WINDOW}</li></ul>"
+        return checked(body, WINDOW, title="Widget 7B - docs.acme.example")
+
+    for lead in ("For Gizmo 3:", "Enterprise customers:", "Long context:", "Via the Batch API:",
+                 "Enterprise\uff1a", "Enterprise:\u200b"):
+        assert outcome(after(lead)) == ABOUT_BOTH, lead
+    for lead in ("Key limits:", "Limits:", "The model has the following limits:",
+                 "For Widget 7B:", "Enterprise customers get more.",
+                 "Long context is one of the five things to know:"):
+        assert proves(after(lead), 128000), lead
+
+
+def test_d9_more_notes_below_and_the_word_only() -> None:
+    def below(note: str, line: str = BIGGER) -> Checked:
+        body = f"<h2>Widget 7B</h2><p>{line}</p><p>{note}</p>"
+        return checked(body, line, title="Widget 7B - docs.acme.example")
+
+    for note in ("Applies only to Widget 7B Pro.", "Footnote: Enterprise plan only.",
+                 "(Enterprise only)", "¹ Enterprise plan only.", "Footnotes: enterprise only",
+                 "* Enterprise only", "Note: paid plans only."):
+        assert outcome(below(note)) == ABOUT_BOTH, note
+    for note in ("* See the pricing page for current prices.", "See the pricing page for costs.",
+                 "Widget 7B also supports streaming.", "(applies to Widget 7B only)",
+                 "Note: Widget 7B only.", "¹ See the pricing page."):
+        assert proves(below(note, WINDOW), 128000), note
+
+
+def test_d10d_a_note_of_scale_directly_below() -> None:
+    head = ["Model", "Max output"]
+    rows = table(["Widget 7B", "128"], ["Widget 7B Pro", "256"], header=head)
+    got = checked(rows + "<p>* in thousands of tokens</p>", "Widget 7B | 128", " | ".join(head),
+                  facet=OUTPUT)
+    assert outcome(got) == READ
+    last = table(["Widget 7B", "128"], ["Values in K tokens"], header=head)
+    assert outcome(checked(last, "Widget 7B | 128", " | ".join(head), facet=OUTPUT)) == READ
+    line = "Max output: 128"
+    got = checked(f"<h2>Widget 7B</h2><p>{line}</p><p>(in thousands of tokens)</p>", line,
+                  facet=OUTPUT)
+    assert outcome(got) == READ
+    # the scale question and no more
+    priced = table(["Widget 7B", "128,000", "$3.00"], header=PRICED)
+    for note in ("Prices are per million tokens.", "All prices are approximate.",
+                 "Planned changes are listed in the changelog."):
+        got = checked(priced + f"<p>{note}</p>", "Widget 7B | 128,000", " | ".join(PRICED))
+        assert proves(got, 128000), note
+    small = table(["Widget 7B", "512"], header=head)
+    got = checked(small + "<p>See the pricing page for costs.</p>", "Widget 7B | 512",
+                  " | ".join(head), facet=OUTPUT)
+    assert proves(got, 512)
+    # a one-cell row above the quote's row is E3's, one below it is this rule's; neither a rate
+    rate = table(["Widget 7B", "128,000", "$3.00"], ["Prices per thousand tokens"], header=PRICED)
+    assert proves(checked(rate, "Widget 7B | 128,000", " | ".join(PRICED)), 128000)
+
+
+def test_d24_an_id_joined_to_more_by_a_colon_or_an_at_sign() -> None:
+    def under(heading: str, names: tuple[str, ...] = NAMES) -> Checked:
+        return checked(f"<h2>{heading}</h2><p>{WINDOW}</p>", WINDOW, title=MODELS,
+                       names=names)
+
+    for heading in ("widget-7b:q4", "widget-7b@tinker-lab", "tinker-lab:widget-7b",
+                    "tinker-lab@widget-7b", "Widget 7B:q4"):
+        assert outcome(under(heading)) == ABOUT_OTHER, heading
+    for heading in ("widget-7b: overview", "Widget 7B:", "widget-7b", "Overview: widget-7b",
+                    "widget-7b @ Acme"):
+        assert proves(under(heading), 128000), heading
+    # the whole joined form is this model's when it is one of its names
+    for joined in ("widget-7b:q4", "tinker-lab:widget-7b", "widget-7b@tinker-lab"):
+        assert proves(under(joined, names=NAMES + (joined,)), 128000), joined
+    # on the quote's own line too (it extends D4)
+    line = "widget-7b:q4 context window: 128,000 tokens"
+    assert outcome(checked(f"<p>{line}</p>", line, title=MODELS)) == ABOUT_OTHER
+    # a header cell so joined is no column of ours, and it chooses no other column either (C1)
+    head = ["Spec", "widget-7b:q4", "widget-7b"]
+    body = table(["Context window", "32,000", "128,000"], header=head)
+    got = checked(body, "Context window | 32,000 | 128,000", " | ".join(head))
+    assert got.status == "failed"
+
+
+def test_d21b_one_label_two_values_in_a_table_with_no_header_row() -> None:
+    def bare(*rows: tuple[str, ...]) -> str:
+        return "<h2>Widget 7B</h2>" + table(*rows)
+
+    twice = bare(("Context window", "128,000"), ("Context window", "256,000"))
+    for quote in ("Context window | 128,000", "Context window | 256,000"):
+        assert outcome(checked(twice, quote, title=MODELS)) == ABOUT_BOTH, quote
+    named = table(("Widget 7B context window", "128,000"),
+                  ("Widget 7B context window", "256,000"))
+    got = checked(named, "Widget 7B context window | 128,000", title=MODELS)
+    assert outcome(got) == ABOUT_BOTH
+    # "reads the same": case, spacing and marks apart
+    for first in ("CONTEXT WINDOW", "Context  window", "Context window:", "Context window."):
+        marked = bare(("Context window", "128,000"), (first, "256,000"))
+        got = checked(marked, "Context window | 128,000", title=MODELS)
+        assert outcome(got) == ABOUT_BOTH, first
+    # a second row that gives no second value: the same value written another way, words in
+    # place of a value, another label
+    for first, cell in (("Context window", "128K"), ("Context window", "see the docs"),
+                        ("Max output", "8,192")):
+        other = bare(("Context window", "128,000"), (first, cell))
+        assert proves(checked(other, "Context window | 128,000", title=MODELS), 128000), cell
+    facts = table(("Widget 7B context window", "128,000"), ("Widget 7B max output", "8,192"))
+    assert proves(checked(facts, "Widget 7B context window | 128,000", title=MODELS), 128000)
+    # the value's position: the cell the value was read from, whatever the quote covers
+    wide = bare(("Context window", "128,000", "tokens"), ("Context window", "256,000", "tokens"))
+    for quote in ("Context window | 128,000 | tokens", "Context window | 128,000"):
+        assert outcome(checked(wide, quote, title=MODELS)) == ABOUT_BOTH, quote
+    # the same for a yes or a no
+    feature = bare(("Streaming", "Yes"), ("Streaming", "No"))
+    got = checked(feature, "Streaming | Yes", facet=STREAMING, title=MODELS)
+    assert outcome(got) == ABOUT_BOTH
+    feature = bare(("Streaming", "Yes"), ("Batch API", "No"))
+    assert proves(checked(feature, "Streaming | Yes", facet=STREAMING, title=MODELS), True)
+
+
+def test_d9_a_note_names_this_model_only_where_step_4_would() -> None:
+    def below(note: str, line: str = BIGGER) -> Checked:
+        body = f"<h2>Widget 7B</h2><p>{line}</p><p>{note}</p>"
+        return checked(body, line, title="Widget 7B - docs.acme.example")
+
+    # D19 and D20: the name joined to an unknown word, or with one in a bracket beside it
+    for note in ("* Widget 7B (Realtime) only", "* Widget 7B Realtime only",
+                 "* Widget 7B [Quantized] only", "Note: (Quantized) Widget 7B only."):
+        assert outcome(below(note)) == ABOUT_BOTH, note
+    for note in ("* Widget 7B only", "* Applies to Widget 7B.", "(applies to Widget 7B only)",
+                 "Note: Widget 7B only.", "* Widget 7B (128K context) only"):
+        assert proves(below(note, WINDOW), 128000), note
+
+
+def test_d22_at_a_glance_is_known_in_a_heading_and_a_lead_in() -> None:
+    def under(sub_heading: str) -> Checked:
+        body = f"<h2>Widget 7B</h2><h3>{sub_heading}</h3><p>{WINDOW}</p>"
+        return checked(body, WINDOW, title=MODELS)
+
+    def after(lead: str) -> Checked:
+        body = f"<h2>Widget 7B</h2><p>{lead}</p><ul><li>{WINDOW}</li></ul>"
+        return checked(body, WINDOW, title="Widget 7B - docs.acme.example")
+
+    for heading in ("At a glance", "AT A GLANCE", "Limits at a glance"):
+        assert proves(under(heading), 128000), heading
+    for lead in ("At a glance:", "Limits at a glance:"):
+        assert proves(after(lead), 128000), lead
+    # as after a name (F3): not when a letter, a digit or a hyphen follows, and no other "at"
+    for heading in ("At a glancer", "At a glance2", "At a glance-view", "At scale", "A glance"):
+        assert outcome(under(heading)) == ABOUT_BOTH, heading
+    for lead in ("At a glance-view:", "At scale:"):
+        assert outcome(after(lead)) == ABOUT_BOTH, lead
+
+
+def test_d22c_counts_a_word_as_d19_does() -> None:
+    def after(lead: str) -> Checked:
+        body = f"<h2>Widget 7B</h2><p>{lead}</p><p>{BIGGER}</p>"
+        return checked(body, BIGGER, title="Widget 7B - docs.acme.example")
+
+    # letters and digits joined by hyphens are one word, so each of these is four words or
+    # fewer and is asked
+    for lead in ("With the long-context option:", "The model's long-context limits:",
+                 "For fine-tuned open-weight builds:", "With opt-in long-context access:",
+                 "With prompt-caching turned on:"):
+        assert outcome(after(lead)) == ABOUT_BOTH, lead
+    # a lead-in of known words, and a whole sentence above the value, are the model's own
+    for lead in ("Key limits:", "Limits:", "The model has the following limits:",
+                 "Here are the up-to-date limits:"):
+        assert proves(after(lead), 256000), lead
+    for text, count in (("with the long-context option:", 4), ("fine-tuning", 1),
+                        ("what's new", 2), ("pay-as-you-go", 1), ("a - b", 2), ("- _ :", 0),
+                        ("long- context", 2), ("128k-token window", 2), ("", 0)):
+        assert proof._count_words(text) == count, text
+
+
+def test_d14_a_slash_between_words_in_the_first_header_cell_is_a_mark() -> None:
+    def under(first: str) -> Checked:
+        body = "<h2>Widget 7B</h2>" + table(["Widget 7B", "128,000"],
+                                            header=[first, "Context window"])
+        return checked(body, "Widget 7B | 128,000", f"{first} | Context window")
+
+    for first in ("Model / version", "Model/version", "Model / ID", "Model family / tier",
+                  "Model /version"):
+        assert proves(under(first), 128000), first
+    # a slash does not make an unknown word known, and it is a mark only between two words
+    for first in ("Model / region", "Model/region", "Region / model", "Model / 2", "/ Model",
+                  "Model /", "Model // version"):
+        assert outcome(under(first)) == READ, first
+    # and nowhere else: a cell beside the value under a note's header is read as before
+    head = ["Model", "Context window", "Status"]
+    body = table(["Widget 7B", "128,000", "Preview/beta"], header=head)
+    assert outcome(checked(body, "Widget 7B | 128,000", " | ".join(head))) == READ
+
+
+def test_d25_one_model_two_values_outside_a_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    own = "Widget 7B - docs.acme.example"
+    top = "<h2>Widget 7B</h2>"
+    output = "Max output: 8,192 tokens"
+    # two lines give this model two values: refused from either line
+    for title, body in (
+            (own, f"{top}<p>{WINDOW}</p><p>{BIGGER}</p>"),
+            (own, f"{top}<h3>Standard</h3><p>{WINDOW}</p><h3>Batch</h3><p>{BIGGER}</p>"),
+            (own, f"{top}<ul><li>{WINDOW}</li><li>{output}</li><li>{BIGGER}</li></ul>"),
+            (own, f"<h2>Standard</h2><p>{WINDOW}</p><h2>Batch</h2><p>{BIGGER}</p>"),
+            (MODELS, f"{top}<p>{WINDOW}</p><p>Some text.</p><p>{BIGGER}</p>")):
+        for quote in (WINDOW, BIGGER):
+            assert outcome(checked(body, quote, title=title)) == ABOUT_BOTH, (body, quote)
+    first = "Widget 7B has a context window of 128,000 tokens."
+    second = "Widget 7B has a context window of 256,000 tokens."
+    body = f"<p>{first}</p><h2>Notes</h2><p>{second}</p>"
+    for quote in (first, second):
+        assert outcome(checked(body, quote, title=MODELS)) == ABOUT_BOTH, quote
+    # whatever line the quote is on: a row of a table, and the other value on a text line
+    head = ["Spec", "Value"]
+    body = top + table(["Context window", "128,000"], header=head) + f"<p>{BIGGER}</p>"
+    assert outcome(checked(body, "Context window | 128,000", "Spec | Value")) == ABOUT_BOTH
+    # the same for a yes or a no
+    body = f"{top}<p>Supports streaming.</p><p>Streaming: No</p>"
+    assert outcome(checked(body, "Supports streaming.", facet=STREAMING)) == ABOUT_BOTH
+    # the same value written another way, and another fact's line, are no second value
+    for other in ("Context window: 128K tokens", output, "Some text with 256,000 in it."):
+        body = f"{top}<p>{WINDOW}</p><p>{other}</p>"
+        assert proves(checked(body, WINDOW, title=own), 128000), other
+    # a value that is not this model's is no second value of it: under another model's
+    # heading, in a section that names no model, beside another model's name, or planned
+    small = "Context window: 32,000 tokens"
+    others = OTHERS + ("Gizmo 3",)
+    body = f"{top}<p>{WINDOW}</p><h2>Gizmo 3</h2><p>{small}</p>"
+    assert proves(checked(body, WINDOW, title=MODELS, others=others), 128000)
+    body = f"<p>{WINDOW}</p><h2>Gizmo 3</h2><p>{small}</p>"
+    assert proves(checked(body, WINDOW, title=own, others=others), 128000)
+    body = f"{top}<p>{WINDOW}</p><h2>Changelog</h2><p>{small}</p>"
+    assert proves(checked(body, WINDOW, title=MODELS), 128000)
+    for other in ("Widget 7B Pro context window: 256,000 tokens",
+                  "Context window: 256,000 tokens (planned)"):
+        body = f"{top}<p>{WINDOW}</p><p>{other}</p>"
+        assert proves(checked(body, WINDOW, title=own), 128000), other
+    # the result keeps the quote's span and the rule, and no value
+    got = checked(f"{top}<p>{WINDOW}</p><p>{BIGGER}</p>", BIGGER, title=own)
+    assert (got.rule, got.value, [s.role for s in got.spans]) == ("tokens@1", None, ["quote"])
+    # the cost: only a line from which the rule reads another value is checked in full. Of
+    # 5,000 lines, half of them with a number, none is.
+    calls: list[Answer] = []
+    inner = proof._check
+
+    def counted(*args: Any) -> Checked:
+        calls.append(args[0])
+        return inner(*args)
+
+    monkeypatch.setattr(proof, "_check", counted)
+    filler = "".join(f"<p>Up to {n} a minute.</p><p>Some text.</p>" for n in range(2500))
+    twice = "<p>Context window: 128K tokens</p>"
+    body = f"{top}<p>{WINDOW}</p>{filler}{twice}"
+    shown = page(body, own)
+    assert len(shown.lines) > 5000 and not shown.truncated
+    assert proves(checked(body, WINDOW, title=own), 128000)
+    assert len(calls) == 1
+    calls.clear()
+    assert outcome(checked(f"{top}<p>{WINDOW}</p>{filler}<p>{BIGGER}</p>", WINDOW,
+                           title=own)) == ABOUT_BOTH
+    assert len(calls) == 2
+    # the second look reads the page as the reader was shown it, up to the cut of a long page
+    calls.clear()
+    past = "".join(f"<p>Up to {n} requests in every minute.</p><p>Some more text.</p>"
+                   for n in range(2500))
+    cut = f"{top}<p>{WINDOW}</p>{past}<p>{BIGGER}</p>"
+    assert page(cut, own).truncated
+    assert proves(checked(cut, WINDOW, title=own), 128000)
+    assert len(calls) == 1
+    # however many lines are checked, a line above them is asked once whether it names a model
+    calls.clear()
+    asked: list[str] = []
+    names = proof._names_a_model
+
+    def counting(text: str, model: Context) -> bool:
+        asked.append(text)
+        return names(text, model)
+
+    monkeypatch.setattr(proof, "_names_a_model", counting)
+    many = "".join(f"<p>Context size: {n + 1}K</p><p>Some text.</p>" for n in range(200))
+    body = f"{top}<p>{WINDOW}</p><h2>Gizmo 3</h2>{many}"
+    assert proves(checked(body, WINDOW, title=own, others=others), 128000)
+    assert len(calls) == 200  # the quote, and each of the 200 lines but "Context size: 128K"
+    assert len(asked) <= 2 * len(page(body, own).lines)
+
+
+# ── the page as the check is given it, and what stands around a value ───────────────────
+
+
+@pytest.mark.parametrize("facet, body, quotes, support", [
+    (CONTEXT, "<p>Context window: 128000<sup>1</sup></p>",
+     ("Context window: 1280001", "Context window: 128000 1", "Context window: 128000"), ()),
+    (OUTPUT, table(["Max output tokens", "4096<sup>1</sup>"], header=["Spec", "Value"]),
+     ("Max output tokens | 40961", "Max output tokens | 4096 1", "Max output tokens | 4096"),
+     ("Spec | Value",)),
+    (OUTPUT, "<p>Max output tokens: 8192<a href='#fn1'>2</a></p>",
+     ("Max output tokens: 81922", "Max output tokens: 8192 2", "Max output tokens: 8192"), ()),
+    (RELEASE, "<p>Released March 1<sup>2</sup>, 2026</p>",
+     ("Released March 12, 2026", "Released March 1 2, 2026", "Released March 1"), ()),
+])
+def test_g1_a_mark_after_a_number_is_never_part_of_it(facet, body, quotes, support) -> None:
+    for quote in quotes:
+        got = checked(body, quote, *support, facet=facet, title="Widget 7B - docs.acme.example")
+        assert got.status == "failed" and got.value is None, quote
+    # the words as a tag joined them are on no line
+    got = checked(body, quotes[0], *support, facet=facet, title="Widget 7B - docs.acme.example")
+    assert outcome(got) == ("failed", "no_proof", "on_page")
+
+
+def test_g1_a_tag_around_a_number_or_before_a_letter_changes_nothing() -> None:
+    own = "Widget 7B - docs.acme.example"
+    bold = "<p>Context window: <b>128,000</b> tokens</p>"
+    assert proves(checked(bold, "Context window: 128,000 tokens", title=own), 128000)
+    first = "<p><b>128,000</b> tokens context window</p>"
+    assert proves(checked(first, "128,000 tokens context window", title=own), 128000)
+    day = "<p>Released March 1<sup>st</sup>, 2026</p>"
+    assert proves(checked(day, "Released March 1st, 2026", facet=RELEASE, title=own),
+                  "2026-03-01")
+
+
+ROWS_OF_MODELS = table(["Widget 7B", "256,000"], ["Gizmo 3", "64,000"],
+                       header=["Model", "Context window"])
+NAMED = "Widget 7B has a context window of 256,000 tokens."
+
+
+def test_g2_the_nearest_heading_above_a_line_that_names_the_model() -> None:
+    def under(heading: str) -> Checked:
+        return checked(f"<h1>Models</h1><h2>{heading}</h2>" + ROWS_OF_MODELS,
+                       "Widget 7B | 256,000", "Model | Context window", title=MODELS,
+                       others=OTHERS + ("Gizmo 3",))
+
+    for heading in ("Enterprise", "Realtime", "Fine-tuning", "Long-context beta",
+                    "Provisioned throughput", "Widget 7B Enterprise", "Plans and limits",
+                    "Prices are per million tokens."):
+        assert outcome(under(heading)) == ABOUT_BOTH, heading
+    # a heading made of words the check knows, model names among them
+    for heading in ("Models", "Available models", "Model overview", "Rate limits", "Pricing",
+                    "Token limits", "Technical specifications", "Widget 7B and Gizmo 3",
+                    "Widget 7B", "Limits at a glance"):
+        assert proves(under(heading), 256000), heading
+    # in prose, and over a table whose columns are the models
+    own = "Widget 7B - docs.acme.example"
+    body = f"<h1>Widget 7B</h1><h2>Enterprise</h2><p>{NAMED}</p>"
+    assert outcome(checked(body, NAMED, title=own)) == ABOUT_BOTH
+    assert proves(checked(f"<h1>Widget 7B</h1><h2>Limits</h2><p>{NAMED}</p>", NAMED, title=own),
+                  256000)
+    head = ["Spec", "Widget 7B", "Widget 7B Pro"]
+    compared = table(["Context window", "256,000", "512,000"], header=head)
+    got = checked("<h2>Enterprise</h2>" + compared, "Context window | 256,000", " | ".join(head),
+                  title=MODELS)
+    assert outcome(got) == ABOUT_BOTH
+    got = checked("<h2>Limits</h2>" + compared, "Context window | 256,000", " | ".join(head),
+                  title=MODELS)
+    assert proves(got, 256000)
+    # an earlier refusal keeps its reason: the rule is asked only once the value is read
+    got = checked(f"<h1>Widget 7B</h1><h2>Enterprise</h2><p>{NAMED} Roughly.</p>",
+                  f"{NAMED} Roughly.", title=own)
+    assert outcome(got) == READ
+
+
+def test_g2_a_short_lead_in_above_a_line_that_names_the_model() -> None:
+    def after(lead: str, tail: str = ROWS_OF_MODELS) -> Checked:
+        quote, support = ("Widget 7B | 256,000", ("Model | Context window",)) \
+            if tail is ROWS_OF_MODELS else (NAMED, ())
+        return checked(f"<h1>Models</h1><p>{lead}</p>" + tail, quote, *support, title=MODELS,
+                       others=OTHERS + ("Gizmo 3",))
+
+    for lead in ("With the long-context beta:", "Enterprise customers:",
+                 "For fine-tuned models:", "Widget 7B Enterprise:",
+                 "With the Widget 7B long-context beta:"):
+        assert outcome(after(lead)) == ABOUT_BOTH, lead
+        assert outcome(after(lead, f"<p>{NAMED}</p>")) == ABOUT_BOTH, lead
+    # known words, a line that ends with no colon, and a line of more than four words
+    for lead in ("Key limits:", "The models:", "Widget 7B and Gizmo 3:",
+                 "Enterprise customers get more.",
+                 "Long context is one of the five things to know:"):
+        assert proves(after(lead), 256000), lead
+        assert proves(after(lead, f"<p>{NAMED}</p>"), 256000), lead
+
+
+def test_g2_the_nearest_one_cell_row_above_the_quotes_row() -> None:
+    head = ["Model", "Context window"]
+    others = OTHERS + ("Gizmo 3",)
+
+    def models(*one_cell: str) -> Checked:
+        rows = [[cell] for cell in one_cell] + [["Widget 7B", "256,000"], ["Gizmo 3", "64,000"]]
+        return checked(table(*rows, header=head), "Widget 7B | 256,000", " | ".join(head),
+                       title=MODELS, others=others)
+
+    def spec(*one_cell: str, header: list[str] | None = None) -> Checked:
+        rows = [[cell] for cell in one_cell] + [["Context window", "32,000"]]
+        support = () if header is None else (" | ".join(header),)
+        return checked("<h2>Widget 7B</h2>" + table(*rows, header=header),
+                       "Context window | 32,000", *support, title=MODELS)
+
+    # a line that names the model, and a line that names none
+    for cell in ("Enterprise", "Realtime", "Long-context beta"):
+        assert outcome(models(cell)) == ABOUT_BOTH, cell
+        assert outcome(spec(cell, header=["Spec", "Value"])) == ABOUT_BOTH, cell
+        assert outcome(spec(cell)) == ABOUT_BOTH, cell
+    for cell in ("Limits", "Model details", "Widget 7B"):
+        assert proves(models(cell), 256000), cell
+        assert proves(spec(cell, header=["Spec", "Value"]), 32000), cell
+    # the nearest one decides
+    assert outcome(models("Limits", "Enterprise")) == ABOUT_BOTH
+    assert proves(models("Enterprise", "Limits"), 256000)
+
+
+SPEC = ["Spec", "Value"]
+
+
+def test_d25_a_second_value_in_a_table() -> None:
+    own = "Widget 7B - docs.acme.example"
+    top = "<h1>Widget 7B</h1>"
+    small = table(["Context window", "128,000"], header=SPEC)
+    big = table(["Context window", "256,000"], header=SPEC)
+    others = OTHERS + ("Gizmo 3",)
+    # a line of text and a row of a table: refused from either
+    body = f"{top}<p>{WINDOW}</p>{big}"
+    assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH
+    assert outcome(checked(body, "Context window | 256,000", "Spec | Value", title=own)) \
+        == ABOUT_BOTH
+    # two tables, each with a row for the fact
+    for between in ("<p>More.</p>", "<h2>Details</h2>"):
+        body = f"{top}{small}{between}{big}"
+        for quote in ("Context window | 128,000", "Context window | 256,000"):
+            assert outcome(checked(body, quote, "Spec | Value", title=own)) == ABOUT_BOTH, quote
+    # two labels of the fact in one table
+    body = top + table(["Context window", "128,000"], ["Max input tokens", "200,000"], header=SPEC)
+    for quote in ("Context window | 128,000", "Max input tokens | 200,000"):
+        assert outcome(checked(body, quote, "Spec | Value", title=own)) == ABOUT_BOTH, quote
+    # two tables of models, each with a row for this model
+    head = ["Model", "Context window"]
+    body = table(["Widget 7B", "128,000"], ["Gizmo 3", "64,000"], header=head) + "<p>More.</p>" \
+        + table(["Widget 7B", "256,000"], header=head)
+    for quote in ("Widget 7B | 128,000", "Widget 7B | 256,000"):
+        got = checked(body, quote, "Model | Context window", title=MODELS, others=others)
+        assert outcome(got) == ABOUT_BOTH, quote
+    # a line of text, and a row that names the model under the fact's header cell
+    body = f"{top}<p>{WINDOW}</p>" + table(["Widget 7B", "256,000"], header=head)
+    assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH
+    # a row with no header row over it, and a table whose columns are the models
+    body = f"{top}<p>{WINDOW}</p>" + table(["Context window", "256,000"])
+    assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH
+    compared = ["Spec", "Widget 7B", "Widget 7B Pro"]
+    body = table(["Context window", "128,000", "512,000"], header=compared) + "<p>More.</p>" \
+        + table(["Context window", "256,000", "512,000"], header=compared)
+    got = checked(body, "Context window | 128,000", " | ".join(compared), title=MODELS)
+    assert outcome(got) == ABOUT_BOTH
+    # the result keeps the quote's spans, the rule, and no value
+    got = checked(f"{top}{small}<p>More.</p>{big}", "Context window | 128,000", "Spec | Value",
+                  title=own)
+    assert (got.rule, got.value, [s.role for s in got.spans]) \
+        == ("tokens@1", None, ["quote", "header"])
+    # the same value in a table, another model's row, a row under another model's heading and
+    # another fact's row change nothing
+    same = table(["Context window", "128K"], header=SPEC)
+    assert proves(checked(f"{top}<p>{WINDOW}</p>{same}", WINDOW, title=own), 128000)
+    named = table(["Widget 7B", "128,000"], ["Gizmo 3", "64,000"], header=head)
+    assert proves(checked(f"{top}<p>{WINDOW}</p>{named}", WINDOW, title=own, others=others),
+                  128000)
+    got = checked(f"{top}<p>{WINDOW}</p>{named}", "Widget 7B | 128,000", "Model | Context window",
+                  title=own, others=others)
+    assert proves(got, 128000)
+    body = f"<h2>Widget 7B</h2><p>{WINDOW}</p><h2>Gizmo 3</h2>{big}"
+    assert proves(checked(body, WINDOW, title=MODELS, others=others), 128000)
+    output = table(["Max output tokens", "8,192"], header=SPEC)
+    assert proves(checked(f"{top}<p>{WINDOW}</p>{output}", WINDOW, title=own), 128000)
+
+
+def test_d25_each_line_is_checked_where_it_stands() -> None:
+    own = "Widget 7B - docs.acme.example"
+    top = "<h1>Widget 7B</h1>"
+    # the other value on two equal lines
+    body = f"{top}<p>{WINDOW}</p><h2>Summary</h2><p>{BIGGER}</p><h2>Details</h2><p>{BIGGER}</p>"
+    assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH
+    body = f"{top}<p>{WINDOW}</p><p>{BIGGER}</p><p>{BIGGER}</p>"
+    assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH
+    # the other value on a line whose words are part of the quote's line
+    for first, second in (("Input: Text", "Input: Text, image"),
+                          ("Input: Text, image", "Input: Text")):
+        body = f"{top}<p>{first}</p><p>{second}</p>"
+        got = checked(body, "Input: Text, image", facet=INPUT, title=own)
+        assert outcome(got) == ABOUT_BOTH, first
+    # the same value on two equal lines changes nothing
+    body = f"{top}<p>{WINDOW}</p><p>Context size: 128K</p><p>Context size: 128K</p>"
+    assert proves(checked(body, WINDOW, title=own), 128000)
+
+
+def test_d21_two_rows_whose_first_cells_differ_by_a_mark() -> None:
+    own = "Widget 7B - docs.acme.example"
+    head = ["Model", "Context window"]
+    for mark in ("*", "†", " ‡", "**", " (*)", ":"):
+        # under a header row, whichever row comes first
+        for rows in ((["Context window", "128,000"], [f"Context window{mark}", "256,000"]),
+                     ([f"Context window{mark}", "256,000"], ["Context window", "128,000"])):
+            body = table(*rows, header=SPEC)
+            got = checked(body, "Context window | 128,000", "Spec | Value", title=own)
+            assert outcome(got) == ABOUT_BOTH, mark
+            got = checked(body, f"Context window{mark} | 256,000", "Spec | Value", title=own)
+            assert got.status == "failed" and got.value is None, mark
+            # and with no header row
+            got = checked(table(*rows), "Context window | 128,000", title=own)
+            assert outcome(got) == ABOUT_BOTH, mark
+        # the same in a table of models
+        for rows in ((["Widget 7B", "128,000"], [f"Widget 7B{mark}", "256,000"]),
+                     ([f"Widget 7B{mark}", "256,000"], ["Widget 7B", "128,000"])):
+            body = table(*rows, header=head)
+            got = checked(body, "Widget 7B | 128,000", "Model | Context window", title=MODELS)
+            assert outcome(got) == ABOUT_BOTH, mark
+            got = checked(body, f"Widget 7B{mark} | 256,000", "Model | Context window",
+                          title=MODELS)
+            assert got.status == "failed" and got.value is None, mark
+    # the same value beside a mark changes nothing
+    body = table(["Context window", "128,000"], ["Context window*", "128K"], header=SPEC)
+    assert proves(checked(body, "Context window | 128,000", "Spec | Value", title=own), 128000)
+    body = table(["Widget 7B", "128,000"], ["Widget 7B†", "128K"], header=head)
+    got = checked(body, "Widget 7B | 128,000", "Model | Context window", title=MODELS)
+    assert proves(got, 128000)
+
+
+def test_g3_the_second_look_checks_a_bounded_number_of_lines(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    assert proof.MAX_OTHER_LINES == 400
+    own = "Widget 7B - docs.acme.example"
+    top = "<h2>Widget 7B</h2>"
+    others = OTHERS + ("Gizmo 3",)
+    calls: list[Answer] = []
+    inner = proof._check
+
+    def counted(*args: Any) -> Checked:
+        calls.append(args[0])
+        return inner(*args)
+
+    monkeypatch.setattr(proof, "_check", counted)
+
+    def body(count: int, last: str = "") -> str:
+        # each line gives another model another size: the check refuses it at its heading
+        many = "".join(f"<p>Context size: {n + 1}K</p>" for n in range(count))
+        return f"{top}<p>{WINDOW}</p><h2>Gizmo 3</h2>{many}{last}"
+
+    # as many lines as the bound: each is checked, and the quote is proved
+    assert proves(checked(body(400), WINDOW, title=own, others=others), 128000)
+    assert len(calls) == 400  # the quote, and each of the 400 lines but "Context size: 128K"
+    calls.clear()
+    assert proves(checked(body(401), WINDOW, title=own, others=others), 128000)
+    assert len(calls) == 401
+    # one more: the quote is refused, and no line past the bound is checked
+    calls.clear()
+    assert outcome(checked(body(402), WINDOW, title=own, others=others)) == ABOUT_BOTH
+    assert len(calls) == 401
+    calls.clear()
+    got = checked(body(5000), WINDOW, title=own, others=others)
+    assert outcome(got) == ABOUT_BOTH and got.value is None
+    assert (got.rule, [s.role for s in got.spans]) == ("tokens@1", ["quote"])
+    assert len(calls) == 401
+    # rows count as lines do
+    calls.clear()
+    rows = table(*(["Context size", f"{n + 1}K"] for n in range(500)), header=SPEC)
+    got = checked(f"{top}<p>{WINDOW}</p><h2>Gizmo 3</h2>{rows}", WINDOW, title=own, others=others)
+    assert outcome(got) == ABOUT_BOTH and len(calls) == 401
+    # a second value among the lines checked decides before the bound does
+    calls.clear()
+    got = checked(body(5000).replace(f"<p>{WINDOW}</p>", f"<p>{WINDOW}</p><p>{BIGGER}</p>"),
+                  WINDOW, title=own, others=others)
+    assert outcome(got) == ABOUT_BOTH and len(calls) == 2
+    # a line or a row that names another model needs no check, however many there are
+    calls.clear()
+    named = "".join(f"<p>Gizmo 3 has a context size of {n + 1}K.</p>" for n in range(1000))
+    assert proves(checked(f"{top}<p>{WINDOW}</p>{named}", WINDOW, title=own, others=others),
+                  128000)
+    assert len(calls) == 1
+    calls.clear()
+    listed = table(["Widget 7B", "128,000"], *(["Gizmo 3", f"{n + 1},000"] for n in range(1000)),
+                   header=["Model", "Context window"])
+    got = checked(listed, "Widget 7B | 128,000", "Model | Context window", title=MODELS,
+                  others=others)
+    assert proves(got, 128000) and len(calls) == 1
+
+
+def test_g3_many_lines_that_only_the_last_step_refuses_are_bounded() -> None:
+    labels = ("Context size", "Token context", "Input context", "Context length", "Context window")
+    lines = "".join(f"<p>{label}: {n}</p>" for label in labels for n in range(1, 881))
+    body = f"<h1>Widget 7B</h1><p>{WINDOW}</p>{lines}"
+    shown = page(body)
+    assert len(shown.lines) == 4402 and not shown.truncated
+    began = time.monotonic()
+    got = check_answer(ans(WINDOW), shown, ctx())
+    assert time.monotonic() - began < 10
+    assert outcome(got) == ABOUT_BOTH
+
+
+def test_d25_rows_that_give_two_more_values_are_a_second_value() -> None:
+    own = "Widget 7B - docs.acme.example"
+    top = "<h1>Widget 7B</h1>"
+    head = ["Model", "Context window"]
+    others = OTHERS + ("Gizmo 3",)
+    more = (["Context window", "256,000"], ["Context window", "512,000"])
+    # a line of text, and a table whose rows give two more values
+    for rows in (table(*more, header=SPEC), table(*more)):
+        for body in (f"{top}<p>{WINDOW}</p>{rows}", f"{top}{rows}<p>{WINDOW}</p>"):
+            assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH, body
+    # a line of text, and a table that gives its value and one more, under a mark too
+    for label in ("Context window", "Context window*"):
+        for rows in (table(["Context window", "128,000"], [label, "256,000"], header=SPEC),
+                     table([label, "256,000"], ["Context window", "128,000"], header=SPEC),
+                     table(["Context window", "128,000"], [label, "256,000"])):
+            body = f"{top}<p>{WINDOW}</p>{rows}"
+            assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH, body
+    # a row, and another table whose rows give two more values
+    body = top + table(["Context window", "128,000"], header=SPEC) + "<h2>Limits</h2>" \
+        + table(*more, header=SPEC)
+    assert outcome(checked(body, "Context window | 128,000", "Spec | Value", title=own)) \
+        == ABOUT_BOTH
+    # the same in tables of models
+    line = "Widget 7B has a context window of 128,000 tokens."
+    twice = table(["Widget 7B", "256,000"], ["Widget 7B", "512,000"], ["Gizmo 3", "64,000"],
+                  header=head)
+    got = checked(f"<p>{line}</p>{twice}", line, title=MODELS, others=others)
+    assert outcome(got) == ABOUT_BOTH
+    both = table(["Widget 7B", "128,000"], ["Widget 7B", "256,000"], header=head)
+    got = checked(f"<p>{line}</p>{both}", line, title=MODELS, others=others)
+    assert outcome(got) == ABOUT_BOTH
+    body = table(["Widget 7B", "128,000"], header=head) + "<h2>Details</h2>" \
+        + table(["Widget 7B", "256,000"], ["Widget 7B", "512,000"], header=head)
+    got = checked(body, "Widget 7B | 128,000", "Model | Context window", title=MODELS,
+                  others=others)
+    assert outcome(got) == ABOUT_BOTH
+    # rows that give the quote's value, however they write it, are no second value
+    same = table(["Context window", "128,000"], ["Context window", "128K"],
+                 ["Context window*", "128,000 tokens"], header=SPEC)
+    assert proves(checked(f"{top}<p>{WINDOW}</p>{same}", WINDOW, title=own), 128000)
+    # and rows under another model's heading give this model nothing
+    body = f"<h2>Widget 7B</h2><p>{WINDOW}</p><h2>Gizmo 3</h2>" + table(*more, header=SPEC)
+    assert proves(checked(body, WINDOW, title=MODELS, others=others), 128000)
+
+
+def test_g2_a_word_above_another_statement_hides_no_second_value() -> None:
+    own = "Widget 7B - docs.acme.example"
+    top = "<h1>Widget 7B</h1>"
+    named = "Widget 7B has a context window of 256,000 tokens."
+    head = ["Model", "Context window"]
+    for word in ("More", "Enterprise", "Long-context beta"):
+        # another line that names the model, under a heading and under a short lead-in
+        for above in (f"<h2>{word}</h2>", f"<p>{word}:</p>"):
+            body = f"{top}<p>{WINDOW}</p>{above}<p>{named}</p>"
+            assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH, body
+            assert outcome(checked(body, named, title=own)) == ABOUT_BOTH, body
+        # another row that names the model, under such a heading
+        body = table(["Widget 7B", "128,000"], header=head) + f"<h2>{word}</h2>" \
+            + table(["Widget 7B", "256,000"], header=head)
+        for quote in ("Widget 7B | 128,000", "Widget 7B | 256,000"):
+            got = checked(body, quote, "Model | Context window", title=MODELS)
+            assert outcome(got) == ABOUT_BOTH, body
+        # another row, under a one-cell row of its table
+        body = f"{top}<p>{WINDOW}</p>" + table([word], ["Context window", "256,000"], header=SPEC)
+        assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH, body
+    # the same value there is no second value
+    again = "Widget 7B has a context window of 128,000 tokens."
+    body = f"{top}<p>{WINDOW}</p><h2>More</h2><p>{again}</p>"
+    assert proves(checked(body, WINDOW, title=own), 128000)
+    body = f"{top}<p>{WINDOW}</p>" + table(["More"], ["Context window", "128K"], header=SPEC)
+    assert proves(checked(body, WINDOW, title=own), 128000)
+
+
+def test_g3_the_rows_read_beside_the_rows_checked_are_bounded() -> None:
+    assert proof.MAX_OTHER_ROWS == 2000
+    own = "Widget 7B - docs.acme.example"
+    # ten tables of 200 rows, one of them for the fact: beside each such row, its table's 200
+    one = table(["Context window", "128,000"],
+                *(["Requests per minute", str(n)] for n in range(199)), header=SPEC)
+    last = table(["Context window", "128,000"], header=SPEC)
+    full = f"<h1>Widget 7B</h1><p>{WINDOW}</p>" + one * 10
+    shown = page(full + last, title=own)
+    assert len(shown.lines) == 2014 and not shown.truncated
+    assert proof._shown(shown)[-1] == fold("Context window | 128,000")  # shown to the reader
+    assert proves(checked(full, WINDOW, title=own), 128000)
+    # one row more, in a table of its own: the answer is refused
+    assert outcome(checked(full + last, WINDOW, title=own)) == ABOUT_BOTH
+
+
+def test_g3_a_table_of_many_rows_for_the_fact_is_read_within_the_bound() -> None:
+    own = "Widget 7B - docs.acme.example"
+    rows = table(*(["Context window", "128,000"] for _ in range(300)), header=SPEC)
+    # beside a line of text
+    began = time.monotonic()
+    got = checked(f"<h1>Widget 7B</h1><p>{WINDOW}</p>{rows}", WINDOW, title=own)
+    assert time.monotonic() - began < 10
+    assert outcome(got) == ABOUT_BOTH
+    # and beside a row of the same table
+    quoted = table(["Context window", "128,000 tokens"],
+                   *(["Context window", "128,000"] for _ in range(300)), header=SPEC)
+    began = time.monotonic()
+    got = checked(f"<h1>Widget 7B</h1>{quoted}", "Context window | 128,000 tokens",
+                  "Spec | Value", title=own)
+    assert time.monotonic() - began < 10
+    assert outcome(got) == ABOUT_BOTH
+    # a table of few such rows is read whole
+    few = table(*(["Context window", "128,000"] for _ in range(20)), header=SPEC)
+    assert proves(checked(f"<h1>Widget 7B</h1><p>{WINDOW}</p>{few}", WINDOW, title=own), 128000)
+
+
+def test_g4_another_models_heading_over_the_section_beside() -> None:
+    own = "Widget 7B - docs.acme.example"
+    others = OTHERS + ("Gizmo 3",)
+    big = table(["Context window", "256,000"], header=SPEC)
+    for sibling in ("Widget 7B Pro", "Gizmo 3", "The Widget 7B Pro", "Widget 7B Pro and Gizmo 3",
+                    "Widget 7B Mini", "Widget 7B Pro:"):
+        for body, quote, support in (
+                (f"<h4>{sibling}</h4><h3>Limits</h3><p>{BIGGER}</p>", BIGGER, ()),
+                (f"<h3>{sibling}</h3><h3>Specifications</h3><p>{BIGGER}</p>", BIGGER, ()),
+                (f"<h2>{sibling}</h2><p>Our largest.</p><h2>Specifications</h2>{big}",
+                 "Context window | 256,000", ("Spec | Value",)),
+                (f"<h1>Widget 7B</h1><h2>{sibling}</h2><p>Faster.</p><h2>Limits</h2>"
+                 f"<p>{BIGGER}</p>", BIGGER, ()),
+                (f"<h2>{sibling}</h2><h2>Pricing</h2><p>Per token.</p><h2>Limits</h2>"
+                 f"<p>{BIGGER}</p>", BIGGER, ())):
+            got = checked(body, quote, *support, title=own, others=others)
+            assert outcome(got) == ABOUT_BOTH, body
+    # a heading that names this model too, or holds a word the check does not know, is no
+    # other model's section: the value under the next heading is this model's
+    for pointer in ("Compare with Widget 7B Pro", "Widget 7B and Widget 7B Pro",
+                    "Migrating from Gizmo 3", "Widget 7B", "Widget 7B Pro pricing changes"):
+        body = f"<h1>Widget 7B</h1><h2>{pointer}</h2><p>Faster.</p><h2>Limits</h2><p>{WINDOW}</p>"
+        assert proves(checked(body, WINDOW, title=own, others=others), 128000), pointer
+    # the nearest such heading decides, and one above an ancestor that names this model is
+    # no heading of the value's section
+    body = f"<h2>Widget 7B Pro</h2><h2>Widget 7B</h2><h2>Limits</h2><p>{WINDOW}</p>"
+    assert proves(checked(body, WINDOW, title=own), 128000)
+    body = f"<h2>Widget 7B Pro</h2><p>Faster.</p><h2>Widget 7B</h2><h3>Limits</h3><p>{WINDOW}</p>"
+    assert proves(checked(body, WINDOW, title=MODELS), 128000)
+    # a line that names the model itself is its own statement
+    named = "Widget 7B has a context window of 128,000 tokens."
+    body = f"<h2>Widget 7B Pro</h2><h2>Notes</h2><p>{named}</p>"
+    assert proves(checked(body, named, title=MODELS), 128000)
+    # an earlier refusal keeps its reason
+    body = f"<h3>Widget 7B Pro</h3><h3>Specifications</h3><p>{BIGGER}</p>"
+    assert outcome(checked(body, BIGGER, title=MODELS)) == ABOUT_OTHER
+    # G4 is asked of the quote: the line under the other model's heading is read for a second
+    # value as any other line is (D25), and the page refuses whichever line is quoted
+    body = (f"<h2>Widget 7B Pro</h2><h2>Specs</h2><p>Context size: 256K</p>"
+            f"<h2>Widget 7B</h2><h2>Specs</h2><p>{WINDOW}</p>")
+    assert outcome(checked(body, WINDOW, title=FAMILY)) == ABOUT_BOTH
+    assert outcome(checked(body, "Context size: 256K", title=FAMILY)) == ABOUT_BOTH
+
+
+def test_g4_a_value_after_another_models_section_is_still_a_second_value() -> None:
+    own = "Widget 7B - docs.acme.example"
+    others = OTHERS + ("Gizmo 3",)
+    # "Limits" closes "Related models": the line under it is this model's, and it is read
+    # for a second value whatever heading stands over the section beside it (D25)
+    body = (f"<h1>Widget 7B</h1><p>{WINDOW}</p><h2>Related models</h2><h3>Gizmo 3</h3>"
+            f"<p>Faster.</p><h2>Limits</h2><p>{BIGGER}</p>")
+    assert outcome(checked(body, WINDOW, title=own, others=others)) == ABOUT_BOTH
+    # so is a row under it
+    row = body.replace(f"<p>{BIGGER}</p>", table(["Context window", "256,000"], header=SPEC))
+    assert outcome(checked(row, WINDOW, title=own, others=others)) == ABOUT_BOTH
+    # the same page without the other model's heading
+    plain = body.replace("<h3>Gizmo 3</h3>", "")
+    assert outcome(checked(plain, WINDOW, title=own, others=others)) == ABOUT_BOTH
+    # quoted, the line after the other model's section is refused (G4)
+    assert outcome(checked(body, BIGGER, title=own, others=others)) == ABOUT_BOTH
+
+
+def test_b18_a_verb_before_the_model_on_another_line_hides_no_second_value() -> None:
+    own = "Widget 7B - docs.acme.example"
+    h1 = "<h1>Widget 7B</h1>"
+    # a verb before this model's name or "the model" is asked of the quote: another line is
+    # read without that for a second value (D25), in either order of the two lines
+    told = "256,000 tokens is the Widget 7B context window."
+    for body in (f"{h1}<p>{WINDOW}</p><p>{told}</p>", f"{h1}<p>{told}</p><p>{WINDOW}</p>"):
+        assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH, body
+        assert outcome(checked(body, told, title=own)) == READ, body  # quoted
+    body = f"{h1}<p>{WINDOW}</p><p>Context window: 256,000 tokens is the model limit</p>"
+    assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH
+    body = f"{h1}<p>Streaming: not supported</p><p>Streaming is Widget 7B supported</p>"
+    got = checked(body, "Streaming: not supported", facet=STREAMING, title=own)
+    assert outcome(got) == ABOUT_BOTH
+    got = checked(body, "Streaming is Widget 7B supported", facet=STREAMING, title=own)
+    assert outcome(got) == READ
+    # so is a row beside the quote's row, also one too long to be quoted (D21)
+    long = " ".join(["See the guide for details."] * 14)
+    for cell in ("256,000 tokens is the model limit", "256,000 tokens is the Widget 7B limit"):
+        rows = (["Context window", "128,000", "Guide"], ["Context window", cell, long])
+        under = table(*rows, header=[*SPEC, "Details"])
+        for body, support in ((under, ("Spec | Value | Details",)),
+                              (table(rows[0][:2], rows[1]), ())):
+            got = checked(h1 + body, "Context window | 128,000", *support, title=own)
+            assert outcome(got) == ABOUT_BOTH, (cell, support)
+
+
+def test_g5_none_on_another_line_or_row_is_read_as_a_no() -> None:
+    own = "Widget 7B - docs.acme.example"
+    h1 = "<h1>Widget 7B</h1>"
+    # G5 is asked of the quote: on another row or line, "none" is read as a no, and a yes
+    # that is quoted beside it is refused (D21, D25)
+    rows = h1 + table(["Reasoning effort", "Supported"], ["Reasoning effort", "none"], header=SPEC)
+    got = checked(rows, "Reasoning effort | Supported", "Spec | Value", facet=EFFORT, title=own)
+    assert outcome(got) == ABOUT_BOTH
+    lines = f"{h1}<p>Reasoning effort: low, medium, high</p><p>Reasoning effort: none</p>"
+    got = checked(lines, "Reasoning effort: low, medium, high", facet=EFFORT, title=own)
+    assert outcome(got) == ABOUT_BOTH
+    mixed = h1 + "<p>Reasoning effort: supported</p>" \
+        + table(["Reasoning effort", "none"], header=SPEC)
+    got = checked(mixed, "Reasoning effort: supported", facet=EFFORT, title=own)
+    assert outcome(got) == ABOUT_BOTH
+    # a row too long to be quoted, beside the quote's row, with a header row and with none
+    long = " ".join(["See the guide for details."] * 14)
+    pair = (["Reasoning effort", "Supported", "Guide"], ["Reasoning effort", "none", long])
+    under = table(*pair, header=[*SPEC, "Details"])
+    for body, support in ((under, ("Spec | Value | Details",)),
+                          (table(pair[0][:2], pair[1]), ())):
+        got = checked(h1 + body, "Reasoning effort | Supported", *support, facet=EFFORT,
+                      title=own)
+        assert outcome(got) == ABOUT_BOTH, support
+    # quoted, "none" is refused
+    assert outcome(checked(lines, "Reasoning effort: none", facet=EFFORT, title=own)) == READ
+    got = checked(rows, "Reasoning effort | none", "Spec | Value", facet=EFFORT, title=own)
+    assert outcome(got) == READ
+    # whatever the caller's context says of the line: the check sets that itself
+    marked = dataclasses.replace(ctx(EFFORT), other=True)
+    got = check_answer(ans("Reasoning effort: none"), page(lines, title=own), marked)
+    assert outcome(got) == READ
+
+
+def test_a_quote_that_stands_in_its_line_many_times_is_placed_in_bounded_time() -> None:
+    for quote, count in (("7", 44000), ("1.1", 20000)):
+        shown = page("<p>" + f"{quote} " * count + "</p>")
+        assert len(shown.lines) == 1 and not shown.truncated
+        began = time.monotonic()
+        got = check_answer(ans(quote), shown, ctx())
+        assert time.monotonic() - began < 3, quote
+        assert outcome(got) == ("failed", "no_proof", "about_fact"), quote
+
+
+def test_where_a_quote_cuts_a_word_or_a_number() -> None:
+    def cuts(text: str, start: int, end: int) -> bool:
+        # A4, A13, written out over the whole text on each side of the quote
+        first, last = text[start], text[end - 1]
+
+        def digit(at: int) -> bool:
+            return 0 <= at < len(text) and text[at].isdigit()
+
+        return bool(
+            (re.match(r"\w", first) and start > 0 and re.match(r"\w", text[start - 1]))
+            or (re.match(r"\w", last) and end < len(text) and re.match(r"\w", text[end]))
+            or (re.match(r"\d", first) and re.search(r"\d[.,]$", text[:start]))
+            or (re.match(r"\d", last) and re.match(r"[.,]\d", text[end:]))
+            or (first in ".," and digit(start - 1) and digit(start + 1))
+            or (last in ".," and digit(end - 2) and digit(end)))
+
+    for text in ("context window: 128,000 tokens", "1.1 1.1 1.1", "up to 1,048,576 tokens.",
+                 "v2.5 and 2.5.1, then 3,5", "7 7 7", "a,b.c 1,a 2.b ,3 .4", "128k, 256k; 1m.",
+                 "٣,٤ and ３.５"):
+        for start in range(len(text)):
+            for end in range(start + 1, len(text) + 1):
+                assert proof._cuts_a_token(text, start, end) == cuts(text, start, end), \
+                    (text, start, end)
+    assert proof._cuts_a_token("context window: 128,000 tokens", 16, 19)       # "128" of 128,000
+    assert not proof._cuts_a_token("context window: 128,000 tokens", 16, 23)   # "128,000"
+
+
+# ── the caller's errors ─────────────────────────────────────────────────────────────────
+
+
+def _malformed_contexts(good: Context) -> list:
+    out: list = [None, "model.context_window", {"facet": CONTEXT},
+                 dataclasses.replace(good, facet=None), dataclasses.replace(good, facet=7),
+                 dataclasses.replace(good, facet=["model.context_window"]),
+                 dataclasses.replace(good, related=None),
+                 dataclasses.replace(good, related=[("model.max_output_tokens", 8192)]),
+                 dataclasses.replace(good, related="model.max_output_tokens"),
+                 dataclasses.replace(good, today=None),
+                 dataclasses.replace(good, today=datetime(2026, 12, 9, 12, 0)),
+                 dataclasses.replace(good, today="2026-12-09"),
+                 dataclasses.replace(good, today=20261209)]
+    for names in (None, "Widget 7B", (None,), ("Widget 7B", ""), ("Widget 7B", 7), {"Widget 7B"},
+                  (b"Widget 7B",), {"Widget 7B": 1}, 7):
+        out.append(dataclasses.replace(good, names=names))
+        out.append(dataclasses.replace(good, others=names))
+    return out
+
+
+@pytest.mark.parametrize("facet", [CONTEXT, RELEASE, STREAMING, INPUT])
+def test_a_context_of_the_wrong_shape_is_a_value_error(facet: str) -> None:
+    line = {CONTEXT: WINDOW, RELEASE: "Released March 5, 2026", STREAMING: "Streaming: Yes",
+            INPUT: "Input: Text"}[facet]
+    shown = page(f"<p>{line}</p>")
+    good = ctx(facet)
+    assert check_answer(ans(line), shown, good).status == "proved"
+    for bad in _malformed_contexts(good):
+        with pytest.raises(ValueError):
+            check_answer(ans(line), shown, bad)
+        with pytest.raises(ValueError):  # whatever the answer is
+            check_answer(None, shown, bad)
+    # a list of names is as good as a tuple, and a mapping of any kind is one
+    lists = dataclasses.replace(good, names=list(NAMES), others=list(OTHERS),
+                                related=MappingProxyType({}))
+    assert check_answer(ans(line), shown, lists) == check_answer(ans(line), shown, good)
+    assert check_answer(ans(line), shown, dataclasses.replace(good, others=())).status == "proved"
+
+
+def test_a_page_that_page_lines_did_not_make_is_a_value_error() -> None:
+    shown = page(f"<p>{WINDOW}</p>")
+    text = Line(WINDOW, "text")
+    for bad in (None, WINDOW, f"<p>{WINDOW}</p>".encode(), object(), [text], (text,),
+                PageLines("Widget 7B", [text], False), PageLines("Widget 7B", (WINDOW,), False),
+                PageLines(None, (text,), False), PageLines("Widget 7B", None, False),
+                PageLines("Widget 7B", (Line(None, "text"),), False),
+                PageLines("Widget 7B", (Line(WINDOW, "paragraph"),), False),
+                PageLines("Widget 7B", (Line(WINDOW, "row", table=0, cells=[WINDOW]),), False),
+                PageLines("Widget 7B", (Line(WINDOW, "row", table=0, cells=(7,)),), False),
+                PageLines("Widget 7B", (Line(WINDOW, "row", table="0", cells=(WINDOW,)),), False),
+                PageLines("Widget 7B", (Line(WINDOW, "heading", level="2"),), False)):
+        with pytest.raises(ValueError):
+            check_answer(ans(WINDOW), bad, ctx())
+    # a page made by hand of the same parts is a page
+    made = PageLines(shown.title, (text,), False)
+    assert made == shown and proves(check_answer(ans(WINDOW), made, ctx()), 128000)
+
+
+def test_a_fact_with_no_proof_block_is_a_value_error_and_no_answer_is() -> None:
+    shown = page(f"<p>{WINDOW}</p>")
+    with pytest.raises(ValueError):
+        check_answer(ans(WINDOW), shown, ctx("model.no_such_fact"))
+    unproved = next(f.id for f in default().facets() if f.proof is None)
+    with pytest.raises(ValueError):
+        check_answer(ans(WINDOW), shown, ctx(unproved))
+    for answer in (None, WINDOW, Answer(7, (), None), Answer(WINDOW, None, None),
+                   Answer(WINDOW, [WINDOW], None), Answer(WINDOW, (None,), None),
+                   Answer(WINDOW, (), object()), Answer(WINDOW, (WINDOW,) * 3, None)):
+        assert outcome(check_answer(answer, shown, ctx())) == ("failed", "no_proof", "answer")
+
+
+def test_g6_a_title_inside_a_drawing_scopes_no_value() -> None:
+    def got(doc: str) -> Checked:
+        return check_answer(ans(WINDOW), page_lines(doc.encode()), ctx())
+
+    line = f"<p>{WINDOW}</p>"
+    for drawing in ("<svg><title>Widget 7B</title></svg>",
+                    "<svg><g><title>Widget 7B</title></g></svg>",
+                    "<SVG><TITLE>Widget 7B</TITLE></SVG>", "<svg><title>Widget 7B</title>"):
+        assert outcome(got(f"<html><body>{drawing}{line}</body></html>")) == ABOUT_OTHER, drawing
+        # under the page's own title that names no model
+        doc = f"<html><head><title>{MODELS}</title></head><body>{drawing}{line}</body></html>"
+        assert outcome(got(doc)) == ABOUT_OTHER, drawing
+    # the page's own title scopes the value, whatever a drawing is called
+    for doc in (f"<title>Widget 7B</title>{line}",
+                f"<html><body><title>Widget 7B</title>{line}</body></html>",
+                f"<svg><title>Gizmo 3</title></svg><title>Widget 7B</title>{line}",
+                f"<title>Widget 7B</title><svg><title>Gizmo 3</title></svg>{line}"):
+        assert proves(got(doc), 128000), doc
+
+
+@pytest.mark.parametrize("cell", ["256<b>000</b>", "256000<sup>1</sup>", "256<span>000</span>",
+                                  "256000<a href='#f1'>2</a>"])
+def test_g1_a_number_that_a_tag_parts_is_still_a_second_value(cell: str) -> None:
+    own = "Widget 7B - docs.acme.example"
+    # in another row for the same model, under a header and with none (D21)
+    models = table(["Widget 7B", "128,000"], ["Widget 7B", cell],
+                   header=["Model", "Context window"])
+    got = checked(models, "Widget 7B | 128,000", "Model | Context window", title=MODELS)
+    assert outcome(got) == ABOUT_BOTH
+    spec = table(["Context window", "128,000"], ["Context window", cell], header=SPEC)
+    assert outcome(checked(spec, "Context window | 128,000", "Spec | Value", title=own)) \
+        == ABOUT_BOTH
+    bare = table(["Context window", "128,000"], ["Context window", cell])
+    assert outcome(checked(bare, "Context window | 128,000", title=own)) == ABOUT_BOTH
+    # in another line of text and in a row of another table (D25)
+    for other in (f"<p>Context window: {cell} tokens</p>", f"<p>Context window: {cell}</p>",
+                  table(["Context window", cell], header=SPEC)):
+        for body in (f"<p>{WINDOW}</p>{other}", f"{other}<p>{WINDOW}</p>"):
+            assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH, body
+
+
+def test_g1_a_number_written_with_spaces_between_its_digits_is_a_second_value() -> None:
+    own = "Widget 7B - docs.acme.example"
+    for other in ("Context window: 256 000 tokens", "Context window: 256 000",
+                  "Context window: 2 5 6 0 0 0 tokens"):
+        for body in (f"<p>{WINDOW}</p><p>{other}</p>", f"<p>{other}</p><p>{WINDOW}</p>"):
+            assert outcome(checked(body, WINDOW, title=own)) == ABOUT_BOTH, body
+            assert checked(body, other, title=own).status == "failed", body
+    spec = table(["Context window", "128,000"], ["Context window", "256 000"], header=SPEC)
+    assert outcome(checked(spec, "Context window | 128,000", "Spec | Value", title=own)) \
+        == ABOUT_BOTH
+    same = f"<p>{WINDOW}</p><p>Context window: 128 000 tokens</p>"
+    assert proves(checked(same, WINDOW, title=own), 128000)
+
+
+def test_g1_a_day_that_a_tag_parts_is_still_a_second_day() -> None:
+    own = "Widget 7B - docs.acme.example"
+    first = "Released March 5, 2026"
+    for other in ("Released June 1<sup>2</sup>, 2026", "Released 2026-06-0<b>9</b>"):
+        body = f"<p>{first}</p><p>{other}</p>"
+        assert outcome(checked(body, first, facet=RELEASE, title=own)) == ABOUT_BOTH, other
+
+
+def test_g1_the_same_number_parted_by_a_tag_is_no_second_value() -> None:
+    own = "Widget 7B - docs.acme.example"
+    body = f"<p>{WINDOW}</p><p>Context window: 128<b>000</b> tokens</p>"
+    assert proves(checked(body, WINDOW, title=own), 128000)
+    same = table(["Context window", "128,000"], ["Context window", "128<b>000</b>"], header=SPEC)
+    assert proves(checked(same, "Context window | 128,000", "Spec | Value", title=own), 128000)
+    # the line itself is refused as it reads, and as the tag joined it
+    for quote in ("Context window: 128 000 tokens", "Context window: 128000 tokens",
+                  "Context window: 128"):
+        assert checked(body, quote, title=own).status == "failed", quote
