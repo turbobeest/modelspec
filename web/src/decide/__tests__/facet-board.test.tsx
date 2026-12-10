@@ -513,6 +513,13 @@ it("leaves out a fact that applies to no model", () => {
   expect(grouped.untracked.every((facet) => facet.of !== 0)).toBe(true);
 });
 
+it("keeps the capability facets of a vocabulary that carries no counts", () => {
+  const vocabulary = { ...smallVocabulary, coverage: undefined, facets: smallVocabulary.facets.map(({ of: _of, known: _known, ...facet }) => facet) };
+  const listed = groupFacets(vocabulary).groups.flatMap((group) => group.facets).map((facet) => facet.id);
+  expect(vocabulary.domains.length).toBeGreaterThan(0);
+  for (const domain of vocabulary.domains) expect(listed).toContain(`capability.${domain.id}`);
+});
+
 it("says a group changed nothing only when no Must in it is cutting", () => {
   render(<FacetBoard
     vocabulary={realVocabulary}

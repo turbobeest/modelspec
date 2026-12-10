@@ -736,8 +736,8 @@ export function groupFacets(vocabulary: Vocabulary) {
       threshold: "where",
     },
   }));
-  // A fact that applies to no model in the lineup (`of` is 0) is on no list (MODEL-649).
-  const all = [...capabilityFacets, ...vocabulary.facets].filter((facet) => facet.of !== 0);
+  // A vocabulary fact that applies to no model in the lineup (`of` is 0) is on no list (MODEL-649). The capability facets keep theirs: their `of` is 0 when no count is published.
+  const all = [...capabilityFacets, ...vocabulary.facets.filter((facet) => facet.of !== 0)];
   const tracked = all.filter((facet) => facet.has_data !== false && facet.known !== 0);
   const groups = GROUP_ORDER.map((name) => ({
     name,
