@@ -88,6 +88,16 @@ def test_the_recall_job_keeps_its_permissions_and_its_steps() -> None:
     assert "if" not in recall
 
 
+def test_the_recall_job_takes_its_runner_from_one_variable_and_falls_back_to_the_hosted_runner() -> None:
+    # Only this job may leave the hosted runner: it holds no write permission and no secret.
+    assert _jobs()["recall"]["runs-on"] == (
+        "${{ vars.MODELSPEC_DATA_RECALL_RUNNER || 'ubuntu-latest' }}"
+    )
+    text = RECALL_PATH.read_text(encoding="utf-8")
+    assert text.count("vars.") == 1
+    assert "secrets." not in text
+
+
 def test_only_the_status_jobs_hold_statuses_write_and_nothing_else() -> None:
     document = _document()
     assert "statuses" not in document["permissions"]
