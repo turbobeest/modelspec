@@ -593,3 +593,22 @@ def test_a_limits_path_that_cannot_be_looked_at_is_unusable_not_absent(
         monkeypatch.setattr(ratchet, "count", lambda *args, **kwargs: counts)
         assert ratchet.main(["--data-dir", str(tmp_path), "--limits", str(path)]) == 2
         assert "limits file unusable: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("case", ["leads-nowhere", "leads-to-a-directory", "plain-missing"])
+def test_a_limits_path_under_a_link_that_leads_nowhere_is_unusable(tmp_path, case):
+    counts = ratchet.Counts({f: 8 for f in FACTS}, 0)
+    if case == "plain-missing":
+        path = tmp_path / "no-such-dir" / "limits.json"
+    else:
+        target = tmp_path / "target"
+        if case == "leads-to-a-directory":
+            target.mkdir()
+        os.symlink(target, tmp_path / "parent")
+        path = tmp_path / "parent" / "limits.json"
+    if case == "leads-nowhere":
+        with pytest.raises(ValueError):
+            ratchet._maximum(path)
+        assert ratchet.verdict(counts, path) == 2
+    else:
+        assert ratchet._maximum(path) is None

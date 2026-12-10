@@ -56,12 +56,29 @@ def count(data_dir: Path, *, as_of: date, private: bool) -> Counts:
     return Counts(dict(audit.not_applicable_overrode), audit.class_signals_disagree)
 
 
+def _under_a_dead_link(path: Path) -> bool:
+    """Whether the nearest visible ancestor of a missing path is a link that leads nowhere."""
+    for parent in path.parents:
+        try:
+            parent.lstat()
+        except FileNotFoundError:
+            continue
+        try:
+            parent.stat()
+        except FileNotFoundError:
+            return True
+        return False
+    return False
+
+
 def _maximum(limits: Path) -> int | None:
     """The stored maximum, None when there is no file; ValueError when it cannot be used."""
     try:
         try:
             limits.lstat()
         except FileNotFoundError:
+            if _under_a_dead_link(limits):
+                raise ValueError("unreadable") from None
             return None
         data = json.loads(limits.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as exc:
