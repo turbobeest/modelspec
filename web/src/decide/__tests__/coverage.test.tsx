@@ -163,8 +163,19 @@ it("says a fact applies to no model, never 'any of the 0 models' (MODEL-649)", (
   ]);
 });
 
-it("gives no line for a condition whose set-aside models a later step removed (MODEL-649)", () => {
-  const raw = structuredClone(EMPTY_DECISIONS.q10);
+/** q10 with the objective's step last, as the engine writes it once the objective removed a row. */
+function withObjectiveStep(raw: typeof EMPTY_DECISIONS.q10) {
+  raw.eliminated.funnel.push({
+    ...structuredClone(raw.eliminated.funnel.at(-1)!),
+    condition: "max model.max_output_tokens", before: 0, after: 0, may_qualify: 0,
+    models_before: 0, models_after: 0, offerings_before: 0, offerings_after: 0,
+    models_may_qualify: 0, offerings_may_qualify: 0,
+  });
+  return raw;
+}
+
+it("gives no line for a condition whose set-aside models the objective removed (MODEL-649)", () => {
+  const raw = withObjectiveStep(structuredClone(EMPTY_DECISIONS.q10));
   const first = raw.eliminated.funnel[0];
   expect(first.after).toBeGreaterThan(0);
   first.may_qualify = 1;
@@ -172,4 +183,40 @@ it("gives no line for a condition whose set-aside models a later step removed (M
   expect(raw.may_qualify.some((m) => m.unknown.includes(facet))).toBe(false);
   expect(lineupCoverage(raw, EMPTY_SPECS.q10, realVocabulary)!.needed).toEqual(
     lineupCoverage(EMPTY_DECISIONS.q10, EMPTY_SPECS.q10, realVocabulary)!.needed);
+});
+
+it("without the objective's step, keeps the line of a step whose set-aside rows a later condition removed, as main does", () => {
+  const raw = structuredClone(EMPTY_DECISIONS.q10);
+  const first = raw.eliminated.funnel[0];
+  first.may_qualify = 1;
+  const facet = first.condition.split(" ", 1)[0];
+  expect(raw.may_qualify.some((m) => m.unknown.includes(facet))).toBe(false);
+  const [price] = lineupCoverage(EMPTY_DECISIONS.q10, EMPTY_SPECS.q10, realVocabulary)!.needed;
+  const needed = lineupCoverage(raw, EMPTY_SPECS.q10, realVocabulary)!.needed;
+  expect(needed).toHaveLength(2);
+  expect(needed[0].startsWith(`${renderContractCondition(first.condition)} — none of the `)).toBe(true);
+  expect(needed[1]).toBe(price);
+});
+
+it("with the objective's step, keeps the line of a step one listed model is still unknown on", () => {
+  const raw = withObjectiveStep(structuredClone(EMPTY_DECISIONS.q10));
+  const step = raw.eliminated.funnel[2];
+  expect(step.after).toBeGreaterThan(0);
+  step.may_qualify = 1;
+  const facet = step.condition.split(" ", 1)[0];
+  raw.may_qualify.push({ ...structuredClone(raw.may_qualify[0]), model: "lab/listed", unknown: [facet] });
+  const needed = lineupCoverage(raw, EMPTY_SPECS.q10, realVocabulary)!.needed;
+  const line = needed.find((text) => text.startsWith(`${renderContractCondition(step.condition)} — `));
+  expect(line).toBeDefined();
+  expect(line!.endsWith("1 model may qualify once it is recorded")).toBe(true);
+});
+
+it("with the objective's step, keeps the line of a step that names no single fact", () => {
+  const raw = withObjectiveStep(structuredClone(EMPTY_DECISIONS.q10));
+  const step = raw.eliminated.funnel[1];
+  expect(step.after).toBeGreaterThan(0);
+  step.condition = "known(model.release_date)";
+  step.may_qualify = 1;
+  const needed = lineupCoverage(raw, EMPTY_SPECS.q10, realVocabulary)!.needed;
+  expect(needed.some((text) => text.startsWith(`${renderContractCondition(step.condition)} — `))).toBe(true);
 });

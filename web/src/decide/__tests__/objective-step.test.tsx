@@ -100,6 +100,20 @@ it("counts the rows the objective removed when it leaves nothing to rank", () =>
   ]);
 });
 
+it("says the objective's fact applies to no model when the vocabulary counts it over none", () => {
+  const raw = objectiveSample(3);
+  raw.status = "no_feasible";
+  raw.answer = null;
+  raw.bands = null;
+  const spec: Spec = { ...baseSpec, bench: "quality" };
+  // Synthetic: only the wording is under test.
+  const v = { ...realVocabulary, facets: realVocabulary.facets.map((f) =>
+    f.id === "model.max_output_tokens" ? { ...f, known: 0, of: 0 } : f) };
+  expect(lineupCoverage(decisionSchema.parse(raw), spec, v)?.needed).toEqual([
+    "Maximum output tokens applies (ranked highest first) — does not apply to any model in the lineup",
+  ]);
+});
+
 /** Makes the sample's last objective row an elimination in `by_model` and `model_groups`; returns its model. */
 function excludedByObjective(raw: ReturnType<typeof objectiveSample>): string {
   const removed = raw.eliminated.models.at(-1);
