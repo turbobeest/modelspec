@@ -109,7 +109,9 @@ def test_the_broader_data_tests_run_on_two_workers_with_each_file_kept_whole() -
     assert step["run"].count("pytest") == 1
     # Nothing may swallow a failure: the last test line ends the command, and the next
     # line is the owner-rulings check.
-    assert "||" not in step["run"] and "continue-on-error" not in step
+    assert "||" not in step["run"]
+    assert "continue-on-error" not in step
+    assert "continue-on-error" not in _jobs()["recall"]
     assert lines[-1] == "python .github/scripts/check_owner_rulings.py --root ."
 
 
