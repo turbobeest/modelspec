@@ -5,9 +5,11 @@ import type { Decision } from "../adapter/contract";
 import {
   conditionWithoutSentence,
   facetName,
+  isObjectiveCondition,
   renderContractCondition,
   valueWithUnit,
 } from "../adapter/condition-label";
+import { appliesToNoModelLine } from "../adapter/not-applicable";
 import { contractCondition } from "../adapter/view-model";
 import type { Cond, Spec } from "../engine/types";
 import { CLASS_OF_TYPE } from "./index";
@@ -56,6 +58,8 @@ function list(items: string[]): string {
 }
 
 const COMPARISON = /^([a-z][a-z0-9_.-]*)\s+(not in|in|!=|<=|>=|=|<|>)\s+(.+?)(\s+(?:@|soft\(|unknown\().*)?$/;
+/** The objective's funnel step, `max <fact>` or `min <fact>`: the fact it ranks on. */
+const OBJECTIVE_STEP = /^(?:max|min) ([a-z][a-z0-9_.-]*)$/;
 
 function askedClass(spec: Spec): string | null {
   for (const c of spec.conds) {
@@ -98,6 +102,21 @@ export function uncollectedFacets(decision: Decision): string[] {
   return (shared.length ? shared : [...new Set(rows.flatMap((row) => [...row]))]).sort();
 }
 
+/**
+ * Whether a step's `may_qualify` count names it. Once the objective removed rows (its step
+ * is in the funnel), only while some listed model is unknown on the step's fact: the
+ * objective can remove the rows the step set aside. Without that step, as before MODEL-649.
+ */
+function setAsideAndListed(
+  decision: Decision,
+  step: Decision["eliminated"]["funnel"][number],
+): boolean {
+  if (step.may_qualify <= 0) return false;
+  if (!decision.eliminated.funnel.some((s) => isObjectiveCondition(s.condition))) return true;
+  const facet = COMPARISON.exec(step.condition)?.[1];
+  return !facet || decision.may_qualify.some((m) => m.unknown.includes(facet));
+}
+
 function neededLine(
   decision: Decision,
   step: Decision["eliminated"]["funnel"][number],
@@ -119,6 +138,10 @@ function neededLine(
     const row = coverage.classes.find((c) => c.id === raw);
     if (row && row.models === 0) return `${label} — the lineup has no ${noun(row.id, 2)} yet`;
   }
+  // The objective's own step names its fact too, for this sentence only.
+  const ranked = OBJECTIVE_STEP.exec(step.condition)?.[1];
+  if (v.facets.find((f) => f.id === (facet ?? ranked))?.of === 0)
+    return `${label} — ${appliesToNoModelLine()}`;
   const known = v.facets.find((f) => f.id === facet);
   if (known && known.known === 0)
     return `${label} — not recorded for any of the ${known.of === undefined ? "lineup" : count(known.of, known.subject)} yet${mayText}`;
@@ -145,7 +168,7 @@ export function lineupCoverage(
 
   const funnel = decision.eliminated.funnel;
   const needed = funnel
-    .filter((step) => (step.before > 0 && step.after === 0) || step.may_qualify > 0)
+    .filter((step) => (step.before > 0 && step.after === 0) || setAsideAndListed(decision, step))
     .map((step) => neededLine(decision, step, v));
   const left = funnel.at(-1)?.after ?? 0;
   // The objective gap stopped the ranking even when a condition also left models unknown.

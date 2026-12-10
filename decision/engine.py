@@ -40,7 +40,9 @@ from decision.contract import (
 )
 from decision.fact_state import has_value
 from decision.filter import FilterResult, apply
+from decision.not_applicable import set_aside_unrankable
 from decision.optimise import (
+    NO_APPLICABLE_OBJECTIVE,
     NO_COMPLETE_OBJECTIVE_VALUES,
     OBJECTIVE_GAP_PREFIX,
     SPAN_EPSILON,
@@ -790,9 +792,20 @@ def _decide(
                      evidence_used=citation_use.observe_evidence)
     if _filter_trace is not None:
         _filter_trace(filtered)
+    # A row a hard condition or the reach set aside goes too when the objective cannot rank it.
+    # With no row set aside there is nothing to remove, and the seam is not run.
+    unrankable = set_aside_unrankable(
+        snapshot, spec.optimize, (row.candidate for row in filtered.may_qualify),
+    ) if filtered.may_qualify else ()
+    if unrankable:
+        gone = {cid for cid, _ in unrankable}
+        filtered = replace(filtered, may_qualify=tuple(
+            row for row in filtered.may_qualify if row.candidate not in gone))
     ordered, objective_unknown = split_missing(
         run_optimise(citation_use, filtered, spec, selectors, domains)
     )
+    if unrankable:
+        ordered = replace(ordered, not_applicable=ordered.not_applicable + unrankable)
     digest = spec_hash(spec)
     identity = digest if _identity is None else spec_hash(_identity)
     objective_domains = [name.removeprefix("-") for name in names
@@ -967,6 +980,11 @@ def _decide(
         # Only a missing value is a gap to name; NO_APPLICABLE_OBJECTIVE says itself.
         if not relax and filtered.feasible and ordered.reason == NO_COMPLETE_OBJECTIVE_VALUES:
             relax = [_objective_gap(spec)]
+        # The hard conditions kept nothing and the objective removed every row they had
+        # set aside, none left listed: no condition names a change that admits a row it
+        # can rank.
+        if not relax and not filtered.feasible and unrankable and not filtered.may_qualify:
+            relax = [NO_APPLICABLE_OBJECTIVE]
         if not relax:
             relax = [ordered.reason or "no candidates in the snapshot"]
         # with_estate's probes read only status and answer: skip the extra passes.

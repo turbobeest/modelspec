@@ -410,3 +410,23 @@ def test_a_missing_objective_value_is_still_named():
     move = build_next_move(next_move_input_from_decision(
         decision, _spec(optimize={"max": "reasoning"})))
     assert "ModelSpec lacks reasoning values" in move["say"]
+
+
+def test_the_conditions_keep_nothing_and_the_objective_removes_the_rest(tmp_path, monkeypatch):
+    """No condition to change: dropping it leaves only a model the objective cannot rank."""
+    from tests.snapshot_records import not_applicable_registry
+    from tests.test_decision_explain import EMBED, OUTPUT, RELEASED, na_lineup
+
+    index = na_lineup((not_applicable_registry(tmp_path), None), monkeypatch,
+                      released=(), models=(EMBED,))
+    request = {"spec_version": 1, "where": [RELEASED], "optimize": {"max": OUTPUT},
+               "explain": "full"}
+    spec = parse_spec(request, facets=facet)
+    decision = decide(spec, index, facets=facet)
+    inp = next_move_input_from_decision(decision, spec)
+    move = build_next_move(inp)
+    assert move == {"kind": "decide_by_testing", "say": NO_ANSWER, "options": [],
+                    "steps": STEPS, "candidates": [], "candidates_total": 0}
+    body = project(decision, ResponseOptions(fields=["model"]), spec=spec, not_applied=[])
+    assert next_move_input_from_bounded(request, body) == inp
+    assert body["next_move"] == move

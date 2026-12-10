@@ -161,7 +161,7 @@ A test on a fact that does not apply to a model cannot be met by that model, wha
 
 - **Soft condition** `... soft(p)`: the model stays, the penalty `p` applies as for a model that fails the condition, and the entry is labelled "not applicable".
 - **Preference**: status `not_applicable`, no credit, no `unknown_preference_value` warning.
-- **`max` or `min` on one fact, and the first step of `lexicographic`**: a model the fact does not apply to is removed from the rows the hard conditions kept. It is reported as an elimination whose condition is the objective itself, with the "not applicable" reason. If that removes every remaining model, the decision is `no_feasible` and says the objective applies to none of them. A row a hard condition left unknown is not examined; whether the objective should remove it too is open (MODEL-649) and is settled before the table holds a rule.
+- **`max` or `min` on one fact, and the first step of `lexicographic`**: a model the fact does not apply to is removed, whether the hard conditions kept its row or left it unknown (MODEL-649). It is reported as an elimination whose condition is the objective itself, with the "not applicable" reason. If the hard conditions kept rows and that removes every one of them, the decision is `no_feasible` and says the objective applies to none of them. If they kept none and that removes every row they had set aside, it says the same, unless removing a hard condition admits a row the objective can rank; `relax` then names that condition.
 - **Later steps of `lexicographic`**: the model takes the worst place on that step.
 - **`weights`**: that term contributes zero, for either direction. The contribution is labelled, and the row keeps a real score with no `missing_objective_value` warning.
 - **`pareto`**: the model is worst on that dimension, labelled.
@@ -181,14 +181,14 @@ Each place below shows the fact's label and the rule's sentence:
 - **Decisions.** A decision has no per-fact state today; a missing value is listed under `unknown_facets`. Facts that do not apply get their own list beside it, with their sentences, and never appear under unknown.
 - **Eliminations.** Today "unverified" is text added to the condition. "Not applicable" is added the same way, and the elimination also names the facts in a field of its own, so a program need not parse the text.
 - `PreferenceStatus` gains `not_applicable`. Objective contributions gain the label.
-- **Vocabulary.** Each fact lists the classes it does not apply to, with the sentence, so a client can know before asking.
+- **Vocabulary.** Each fact lists the classes it does not apply to, with the sentence, so a client can know before asking. Its coverage count leaves those models out (MODEL-649).
 - **Versions.** Decision contract 2.21 to 3.0; model comparison 1.3 to 2.0; registry schema 3 to 4. The bounded response moves 1.5 to 2.0, because `preference_status` widens there too. The card export schema does not change. The fields and texts as built are in `docs/decision-contract.md`, section "Facts that do not apply".
 - The schema file, the OpenAPI file, the MCP version file and the web fixtures are regenerated with the change, with change-log entries.
 - New guard: a test that fails when an output enum in the generated schema gains a value without a major bump. Today nothing catches a forgotten bump.
 
 ### 8.7 Clients
 
-- **Site**: the decide page and comparison pages show "Not applicable" with the sentence.
+- **Site**: the decide page and comparison pages show "Not applicable" with the sentence. In the decide page's check list a condition on such a fact carries its own mark, "does not apply" (MODEL-649). The facet board and the coverage panel can tell that a fact applies to no model only from a vocabulary that carries counts (`of`); the display vocabulary the public page reads carries none, so there such a fact reads as not yet tracked.
 - **CLI**: prints "not applicable" and the sentence. Today it prints "unknown (state)" for every state that is not `known`; older versions keep working and show "unknown (not_applicable)" for the named model comparison, and plain "unknown" for a side of the decision comparison.
 - **MCP server**: types and tool descriptions.
 

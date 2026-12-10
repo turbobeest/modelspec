@@ -853,7 +853,7 @@ best-band tie (`answer.members`). A `do_not_claim` line also names a tied
 | `blend` | What a scalar objective mixes: each weighted dimension, heaviest first, its `share` of the weights and who leads on it alone. Absent with `bands`. See below. Added in 2.7. |
 | `results` | Ranked results, `rank` 1 to n in order. Empty only when `no_feasible`. |
 | `by_model` | The decision grouped by model, best first. See below. |
-| `may_qualify` | Models not ranked because a condition could not be evaluated, or because they pass every condition but have no value for the objective. Each lists the facets it is `unknown` on (for a missing objective value, the objective's facet or benchmark), and an `offering` when the unknown is offering-level. A model is never ranked on an unknown objective value. A model that passed every hard condition and has no estimate for a domain objective is listed here on that objective. It is not dropped. A fact that does not apply to a model's class never puts it here (3.0). |
+| `may_qualify` | Models not ranked because a condition could not be evaluated, or because they pass every condition but have no value for the objective. Each lists the facets it is `unknown` on (for a missing objective value, the objective's facet or benchmark), and an `offering` when the unknown is offering-level. A model is never ranked on an unknown objective value. A model that passed every hard condition and has no estimate for a domain objective is listed here on that objective. It is not dropped. A fact that does not apply to a model's class never puts it here (3.0). A model the objective removes is never listed here (MODEL-649). |
 | `eliminated` | Candidates that failed a condition or were Pareto-dominated. The `funnel` reports each condition in order, the candidate count `before` and `after` it, and how many it moved to `may_qualify`. Each step also reports `models_before`, `models_after`, `offerings_before` and `offerings_after`. The `models_may_qualify` and `offerings_may_qualify` counts report what that step moved aside because a capability fact was unknown. The candidate-grained `models` list remains for compatibility. The `model_groups` list groups eliminations by model, with a nullable `model_elimination` for a bare model row and the model's `offerings` beneath it. Each offering keeps its `condition`, `value`, `values`, `unit`, `records` and `formula`. A qualifying candidate omitted by `limit` is never an elimination. An elimination for a fact that does not apply, with its `not_applicable` list, and the objective's own funnel step are described in [Facts that do not apply](#facts-that-do-not-apply-model-639) (3.0). |
 | `truncated` | Qualifying candidates omitted only because of `limit`. `offerings` counts omitted offering rows. `models` counts models with no row in `results`; a model with one returned offering and another omitted offering is not counted as an omitted model. Both counts are always present and are zero when the complete qualifying result set was returned. |
 | `constraint_costs` | For each condition: the `condition`, how many models relaxing it `admits`, and the `gain` on each objective dimension. Gains on refinement dimensions are in `refinement_gains`, each a `dimension`, `refinement` and `gain`; absent when there are none (2.4). |
@@ -1232,23 +1232,30 @@ even when one of its facts does not apply. Such a model is never listed in
 `near_misses`.
 
 **The objective.** `max`, `min` and the first step of `lexicographic` remove a
-model whose ranking fact does not apply to it, from the rows the hard
-conditions kept. At `full` the removal is an
+model whose ranking fact does not apply to it, whether the hard conditions
+kept its row or set it aside as unknown (MODEL-649). At `full` the removal is an
 elimination whose `condition` is the objective, `max <facet>` or
 `min <facet>` (for `lexicographic`, the first step's direction and facet),
 with the same ending and `not_applicable`. From `summary`, the funnel gains
 one last step for the objective, present only when it removed a row. Its
 `condition` is that objective text, `before` is the count the hard conditions
-left, `after` is that count less the removed rows, and `may_qualify` is 0.
-A row a hard condition left under `may_qualify` is not examined by the
-objective: it stays listed whether or not the objective could rank it. Rows
+kept, `after` is that count less the kept rows it removed, and `may_qualify` is 0.
+A set-aside row that a later step removes, a later hard condition or the
+objective, changes no count: it stays in the `may_qualify` count of the step
+that set it aside, and the objective's step can read `before` equal to
+`after`. Rows
 with no value for the objective stay counted in `after`. A removed row is
-never in `results` or `may_qualify`; at `full` it is listed in `eliminated`
-and `by_model`. When the objective removes every remaining row, the decision
+never in `results` or `may_qualify`, never makes the decision `partial` and
+is never a reason for `data_not_collected`; at `full` it is listed in
+`eliminated` and `by_model`. When the hard conditions kept rows and the
+objective removes every one of them, the decision
 is `no_feasible`, `relax` is the one entry
 `the objective applies to none of the remaining models`, no
 `data_not_collected` warning is added, and the bounded `next_move` calls for
-testing without naming a missing dimension.
+testing without naming a missing dimension. The same holds when the hard
+conditions keep no row and the objective removes every row they had set
+aside, unless removing hard conditions admits a row the objective can rank:
+`relax` then names those conditions.
 
 Later `lexicographic` steps place such a model last on that step, and `pareto`
 places it worst on that dimension. A `weights` term on such a fact contributes
@@ -1325,7 +1332,9 @@ sentence and `{model}` the model ID.
   `{label} does not apply to {model}: {sentence}. Drop the condition.`
 - `why_not`, for a model the objective removed:
   `{label} does not apply to {model}: {sentence}. The objective {objective} cannot rank it.`
-- `relax` when the objective applies to no remaining row:
+- `relax` when the objective applies to no remaining row, or removes every row
+  the hard conditions set aside when they kept none and no condition's removal
+  admits a row it can rank:
   `the objective applies to none of the remaining models`
 - The bounded `summary_for_user` in that case:
   `The objective applies to none of the remaining models ({objective}), so ModelSpec cannot order them.`
@@ -1630,7 +1639,9 @@ three current explanation levels. Regenerate the MCP public fixture with
   `reason`), absent when empty. Contributions add the optional
   `not_applicable_reason`. `projects_contract` is `"3.0"`. When an objective
   applies to none of the remaining models, `summary_for_user` says so and
-  `next_move` calls for testing without naming a missing dimension.
+  `next_move` calls for testing without naming a missing dimension. Since
+  MODEL-649 they say the same when `relax` holds that entry because the hard
+  conditions kept no row and the objective removed the rows they had set aside.
 
 - **bounded 1.5, MODEL-384:** Adds optional `excluded_plans` records to the
   bounded answer and its `with_estate` block, and optional holding
@@ -2119,7 +2130,10 @@ it instead of carrying its own list of facets or benchmarks. Built by
   `between` for `facet in [low, high]`, `in` and `not in` for `facet in {…}`,
   `known`), whether it can be an `objective`, its `risk` and `computed_by`, and
   how much of the lineup knows it: `known` of `of` models or offerings, with
-  the `values` (and counts) or the `range` it takes there. Each value of an
+  the `values` (and counts) or the `range` it takes there. `of` counts the
+  models or offerings the fact applies to: a model whose class the fact does
+  not apply to is left out (MODEL-649), so `of` is 0 when the fact applies to
+  no model in the lineup. Each value of an
   enum or set facet carries the registry's plain `label` where
   `registry/facets.yaml` gives one (`value_labels`), so a client shows
   "Permitted with conditions", not `permitted_with_conditions`. A client offers
@@ -2278,6 +2292,24 @@ that used to be accepted is a major change; accepting more is not.
 
 ## Change log
 
+- **MODEL-649, under 3.0 without a version change:** `max`, `min` and a first
+  `lexicographic` step now remove a row their fact does not apply to wherever
+  the hard conditions left it: a row a hard condition or the reach had set
+  aside as unknown is an elimination whose condition is the objective, not a
+  `may_qualify` row. Such a row no longer makes a decision `partial` and is no
+  longer a reason for `data_not_collected`. It changes no funnel count: the
+  step that set it aside still counts it under `may_qualify`, and the
+  objective's step, present whenever the objective removed a row, can read
+  `before` equal to `after`. When the hard conditions keep no row and the
+  objective removes every row they had set aside, `relax` is
+  `the objective applies to none of the remaining models`, not
+  `no complete objective values`, unless removing hard conditions admits a row
+  the objective can rank; `summary_for_user` and `next_move` then say what
+  they say when the objective removes every row the hard conditions kept.
+  No field, enum value or range changes, and with
+  no class rule in the registry no response changes. In the vocabulary, a
+  facet's `of` leaves out the models the fact does not apply to;
+  `vocabulary_version` stays 1. Bounded stays 2.0 and the named comparison 2.0.
 - **3.0, MODEL-639:** A major for the `not_applicable` fact state: a fact that
   cannot exist for a model's class. `preference_status` gains the value
   `not_applicable`. Optional fields, each absent when empty: `not_applicable_facets`

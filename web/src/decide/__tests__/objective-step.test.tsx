@@ -4,8 +4,9 @@ import { render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import compactJson from "../__fixtures__/compact-full.json";
 import { decisionSchema } from "../adapter/contract";
-import { isObjectiveCondition, renderContractCondition } from "../adapter/condition-label";
-import { mapDecisionToViewModel } from "../adapter/view-model";
+import { facetName, isObjectiveCondition, renderContractCondition } from "../adapter/condition-label";
+import { notApplicableLine } from "../adapter/not-applicable";
+import { mapDecisionToViewModel, objectiveRemovedOnlyKeptRows } from "../adapter/view-model";
 import { Field } from "../components/Field";
 import { Why } from "../components/Why";
 import type { Spec } from "../engine/types";
@@ -100,16 +101,36 @@ it("counts the rows the objective removed when it leaves nothing to rank", () =>
   ]);
 });
 
-it("shows every Must condition passed for a row the objective removed, and the objective as the cause", () => {
-  const raw = objectiveSample(1);
+it("says the objective's fact applies to no model when the vocabulary counts it over none", () => {
+  const raw = objectiveSample(3);
+  raw.status = "no_feasible";
+  raw.answer = null;
+  raw.bands = null;
+  const spec: Spec = { ...baseSpec, bench: "quality" };
+  // Synthetic: only the wording is under test.
+  const v = { ...realVocabulary, facets: realVocabulary.facets.map((f) =>
+    f.id === "model.max_output_tokens" ? { ...f, known: 0, of: 0 } : f) };
+  expect(lineupCoverage(decisionSchema.parse(raw), spec, v)?.needed).toEqual([
+    "Maximum output tokens applies (ranked highest first) — does not apply to any model in the lineup",
+  ]);
+});
+
+/** Makes the sample's last objective row an elimination in `by_model` and `model_groups`; returns its model. */
+function excludedByObjective(raw: ReturnType<typeof objectiveSample>): string {
   const removed = raw.eliminated.models.at(-1);
   raw.eliminated.model_groups.push({ model: removed.model, model_elimination: null, offerings: [removed] });
   const entry = raw.by_model.find((row: { model: string }) => row.model === removed.model);
   Object.assign(entry, { status: "eliminated", rank: null, cost_per_task: null });
   Object.assign(entry.offerings[0], { status: "eliminated", rank: null, reason: removed.condition });
+  return removed.model;
+}
+
+it("shows every Must condition passed for a row the objective removed, and the objective as the cause", () => {
+  const raw = objectiveSample(1);
+  const model = excludedByObjective(raw);
   const spec: Spec = { ...baseSpec, bench: "quality" };
   const decision = view(raw, spec);
-  const row = decision.explanation.excluded.find((r) => `${r.m.lab}/${r.m.id}` === removed.model);
+  const row = decision.explanation.excluded.find((r) => `${r.m.lab}/${r.m.id}` === model);
   expect(row).toBeDefined();
   render(<Why decision={decision} spec={spec} row={row ?? null} onRelax={vi.fn()}
     onProvenance={vi.fn()} boardRanked />);
@@ -123,6 +144,92 @@ it("shows every Must condition passed for a row the objective removed, and the o
   }
   expect(panel).toHaveTextContent("Excluded");
   expect(panel).toHaveTextContent(`${renderContractCondition(OBJECTIVE)}; ${SENTENCE}`);
+});
+
+it("does not claim a Must passed for a row the objective removed after a condition set it aside (MODEL-649)", () => {
+  const raw = objectiveSample(1);
+  const [gate, step] = raw.eliminated.funnel.slice(-2);
+  // The engine's shape when the condition before had set the row aside: that step counts it
+  // under may_qualify, and the objective's step removed no kept row.
+  for (const grain of ["", "models_", "offerings_"]) {
+    gate[`${grain}after`] -= 1;
+    gate[`${grain}may_qualify`] = 1;
+    step[`${grain}before`] = step[`${grain}after`] = gate[`${grain}after`];
+  }
+  const model = excludedByObjective(raw);
+  const spec: Spec = { ...baseSpec, bench: "quality" };
+  const decision = view(raw, spec);
+  const row = decision.explanation.excluded.find((r) => `${r.m.lab}/${r.m.id}` === model)!;
+  expect([row.best.fails, row.dropAt]).toEqual([[], -1]);
+  render(<Why decision={decision} spec={spec} row={row} onRelax={vi.fn()} onProvenance={vi.fn()} boardRanked />);
+  const panel = screen.getByRole("region", { name: "Why this model" });
+  const checks = within(panel).getAllByRole("listitem").filter((item) => item.closest("ul.checks"));
+  expect(checks).toHaveLength(spec.conds.length);
+  for (const check of checks) {
+    expect(check.getAttribute("aria-label")).toMatch(/: unknown$/);
+    expect(check).toHaveTextContent("?");
+  }
+  expect(panel).toHaveTextContent(`${renderContractCondition(OBJECTIVE)}; ${SENTENCE}`);
+  const funnel = decision.explanation.funnel;
+  expect(funnel.at(-1)?.label).toBe("Maximum output tokens applies (ranked highest first)");
+  expect(funnel.slice(-2).map((entry) => [entry.n, entry.may])).toEqual([[2, 1], [2, 0]]);
+});
+
+/** The objective's last removed row as one the condition before had set aside: that step counts it under may_qualify. */
+function setAsideBeforeTheObjective(raw: ReturnType<typeof objectiveSample>) {
+  const [gate, step] = raw.eliminated.funnel.slice(-2);
+  for (const grain of ["", "models_", "offerings_"]) {
+    gate[`${grain}after`] -= 1;
+    gate[`${grain}may_qualify`] = 1;
+    step[`${grain}before`] = gate[`${grain}after`];
+  }
+}
+
+it("does not claim a Must passed when the objective removed a kept row and a set-aside row (MODEL-649)", () => {
+  const raw = objectiveSample(2);
+  setAsideBeforeTheObjective(raw);
+  const model = excludedByObjective(raw);
+  expect(objectiveRemovedOnlyKeptRows(decisionSchema.parse(raw))).toBe(false);
+  const spec: Spec = { ...baseSpec, bench: "quality" };
+  const decision = view(raw, spec);
+  const row = decision.explanation.excluded.find((r) => `${r.m.lab}/${r.m.id}` === model)!;
+  for (const test of row.best.t) expect(test.s).not.toBe(1);
+  render(<Why decision={decision} spec={spec} row={row} onRelax={vi.fn()} onProvenance={vi.fn()} boardRanked />);
+  const panel = screen.getByRole("region", { name: "Why this model" });
+  const checks = within(panel).getAllByRole("listitem").filter((item) => item.closest("ul.checks"));
+  expect(checks).toHaveLength(spec.conds.length);
+  for (const check of checks) {
+    expect(check.getAttribute("aria-label")).not.toMatch(/: pass$/);
+    expect(check).not.toHaveTextContent("✓");
+  }
+});
+
+it("prints no bare separators for an offering whose conditions are unknown with no reason", () => {
+  const raw = objectiveSample(1);
+  setAsideBeforeTheObjective(raw);
+  const model = excludedByObjective(raw);
+  const spec: Spec = { ...baseSpec, bench: "quality" };
+  const decision = view(raw, spec);
+  const row = decision.explanation.excluded.find((r) => `${r.m.lab}/${r.m.id}` === model)!;
+  expect(row.best.t.every((test) => test.s === 0 && !test.why)).toBe(true);
+  render(<Why decision={decision} spec={spec} row={row} onRelax={vi.fn()} onProvenance={vi.fn()} boardRanked />);
+  const panel = screen.getByRole("region", { name: "Why this model" });
+  const notes = [...panel.querySelectorAll(".offerings tbody td:last-child small")];
+  expect(notes.length).toBeGreaterThan(0);
+  for (const note of notes) expect(note.textContent).toBe("");
+});
+
+it("carries the dash onto a row the objective removed, for a condition whose fact does not apply", () => {
+  const raw = objectiveSample(1);
+  const model = excludedByObjective(raw);
+  const entry = raw.by_model.find((r: { model: string }) => r.model === model);
+  entry.offerings[0].not_applicable_facets = [{ facet: "feature.tool_calling", reason: REASON }];
+  const spec: Spec = { ...baseSpec, bench: "quality", conds: [...baseSpec.conds,
+    { f: "facet", facet: "feature.tool_calling", op: "=", value: true, soft: true }] };
+  const row = view(raw, spec).explanation.excluded.find((r) => `${r.m.lab}/${r.m.id}` === model)!;
+  expect(row.best.t.at(-1)).toEqual({
+    s: 1, na: notApplicableLine(facetName("feature.tool_calling"), REASON) });
+  expect(row.best.t.slice(0, -1).every((test) => test.s === 1 && test.na === undefined)).toBe(true);
 });
 
 it("gives an unreturned condition the count of the step before it, and never calls it engine-added", () => {

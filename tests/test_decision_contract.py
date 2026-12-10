@@ -1445,25 +1445,45 @@ def test_the_doc_never_says_naming_a_fact_that_does_not_apply_is_enough() -> Non
         assert "(#facts-that-do-not-apply-model-639)" in paragraph
 
 
-def test_the_doc_scopes_the_objectives_removal_to_the_rows_the_hard_conditions_kept() -> None:
-    """The objective examines only the rows the hard conditions kept (MODEL-649 settles the rest)."""
+def test_the_doc_says_the_objective_removes_a_row_wherever_the_hard_conditions_left_it() -> None:
     section = " ".join(_doc_section("### Facts that do not apply (MODEL-639)").split())
     objective = section.split("**The objective.**", 1)[1].split("Later `lexicographic` steps", 1)[0]
     assert objective.startswith(
         " `max`, `min` and the first step of `lexicographic` remove a model whose ranking fact "
-        "does not apply to it, from the rows the hard conditions kept.")
-    assert ("and `may_qualify` is 0. A row a hard condition left under `may_qualify` is not "
-            "examined by the objective: it stays listed whether or not the objective could rank "
-            "it.") in objective
-    assert "A model listed under `may_qualify` is not examined" not in objective
+        "does not apply to it, whether the hard conditions kept its row or set it aside as "
+        "unknown (MODEL-649).")
+    assert ("A set-aside row that a later step removes, a later hard condition or the objective, "
+            "changes no count: it stays in the `may_qualify` count of the step that set it aside, "
+            "and the objective's step can read `before` equal to `after`.") in objective
+    assert ("never makes the decision `partial` and is never a reason for "
+            "`data_not_collected`") in objective
+    assert ("When the hard conditions kept rows and the objective removes every one of them, the "
+            "decision is `no_feasible`") in objective
+    assert ("The same holds when the hard conditions keep no row and the objective removes every "
+            "row they had set aside, unless removing hard conditions admits a row the objective "
+            "can rank: `relax` then names those conditions.") in objective
+    for gone in ("from the rows the hard conditions kept", "is not examined"):
+        assert gone not in objective
     log = " ".join(_doc_section("## Change log").split())
-    assert ("`max`, `min` and a first `lexicographic` step remove a row their fact does not apply "
-            "to, from the rows the hard conditions kept, as an elimination") in log
+    entry = log.split("- **MODEL-649, under 3.0 without a version change:**", 1)[1]
+    entry = entry.split("- **3.0, MODEL-639:**", 1)[0]
+    assert "wherever the hard conditions left it" in entry
+    assert "can read `before` equal to `after`" in entry
+    assert ("When the hard conditions keep no row and the objective removes every row they had "
+            "set aside, `relax` is `the objective applies to none of the remaining models`, not "
+            "`no complete objective values`") in entry
+    # The 3.0 entry is history and keeps its wording.
+    assert "to, from the rows the hard conditions kept, as an elimination" in log
     design = " ".join((REPO_ROOT / "docs" / "design" / "not-applicable-state.md").read_text().split())
-    assert ("a model the fact does not apply to is removed from the rows the hard conditions "
-            "kept.") in design
-    assert ("A row a hard condition left unknown is not examined; whether the objective should "
-            "remove it too is open (MODEL-649) and is settled before the table holds a rule.") in design
+    assert ("a model the fact does not apply to is removed, whether the hard conditions kept its "
+            "row or left it unknown (MODEL-649).") in design
+    assert "is open (MODEL-649)" not in design
+    assert ("If the hard conditions kept rows and that removes every one of them, the decision is "
+            "`no_feasible` and says the objective applies to none of them. If they kept none and "
+            "that removes every row they had set aside, it says the same, unless removing a hard "
+            "condition admits a row the objective can rank; `relax` then names that "
+            "condition.") in design
+    assert "If that removes every row the hard conditions kept" not in design
 
 
 def test_the_change_log_names_what_3_0_adds_beyond_the_fields() -> None:
@@ -1648,3 +1668,13 @@ def test_enum_baseline_writes_for_a_new_path_and_after_a_major_change(
     assert json.loads(target.read_text()) == now
     fresh = tmp_path / "none.json"
     assert _run_enum_baseline(monkeypatch, fresh) == 0 and fresh.is_file()
+
+
+def test_the_doc_says_what_the_vocabularys_of_counts() -> None:
+    section = " ".join(_doc_section("## The published vocabulary (MODEL-153)").split())
+    assert ("`of` counts the models or offerings the fact applies to: a model whose class the "
+            "fact does not apply to is left out (MODEL-649), so `of` is 0 when the fact applies "
+            "to no model in the lineup.") in section
+    log = " ".join(_doc_section("## Change log").split())
+    assert ("In the vocabulary, a facet's `of` leaves out the models the fact does not apply to; "
+            "`vocabulary_version` stays 1.") in log

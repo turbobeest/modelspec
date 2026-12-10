@@ -2152,3 +2152,24 @@ def test_the_engines_decision_says_the_objective_applies_to_none(tmp_path, monke
         text, _mentions = summarize(decision, given)
         assert NO_APPLICABLE in text
         assert "exclude every model" not in text
+
+
+def test_the_conditions_keep_nothing_and_the_objective_removes_the_rest(tmp_path, monkeypatch):
+    """The lines the case where the hard conditions kept rows gets, not the gates' sentence."""
+    from decision.engine import decide
+    from decision.registry import facet as facets
+    from tests.snapshot_records import not_applicable_registry
+    from tests.test_decision_explain import EMBED, OUTPUT, RELEASED, na_lineup
+
+    index = na_lineup((not_applicable_registry(tmp_path), None), monkeypatch,
+                      released=(), models=(EMBED,))
+    spec = parse_spec({"spec_version": 1, "where": [RELEASED], "optimize": {"max": OUTPUT},
+                       "explain": "full"}, facets=facets)
+    decision = decide(spec, index, facets=facets)
+    for given, objective in ((spec, f" ({OUTPUT})"), (None, "")):
+        for feasible in (None, 0):
+            text, _mentions = summarize(decision, given, feasible=feasible)
+            assert text.startswith(
+                f"{NO_FEASIBLE} {NO_APPLICABLE}{objective}, so ModelSpec cannot order them.")
+            assert "exclude every model" not in text
+            assert "Relaxing" not in text and "Removing only" not in text

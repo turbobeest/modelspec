@@ -16,6 +16,7 @@ from datetime import date
 import pytest
 
 from decision.contract import CONTRACT_VERSION, DEFAULT_TASK_TOKENS, parse_spec
+from decision import registry as registry_module
 from decision.engine import decide
 from decision.registry import default as registry
 from decision.registry import facet as registry_facet
@@ -33,7 +34,10 @@ from tests.snapshot_records import (
     SOURCES,
     evidence,
     fact,
+    loaded_inputs,
     model,
+    not_applicable_inputs,
+    not_applicable_registry,
     offering,
     registry_with_not_applicable,
 )
@@ -730,3 +734,60 @@ def test_vocabulary_publishes_the_estimate_as_each_domains_default_basis(vocabul
     assert domain["default_basis"] == "capability_estimate"
     assert domain["estimate_models"] == 0
     assert domain["direct_models"] == 2
+
+
+@pytest.fixture
+def state_facets(tmp_path, monkeypatch):
+    """Builds a lineup that holds the state and returns its vocabulary's facet rows by id."""
+    fixture = not_applicable_registry(tmp_path)
+    monkeypatch.setattr(registry_module, "default", lambda: fixture)
+
+    def build(inputs):
+        index = loaded_inputs(inputs, registry=fixture)
+        return by_id(build_vocabulary(index, registry=fixture)["facets"])
+    return build
+
+
+def _coverage(row):
+    return row["known"], row["of"]
+
+
+def test_coverage_leaves_out_the_models_a_fact_does_not_apply_to(state_facets):
+    facets = state_facets(not_applicable_inputs())
+    for facet_id in ("feature.tool_calling", "model.max_output_tokens", "model.parameters_active"):
+        assert _coverage(facets[facet_id]) == (2, 2), facet_id
+    assert facets["model.max_output_tokens"]["range"] == {"min": 4000, "max": 8000}
+    assert facets["feature.tool_calling"]["values"] == [
+        {"value": False, "count": 1}, {"value": True, "count": 1}]
+    # A fact with no rule counts every model, and an unknown still counts against it.
+    assert _coverage(facets["model.context_window"]) == (3, 3)
+    assert _coverage(facets["model.release_date"]) == (0, 3)
+    assert _coverage(facets["offering.price.input"]) == (3, 3)
+
+
+def test_known_never_exceeds_of(vocabulary, na_vocabulary, state_facets):
+    lineup = state_facets(not_applicable_inputs())
+    for rows in (by_id(vocabulary["facets"]), by_id(na_vocabulary["facets"]), lineup):
+        counted = {facet_id: row for facet_id, row in rows.items()
+                   if row.get("known") is not None and row.get("of") is not None}
+        assert counted
+        for facet_id, row in counted.items():
+            assert row["known"] <= row["of"], facet_id
+
+
+def test_an_unknown_on_a_model_the_fact_applies_to_still_counts_against_it(state_facets):
+    inputs = not_applicable_inputs()
+    alpha = next(card for card in inputs.models if card["id"] == "lab/alpha")
+    alpha["facts"] = [row for row in alpha["facts"] if row["facet"] != "model.max_output_tokens"]
+    assert _coverage(state_facets(inputs)["model.max_output_tokens"]) == (1, 2)
+
+
+def test_a_fact_that_applies_to_no_lineup_model_has_of_zero(state_facets):
+    inputs = not_applicable_inputs()
+    facets = state_facets(replace(
+        inputs, models=[card for card in inputs.models if card["id"] == "lab/embed"],
+        offerings=[row for row in inputs.offerings if row["model"] == "lab/embed"],
+        evidence=[row for row in inputs.evidence if row["subject"]["id"] == "lab/embed"]))
+    assert _coverage(facets["model.max_output_tokens"]) == (0, 0)
+    assert facets["model.max_output_tokens"]["range"] is None
+    assert _coverage(facets["model.context_window"]) == (1, 1)
