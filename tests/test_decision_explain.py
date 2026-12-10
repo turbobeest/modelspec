@@ -874,3 +874,15 @@ def test_an_architecture_fact_that_does_not_apply_is_not_listed_as_unknown(na_in
     assert "model.architecture" in shown[EMBED].unknown_facets
     assert shown["lab/alpha"].not_applicable_facets == []
     assert "model.architecture" in shown["lab/alpha"].unknown_facets
+
+
+def test_the_html_report_says_a_fact_does_not_apply_and_never_unknown(na_index):
+    from decision.explain import render_html
+
+    decision = na_decide(na_index, optimize={"weights": {
+        "model.max_output_tokens": 0.5, "-offering.price.input": 0.5}})
+    html = render_html(decision, na_index)
+    not_applicable = f"Not applicable: {NA_SENTENCE}."
+    assert f"<p>{OUTPUT}: {not_applicable}; normalised value 0 dimensionless;" in html
+    assert f"<p>{OUTPUT}: {not_applicable}</p>" in html
+    assert f"{OUTPUT}: unknown" not in html

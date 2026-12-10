@@ -16,7 +16,7 @@ from decision.contract import (
 )
 from decision.credit import credit_text, is_epoch_url
 from decision.fact_state import does_not_apply, has_value
-from decision.not_applicable import elimination_suffix, reason_for
+from decision.not_applicable import comparison_text, elimination_suffix, reason_for
 from decision.refinements import is_refinement_key, split_dimension
 from decision.regions import guarantees_countries, no_guarantee_reason
 from decision.filter import Elimination, UNVERIFIED_MAY_QUALIFY, governance_unverified_suffix
@@ -1263,8 +1263,10 @@ def render_html(decision, snapshot):
     def parts(contributions):
         out = []
         for c in contributions:
+            raw = (esc(comparison_text(c.not_applicable_reason)) if c.not_applicable_reason
+                   else quantity(c.raw_value, c.unit))
             out.append(
-                f"<p>{esc(dimension_label(c))}: {quantity(c.raw_value, c.unit)}; "
+                f"<p>{esc(dimension_label(c))}: {raw}; "
                 f"normalised value {quantity(c.value, 'dimensionless')}; "
                 f"weight {quantity(c.weight, 'dimensionless')}. "
                 + (f"Computed: {esc(c.formula)}. " if c.formula else "")
@@ -1417,6 +1419,8 @@ def render_html(decision, snapshot):
                 out.append(f"<p>{esc(fact.facet)}: {value}. {provenance}</p>")
             if row.unknown_facets:
                 out.append(f"<p>Unknown: {esc(', '.join(row.unknown_facets))}.</p>")
+            for item in row.not_applicable_facets:
+                out.append(f"<p>{esc(item.facet)}: {esc(comparison_text(item.reason))}</p>")
             for estimate in row.hardware_estimates:
                 out.append(
                     f"<p>{esc(estimate.device)} · {esc(estimate.facet)}: "
