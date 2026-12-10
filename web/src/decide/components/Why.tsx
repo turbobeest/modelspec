@@ -575,6 +575,7 @@ export function Why({
                       {off.t
                         .filter((t) => t.s !== 1)
                         .map((t) => t.why)
+                        .filter(Boolean)
                         .join("; ")}
                     </small>
                   </td>

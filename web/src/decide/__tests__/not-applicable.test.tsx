@@ -1,10 +1,11 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { decisionSchema } from "../adapter/contract";
 import { renderContractCondition } from "../adapter/condition-label";
 import { clauseResult } from "../adapter/not-applicable";
 import { mapDecisionToViewModel } from "../adapter/view-model";
 import { DecisionTable } from "../components/DecisionTable";
+import { Share } from "../components/Share";
 import { Why } from "../components/Why";
 import type { Test } from "../engine/reference";
 import { baseSpec } from "../state/spec";
@@ -221,4 +222,17 @@ it("gives no mark when the row does not list the fact", () => {
 it("exports the clause as 'Does not apply'", () => {
   expect([{ s: 1 }, { s: 0 }, { s: -1 }, { s: 1, na: "x" }, { s: -1, na: "x" }]
     .map((t) => clauseResult(t as Test))).toEqual(["Yes", "Unknown", "No", "Does not apply", "Does not apply"]);
+});
+
+it("puts 'Does not apply' and the sentence in the procurement review's clause export", () => {
+  const using = withTools(true);
+  const row = view(mayQualifySample(), using).explanation.may
+    .find((r) => `${r.m.lab}/${r.m.id}` === "lab/beta")!;
+  render(<Share spec={using} snapshot="snap_fixture" axis="task$" row={row} demo={false} onClose={vi.fn()} />);
+  const dialog = screen.getByRole("dialog", { name: "Share" });
+  fireEvent.click(within(dialog).getByRole("tab", { name: "Procurement review" }));
+  const rows = within(dialog).getAllByRole("row");
+  expect(rows).toHaveLength(AT + 2);
+  const cells = [...rows[AT + 1].querySelectorAll("td")].map((cell) => cell.textContent);
+  expect(cells.slice(1)).toEqual(["Does not apply", TOOLS_LINE]);
 });
