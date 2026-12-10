@@ -309,7 +309,14 @@ def decide(
     _response(ctx, client, response, as_json)
 
 
+def _not_applicable_value(reason: str | None) -> str:
+    """A compared fact that does not apply to the model's class, with its reason if given."""
+    return f"not applicable ({reason})" if reason else "not applicable"
+
+
 def _comparison_value(value: dict[str, Any]) -> str:
+    if "not_applicable_reason" in value:
+        return _not_applicable_value(value["not_applicable_reason"])
     copy = TEXT["comparison"]
     shown = (
         copy["unknown"]
@@ -404,8 +411,7 @@ def _comparison_text(body: dict[str, Any]) -> str:
 def _model_comparison_value(record: dict[str, Any]) -> str:
     state = record.get("state", "known")
     if state == "not_applicable":
-        reason = record.get("not_applicable_reason")
-        return f"not applicable ({reason})" if reason else "not applicable"
+        return _not_applicable_value(record.get("not_applicable_reason"))
     if state != "known" or record["value"] is None:
         return "unknown" if state in {"known", "unknown"} else f"unknown ({state})"
     shown = json.dumps(record["value"], ensure_ascii=False)
