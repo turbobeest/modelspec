@@ -73,6 +73,10 @@ const facetSchema = z.object({
     })
     .strict()
     .optional(),
+  /** MODEL-639: the classes this fact cannot exist for, by class ID, each with the rule's sentence. */
+  not_applicable_to: z
+    .array(z.object({ class: z.string(), label: z.string(), reason: z.string() }))
+    .optional(),
 });
 const benchmarkSchema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9_]*$/),

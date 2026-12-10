@@ -13,7 +13,10 @@ list of facets or benchmarks of its own:
   ``known: 0``; a client should not offer it. A facet whose lineup values
   ModelSpec measured adds ``measurement``: who measured, the method and its
   URL, the workloads, how many values, the smallest sample and the window
-  (MODEL-212). An unmeasured facet has no ``measurement`` key.
+  (MODEL-212). An unmeasured facet has no ``measurement`` key. A fact the
+  registry's table says cannot exist for some model classes adds
+  ``not_applicable_to``: each such class, by ID, with its label and the rule's
+  sentence (MODEL-639). Any other facet has no ``not_applicable_to`` key.
 * ``benchmarks``: every benchmark with verified evidence in the snapshot, with
   its name, unit, domains and directness, how many lineup models have a
   verified row (``models``), how many have one not reported by their own lab
@@ -236,6 +239,19 @@ def _facet_row(facet: Any, snapshot: Any, subjects: Iterable[str], unit_definiti
                 else {})}
             for v in sorted(counts, key=lambda v: (str(type(v)), str(v)))]
     return row
+
+
+def _not_applicable_to(registry: Any) -> dict[str, list[dict[str, str]]]:
+    """Facet id to the classes the fact does not apply to, by class id, each with its label
+    and the rule's sentence (MODEL-639). A fact the table names for no class is absent."""
+    klass = registry.facet("model.class")
+    rows: dict[str, list[dict[str, str]]] = {}
+    for class_id in sorted(registry.allowed_values(klass) or ()):
+        for facet_id, reason in registry.not_applicable_facts(class_id).items():
+            rows.setdefault(facet_id, []).append({
+                "class": class_id, "label": klass.value_label(class_id) or class_id,
+                "reason": reason})
+    return rows
 
 
 def _measurement_summary(blocks: list[Mapping[str, Any]]) -> dict[str, Any]:
@@ -524,6 +540,7 @@ def build_vocabulary(snapshot: Any, *, pages: Mapping[str, Mapping[str, Any]] | 
     lineup = _lineup(view)
     by_kind = {kind: [cid for cid in lineup if view.kind(cid) == kind]
                for kind in ("model", "offering")}
+    not_applicable = _not_applicable_to(registry)
     facets = []
     for facet in registry.facets():
         # offering.plan.price_monthly exists only for a spec with access (MODEL-200).
@@ -539,6 +556,8 @@ def build_vocabulary(snapshot: Any, *, pages: Mapping[str, Mapping[str, Any]] | 
         allowed = registry.allowed_values(facet)
         if allowed is not None or facet.value_type.kind == "boolean":
             row["allowed_values"] = [True, False] if facet.value_type.kind == "boolean" else sorted(allowed)
+        if facet.id in not_applicable:
+            row["not_applicable_to"] = not_applicable[facet.id]
         facets.append(row)
     benchmarks = _benchmark_rows(view, lineup, pages or {})
     covered = {row["id"]: row for row in benchmarks}

@@ -464,3 +464,75 @@ describe("subscription vocabulary", () => {
     expect(staticFetch).toHaveBeenCalledTimes(split === "false" ? 3 : 0);
   });
 });
+
+// MODEL-639: a fact the registry's table names lists the classes it does not apply to.
+const notApplicableTo = [
+  { class: "orderer", label: "Reranker", reason: "this kind of model returns vectors or scores, not generated text" },
+  { class: "vectoriser", label: "Embedding model", reason: "this kind of model returns vectors or scores, not generated text" },
+];
+const notApplicableVocabulary = {
+  vocabulary_version: 1,
+  facets: [
+    { id: "feature.tool_calling", label: "Tool calling", definition: "Calls tools. More details.", value_type: "boolean",
+      allowed_values: [true, false], not_applicable_to: notApplicableTo },
+    { id: "model.context_window", label: "Context window", definition: "Tokens in. More details.", value_type: "number" },
+  ],
+};
+
+describe("not-applicable vocabulary", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each(["compact", "full"] as const)("keeps the classes a fact does not apply to in %s detail", (detail) => {
+    const rows = lookupSection(notApplicableVocabulary, { section: "facets", detail }) as Record<string, unknown>[];
+    expect(rows[0].not_applicable_to).toEqual(notApplicableTo);
+    expect(rows[1]).not.toHaveProperty("not_applicable_to");
+  });
+
+  it("matches Python for a fact that does not apply to some classes", () => {
+    const cases = [
+      { section: "facets" }, { section: "facets", detail: "full" }, { id: "feature.tool_calling" },
+      { search: "tool calling" }, { ids: ["feature.tool_calling", "model.context_window"] },
+    ] satisfies VocabInput[];
+    expect(cases.map((args) => lookupVocabulary(notApplicableVocabulary, args)))
+      .toEqual(python(notApplicableVocabulary, cases));
+  });
+
+  it.each(["false", "true"])("keeps them through the MCP vocab tool with split=%s", async (split) => {
+    const staticFetch = vi.fn(async () => Response.json(notApplicableVocabulary));
+    const boundFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/v1/auth-check") return Response.json({ authenticated: true });
+      expect(path).toBe("/v1/vocabulary");
+      return Response.json(notApplicableVocabulary);
+    });
+    vi.stubGlobal("fetch", staticFetch);
+    const env: Env = {
+      EXPORT_ORIGIN: "https://exports.invalid", RANK_API_ORIGIN: "https://api.invalid",
+      BUILD_COMMIT: "not-applicable-test", DATA_SPLIT_ENABLED: split, RANK: { fetch: boundFetch },
+    };
+    const context: ExecutionContext = {
+      waitUntil(promise) { void promise; }, passThroughOnException() {}, props: {},
+    };
+    const response = await workerFetch(new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { host: "localhost", "content-type": "application/json",
+        accept: "application/json, text/event-stream", authorization: "Bearer issued_live_key" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "vocab", arguments: { section: "facets" } } }),
+    }), env, context);
+    expect(response.status).toBe(200);
+    const raw = await response.text();
+    const json = raw.trim().startsWith("{") ? raw : raw.split("\n").find(line => line.startsWith("data:"))?.slice(5);
+    if (!json) throw new Error("MCP returned no JSON");
+    const result = z.object({ result: z.object({ content: z.array(z.object({ text: z.string() })), isError: z.boolean().optional() }) })
+      .parse(JSON.parse(json)).result;
+    expect(result.isError).not.toBe(true);
+    const first = result.content[0];
+    if (!first) throw new Error("MCP returned no text content");
+    const envelope = z.object({ status: z.number(), body: z.object({ facets: z.array(z.record(z.string(), z.unknown())) }) })
+      .parse(JSON.parse(first.text));
+    expect(envelope.status).toBe(200);
+    expect(envelope.body.facets[0].not_applicable_to).toEqual(notApplicableTo);
+    expect(envelope.body.facets[1]).not.toHaveProperty("not_applicable_to");
+  });
+});
