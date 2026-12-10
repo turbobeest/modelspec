@@ -765,6 +765,16 @@ def test_coverage_leaves_out_the_models_a_fact_does_not_apply_to(state_facets):
     assert _coverage(facets["offering.price.input"]) == (3, 3)
 
 
+def test_known_never_exceeds_of(vocabulary, na_vocabulary, state_facets):
+    lineup = state_facets(not_applicable_inputs())
+    for rows in (by_id(vocabulary["facets"]), by_id(na_vocabulary["facets"]), lineup):
+        counted = {facet_id: row for facet_id, row in rows.items()
+                   if row.get("known") is not None and row.get("of") is not None}
+        assert counted
+        for facet_id, row in counted.items():
+            assert row["known"] <= row["of"], facet_id
+
+
 def test_an_unknown_on_a_model_the_fact_applies_to_still_counts_against_it(state_facets):
     inputs = not_applicable_inputs()
     alpha = next(card for card in inputs.models if card["id"] == "lab/alpha")
