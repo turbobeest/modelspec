@@ -16,7 +16,8 @@ concurrency:
 jobs:
   recall:
     name: Approved answers on private data
-    runs-on: ubuntu-latest
+    # One repository variable names the runner; unset, the job runs on the hosted runner.
+    runs-on: ${{ vars.MODELSPEC_DATA_RECALL_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       MODELSPEC_REQUIRE_DATA_DIR: '1'
