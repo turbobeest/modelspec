@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from pydantic import HttpUrl, ValidationError
 
@@ -31,6 +31,9 @@ _DEFAULT_PORT = {"http": 80, "https": 443}
 # Every character a search engine may read as a double quote, ASCII or typographic.
 _QUOTES = re.compile('["“”„‟″‶＂]')
 _LAB = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# An encoded slash or backslash: a server may read it as a separator, so the path's segments
+# are not what they seem.
+_ENCODED_SEPARATOR = re.compile("%(2f|5c)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -59,12 +62,16 @@ class _Address:
 
 def _read(address: object) -> _Address | None:
     """``address`` as the engine reads it; None for one that is not a plain HTTP(S) URL
-    with a host and no user information."""
+    with a host and no user information, or whose host an RFC 3986 reader (``urlsplit``,
+    the excluded-source guard's) would read otherwise."""
     try:
         host = canonical_host(address)
+        split = urlsplit(str(address))
     except ValueError:
         return None
-    if host is None:
+    if host is None or "@" in split.netloc:
+        return None
+    if (split.hostname or "").lower().rstrip(".") != host:
         return None
     try:
         url = HttpUrl(str(address))
@@ -86,20 +93,53 @@ def _loose_host(address: str) -> str:
         return ""
 
 
-def _publishers(sources: Mapping[str, Source]) -> dict[str, set[str | None]]:
-    """Host -> the publishers of its registered rows; a row with none counts as its own."""
-    out: dict[str, set[str | None]] = {}
+def _publishers(sources: Mapping[str, Source]) -> dict[str, set[str]]:
+    """Host -> the named publishers of its registered rows; a row with none names nobody."""
+    out: dict[str, set[str]] = {}
     for row in sources.values():
         read = _read(str(row.url))
-        if read is not None:
+        if read is not None and row.publisher:
             out.setdefault(read.host, set()).add(row.publisher)
     return out
+
+
+def _shared_prefix(read: _Address, config: Config) -> str | None:
+    """The prefix a lab would own on a shared host for this address; None when the host
+    gives no lab a segment, the path has too few, or the first is never a lab's."""
+    n = config.shared_hosts[read.host]
+    segments = read.path.split("/")[1:1 + n]
+    if not n or len(segments) != n or not all(segments):
+        return None
+    if segments[0].lower() in config.not_lab_segments.get(read.host, frozenset()):
+        return None
+    return "/" + "/".join(segments) + "/"
+
+
+def _prefix_publishers(sources: Mapping[str, Source],
+                       config: Config) -> dict[tuple[str, str], dict[str, set[str]]]:
+    """(shared host, lower-cased prefix) -> each spelling of the prefix -> its rows' named
+    publishers. Case is folded here because some shared hosts ignore it."""
+    out: dict[tuple[str, str], dict[str, set[str]]] = {}
+    for row in sources.values():
+        read = _read(str(row.url))
+        if read is None or read.host not in config.shared_hosts or not row.publisher:
+            continue
+        prefix = _shared_prefix(read, config)
+        if prefix is not None:
+            out.setdefault((read.host, prefix.lower()), {}).setdefault(
+                prefix, set()).add(row.publisher)
+    return out
+
+
+def _unruled(spellings: Mapping[str, set[str]]) -> bool:
+    return len(set().union(*spellings.values())) > 1
 
 
 def locations(sources: Mapping[str, Source], lab: str, config: Config) -> tuple[Location, ...]:
     """The places ``lab`` publishes, from its registered rows of a kind in ``LAB_KINDS``,
     sorted. A host with no terms class is kept; ``classed`` leaves it out."""
     publishers = _publishers(sources)
+    prefixes = _prefix_publishers(sources, config)
     found: set[Location] = set()
     for row in sources.values():
         if row.publisher != lab or row.kind not in LAB_KINDS:
@@ -108,10 +148,9 @@ def locations(sources: Mapping[str, Source], lab: str, config: Config) -> tuple[
         if read is None:
             continue
         if read.host in config.shared_hosts:
-            n = config.shared_hosts[read.host]
-            segments = read.path.split("/")[1:1 + n]
-            if n and len(segments) == n and all(segments):
-                found.add(Location(read.host, "/" + "/".join(segments) + "/"))
+            prefix = _shared_prefix(read, config)
+            if prefix is not None and not _unruled(prefixes[(read.host, prefix.lower())]):
+                found.add(Location(read.host, prefix))
         elif len(publishers[read.host]) == 1:
             found.add(Location(read.host, "/"))
     return tuple(sorted(found, key=lambda loc: (loc.host, loc.prefix)))
@@ -121,6 +160,16 @@ def unruled_hosts(sources: Mapping[str, Source], config: Config) -> tuple[str, .
     """Hosts that rows of more than one publisher use and no shared-host rule names, sorted."""
     return tuple(sorted(host for host, publishers in _publishers(sources).items()
                         if len(publishers) > 1 and host not in config.shared_hosts))
+
+
+def unruled_prefixes(sources: Mapping[str, Source], config: Config) -> tuple[Location, ...]:
+    """Prefixes on a shared host that rows of more than one named publisher give, compared
+    without regard to case; each spelling is listed, sorted. They are nobody's location."""
+    return tuple(sorted(
+        (Location(host, prefix)
+         for (host, _folded), spellings in _prefix_publishers(sources, config).items()
+         if _unruled(spellings) for prefix in spellings),
+        key=lambda loc: (loc.host, loc.prefix)))
 
 
 def classed(locs: Sequence[Location], classified: frozenset[str]) -> tuple[Location, ...]:
@@ -161,6 +210,15 @@ def _inside(read: _Address, loc: Location) -> bool:
     return loc.prefix == "/" or read.path.startswith(loc.prefix) or read.path == loc.prefix[:-1]
 
 
+def _never(path: str, never_paths: Sequence[str]) -> bool:
+    """Whether a path is one no lab authors, also when percent-encoded or re-cased (a false
+    skip is the safe side), or holds an encoded slash or backslash."""
+    if _ENCODED_SEPARATOR.search(path):
+        return True
+    decoded = unquote(path).casefold()
+    return any(never in path or never.casefold() in decoded for never in never_paths)
+
+
 def judge(addresses: Sequence[str], *, locs: Sequence[Location], sources: Mapping[str, Source],
           classified: frozenset[str], config: Config,
           guard: ExcludedSources) -> tuple[Verdict, ...]:
@@ -179,7 +237,8 @@ def judge(addresses: Sequence[str], *, locs: Sequence[Location], sources: Mappin
         read = _read(address)
         host = read.host if read is not None else _loose_host(address)
         try:
-            excluded = guard.url(address)
+            excluded = guard.url(address) or (
+                read is not None and guard.url(f"https://{read.host}/"))
         except ValueError:
             excluded = True  # an address the guard cannot read is not cleared
         decision, reason, source_id = "skipped", None, None
@@ -190,7 +249,7 @@ def judge(addresses: Sequence[str], *, locs: Sequence[Location], sources: Mappin
             reason = "new_host"
         elif not is_classified(inside.host, classified):
             reason = "host_unclassed"
-        elif any(never in read.path for never in config.never_paths):
+        elif _never(read.path, config.never_paths):
             reason = "not_lab_authored"
         elif allowed >= MAX_PAGES_PER_RUNG:
             reason = "over_rung_limit"

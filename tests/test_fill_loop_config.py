@@ -26,6 +26,21 @@ def test_the_shipped_file_loads_and_holds_ten_facts_four_rungs():
     assert config.shared_hosts["arxiv.org"] == 0
 
 
+def test_the_shipped_segments_that_are_never_a_labs():
+    segments = cfg.load(ROOT, default()).not_lab_segments
+    assert {"datasets", "spaces", "blog", "models"} <= segments["huggingface.co"]
+    assert len(segments["huggingface.co"]) == 20
+    assert {"orgs", "topics", "marketplace"} <= segments["github.com"]
+    assert len(segments["github.com"]) == 14
+    assert "raw.githubusercontent.com" not in segments and "arxiv.org" not in segments
+
+
+def test_segments_that_are_never_a_labs_are_lower_cased():
+    raw = _edited(_set(["shared_hosts", 0], "not_lab_segments", ["Datasets", "blog"]))
+    assert cfg.parse(raw, default()).not_lab_segments["huggingface.co"] == frozenset(
+        {"datasets", "blog"})
+
+
 def test_no_fact_is_read_in_step_1():
     assert not any(scope.read for scope in cfg.load(ROOT, default()).facts.values())
 
@@ -117,6 +132,14 @@ def _repeat(key):
     (_set(["rungs", 0], "source_kind", 3), "rung model_page: source_kind is a string"),
     (_set(["shared_hosts", 0], "host", ["huggingface.co"]), "a shared host's host is a string"),
     (_set(["shared_hosts", 0], "host", 7), "a shared host's host is a string"),
+    (_set(["shared_hosts", 0], "not_lab_segments", "blog"),
+     "host huggingface.co: not_lab_segments is a list of path segments"),
+    (_set(["shared_hosts", 0], "not_lab_segments", ["blog", ""]),
+     "host huggingface.co: not_lab_segments is a list of path segments"),
+    (_set(["shared_hosts", 0], "not_lab_segments", ["blog/x"]),
+     "host huggingface.co: not_lab_segments is a list of path segments"),
+    (_set(["shared_hosts", 0], "not_lab_segments", [3]),
+     "host huggingface.co: not_lab_segments is a list of path segments"),
     (lambda raw: _fact(raw, "model.context_window").update(facet="offering.price.input"),
      "fact offering.price.input: a searched fact's subject is model"),
 ])
@@ -166,7 +189,7 @@ def test_load_refuses_a_file_that_is_not_text(tmp_path):
         cfg.load(tmp_path, default())
 
 
-@pytest.mark.parametrize("table", ["rungs", "facts", "shared_hosts"])
+@pytest.mark.parametrize("table", ["rungs", "facts", "shared_hosts", "not_lab_segments"])
 def test_the_tables_cannot_be_changed(table):
     mapping = getattr(cfg.load(ROOT, default()), table)
     key = next(iter(mapping))

@@ -1,14 +1,15 @@
 """The fill loop's vocabulary: ``registry/fill-loop.yaml``, read and checked (MODEL-645).
 
 The file names the rungs of pages to look for, each fact's ladder of rungs and its two
-switches, the (class, facet) pairs the loop skips, and the hosts that several labs share.
+switches, the (class, facet) pairs the loop skips, and the hosts that several labs share,
+with the first path segments on each that are never a lab's own.
 ``parse`` collects every problem and raises one ``ConfigError``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -24,6 +25,7 @@ _RUNG = frozenset({"id", "source_kind", "query"})
 _FACT = frozenset({"facet", "searched", "read", "ladder"})
 _SKIP = frozenset({"classes", "facets"})
 _HOST = frozenset({"host", "lab_segments"})
+_HOST_OPTIONAL = frozenset({"not_lab_segments"})
 
 
 class ConfigError(ValueError):
@@ -53,9 +55,14 @@ class Config:
     skip: frozenset[tuple[str, str]]  # (class id, facet id)
     shared_hosts: Mapping[str, int]  # host -> path segments a lab owns; 0 = none
     never_paths: tuple[str, ...]
+    # shared host -> lower-cased first path segments that are never a lab's own; a host
+    # with none is absent
+    not_lab_segments: Mapping[str, frozenset[str]] = field(
+        default_factory=lambda: MappingProxyType({}))
 
 
-def _rows(errors: list[str], raw: Mapping, key: str, keys: frozenset[str]) -> list[Mapping]:
+def _rows(errors: list[str], raw: Mapping, key: str, keys: frozenset[str],
+          optional: frozenset[str] = frozenset()) -> list[Mapping]:
     value = raw.get(key)
     if not isinstance(value, list):
         errors.append(f"{key} is a list")
@@ -64,8 +71,9 @@ def _rows(errors: list[str], raw: Mapping, key: str, keys: frozenset[str]) -> li
     for n, row in enumerate(value, 1):
         if not isinstance(row, Mapping):
             errors.append(f"{key} {n}: not a mapping")
-        elif row.keys() - keys:
-            errors.append(f"{key} {n}: unknown keys {sorted(map(str, row.keys() - keys))}")
+        elif row.keys() - keys - optional:
+            errors.append(
+                f"{key} {n}: unknown keys {sorted(map(str, row.keys() - keys - optional))}")
         elif keys - row.keys():
             errors.append(f"{key} {n}: missing keys {sorted(keys - row.keys())}")
         else:
@@ -167,7 +175,8 @@ def parse(raw: object, registry: Registry) -> Config:
         skip = {(c, f) for c in classes for f in skip_facets}
 
     hosts: dict[str, int] = {}
-    for row in _rows(errors, raw, "shared_hosts", _HOST):
+    not_lab: dict[str, frozenset[str]] = {}
+    for row in _rows(errors, raw, "shared_hosts", _HOST, _HOST_OPTIONAL):
         host, segments = row["host"], row["lab_segments"]
         if not isinstance(host, str):
             errors.append("a shared host's host is a string")
@@ -177,6 +186,12 @@ def parse(raw: object, registry: Registry) -> Config:
             errors.append(f"host {host}: lab_segments is 0, 1 or 2")
         else:
             hosts[host] = segments
+            never = row.get("not_lab_segments", [])
+            if not isinstance(never, list) or not all(
+                    isinstance(s, str) and s and "/" not in s for s in never):
+                errors.append(f"host {host}: not_lab_segments is a list of path segments")
+            elif never:
+                not_lab[host] = frozenset(s.lower() for s in never)
 
     never_paths = _strings(errors, "never_paths", raw["never_paths"])
 
@@ -184,7 +199,8 @@ def parse(raw: object, registry: Registry) -> Config:
         raise ConfigError("invalid " + PATH + ":\n  " + "\n  ".join(errors))
     return Config(rungs=MappingProxyType(rungs), discovery=discovery,
                   facts=MappingProxyType(facts), skip=frozenset(skip),
-                  shared_hosts=MappingProxyType(hosts), never_paths=never_paths)
+                  shared_hosts=MappingProxyType(hosts), never_paths=never_paths,
+                  not_lab_segments=MappingProxyType(not_lab))
 
 
 def load(root: Path, registry: Registry) -> Config:

@@ -27,6 +27,7 @@ from scripts.fill_loop.hosts import (
     query,
     site_terms,
     unruled_hosts,
+    unruled_prefixes,
 )
 from scripts.fill_loop.limits import MAX_PAGES_PER_RUNG
 
@@ -134,11 +135,55 @@ def test_a_host_two_publishers_use_and_no_rule_names_is_unruled():
     assert unruled_hosts(SOURCES, CONFIG) == ("mirror.example",)
 
 
-def test_a_row_with_no_publisher_makes_its_host_unruled():
-    rows = {**SOURCES, "src-unowned": source("src-unowned", "https://docs.acme.example/x",
-                                             kind="provider_documentation", publisher=None)}
-    assert DOCS not in locations(rows, "acme", CONFIG)
-    assert unruled_hosts(rows, CONFIG) == ("docs.acme.example", "mirror.example")
+def test_rows_with_no_publisher_leave_a_host_to_its_one_named_publisher():
+    rows = {**SOURCES, **{s.id: s for s in [
+        source("src-unowned-1", "https://docs.acme.example/x", publisher=None),
+        source("src-unowned-2", "https://docs.acme.example/y", kind=None, publisher=None),
+    ]}}
+    assert DOCS in locations(rows, "acme", CONFIG)
+    assert unruled_hosts(rows, CONFIG) == ("mirror.example",)
+
+
+def test_two_named_publishers_and_rows_with_none_make_a_host_unruled():
+    rows = {s.id: s for s in [
+        source("a", "https://shared-docs.example/acme"),
+        source("b", "https://shared-docs.example/other", publisher="other"),
+        source("c", "https://shared-docs.example/x", publisher=None),
+    ]}
+    assert locations(rows, "acme", CONFIG) == ()
+    assert unruled_hosts(rows, CONFIG) == ("shared-docs.example",)
+
+
+HUB_RULES = Config(**{**vars(CONFIG), "not_lab_segments": {
+    "hub.example": frozenset({"blog", "datasets"})}})
+
+
+def test_a_segment_that_is_never_a_labs_gives_no_location():
+    rows = {s.id: s for s in [
+        source("a", "https://hub.example/blog/acme-post"),
+        source("b", "https://hub.example/Datasets/acme/x"),
+        source("c", "https://hub.example/acme/widget-7b"),
+    ]}
+    assert locations(rows, "acme", HUB_RULES) == (Location("hub.example", "/acme/"),)
+    assert unruled_prefixes(rows, HUB_RULES) == ()
+
+
+def test_a_prefix_two_named_publishers_give_is_nobodys():
+    rows = {s.id: s for s in [
+        source("a", "https://hub.example/shared/widget-7b"),
+        source("b", "https://hub.example/Shared/gadget-1b", kind="provider_documentation",
+               publisher="other"),
+        source("c", "https://hub.example/acme/widget-7b"),
+        source("d", "https://hub.example/acme/x", publisher=None),
+        source("e", "https://hub.example/solo/x", publisher="other"),
+        source("f", "https://hub.example/solo/y", publisher=None),
+    ]}
+    assert locations(rows, "acme", CONFIG) == (Location("hub.example", "/acme/"),)
+    assert locations(rows, "other", CONFIG) == (Location("hub.example", "/solo/"),)
+    assert unruled_prefixes(rows, CONFIG) == (Location("hub.example", "/Shared/"),
+                                              Location("hub.example", "/shared/"))
+    assert unruled_prefixes(SOURCES, CONFIG) == ()
+    assert unruled_hosts(rows, CONFIG) == ()
 
 
 def test_a_host_is_one_host_under_any_spelling_of_its_rows():
@@ -165,11 +210,15 @@ def test_the_shipped_shared_hosts():
         source("c", "https://raw.githubusercontent.com/acme/widget/main/README.md"),
         source("d", "https://arxiv.org/abs/0001.00001", kind="lab_announcement"),
         source("e", "https://huggingface.co/other/gadget-1b", publisher="other"),
+        source("f", "https://huggingface.co/datasets/acme/x"),
+        source("g", "https://huggingface.co/Blog/acme-widget"),
+        source("h", "https://github.com/orgs/acme/repositories"),
     ]}
     assert locations(rows, "acme", config) == (
         Location("github.com", "/acme/"), Location("huggingface.co", "/acme/"),
         Location("raw.githubusercontent.com", "/acme/"))
     assert unruled_hosts(rows, config) == ()
+    assert unruled_prefixes(rows, config) == ()
 
 
 # ── the search words ──────────────────────────────────────────────────────────────
@@ -281,6 +330,20 @@ def test_each_rule_comes_before_the_next(address, reason):
     assert one(address).reason == reason
 
 
+@pytest.mark.parametrize("address", [
+    "https://hub.example/acme/w/%62lob/main/x",
+    "https://hub.example/acme/w/%64iscussions/1",
+    "https://hub.example/acme/w/Discussions/1",
+    "https://hub.example/acme/w/BLOB/main/x",
+    "https://hub.example/acme/..%2fother/g",
+    "https://hub.example/acme/..%2Fother/g",
+    "https://hub.example/acme/w%5cx",
+    "https://hub.example/acme/w%5Cx",
+])
+def test_a_never_path_under_another_spelling_is_not_lab_authored(address):
+    assert (one(address).decision, one(address).reason) == ("skipped", "not_lab_authored")
+
+
 def test_the_verdict_carries_the_host_and_its_class_on_every_address():
     out = verdicts(["https://elsewhere.example/a", "https://nowhere-classed.example/b",
                     "https://acmewiki.example/c", "https://docs.acme.example/d",
@@ -307,6 +370,12 @@ def test_the_verdict_carries_the_host_and_its_class_on_every_address():
     "https://hub.example/acme/../other/gadget-1b",
     "https://hub.example/",
     "ftp://docs.acme.example/models",
+    "https://docs.acme.example\\@elsewhere.example/x",
+    "https:docs.acme.example/x",
+    "https:///docs.acme.example/x",
+    "https://docs%2eacme.example/x",
+    "https://\uff44\uff4f\uff43\uff53.acme.example/x",
+    "https://@docs.acme.example/x",
     "docs.acme.example/models",
     "",
 ])
@@ -391,9 +460,12 @@ def test_the_fourth_allowed_address_is_over_the_rung_limit():
 def test_an_excluded_source_is_never_a_candidate():
     guard = ExcludedSources(hosts=("acme.example",))
     out = verdicts(["https://docs.acme.example/models", "https://docs.acme.example/new",
-                    "https://acme.example/blog/widget-7b", "https://hub.example/acme/x"],
+                    "https://acme.example/blog/widget-7b", "https://hub.example/acme/x",
+                    "https://docs.acme.example\\@elsewhere.example/x",
+                    "https://@docs.acme.example/x"],
                    guard=guard)
-    assert [v.reason for v in out] == ["excluded_source"] * 3 + [None]
+    assert [v.reason for v in out] == ["excluded_source"] * 3 + [None, "new_host",
+                                                                 "excluded_source"]
 
 
 def test_with_no_locations_every_address_not_excluded_is_a_new_host():

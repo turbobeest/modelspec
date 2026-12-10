@@ -20,8 +20,12 @@ not_applicable_skip:
   classes: [vectoriser, orderer]
   facets: [model.max_output_tokens, feature.streaming, feature.structured_output, feature.tool_calling, feature.effort_controls]
 shared_hosts:
-  - {host: huggingface.co, lab_segments: 1}
-  - {host: github.com, lab_segments: 1}
+  - host: huggingface.co
+    lab_segments: 1
+    not_lab_segments: [datasets, spaces, blog, docs, papers, collections, posts, learn, tasks, models, organizations, enterprise, pricing, api, join, login, new, settings, search, chat]
+  - host: github.com
+    lab_segments: 1
+    not_lab_segments: [orgs, topics, features, marketplace, sponsors, collections, explore, about, pricing, search, settings, login, apps, enterprise]
   - {host: raw.githubusercontent.com, lab_segments: 1}
   - {host: arxiv.org, lab_segments: 0}
 never_paths: ["/discussions", "/commit/", "/commits/", "/blob/", "/tree/", "/resolve/"]
