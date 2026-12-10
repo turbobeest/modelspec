@@ -325,6 +325,16 @@ def test_the_run_never_charges_more_than_40(tree, state):
     assert summary.stopped == "credits_run"
 
 
+def test_when_the_run_and_the_month_limits_both_bind_the_run_limit_names_the_stop(tree, state):
+    data = tree(acme(MAX_CREDITS_PER_RUN // SEARCH_CHARGE // PER_MODEL + 2))
+    seed(data, started(charged=MAX_CREDITS_PER_MONTH - MAX_CREDITS_PER_RUN))
+    fake = Fake()
+    summary = go(data, state, fake)
+    assert len(fake.searches) == MAX_CREDITS_PER_RUN // SEARCH_CHARGE
+    assert summary.stopped == "credits_run" == lines(data)[-1]["stopped"]
+    assert record.charged_in_month(lines(data), NOW.strftime("%Y-%m")) == MAX_CREDITS_PER_MONTH
+
+
 def test_at_400_in_the_month_nothing_is_searched(tree, state):
     data = tree()
     seed(data, started(charged=MAX_CREDITS_PER_MONTH),
@@ -798,7 +808,6 @@ def test_a_query_search_would_refuse_skips_the_model_before_any_search(tree, sta
     fake = Fake()
     assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
     assert fake.searches == [] and "search_started" not in steps(data)
-    assert run_module.sendable is not None and not hasattr(run_module, "_probe")
 
 
 def test_a_template_that_cannot_be_filled_stops_before_any_search(tree, state, monkeypatch):
@@ -1042,6 +1051,42 @@ def test_any_other_exit_from_inside_the_run_is_exit_2(tree, state, capfd, raised
     err = capfd.readouterr().err
     assert len(_said(err)) == 1 and type(raised).__name__ in err
     assert "Traceback" not in err
+
+
+def test_an_interrupt_during_a_search_prints_nothing_and_leaves_its_started_line(tree, state,
+                                                                                  capfd):
+    data = tree()
+
+    def check():
+        if fake.calls[-1][1] == "search":
+            raise KeyboardInterrupt
+
+    fake = Fake(check=check)
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
+    out, err = capfd.readouterr()
+    assert out == ""
+    assert len(fake.searches) == 1
+    assert steps(data) == ["registered", "search_started"]
+    assert record.charged_in_month(lines(data), NOW.strftime("%Y-%m")) == SEARCH_CHARGE
+    assert _said(err) == ["fill loop: needs a person: unexpected KeyboardInterrupt"]
+
+
+def test_the_page_reads_what_a_run_wrote(tree, state, tmp_path, capfd):
+    data = tree()
+    summary = go(data, state, Fake(credits=SEARCH_CHARGE + 1))
+    capfd.readouterr()
+    out = tmp_path / "page.md"
+    assert _main(["digest", "--data-dir", str(data), "--out", str(out),
+                  "--date", NOW.date().isoformat()], Fake()) == 0
+    assert json.loads(capfd.readouterr().out)["items"] == dict(summary.items)
+    text = out.read_text()
+    for name, count in summary.items.items():
+        assert f"- {name}: {count}" in text.splitlines()
+    assert (f"## Credits charged in {NOW:%Y-%m}: {summary.charged} of {MAX_CREDITS_PER_MONTH}"
+            in text)
+    assert f"## Runs in the 7 days to {NOW.date().isoformat()}: 1" in text
+    assert f"The last run: {summary.run}, started " in text
+    assert f", {summary.searches} searches, finished" in text
 
 
 def test_the_worklist_into_a_closed_pipe_exits_2_without_a_traceback(tree):

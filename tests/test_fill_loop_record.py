@@ -68,7 +68,7 @@ def failed(search="s1", rung="context", failure="timeout", at=AT, credits=None):
 
 def run_line(**over):
     out = {**base("run"), "balance_before": 900, "balance_after": 896, "charged": 4,
-           "searches": 2, "stopped": None, "items": {"found": 1, "missing": 3}}
+           "searches": 2, "stopped": None, "items": {"to_read": 1, "to_search": 3}}
     out.update(over)
     return out
 
@@ -145,8 +145,8 @@ def test_append_refuses_a_missing_key(tmp_path):
     {**run_line(), "stopped": "tired"},
     {**run_line(), "balance_before": None},
     {**run_line(), "balance_after": -1},
-    {**run_line(), "items": {"found": -1}},
-    {**run_line(), "items": {"found": "1"}},
+    {**run_line(), "items": {"to_read": -1}},
+    {**run_line(), "items": {"to_read": "1"}},
     {**run_line(), "items": [1]},
     {**run_line(), "items": {"two words": 1}},
     {**run_line(), "searches": 1.5},
@@ -524,9 +524,70 @@ def test_two_appends_from_two_processes_keep_both_lines(tmp_path):
     assert {line["search"] for line in lines} == {f"{w}-{n}" for w in "abc" for n in range(25)}
 
 
+def test_a_second_writer_waits_while_the_first_holds_the_lock(tmp_path):
+    from decision.log_segments import log_lock
+
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from scripts.fill_loop.record import append\n"
+        "print('ready', flush=True)\n"
+        "append(Path(sys.argv[1]), {'schema': 1, 'step': 'search_failed',\n"
+        "    'at': '2026-12-01T10:00:00Z', 'run': 'b', 'search': 'b-1',\n"
+        "    'model': 'acme/widget-7b', 'rung': 'context', 'failure': 'exit',\n"
+        "    'credits': None})\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"}
+    path = tmp_path / FILE
+    with log_lock(path):
+        second = subprocess.Popen([sys.executable, "-c", code, str(tmp_path)], env=env,
+                                  cwd=ROOT, stdout=subprocess.PIPE)
+        try:
+            assert second.stdout.readline() == b"ready\n"
+            with pytest.raises(subprocess.TimeoutExpired):
+                second.wait(timeout=1.5)
+            assert not path.exists() or path.read_bytes() == b""
+        except BaseException:
+            second.kill()
+            raise
+    assert second.wait(timeout=60) == 0
+    second.stdout.close()
+    assert [line["search"] for line in read(tmp_path)] == ["b-1"]
+
+
+def test_the_record_is_fsynced_before_its_lock_is_released(tmp_path, monkeypatch):
+    import fcntl
+
+    synced = []
+    real = os.fsync
+
+    def spy(fd):
+        probe = os.open(tmp_path / "verification", os.O_RDONLY)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = False
+        except BlockingIOError:
+            held = True
+        finally:
+            os.close(probe)
+        synced.append((os.readlink(f"/proc/self/fd/{fd}"), held))
+        real(fd)
+
+    monkeypatch.setattr(record.os, "fsync", spy)
+    append(tmp_path, started())
+    assert synced == [(str((tmp_path / FILE).resolve()), True)]
+
+
+def test_the_record_is_a_log_under_the_append_only_guard():
+    from scripts.append_only_guard import is_log
+
+    assert is_log(FILE)
+
+
 def test_the_module_names_no_text_key():
-    banned = {"found", "quote", "text", "evidence", "context", "diff", "url", "path", "name",
-              "page", "title", "description", "excerpt", "snippet"}
+    banned = {"found", "quote", "quotes", "quoted", "quoted_text", "excerpt", "excerpts",
+              "snippet", "snippets", "page_text", "text", "evidence", "context", "diff", "url",
+              "path", "name", "page", "title", "description"}
     shapes = record._SHAPES
     keys = {key for shape in shapes.values() for key in shape} | set(record._ADDRESS_KEYS)
     assert not keys & banned
