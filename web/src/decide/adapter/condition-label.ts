@@ -214,7 +214,7 @@ function renderCore(condition: string): string {
 
   const objective = OBJECTIVE.exec(condition);
   if (objective)
-    return `${facetName(objective[2])}: ${OBJECTIVE_WORDS[objective[1] as "max" | "min"]}`;
+    return `${facetName(objective[2])} applies (${OBJECTIVE_WORDS[objective[1] as "max" | "min"]})`;
 
   const comparison = /^([a-z][a-z0-9_.-]*)\s+(not in|in|!=|<=|>=|=|<|>)\s+(.+)$/.exec(
     condition,

@@ -59,8 +59,8 @@ function NarrowingDetails({
     steps = [
       ...e.funnel.map((step, index) => ({
         ...step,
-        engineAdded: boardOnly && index > 0 && !isObjectiveCondition(step.condition ?? "") &&
-          !requested.has(step.condition ?? ""),
+        engineAdded: boardOnly && index > 0 && step.condition !== undefined &&
+          !isObjectiveCondition(step.condition) && !requested.has(step.condition),
       })),
       {
         label: boardOnly && spec && !boardHasPreference(spec)

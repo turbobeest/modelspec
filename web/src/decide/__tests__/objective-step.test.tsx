@@ -7,6 +7,7 @@ import { decisionSchema } from "../adapter/contract";
 import { isObjectiveCondition, renderContractCondition } from "../adapter/condition-label";
 import { mapDecisionToViewModel } from "../adapter/view-model";
 import { Field } from "../components/Field";
+import { Why } from "../components/Why";
 import type { Spec } from "../engine/types";
 import { baseSpec } from "../state/spec";
 import { lineupCoverage } from "../vocabulary/coverage";
@@ -43,10 +44,10 @@ const view = (raw: unknown, spec: Spec) =>
   mapDecisionToViewModel(decisionSchema.parse(raw), spec, { axis: "task$", dismissed: [] });
 
 it("words a max or min objective, alone and with its not-applicable sentence", () => {
-  expect(renderContractCondition(OBJECTIVE)).toBe("Maximum output tokens: ranked highest first");
-  expect(renderContractCondition("min offering.price.input")).toBe("Input price: ranked lowest first");
+  expect(renderContractCondition(OBJECTIVE)).toBe("Maximum output tokens applies (ranked highest first)");
+  expect(renderContractCondition("min offering.price.input")).toBe("Input price applies (ranked lowest first)");
   expect(renderContractCondition(`${OBJECTIVE}; ${SENTENCE}`)).toBe(
-    `Maximum output tokens: ranked highest first; ${SENTENCE}`,
+    `Maximum output tokens applies (ranked highest first); ${SENTENCE}`,
   );
   expect(renderContractCondition(OBJECTIVE)).not.toMatch(/^Max /);
   expect(isObjectiveCondition(OBJECTIVE)).toBe(true);
@@ -62,7 +63,7 @@ it("shows the objective's step last, after every condition's", () => {
     "All models",
     renderContractCondition("model.class = text-generator"),
     renderContractCondition("quality >= 60 @independent"),
-    "Maximum output tokens: ranked highest first",
+    "Maximum output tokens applies (ranked highest first)",
   ]);
   expect(funnel.at(-1)?.n).toBe(2);
 });
@@ -70,7 +71,7 @@ it("shows the objective's step last, after every condition's", () => {
 it("keeps unreturned conditions before the objective's step, never in its place", () => {
   const spec: Spec = { ...baseSpec, bench: "quality", conds: [...baseSpec.conds, { f: "ctx", min: 1000 }] };
   const labels = view(objectiveSample(1), spec).explanation.funnel.map((step) => step.label);
-  expect(labels.slice(-2)).toEqual(["Condition not returned", "Maximum output tokens: ranked highest first"]);
+  expect(labels.slice(-2)).toEqual(["Condition not returned", "Maximum output tokens applies (ranked highest first)"]);
 });
 
 it("never marks the objective's step as a condition the engine added", () => {
@@ -78,7 +79,7 @@ it("never marks the objective's step as a condition the engine added", () => {
   render(<Field decision={view(objectiveSample(1), spec)} spec={spec} onAdd={vi.fn()}
     onDismiss={vi.fn()} showQuestions={false} boardOnly />);
   const narrowing = screen.getByRole("region", { name: "Narrowing" });
-  const step = within(narrowing).getByText("Maximum output tokens: ranked highest first");
+  const step = within(narrowing).getByText("Maximum output tokens applies (ranked highest first)");
   expect(step.closest("li")).not.toHaveClass("engine-added");
   expect(narrowing).not.toHaveTextContent("Added by the engine: Maximum output tokens");
   // A step that is not one of the spec's conditions still says so.
@@ -95,6 +96,51 @@ it("counts the rows the objective removed when it leaves nothing to rank", () =>
   const spec: Spec = { ...baseSpec, bench: "quality" };
   const coverage = lineupCoverage(decisionSchema.parse(raw), spec, realVocabulary);
   expect(coverage?.needed).toEqual([
-    "Maximum output tokens: ranked highest first — none of the 3 remaining models",
+    "Maximum output tokens applies (ranked highest first) — none of the 3 remaining models",
   ]);
+});
+
+it("shows every Must condition passed for a row the objective removed, and the objective as the cause", () => {
+  const raw = objectiveSample(1);
+  const removed = raw.eliminated.models.at(-1);
+  raw.eliminated.model_groups.push({ model: removed.model, model_elimination: null, offerings: [removed] });
+  const entry = raw.by_model.find((row: { model: string }) => row.model === removed.model);
+  Object.assign(entry, { status: "eliminated", rank: null, cost_per_task: null });
+  Object.assign(entry.offerings[0], { status: "eliminated", rank: null, reason: removed.condition });
+  const spec: Spec = { ...baseSpec, bench: "quality" };
+  const decision = view(raw, spec);
+  const row = decision.explanation.excluded.find((r) => `${r.m.lab}/${r.m.id}` === removed.model);
+  expect(row).toBeDefined();
+  render(<Why decision={decision} spec={spec} row={row ?? null} onRelax={vi.fn()}
+    onProvenance={vi.fn()} boardRanked />);
+  const panel = screen.getByRole("region", { name: "Why this model" });
+  const checks = within(panel).getAllByRole("listitem").filter((item) =>
+    item.closest("ul.checks"));
+  expect(checks).toHaveLength(spec.conds.length);
+  for (const check of checks) {
+    expect(check.getAttribute("aria-label")).toMatch(/: pass$/);
+    expect(check).toHaveTextContent("✓");
+  }
+  expect(panel).toHaveTextContent("Excluded");
+  expect(panel).toHaveTextContent(`${renderContractCondition(OBJECTIVE)}; ${SENTENCE}`);
+});
+
+it("gives an unreturned condition the count of the step before it, and never calls it engine-added", () => {
+  const conds = [...baseSpec.conds, { f: "ctx" as const, min: 1000 }];
+  const spec: Spec = { ...baseSpec, bench: "quality", conds };
+  const funnel = view(objectiveSample(1), spec).explanation.funnel;
+  expect(funnel.map((step) => [step.label, step.n, step.may])).toEqual([
+    ["All models", 4, 0],
+    [renderContractCondition("model.class = text-generator"), 4, 0],
+    [renderContractCondition("quality >= 60 @independent"), 3, 0],
+    ["Condition not returned", 3, 0],
+    [renderContractCondition(OBJECTIVE), 2, 0],
+  ]);
+  const board: Spec = { ...spec, boardWeights: { quality: 1 } };
+  render(<Field decision={view(objectiveSample(1), board)} spec={board} onAdd={vi.fn()}
+    onDismiss={vi.fn()} showQuestions={false} boardOnly />);
+  const narrowing = screen.getByRole("region", { name: "Narrowing" });
+  const filler = within(narrowing).getByText("Condition not returned");
+  expect(filler.closest("li")).not.toHaveClass("engine-added");
+  expect(narrowing).not.toHaveTextContent("Added by the engine: Condition not returned");
 });

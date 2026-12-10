@@ -20,6 +20,7 @@ import type {
   OfferingRef,
 } from "./contract";
 import {
+  conditionWithoutSentence,
   isObjectiveCondition,
   renderContractCondition,
   renderUnknownFacets,
@@ -362,6 +363,9 @@ function testsFor(
   unknown: string[],
   reason: string,
 ): Test[] {
+  // The objective removes only rows that passed every hard condition (MODEL-639).
+  if (state === -1 && isObjectiveCondition(conditionWithoutSentence(reason)))
+    return spec.conds.map(() => ({ s: 1 }));
   return spec.conds.map((condition) => {
     const rendered = contractCondition(condition);
     const facet = rendered.split(" ", 1)[0];
@@ -581,6 +585,14 @@ function rankedRow(
   const noCredit = [...(top?.contributions ?? []), ...result.contributions].filter(
     (item) => item.preference_status === "not_applicable",
   );
+  // A summary has no `top`: its `by_model` offering carries the same facts.
+  const viewed = decision.by_model
+    .flatMap((entry) => entry.offerings)
+    .find((item) => sameOffering(item.offering, result.offering));
+  const notApplicable = [
+    ...(top?.not_applicable_facets ?? []),
+    ...(viewed?.not_applicable_facets ?? []),
+  ].filter((item, index, all) => all.findIndex((other) => other.facet === item.facet) === index);
   return {
     m: model,
     offs: [
@@ -616,9 +628,7 @@ function rankedRow(
     score: parts.cap + parts.cost + parts.speed,
     parts,
     norm,
-    ...(top?.not_applicable_facets?.length
-      ? { notApplicableFacets: top.not_applicable_facets }
-      : {}),
+    ...(notApplicable.length ? { notApplicableFacets: notApplicable } : {}),
     ...(noCredit.length
       ? { noCreditFacets: [...new Set(noCredit.map((item) => item.dimension.replace(/^-/, "")))] }
       : {}),
@@ -1024,8 +1034,9 @@ export function mapDecisionToViewModel(
     { label: "All models", n: population.models, may: 0 },
     ...steps.filter((step) => !objectiveSteps.includes(step)),
   ];
+  // A condition the engine did not return removed nothing: it keeps the count before it.
   while (funnel.length <= spec.conds.length)
-    funnel.push({ label: "Condition not returned", n: feasible.length, may: may.length });
+    funnel.push({ label: "Condition not returned", n: funnel[funnel.length - 1].n, may: 0 });
   funnel.push(...objectiveSteps);
   const nearMisses: NearMiss[] = decision.near_misses.flatMap((miss) => {
     if (miss.offering.provider === null) return [];

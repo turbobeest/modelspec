@@ -188,6 +188,9 @@ const resultSchema = z
 
 const modelRowStatus = z.enum(["ranked", "may_qualify", "eliminated"]);
 
+// 3.0: a fact that cannot exist for the model's class, with the rule's sentence.
+const notApplicableFacetSchema = z.object({ facet: facetId, reason: z.string() }).strip();
+
 const modelOfferingSchema = z
   .object({
     offering: offeringRefSchema,
@@ -197,6 +200,8 @@ const modelOfferingSchema = z
     unknown: z.array(facetId),
     reason: z.string().nullable(),
     warnings: z.array(z.string().regex(/^[a-z0-9_]+$/)).optional(),
+    // 3.0: at every explain level, so a summary without `top` still carries the state.
+    not_applicable_facets: z.array(notApplicableFacetSchema).optional(),
   })
   .strip();
 
@@ -439,9 +444,7 @@ export const decisionSchema = z
             ),
             unknown_facets: z.array(facetId).optional(),
             // 3.0: facets that cannot exist for this model's class, each with its reason.
-            not_applicable_facets: z
-              .array(z.object({ facet: facetId, reason: z.string() }).strip())
-              .optional(),
+            not_applicable_facets: z.array(notApplicableFacetSchema).optional(),
             hardware_estimates: z.array(z.object({
               device: z.string(),
               facet: facetId,
