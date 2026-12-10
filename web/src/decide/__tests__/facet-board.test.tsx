@@ -514,7 +514,7 @@ it("leaves out a fact that applies to no model", () => {
 });
 
 it("keeps the capability facets of a vocabulary that carries no counts", () => {
-  const vocabulary = { ...smallVocabulary, coverage: undefined, facets: smallVocabulary.facets.map(({ of: _of, known: _known, ...facet }) => facet) };
+  const vocabulary = { ...smallVocabulary, coverage: null, facets: smallVocabulary.facets.map((facet) => ({ ...facet, of: undefined, known: undefined })) };
   const listed = groupFacets(vocabulary).groups.flatMap((group) => group.facets).map((facet) => facet.id);
   expect(vocabulary.domains.length).toBeGreaterThan(0);
   for (const domain of vocabulary.domains) expect(listed).toContain(`capability.${domain.id}`);
