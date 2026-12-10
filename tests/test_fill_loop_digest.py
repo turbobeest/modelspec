@@ -322,6 +322,27 @@ def test_a_known_address_on_an_unclassed_host_is_not_counted(the_build):
     ]
 
 
+def test_the_known_count_judges_a_host_by_todays_classes_not_the_written_flag(the_build):
+    """A line written ``classed`` false on a host classed today counts; one written
+    ``classed`` true on a host with no class today does not."""
+    unflagged = line("registered", "r6", "2026-12-09T08:00:00Z", model=W2,
+                     addresses=[entry("https://docs.acme.example/w2-extra", "docs.acme.example",
+                                      "known", None, "src-acme-docs", classed=False)])
+    rows = section(page(the_build, [*lines(), unflagged]), "Candidates by fact")
+    assert [r for r in rows if r.startswith("- ")] == [
+        f"- {TOOLS}: 1 item with a new candidate, 1 new address, 2 known addresses",
+        f"- {STREAMING}: 1 item with a new candidate, 1 new address, 3 known addresses",
+    ]
+    stale = line("registered", "r6", "2026-12-09T08:00:00Z", model=W2,
+                 addresses=[entry("https://gamma-docs.example/w2", "gamma-docs.example",
+                                  "known", None, "src-gamma-docs", classed=True)])
+    rows = section(page(the_build, [*lines(), stale]), "Candidates by fact")
+    assert [r for r in rows if r.startswith("- ")] == [
+        f"- {TOOLS}: 1 item with a new candidate, 1 new address, 1 known address",
+        f"- {STREAMING}: 1 item with a new candidate, 1 new address, 2 known addresses",
+    ]
+
+
 def test_the_page_reads_a_searchs_credits_by_the_records_rule(the_build, monkeypatch):
     from scripts.fill_loop import digest as digest_module
 

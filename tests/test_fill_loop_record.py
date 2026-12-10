@@ -224,6 +224,36 @@ def test_plain_address_rule():
         assert plain_address(bad) is False
 
 
+ESCAPED_FRAGMENTS = ["https://docs.acme.example/a%23b", "https://docs.acme.example/a%2523b",
+                     "https://docs.acme.example/a%23:~:text=b",
+                     "https://docs.acme.example/a:~:text=b",
+                     "https://docs.acme.example/a#:~:text=b",
+                     "https://docs.acme.example/a%3A~%3Atext=b",
+                     "https://docs.acme.example/a%3a%7E%3atext=b",
+                     "https://docs.acme.example/a?q=%253A%257E%253Ab"]
+
+
+@pytest.mark.parametrize("address", ESCAPED_FRAGMENTS)
+def test_an_escaped_fragment_or_a_fragment_directive_is_not_a_plain_address(address):
+    assert plain_address(address) is False
+
+
+@pytest.mark.parametrize("address", ESCAPED_FRAGMENTS)
+def test_the_record_refuses_a_line_holding_an_escaped_fragment(tmp_path, address):
+    with pytest.raises(RecordError) as err:
+        append(tmp_path, done(addrs=[entry(address=address)]))
+    assert "text=b" not in str(err.value) and "%23" not in str(err.value)
+    assert not (tmp_path / FILE).exists()
+    (tmp_path / "verification").mkdir(exist_ok=True)
+    (tmp_path / FILE).write_text(json.dumps(done(addrs=[entry(address=address)])) + "\n")
+    with pytest.raises(RecordError, match=r"line 1\b"):
+        read(tmp_path)
+
+
+def test_a_query_string_stays_in_a_plain_address():
+    assert plain_address("https://docs.acme.example/a?version=2&lang=en%20us")
+
+
 # Hosts a search result may carry: the record's host rule refuses the first group.
 REFUSED_HOSTS = ["a_b.example", "a~b.example", "a%41.example", "a!b.example", "a(b.example",
                  "a$b.example", "a'b.example", "a*b.example", "a+b.example", "a,b.example",

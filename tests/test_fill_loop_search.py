@@ -101,6 +101,27 @@ def test_a_fragment_is_cut_from_an_address():
     assert "invented" not in repr(found)
 
 
+@pytest.mark.parametrize("escaped", [
+    "https://docs.acme.example/widget-7b%23:~:text=invented%20words",
+    "https://docs.acme.example/widget-7b%23invented%20words",
+    "https://docs.acme.example/widget-7b%2523invented",
+    "https://docs.acme.example/widget-7b%3A~%3Atext=invented",
+    "https://docs.acme.example/widget-7b%3a%7e%3atext=invented",
+    "https://docs.acme.example/widget-7b?q=%253A%257E%253Atext=invented",
+    "https://docs.acme.example/widget-7b:~:text=invented",
+])
+def test_an_escaped_fragment_or_a_fragment_directive_is_dropped_and_counted(escaped):
+    found = search("acme widget-7b", Fake(stdout=_body(escaped, GOOD)))
+    assert found == Found(addresses=(GOOD,), dropped=1, credits=2)
+    assert "invented" not in repr(found)
+
+
+def test_an_address_with_an_ordinary_query_string_is_kept():
+    address = "https://docs.acme.example/widget-7b?version=2&lang=en"
+    found = search("acme widget-7b", Fake(stdout=_body(address)))
+    assert found == Found(addresses=(address,), dropped=0, credits=2)
+
+
 def test_two_addresses_that_differ_only_by_fragment_are_one():
     found = search("acme widget-7b", Fake(stdout=_body(GOOD + "#part", GOOD, GOOD + "#")))
     assert found == Found(addresses=(GOOD,), dropped=0, credits=2)

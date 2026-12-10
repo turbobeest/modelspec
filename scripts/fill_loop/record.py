@@ -22,7 +22,7 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from decision.log_segments import log_lock
 from scripts.fill_loop.hosts import DECISIONS, SKIP_REASONS
@@ -65,11 +65,15 @@ class RecordError(ValueError):
 def plain_address(value: object) -> bool:
     """Whether ``value`` is a plain http(s) address: 1 to 2,000 URL characters (no space, no
     control character, no quote, nothing outside ASCII) with a dotted host that the record's
-    host rule accepts, so the host a verdict reports for it can always be written."""
+    host rule accepts, so the host a verdict reports for it can always be written. Before
+    its first ``#`` it holds no escaped ``#``, and nowhere a fragment directive (``:~:``), as
+    written or after any number of percent-decodings: either can carry the page's words."""
     try:
         if not isinstance(value, str) or not 1 <= len(value) <= 2000:
             return False
         if not _URL_CHARACTERS.issuperset(value):
+            return False
+        if "#" in _decoded(value.partition("#")[0]) or ":~:" in _decoded(value):
             return False
         split = urlsplit(value)
         if split.scheme not in ("http", "https") or "@" in split.netloc:
@@ -81,6 +85,14 @@ def plain_address(value: object) -> bool:
         return len(labels) >= 2 and all(labels) and _is_text(host, _HOST)
     except ValueError:
         return False
+
+
+def _decoded(text: str) -> str:
+    """``text`` percent-decoded until a pass changes nothing. Each pass that changes it makes
+    it shorter, so this ends."""
+    while (once := unquote(text)) != text:
+        text = once
+    return text
 
 
 def one_line_query(value: object) -> bool:

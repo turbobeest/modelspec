@@ -11,6 +11,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date
 
+from decision.retention import is_classified
 from scripts.fill_loop import record
 from scripts.fill_loop.config import Config
 from scripts.fill_loop.hosts import Location, classed
@@ -46,18 +47,24 @@ def place(item: Item, *, config: Config, locs: Sequence[Location],
         return _blocked(item, "no_ladder")
     if not locs:
         return _blocked(item, "no_first_party_host")
-    if not classed(locs, frozenset(classified)):
+    classes = frozenset(classified)
+    if not classed(locs, classes):
         return _blocked(item, "host_unclassed")
     missing = tuple(rung for rung in scope.ladder
                     if not record.covered(lines, item.model, rung, today=today))
     if missing:
         return Placed(item, "to_search", None, missing)
     found = record.addresses(lines, item.model, (*scope.ladder, DISCOVERY), today=today)
-    if any(entry["decision"] in _OPEN and entry["classed"] for entry in found):
+    # An open address is judged by today's terms register, by the rule the run used when it
+    # wrote the line's ``classed`` flag; the flag says only what was true then.
+    if any(entry["decision"] in _OPEN and is_classified(entry["host"], classes)
+           for entry in found):
         return Placed(item, "to_read", None, ())
     # A page on a host with no terms class is not requested: such a page found, or registered
-    # as known, blocks the item until the host has a class.
+    # as known, blocks the item. A found one was never judged as a candidate, so it stays
+    # skipped until its search is made again; a known one opens once its host has a class.
     if any((entry["decision"] == "skipped" and entry["reason"] == "host_unclassed")
-           or (entry["decision"] == "known" and not entry["classed"]) for entry in found):
+           or (entry["decision"] == "known" and not is_classified(entry["host"], classes))
+           for entry in found):
         return _blocked(item, "host_unclassed")
     return Placed(item, "resting", None, ())

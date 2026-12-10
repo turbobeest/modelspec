@@ -1144,6 +1144,39 @@ def test_a_state_directory_it_creates_is_the_callers_alone(tree, state):
     assert (state / run_module.LOCK).stat().st_mode & 0o777 == 0o600
 
 
+def test_a_missing_state_directory_and_its_parents_are_made_and_hold_the_lock(tree, state):
+    data = tree()
+    deep = state / "a" / "b"
+    go(data, deep, Fake(), dry_run=True)
+    assert deep.stat().st_mode & 0o777 == 0o700
+    assert [p.name for p in deep.iterdir()] == [run_module.LOCK]
+
+
+def test_the_lock_is_made_in_the_directory_that_was_checked(tree, state, monkeypatch):
+    """The state directory swapped for a symbolic link after its owner is checked: the lock
+    is still made in the directory that was checked, not where the link points."""
+    data = tree()
+    state.mkdir(mode=0o700)
+    checked = state.parent / "checked-state"
+    elsewhere = state.parent / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    real = os.geteuid
+    swapped = []
+
+    def geteuid():
+        if not swapped:
+            swapped.append(True)
+            state.rename(checked)
+            state.symlink_to(elsewhere)
+        return real()
+
+    monkeypatch.setattr(os, "geteuid", geteuid)
+    go(data, state, Fake(), dry_run=True)
+    assert swapped
+    assert list(elsewhere.iterdir()) == []
+    assert [p.name for p in checked.iterdir()] == [run_module.LOCK]
+
+
 def _symlinked(state: Path, monkeypatch) -> None:
     real = state.parent / "real-state"
     real.mkdir(mode=0o700)
@@ -1167,21 +1200,28 @@ def _someone_elses(state: Path, monkeypatch) -> None:
     monkeypatch.setattr(os, "geteuid", lambda: real + 1)
 
 
-@pytest.mark.parametrize("make", [_symlinked, _a_file, _mode(0o770), _mode(0o702),
-                                  _mode(0o1777), _someone_elses],
-                         ids=["symlink", "file", "group-writable", "other-writable",
-                              "shared-temp", "not-owned"])
+SYMLINK = "the state directory is a symbolic link"
+NOT_DIRECTORY = "the state directory is not a directory"
+NOT_OWNED = "the state directory is not owned by this user"
+WRITABLE = "the state directory may be written by group or others"
+
+
+@pytest.mark.parametrize("make, message", [
+    (_symlinked, SYMLINK), (_a_file, NOT_DIRECTORY), (_mode(0o770), WRITABLE),
+    (_mode(0o702), WRITABLE), (_mode(0o1777), WRITABLE), (_someone_elses, NOT_OWNED)],
+    ids=["symlink", "file", "group-writable", "other-writable", "shared-temp", "not-owned"])
 def test_a_state_directory_that_is_not_the_callers_alone_is_refused(tree, state, capfd,
-                                                                     monkeypatch, make):
+                                                                     monkeypatch, make,
+                                                                     message):
     data = tree()
     make(state, monkeypatch)
     fake = Fake()
     assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
-    with pytest.raises(NeedsPerson):
+    with pytest.raises(NeedsPerson, match=f"^{message}$"):
         go(data, state, fake, dry_run=True)
     assert fake.calls == [] and not (data / record.FILE).exists()
     err = capfd.readouterr().err
-    assert "needs a person: the state directory" in err and len(err.strip().splitlines()) == 1
+    assert f"needs a person: {message}" in err and len(err.strip().splitlines()) == 1
     assert not any(p.name == run_module.LOCK for p in state.parent.rglob("*"))
 
 

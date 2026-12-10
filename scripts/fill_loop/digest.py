@@ -144,7 +144,7 @@ def _new_hosts(built: Built, config: Config, lines: Sequence[dict]) -> list[str]
             "", f"Addresses whose host is not shown (not a plain address): {hidden}"]
 
 
-def _candidates(placed: Sequence[Placed], config: Config, lines: Sequence[dict],
+def _candidates(placed: Sequence[Placed], config: Config, built: Built, lines: Sequence[dict],
                 today: date) -> list[str]:
     facts = [scope for scope in config.facts.values() if scope.searched]
     rows = []
@@ -158,7 +158,8 @@ def _candidates(placed: Sequence[Placed], config: Config, lines: Sequence[dict],
             ours = {e["address"] for e in entries if e["decision"] == "candidate"}
             with_candidate += bool(ours)
             new |= ours
-            known |= {e["address"] for e in entries if e["decision"] == "known" and e["classed"]}
+            known |= {e["address"] for e in entries
+                      if e["decision"] == "known" and is_classified(e["host"], built.classified)}
         rows.append(f"- {_one_line(scope.facet)}: "
                     f"{_plural(with_candidate, 'item')} with a new candidate, "
                     f"{_plural(len(new), 'new address', 'new addresses')}, "
@@ -288,7 +289,7 @@ def digest(built: Built, config: Config, lines: Sequence[dict], *, today: date) 
         _no_page(placed, locs),
         _new_hosts(built, config, lines),
         _where(built, config, locs),
-        _candidates(placed, config, lines, today),
+        _candidates(placed, config, built, lines, today),
         _first_pass(placed, config, built, locs, lines),
         _credits(lines, today),
         _runs(lines, today),

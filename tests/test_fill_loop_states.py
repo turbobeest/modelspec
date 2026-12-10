@@ -228,6 +228,26 @@ def test_a_classed_address_beside_an_unclassed_known_one_is_to_read():
         assert placed(locs=(DOCS, OTHER), lines=lines).state == "to_read"
 
 
+def test_a_known_address_written_unclassed_on_a_host_classed_today_is_to_read():
+    today = CLASSED | {"blog.acme.example"}
+    for lines in ([registered([UNCLASSED_KNOWN]), done()],
+                  [registered(), done(addrs=[UNCLASSED_KNOWN])]):
+        assert placed(locs=(DOCS, OTHER), classified=today, lines=lines).state == "to_read"
+
+
+def test_an_address_written_classed_on_a_host_not_classed_today_does_not_open_the_item():
+    """The lab keeps a classed location (other.acme.example); the address's host lost its
+    class after its line was written."""
+    today = frozenset({"other.acme.example"})
+    for lines in ([registered([entry("known")]), done()],
+                  [registered(), done(addrs=[entry("known")])]):
+        got = placed(locs=(DOCS, OTHER), classified=today, lines=lines)
+        assert (got.state, got.reason) == ("blocked", "host_unclassed")
+    got = placed(locs=(DOCS, OTHER), classified=today,
+                 lines=[registered(), done(addrs=[entry("candidate")])])
+    assert got.state != "to_read"
+
+
 def test_other_skips_alone_leave_the_item_resting():
     for reason in ("excluded_source", "new_host", "not_lab_authored", "over_rung_limit"):
         lines = [registered(), done(addrs=[entry("skipped", reason)])]
