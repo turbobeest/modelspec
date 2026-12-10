@@ -523,3 +523,19 @@ def test_an_unusable_limits_file_is_said_on_stderr_and_read_once(tmp_path, monke
     assert json.loads(captured.out)["max_overridden_rows"] is None
     assert captured.err == "limits file unusable: limits.json\n"
     assert read == [limits]
+
+
+def test_the_count_script_resolves_a_relative_data_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    before = os.environ.get(retention.DATA_DIR_ENV)
+    seen = []
+
+    def record(data_dir, *, as_of, private):
+        seen.append((data_dir, os.environ.get(retention.DATA_DIR_ENV)))
+        return ratchet.Counts({}, 0)
+
+    monkeypatch.setattr(ratchet, "count", record)
+    assert ratchet.main(["--data-dir", "."]) == 0
+    assert seen == [(tmp_path.resolve(), str(tmp_path.resolve()))]
+    assert seen[0][0].is_absolute()
+    assert os.environ.get(retention.DATA_DIR_ENV) == before
