@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 from decision import registry as registry_module
-from decision.contract import parse_spec
+from decision.bounded import project
+from decision.contract import ResponseOptions, parse_spec
 from decision.engine import decide
 from decision.excluded import excluded_sources
 from decision.not_applicable import elimination_suffix, ranking_fact, rule_class_of
@@ -72,9 +73,21 @@ def _eight(snap):
     return {c for c in snap.candidates() if rule_class_of(snap, c) in CLASSES}
 
 
-def _decide(snap, **request):
+def _spec(**request):
     request = {"spec_version": 1, "optimize": COST, "explain": "full", "limit": 100} | request
-    return decide(parse_spec(request, facets=default().facet), snap, facets=default().facet)
+    return parse_spec(request, facets=default().facet)
+
+
+def _decide(snap, **request):
+    return decide(_spec(**request), snap, facets=default().facet)
+
+
+def _bounded(snap, **request):
+    """The complete answer, and the bounded answer made from it."""
+    spec = _spec(**request)
+    decision = decide(spec, snap, facets=default().facet)
+    return decision, project(decision, ResponseOptions(fields=["model"]), spec=spec,
+                             not_applied=[])
 
 
 def _kept(decision):
@@ -178,6 +191,58 @@ def test_the_reach_path_names_a_condition_whose_removal_admits_nothing(image, em
                            optimize={"max": "model.max_output_tokens"})
         assert decision.status == "no_feasible"
         assert decision.relax == floors[:1]
+
+
+CAP = "model.context_window <= 130000"
+FLOOR = "model.parameters_total >= 30000000000"
+OUTPUT = {"max": "model.max_output_tokens"}
+
+
+@pytest.mark.parametrize(("cap", "optimize"), [
+    (CAP, OUTPUT),
+    (CAP + " unknown(fail)", OUTPUT),
+    (CAP, {"lexicographic": [OUTPUT, {"max": "model.context_window"}]}),
+])
+def test_the_reach_path_names_the_condition_when_dropping_another_admits_a_rankable_row(
+        image, cap, optimize):
+    # Dropping the floor admits only embedding models and rerankers; dropping the cap
+    # admits text generators.
+    decision, body = _bounded(image[1], access="own_hardware", where=[cap, FLOOR],
+                              optimize=optimize)
+    assert decision.status == "no_feasible"
+    assert decision.relax == [FLOOR]
+    assert [gate.condition for gate in decision.relax_single.gates] == [cap]
+    assert body["next_move"]["kind"] == "ask_user"
+    (option,) = body["next_move"]["options"]
+    assert option.startswith(f"Drop {cap}: ")
+
+
+def test_the_reach_path_names_the_condition_when_only_every_removal_together_admits_one(image):
+    where = [CAP + " unknown(fail)", FLOOR, "model.parameters_total <= 20000000000"]
+    decision, body = _bounded(image[1], access="own_hardware", where=where, optimize=OUTPUT)
+    assert decision.status == "no_feasible"
+    assert decision.relax == [FLOOR]
+    assert not decision.may_qualify
+    single = decision.relax_single
+    assert (single.status, single.gates) == ("none", [])
+    assert single.together_admits > 0
+    assert body["next_move"]["kind"] == "ask_user"
+
+
+def test_the_reach_path_names_the_condition_while_a_rankable_row_is_left_listed(image):
+    _, snap = image
+    # The first condition holds a class, so no relaxation drops it. It keeps the embedding
+    # models, and the text generators whose fit on the hardware is not established.
+    where = ["any(model.class = vectoriser; model.parameters_total >= 1000000000000)",
+             "model.context_window >= 200000"]
+    decision, body = _bounded(snap, access="own_hardware", where=where, optimize=OUTPUT)
+    assert decision.status == "no_feasible"
+    assert decision.relax == where[1:]
+    listed = {row.model for row in decision.may_qualify}
+    assert listed and not listed & _eight(snap)
+    single = decision.relax_single
+    assert (single.status, single.gates, single.together_admits) == ("none", [], 0)
+    assert body["next_move"]["kind"] == "ask_user"
 
 
 def test_the_vocabulary_leaves_them_out_of_of(image):

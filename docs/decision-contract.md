@@ -1255,7 +1255,12 @@ is `no_feasible`, `relax` is the one entry
 testing without naming a missing dimension. The same holds when the hard
 conditions keep no row and the objective removes every row they had set
 aside, unless removing hard conditions admits a row the objective can rank:
-`relax` then names those conditions.
+`relax` then names those conditions. With a reach in force (`access`, or an
+estate), `relax` is the condition that emptied the lineup instead, and it
+gives way to the one entry only when all of these hold: removing that
+condition admits rows and the objective can rank none of them; no row the
+objective can rank is left in `may_qualify`; and no other removal admits one,
+of one condition alone or of all of them together.
 
 Later `lexicographic` steps place such a model last on that step, and `pareto`
 places it worst on that dimension. A `weights` term on such a fact contributes
@@ -2301,10 +2306,13 @@ that used to be accepted is a major change; accepting more is not.
   for a fact that does not apply. In the vocabulary, those five facets carry
   `not_applicable_to`, and their `of` leaves those models out;
   `vocabulary_version` stays 1. Bounded stays 2.0 and the named comparison 2.0.
-  On the reach path, when removing the condition that emptied the lineup admits
-  rows and the objective can rank none of them, `relax` is the one entry
-  `the objective applies to none of the remaining models` in place of that
-  condition; a condition whose removal admits no row is named as before.
+  On the reach path, `relax` is the one entry
+  `the objective applies to none of the remaining models`, in place of the
+  condition that emptied the lineup, only when all of these hold: removing that
+  condition admits rows and the objective can rank none of them; no row the
+  objective can rank is left in `may_qualify`; and no other removal admits one,
+  of one condition alone or of all of them together. In every other case the
+  condition is named as before, one whose removal admits no row included.
 - **MODEL-649, under 3.0 without a version change:** `max`, `min` and a first
   `lexicographic` step now remove a row their fact does not apply to wherever
   the hard conditions left it: a row a hard condition or the reach had set

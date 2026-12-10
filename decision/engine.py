@@ -973,20 +973,25 @@ def _decide(
         # fewest() drops conditions and reruns without the reach, so it cannot
         # see the reach condition that emptied this lineup. Name that condition
         # only then. On the no-reach path, a condition whose removal does not
-        # make an answer feasible is not relax; on the reach path, one whose
-        # removal admits rows, none of which the objective can rank, is not
-        # either. One whose removal admits no row is named.
+        # make an answer feasible is not relax. On the reach path it is named
+        # unless all of these hold: its removal admits rows, none of which the
+        # objective can rank; no row the objective can rank is left listed; and
+        # no other removal admits one, of one relaxable condition or of all of
+        # them. One whose removal admits no row is named.
+        single = None
         if not relax and not filtered.feasible and _reach is not None:
             binding = binding_constraint(filtered.funnel, requested)
-            cannot_rank = (objective_cannot_rank(snapshot, spec.optimize) if binding
-                           else frozenset())
+            cannot_rank = (objective_cannot_rank(snapshot, spec.optimize)
+                           if binding and not filtered.may_qualify else frozenset())
             if cannot_rank and not binding_constraint(
                 filtered.funnel, requested,
                 admits=lambda condition: admits_rankable(
                     resolved, snapshot, _reach, cannot_rank, condition),
             ):
-                relax = [NO_APPLICABLE_OBJECTIVE]
-            elif binding:
+                single = single_gates(resolved, snapshot, requested, _reach)
+                if not single.gates and not single.together_admits:
+                    relax = [NO_APPLICABLE_OBJECTIVE]
+            if not relax and binding:
                 relax = [binding]
         # Only a missing value is a gap to name; NO_APPLICABLE_OBJECTIVE says itself.
         if not relax and filtered.feasible and ordered.reason == NO_COMPLETE_OBJECTIVE_VALUES:
@@ -1000,7 +1005,8 @@ def _decide(
             relax = [ordered.reason or "no candidates in the snapshot"]
         # with_estate's probes read only status and answer: skip the extra passes.
         if not filtered.feasible and _relax_single:
-            relax_single = single_gates(resolved, snapshot, requested, _reach)
+            relax_single = (single if single is not None
+                            else single_gates(resolved, snapshot, requested, _reach))
     decision = Decision(
         decision_id="dec_"
         + hashlib.sha256((identity + snapshot.snapshot_id).encode()).hexdigest()[:24],
