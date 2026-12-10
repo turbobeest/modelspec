@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1053,22 +1054,151 @@ def test_any_other_exit_from_inside_the_run_is_exit_2(tree, state, capfd, raised
     assert "Traceback" not in err
 
 
-def test_an_interrupt_during_a_search_prints_nothing_and_leaves_its_started_line(tree, state,
-                                                                                  capfd):
+def test_an_interrupt_during_a_search_closes_it_and_prints_the_line(tree, state, capfd):
     data = tree()
+    RUN = ["run", "--data-dir", str(data), "--state-dir", str(state)]  # noqa: N806
 
     def check():
         if fake.calls[-1][1] == "search":
             raise KeyboardInterrupt
 
     fake = Fake(check=check)
-    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
+    assert _main(RUN, fake) == 2
     out, err = capfd.readouterr()
-    assert out == ""
-    assert len(fake.searches) == 1
+    got, printed = lines(data), json.loads(out)
+    assert [x["step"] for x in got] == ["registered", "search_started", "search_failed", "run"]
+    assert (got[2]["failure"], got[2]["credits"]) == ("output", None)
+    assert (got[3]["stopped"], got[3]["searches"], got[3]["charged"]) == ("error", 1, SEARCH_CHARGE)
+    assert (printed["run"], printed["searches"], printed["charged"], printed["stopped"]) == (
+        got[3]["run"], 1, SEARCH_CHARGE, "error")
+    assert _said(err) == ["fill loop: needs a person: interrupted (KeyboardInterrupt)"]
+
+
+def _interrupted(*args, **kwargs):
+    raise KeyboardInterrupt
+
+
+def test_an_interrupt_after_the_tool_returned_keeps_what_it_reported(tree, state, capfd,
+                                                                     monkeypatch):
+    data = tree()
+    RUN = ["run", "--data-dir", str(data), "--state-dir", str(state)]  # noqa: N806
+    # The interrupt lands where the run judges the addresses: the tool has returned its count.
+    monkeypatch.setattr(run_module, "judge", _interrupted)
+    fake = Fake(credits=REPORTED_HIGH)
+    assert _main(RUN, fake) == 2
+    out, err = capfd.readouterr()
+    got = lines(data)
+    assert [x["step"] for x in got] == ["registered", "search_started", "search_failed", "run"]
+    assert (got[2]["failure"], got[2]["credits"]) == ("output", REPORTED_HIGH)
+    assert record.charged_in_month(got, got[1]["at"][:7]) == REPORTED_HIGH
+    assert got[3]["charged"] == REPORTED_HIGH == json.loads(out)["charged"]
+    assert _said(err) == ["fill loop: needs a person: interrupted (KeyboardInterrupt)"]
+
+
+def test_an_interrupt_at_the_closing_balance_read_writes_the_run_line(tree, state, capfd):
+    data = tree()
+    RUN = ["run", "--data-dir", str(data), "--state-dir", str(state)]  # noqa: N806
+
+    def check():
+        if fake.calls[-1][1] == "credit-usage" and len(fake.calls) > 1:
+            raise KeyboardInterrupt
+
+    fake = Fake(check=check)
+    assert _main(RUN, fake) == 2
+    got, printed = lines(data), json.loads(capfd.readouterr().out)
+    assert "search_failed" not in steps(data)
+    assert (got[-1]["step"], got[-1]["stopped"], got[-1]["searches"]) == ("run", "error", PER_MODEL)
+    assert (printed["searches"], printed["charged"]) == (PER_MODEL, PER_MODEL * SEARCH_CHARGE)
+
+
+def test_a_terminate_signal_during_a_search_is_recorded_like_an_interrupt(tree, state, capfd):
+    data = tree()
+    RUN = ["run", "--data-dir", str(data), "--state-dir", str(state)]  # noqa: N806
+
+    def check():
+        # The handler the command set is called as a function: no signal is sent.
+        if fake.calls[-1][1] == "search":
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+    fake = Fake(check=check)
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        assert _main(RUN, fake) == 2
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    out, err = capfd.readouterr()
+    assert steps(data) == ["registered", "search_started", "search_failed", "run"]
+    assert (json.loads(out)["searches"], json.loads(out)["stopped"]) == (1, "error")
+    assert _said(err) == ["fill loop: needs a person: interrupted (SystemExit)"]
+
+
+def test_the_terminate_handler_is_put_back_and_never_replaces_one_that_was_set(tree, state,
+                                                                               monkeypatch):
+    data = tree()
+    RUN = ["run", "--data-dir", str(data), "--state-dir", str(state)]  # noqa: N806
+    real, seen = fill_main.run_once, []
+
+    def watched(*args, **kwargs):
+        seen.append(signal.getsignal(signal.SIGTERM))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fill_main, "run_once", watched)
+    dry = [*RUN, "--dry-run"]
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        assert _main(dry, Fake()) == 0
+        assert callable(seen[0]) and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        assert _main(dry, Fake()) == 0
+        assert seen[1] is signal.SIG_IGN and signal.getsignal(signal.SIGTERM) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def test_a_failure_kind_survives_a_closing_line_written_at_the_second_try(tree, state, monkeypatch):
+    data = tree()
+    real = record.append
+    refused = []
+
+    def refuse_the_first_failed(where, line):
+        if line["step"] == "search_failed" and not refused:
+            refused.append(line)
+            raise OSError("disk full")
+        real(where, line)
+
+    monkeypatch.setattr(record, "append", refuse_the_first_failed)
+    # The first search exits 1, which is the failure kind "exit".
+    with pytest.raises(NeedsPerson, match="^the record cannot be written$"):
+        go(data, state, Fake(fail_at=0))
+    got = lines(data)
+    assert [x["step"] for x in got] == ["registered", "search_started", "search_failed", "run"]
+    assert got[2]["failure"] == "exit" and got[3]["stopped"] == "error"
+
+
+def test_an_interrupt_when_the_record_cannot_be_written_still_prints_the_charge(
+        tree, state, capfd, monkeypatch):
+    data = tree()
+    RUN = ["run", "--data-dir", str(data), "--state-dir", str(state)]  # noqa: N806
+    real = record.append
+    started_ = []
+
+    def refuse_after_start(where, line):
+        if started_:
+            raise OSError("disk full")
+        real(where, line)
+        if line["step"] == "search_started":
+            started_.append(line)
+
+    monkeypatch.setattr(record, "append", refuse_after_start)
+    monkeypatch.setattr(run_module, "judge", _interrupted)
+    assert _main(RUN, Fake(credits=REPORTED_HIGH)) == 2
+    out, err = capfd.readouterr()
+    printed = json.loads(out)
+    assert (printed["searches"], printed["charged"], printed["stopped"]) == (
+        1, REPORTED_HIGH, "error")
     assert steps(data) == ["registered", "search_started"]
-    assert record.charged_in_month(lines(data), NOW.strftime("%Y-%m")) == SEARCH_CHARGE
-    assert _said(err) == ["fill loop: needs a person: unexpected KeyboardInterrupt"]
+    assert _said(err) == ["fill loop: needs a person: interrupted (KeyboardInterrupt)"]
 
 
 def test_the_page_reads_what_a_run_wrote(tree, state, tmp_path, capfd):

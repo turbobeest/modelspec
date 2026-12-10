@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -404,6 +407,109 @@ def test_cli_runner_refuses_a_huge_stdout(tmp_path, monkeypatch):
     assert caught.value.kind == "output"
 
 
+def _stub_pids(pidfile: Path) -> list[int]:
+    """The process ids a stub wrote to ``pidfile``. Each is checked before a test signals it:
+    more than 1, and not this process or its parent."""
+    pids = [int(word) for word in pidfile.read_text().split()]
+    assert all(pid > 1 and pid not in (os.getpid(), os.getppid()) for pid in pids)
+    return pids
+
+
+def _gone(pid: int) -> bool:
+    """Whether the process ``pid``, one a stub started, is gone within 5 seconds."""
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _end(pidfile: Path) -> None:
+    """Kill whatever the stub wrote to ``pidfile`` that is still there, so a test that fails
+    leaves nothing running."""
+    if not pidfile.exists():
+        return
+    for pid in _stub_pids(pidfile):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def test_cli_runner_returns_the_output_of_a_tool_whose_own_child_holds_stdout(tmp_path):
+    pidfile = tmp_path / "grandchild"
+    script = (f"#!/bin/sh\nsleep 30 &\necho $! > {pidfile}\n"
+              "printf '{\"ok\": 1}'\nexit 0\n")
+    bin_dir, _ = _stub_path(tmp_path, script)
+    try:
+        assert cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 5) == (0, b'{"ok": 1}')
+        (pid,) = _stub_pids(pidfile)
+        assert _gone(pid)
+    finally:
+        _end(pidfile)
+
+
+def test_cli_runner_fails_as_timeout_when_stdout_is_held_from_outside_its_group(tmp_path):
+    pidfile = tmp_path / "holder"
+    # The holder leaves the tool's process group for a session of its own, then keeps the
+    # stdout it was given open.
+    holder = ("import os, sys, time; os.setsid(); "
+              'open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(30)')
+    script = (f"#!/bin/sh\n{sys.executable} -c '{holder}' {pidfile} &\n"
+              f"n=0\nwhile [ ! -s {pidfile} ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done\n"
+              "printf '{\"ok\": 1}'\nexit 0\n")
+    bin_dir, _ = _stub_path(tmp_path, script)
+    try:
+        with pytest.raises(SearchError) as caught:
+            cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 3)
+        assert caught.value.kind == "timeout"
+    finally:
+        (pid,) = _stub_pids(pidfile)
+        os.kill(pid, signal.SIGKILL)
+        assert _gone(pid)
+
+
+def test_cli_runner_kills_the_child_when_the_wait_is_interrupted(tmp_path, monkeypatch):
+    pidfile = tmp_path / "pids"
+    script = f"#!/bin/sh\nsleep 30 &\necho $! $$ > {pidfile}\nwait\n"
+    bin_dir, _ = _stub_path(tmp_path, script)
+
+    def interrupted(self, *args, **kwargs):
+        # The interrupt comes while the tool runs: once it has written both ids, 5 s at most.
+        for _ in range(50):
+            if pidfile.exists() and len(pidfile.read_text().split()) == 2:
+                break
+            time.sleep(0.1)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", interrupted)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 10)
+        monkeypatch.undo()
+        pids = _stub_pids(pidfile)
+        assert len(pids) == 2 and all(_gone(pid) for pid in pids)
+    finally:
+        _end(pidfile)
+
+
+def test_cli_runner_removes_its_directory_after_a_timeout(tmp_path):
+    marker, pidfile = tmp_path / "cwd-seen", tmp_path / "tool"
+    script = f"#!/bin/sh\necho $$ > {pidfile}\npwd > {marker}\nexec sleep 30\n"
+    bin_dir, _ = _stub_path(tmp_path, script)
+    try:
+        with pytest.raises(SearchError) as caught:
+            cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 1)
+        assert caught.value.kind == "timeout"
+        assert not Path(marker.read_text().strip()).exists()
+        (pid,) = _stub_pids(pidfile)
+        assert _gone(pid)
+    finally:
+        _end(pidfile)
+
+
 PLANTED = "planted-title-words"
 
 
@@ -413,15 +519,30 @@ def _assert_clean(error: SearchError) -> None:
     assert error.__context__ is None and error.__cause__ is None
     shown = [str(error), repr(error), repr(error.args), "".join(traceback.format_exception(error))]
     assert not any(PLANTED in text for text in shown)
+    # A traceback keeps the locals of each frame it passed: none of the module's own frames
+    # may hold the output, or the child that read it.
+    for frame, _ in traceback.walk_tb(error.__traceback__):
+        if frame.f_code.co_filename == search_module.__file__:
+            for value in frame.f_locals.values():
+                assert PLANTED not in repr(value)
+                assert not isinstance(value, subprocess.Popen)
 
 
-@pytest.mark.parametrize("stdout", [PLANTED.encode(), PLANTED.encode() + b"\xff\xfe"])
+@pytest.mark.parametrize("stdout", [
+    PLANTED.encode(), PLANTED.encode() + b"\xff\xfe",
+    json.dumps({"data": PLANTED, "creditsUsed": PLANTED}).encode()])
 def test_a_malformed_output_leaves_no_trace_of_itself_on_the_error(stdout):
     for call in (lambda: search("acme widget-7b", Fake(stdout=stdout)),
                  lambda: balance(Fake(stdout=stdout))):
         with pytest.raises(SearchError) as caught:
             call()
         _assert_clean(caught.value)
+
+
+def test_a_failed_exit_leaves_no_trace_of_its_output_on_the_error():
+    with pytest.raises(SearchError) as caught:
+        search("acme widget-7b", Fake(exit_code=1, stdout=PLANTED.encode()))
+    _assert_clean(caught.value)
 
 
 def test_a_timeout_after_partial_output_leaves_no_trace_of_it_on_the_error(tmp_path):

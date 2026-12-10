@@ -366,10 +366,11 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
         month_charged = record.charged_in_month(lines, month)
         written: list[dict] = []
         searches, stopped, n = 0, None, 0
-        # The search whose started line is written and whose end is not, and what the tool
-        # reported for it once it returned.
+        # The search whose started line is written and whose end is not, what the tool
+        # reported for it once it returned, and the failure kind its closing line would carry.
         open_search: dict | None = None
         reported: int | None = None
+        failure = "output"
 
         def append(step: str, **fields: object) -> None:
             at = begun + timedelta(seconds=clock() - start)
@@ -402,12 +403,12 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
                     common = {"search": f"{run}-{n}", "model": m.model, "rung": rung}
                     append("search_started", **common, query=words, charged=SEARCH_CHARGE)
                     searches += 1
-                    open_search, reported = common, None
+                    open_search, reported, failure = common, None, "output"
                     try:
                         found = search(words, runner)
                     except SearchError as err:
-                        reported = err.credits
-                        append("search_failed", **common, failure=err.kind, credits=reported)
+                        reported, failure = err.credits, err.kind
+                        append("search_failed", **common, failure=failure, credits=reported)
                         open_search, stopped = None, "search_failed"
                         break
                     reported = found.credits
@@ -434,13 +435,14 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
             items = items_now()
             append("run", balance_before=balance_before, balance_after=balance_after,
                    charged=charged, searches=searches, stopped=stopped, items=items)
-        except Exception as exc:
-            # Whatever failed, the search in flight is closed with what the tool reported and
-            # the run line is tried, so the record and the summary hold the charge.
+        except BaseException as exc:  # noqa: BLE001  (an interrupt is recorded like an error)
+            # Whatever failed, an interrupt included, the search in flight is closed with what
+            # the tool reported and the run line is tried, so the record and the summary hold
+            # the charge. A second interrupt meanwhile leaves here as itself.
             unclosed = 0
             if open_search is not None:
                 try:
-                    append("search_failed", **open_search, failure="output", credits=reported)
+                    append("search_failed", **open_search, failure=failure, credits=reported)
                 except Exception:
                     # Only its started line is in the record: the summary still counts what
                     # the tool reported for it.
@@ -456,9 +458,12 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
                     append("run", balance_before=balance_before, balance_after=None,
                            charged=so_far.charged, searches=searches, stopped="error",
                            items=so_far_items)
-            message = ("the record cannot be written"
-                       if isinstance(exc, (record.RecordError, OSError))
-                       else f"unexpected {type(exc).__name__}")
+            if not isinstance(exc, Exception):
+                message = f"interrupted ({type(exc).__name__})"
+            elif isinstance(exc, (record.RecordError, OSError)):
+                message = "the record cannot be written"
+            else:
+                message = f"unexpected {type(exc).__name__}"
             raise NeedsPerson(message, so_far) from None
         say(f"{searches} searches, {charged} credits charged, "
              f"stopped: {stopped or 'no'}")
