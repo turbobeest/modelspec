@@ -1378,6 +1378,20 @@ def test_a_class_scope_keeps_the_model(na_index):
     assert EMBEDDER in out.feasible
 
 
+@pytest.mark.parametrize("text", [
+    f"all({TOOLS} = true soft(0.2); {OUTPUT} >= 5000 soft(0.1))",
+    f"any({TOOLS} = true soft(0.2); {OUTPUT} >= 5000 soft(0.1))",
+    f"not({TOOLS} = true soft(0.2))",
+], ids=["all", "any", "not"])
+def test_a_group_with_no_hard_part_passes(na_index, text):
+    """Its soft parts fail, are unknown or do not apply, and still remove no model."""
+    out = na_run(na_index, text)
+    assert names(out, "feasible") == sorted(["lab/alpha", "lab/beta", "lab/quiet", EMBEDDER])
+    assert names(out, "maybe") == names(out, "eliminated") == []
+    assert out.penalties[0].failing == ("lab/beta",)
+    assert out.penalties[0].not_applicable == (EMBEDDER,)
+
+
 def test_a_soft_condition_charges_the_full_penalty(na_index):
     out = na_run(na_index, "feature.tool_calling = true soft(0.2)")
     assert EMBEDDER in out.feasible and out.penalties[0].not_applicable == (EMBEDDER,)
@@ -1484,6 +1498,11 @@ def test_best_ignores_rows_the_fact_does_not_apply_to(na_index):
      "model.context_window >= 1000000))", "eliminated", True),
     ("not(any(all(feature.tool_calling = true; model.context_window >= 1); "
      "model.context_window >= 1))", "eliminated", False),
+    # The two negated forms differ on purpose (docs/design/not-applicable-state.md, 8.3).
+    ("any(not(feature.tool_calling = true); not(model.release_date >= 2020-01-01))",
+     "maybe", False),
+    ("any(feature.tool_calling = true; model.release_date >= 2020-01-01) unknown(pass)",
+     "feasible", False),
     # unknown(fail) below the top level: a fact that does not apply is not folded into fail.
     ("not(feature.tool_calling = true unknown(fail))", "eliminated", True),
     ("not(all(feature.tool_calling = true unknown(fail); model.context_window >= 1))",
@@ -1502,6 +1521,39 @@ def test_groups_carry_not_applicable_as_the_tables_say(na_index, condition, disp
         if not_applicable:
             assert gone.unverified is False and gone.facet == TOOLS and gone.value is None
     assert_partition(out, na_index.candidates())
+
+
+@pytest.mark.parametrize(("condition", "disposition"), [
+    ("any(feature.tool_calling = true; model.release_date >= 2020-01-01) unknown(pass)", "feasible"),
+    ("any(feature.tool_calling = true; model.release_date >= 2020-01-01) unknown(list)", "maybe"),
+    ("any(feature.tool_calling = true; model.release_date >= 2020-01-01) unknown(fail)",
+     "eliminated"),
+    # A governance fact's default policy is fail.
+    ("any(feature.tool_calling = true; licence.commercial_use = permitted)", "eliminated"),
+])
+def test_an_unknown_branch_of_any_leaves_it_to_the_unknown_policy(na_index, condition,
+                                                                  disposition):
+    out = na_run(na_index, condition)
+    assert {kind for kind in ("feasible", "maybe", "eliminated")
+            if EMBEDDER in names(out, kind)} == {disposition}
+    if disposition == "eliminated":
+        gone = reason(out, EMBEDDER)
+        assert gone.unverified is True and gone.not_applicable is False
+
+
+@pytest.mark.parametrize(("condition", "disposition", "charged"), [
+    ("all(feature.tool_calling = true soft(0.2); model.context_window >= 1)", "feasible", True),
+    ("any(feature.tool_calling = true soft(0.2); model.context_window >= 1000000)",
+     "eliminated", True),
+])
+def test_a_soft_part_takes_no_part_in_its_groups_result(na_index, condition, disposition,
+                                                        charged):
+    out = na_run(na_index, condition)
+    assert {kind for kind in ("feasible", "maybe", "eliminated")
+            if EMBEDDER in names(out, kind)} == {disposition}
+    if disposition == "eliminated":
+        assert reason(out, EMBEDDER).not_applicable is False
+    assert (EMBEDDER in out.penalties[0].not_applicable) is charged
 
 
 def test_a_may_qualify_row_the_next_condition_does_not_apply_to_is_eliminated(na_index):

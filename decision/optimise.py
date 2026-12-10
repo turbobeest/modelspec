@@ -14,7 +14,13 @@ from datetime import date
 from math import frexp, isclose, isfinite, log2
 from typing import TYPE_CHECKING, Literal
 
-from decision.contract import EvidenceQualifiers, Objective, Preference, Tolerance
+from decision.contract import (
+    EvidenceQualifiers,
+    Objective,
+    Preference,
+    PreferenceStatus,
+    Tolerance,
+)
 from decision.fact_state import does_not_apply, has_value
 from decision.refinements import is_refinement_key
 
@@ -111,8 +117,7 @@ class DimensionContribution:
     sources: tuple[str, ...] = ()
     evidence: tuple[EvidenceValue, ...] = ()
     estimate: CapabilityEstimateValue | None = None
-    preference_status: Literal[
-        "satisfied", "not_satisfied", "unknown", "not_applicable"] | None = None
+    preference_status: PreferenceStatus | None = None
     preferred_value: bool | int | float | date | str | None = None
     interval: tuple[float, float] | None = None
     #: The fact cannot exist for this candidate's class: there is no value to find.
@@ -456,10 +461,7 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
                 if has_value(fact.state):
                     satisfied = fact.value == preference.prefer
                     raw_value = 1.0 if satisfied else 0.0
-                    status: Literal[
-                        "satisfied", "not_satisfied", "unknown", "not_applicable"] = (
-                        "satisfied" if satisfied else "not_satisfied"
-                    )
+                    status: PreferenceStatus = "satisfied" if satisfied else "not_satisfied"
                     sources = fact.sources
                 else:
                     raw_value = None

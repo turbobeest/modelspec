@@ -9,7 +9,7 @@ import type {
   Spec,
   TypeKey,
 } from "../engine/types";
-import type { FullEval, NearMiss, Question, RankedRow, Row, Test } from "../engine/reference";
+import type { FullEval, FunnelStep, NearMiss, Question, RankedRow, Row, Test } from "../engine/reference";
 import type { Axis } from "../state/spec";
 import { usesDomainEstimate } from "../engine/types";
 import type { AdapterDecision } from "./index";
@@ -20,6 +20,8 @@ import type {
   OfferingRef,
 } from "./contract";
 import {
+  conditionWithoutSentence,
+  isObjectiveCondition,
   renderContractCondition,
   renderUnknownFacets,
   valueLabel,
@@ -361,6 +363,9 @@ function testsFor(
   unknown: string[],
   reason: string,
 ): Test[] {
+  // The objective removes only rows that passed every hard condition (MODEL-639).
+  if (state === -1 && isObjectiveCondition(conditionWithoutSentence(reason)))
+    return spec.conds.map(() => ({ s: 1 }));
   return spec.conds.map((condition) => {
     const rendered = contractCondition(condition);
     const facet = rendered.split(" ", 1)[0];
@@ -580,6 +585,7 @@ function rankedRow(
   const noCredit = [...(top?.contributions ?? []), ...result.contributions].filter(
     (item) => item.preference_status === "not_applicable",
   );
+  const notApplicable = notApplicableFacets(decision, result.offering);
   return {
     m: model,
     offs: [
@@ -615,13 +621,29 @@ function rankedRow(
     score: parts.cap + parts.cost + parts.speed,
     parts,
     norm,
-    ...(top?.not_applicable_facets?.length
-      ? { notApplicableFacets: top.not_applicable_facets }
-      : {}),
+    ...(notApplicable.length ? { notApplicableFacets: notApplicable } : {}),
     ...(noCredit.length
       ? { noCreditFacets: [...new Set(noCredit.map((item) => item.dimension.replace(/^-/, "")))] }
       : {}),
   };
+}
+
+/**
+ * The facts that do not apply to an offering's model, once each: from `top[]` (`full`) and
+ * from its `by_model` offering, which carries them at every level.
+ */
+function notApplicableFacets(
+  decision: Decision,
+  ref: OfferingRef,
+): { facet: string; reason: string }[] {
+  const shown = decision.top.find((candidate) => sameOffering(candidate.offering, ref));
+  const viewed = decision.by_model
+    .flatMap((entry) => entry.offerings)
+    .find((item) => sameOffering(item.offering, ref));
+  return [
+    ...(shown?.not_applicable_facets ?? []),
+    ...(viewed?.not_applicable_facets ?? []),
+  ].filter((item, index, all) => all.findIndex((other) => other.facet === item.facet) === index);
 }
 
 function unrankedRow(
@@ -644,6 +666,7 @@ function unrankedRow(
     ? evidence.find((item) => item.b === spec.bench) ?? null
     : null;
   const tests = testsFor(spec, state, unknown, why);
+  const notApplicable = notApplicableFacets(decision, offeringRef);
   const failed = tests.flatMap((test, index) => (test.s === -1 ? [index] : []));
   const unresolved = tests.flatMap((test, index) => (test.s === 0 ? [index] : []));
   const off = {
@@ -667,6 +690,7 @@ function unrankedRow(
     tps: offering.tps,
     labOnly: selected?.by === "lab",
     unrankedWhy: state === -1 ? renderContractCondition(why) : why,
+    ...(notApplicable.length ? { notApplicableFacets: notApplicable } : {}),
   };
 }
 
@@ -997,29 +1021,36 @@ export function mapDecisionToViewModel(
     offerings: legacyRefs.size,
   };
   const legacyEliminated = new Set<string>();
-  const funnel = [
+  const steps: FunnelStep[] = decision.eliminated.funnel.map((step) => {
+    if (modelGrained) return {
+      label: renderContractCondition(step.condition),
+      n: step.models_after,
+      may: step.models_may_qualify,
+      condition: step.condition,
+    };
+    decision.eliminated.models
+      .filter((row) => row.condition === step.condition)
+      .forEach((row) => legacyEliminated.add(offeringKey(row.offering ?? {
+        model: row.model, provider: null, region: null, tier: null,
+      })));
+    return {
+      label: renderContractCondition(step.condition),
+      n: new Set([...legacyRefs].flatMap(([key, ref]) =>
+        legacyEliminated.has(key) ? [] : [ref.model])).size,
+      may: step.may_qualify,
+      condition: step.condition,
+    };
+  });
+  // The objective's step (MODEL-639) is no spec condition: it stays after every condition's.
+  const objectiveSteps = steps.filter((step) => isObjectiveCondition(step.condition ?? ""));
+  const funnel: FunnelStep[] = [
     { label: "All models", n: population.models, may: 0 },
-    ...decision.eliminated.funnel.map((step) => {
-      if (modelGrained) return {
-        label: renderContractCondition(step.condition),
-        n: step.models_after,
-        may: step.models_may_qualify,
-      };
-      decision.eliminated.models
-        .filter((row) => row.condition === step.condition)
-        .forEach((row) => legacyEliminated.add(offeringKey(row.offering ?? {
-          model: row.model, provider: null, region: null, tier: null,
-        })));
-      return {
-        label: renderContractCondition(step.condition),
-        n: new Set([...legacyRefs].flatMap(([key, ref]) =>
-          legacyEliminated.has(key) ? [] : [ref.model])).size,
-        may: step.may_qualify,
-      };
-    }),
+    ...steps.filter((step) => !objectiveSteps.includes(step)),
   ];
+  // A condition the engine did not return removed nothing: it keeps the count before it.
   while (funnel.length <= spec.conds.length)
-    funnel.push({ label: "Condition not returned", n: feasible.length, may: may.length });
+    funnel.push({ label: "Condition not returned", n: funnel[funnel.length - 1].n, may: 0 });
+  funnel.push(...objectiveSteps);
   const nearMisses: NearMiss[] = decision.near_misses.flatMap((miss) => {
     if (miss.offering.provider === null) return [];
     const row = excluded.find(

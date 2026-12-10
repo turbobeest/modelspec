@@ -61,7 +61,7 @@ function starterIds(vocabulary: Record<string, unknown>) {
 function compact(row: unknown, section: Section): unknown {
   if (!isRecord(row)) return row;
   if (section === "facets" || section === "starter") {
-    const result = pick(row, ["id", "label", "definition", "value_type", "better", "literals"]);
+    const result = pick(row, ["id", "label", "definition", "value_type", "better", "literals", "not_applicable_to"]);
     if (typeof result.definition === "string") {
       result.definition = result.definition.trim().replace(/\s+/g, " ").split(/\.\s/)[0].replace(/\.$/, "") + ".";
     }

@@ -83,8 +83,9 @@ whether the holder has authenticated a successor and when its prices begin.
 
 With a premier list, the build fails unless every **guaranteed** facet is
 known (or verified `not_disclosed` / `requires_contract`), sourced and verified
-for each premier model and each of its offerings. The error names the subject,
-the facet, the reason and the source. Facets with `computed_by` in the registry
+for each premier model and each of its offerings. A fact the build stores as
+`not_applicable` from the registry's class rule (MODEL-638) is not a gap. The
+error names the subject, the facet, the reason and the source. Facets with `computed_by` in the registry
 (`estimate.capability`, MODEL-129) are skipped in slice 1. Retired premier
 models are skipped; a premier model missing from the catalogue is a gap.
 

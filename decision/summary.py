@@ -34,7 +34,8 @@ from decision.contract import (
     _render_value,
     render_condition,
 )
-from decision.optimise import OBJECTIVE_GAP_PREFIX, OPTIMISER_DIAGNOSTICS
+from decision.explain import is_objective_condition
+from decision.optimise import NO_APPLICABLE_OBJECTIVE, OBJECTIVE_GAP_PREFIX, OPTIMISER_DIAGNOSTICS
 from decision.next_move import (
     applied_conditions as _applied_conditions,
     objective_is_cost_only,
@@ -84,6 +85,11 @@ _NOT_CHECKED = " was not applied; ModelSpec did not check it."
 _MISSING_OBJECTIVE = (
     "No model that meets the requirements has complete values for the objective "
     "({objective}), so ModelSpec cannot order them."
+)
+#: ``NO_APPLICABLE_OBJECTIVE`` as a sentence, with the objective's name when there is one.
+_NO_APPLICABLE_OBJECTIVE = (
+    NO_APPLICABLE_OBJECTIVE[:1].upper() + NO_APPLICABLE_OBJECTIVE[1:]
+    + "{objective}, so ModelSpec cannot order them."
 )
 _NOT_COLLECTED = (
     "ModelSpec has no data yet that settles {facets} for the candidates that "
@@ -375,6 +381,10 @@ def _why(
         # gates left candidates. Otherwise it is the engine's placeholder for
         # a lineup the gates already emptied.
         if _optimiser_diagnostic(decision) and _gates_left_candidates(decision, feasible):
+            if NO_APPLICABLE_OBJECTIVE in decision.relax:
+                objective = _objective_phrase(spec) if spec is not None else ""
+                return [_NO_APPLICABLE_OBJECTIVE.format(
+                    objective=f" ({objective})" if objective else ""), *uncollected]
             objective = _objective_name(decision, spec)
             if objective:
                 return [_MISSING_OBJECTIVE.format(objective=objective), *uncollected]
@@ -484,14 +494,17 @@ def _gates_left_candidates(decision: Decision, feasible: int | None = None) -> b
     ``feasible`` is ``len(FilterResult.feasible)``, the tuple ``run_optimise``
     passes to ``optimise`` after profile rules and ``where``. ``explain``
     ``none`` does not record the funnel. An empty funnel is not evidence
-    that the gates excluded everyone.
+    that the gates excluded everyone. When the objective removed rows the
+    funnel ends with its step, after the gates' steps; the gates left that
+    step's ``before``.
     """
     if feasible is not None:
         return feasible > 0
     funnel = decision.eliminated.funnel
     if not funnel:
         return True
-    return funnel[-1].after > 0
+    last = funnel[-1]
+    return (last.before if is_objective_condition(last.condition) else last.after) > 0
 
 
 def _objective_name(decision: Decision, spec: Spec | None) -> str | None:

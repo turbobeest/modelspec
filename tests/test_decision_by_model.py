@@ -10,18 +10,22 @@ from datetime import date
 
 import pytest
 
-from decision.contract import Decision, parse_spec
+from decision import registry as registry_module
+from decision.contract import Decision, NotApplicableFacet, parse_spec
 from decision.engine import decide
 from decision.registry import facet as facets
 from decision.snapshot import SnapshotInputs, build_snapshot, load_built_snapshot
 from decision.why_not import why_not
 from tests.snapshot_records import (
+    NA_SENTENCE,
     SOURCES,
     embedding_model,
     evidence,
     fact,
     loaded_inputs,
     model,
+    not_applicable_inputs,
+    not_applicable_registry,
     offering,
     registry_with_not_applicable,
 )
@@ -351,3 +355,105 @@ def test_a_model_its_fact_does_not_apply_to_is_eliminated_with_its_one_offering(
         assert "lab/embed" not in {row.model for row in decision.may_qualify}
         if where == ["feature.tool_calling = true"]:
             assert rows["lab/alpha"].status == "ranked"
+
+
+# ── the facts that do not apply, on each row (MODEL-639) ─────────────────────
+
+EMBED = "lab/embed"
+TOOLS, OUTPUT = "feature.tool_calling", "model.max_output_tokens"
+
+
+@pytest.fixture(scope="module")
+def na_built(tmp_path_factory):
+    registry = not_applicable_registry(tmp_path_factory.mktemp("na"))
+    return registry, loaded_inputs(not_applicable_inputs(), registry=registry)
+
+
+@pytest.fixture
+def na_index(na_built, monkeypatch):
+    registry, index = na_built
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    return index
+
+
+def na_decide(index, level, **request):
+    request = {"spec_version": 1, "explain": level, "limit": 10} | request
+    return decide(parse_spec(request, facets=facets), index, facets=facets)
+
+
+@pytest.mark.parametrize("level", ["none", "summary", "full"])
+def test_a_row_kept_by_a_soft_condition_lists_the_fact_and_pays_the_failing_penalty(
+        na_index, level):
+    decision = na_decide(na_index, level, where=["feature.tool_calling = true soft(0.2)"],
+                         optimize={"min": "offering.price.input"})
+    penalty = {row.model: row.soft_penalty for row in decision.results}
+    assert penalty == {EMBED: 0.2, "lab/beta": 0.2, "lab/alpha": 0.0}
+    rows = {row.model: row for row in decision.by_model}
+    assert [row.status for row in rows.values()] == ["ranked"] * 3
+    (embed,) = rows[EMBED].offerings
+    assert embed.not_applicable_facets == [NotApplicableFacet(facet=TOOLS, reason=NA_SENTENCE)]
+    assert embed.unknown == []
+    for model_id in ("lab/alpha", "lab/beta"):
+        assert all(not o.not_applicable_facets for o in rows[model_id].offerings)
+    if level == "full":
+        shown = next(row for row in decision.top if row.offering.model == EMBED)
+        assert [item.facet for item in shown.not_applicable_facets] == [TOOLS]
+
+
+def test_by_model_shows_a_row_the_objective_removed(na_index):
+    decision = na_decide(na_index, "full", optimize={"max": "model.max_output_tokens"})
+    rows = {row.model: row for row in decision.by_model}
+    assert [rows[m].status for m in ("lab/alpha", "lab/beta", EMBED)] == [
+        "ranked", "ranked", "eliminated"]
+    (embed,) = rows[EMBED].offerings
+    assert embed.reason == (
+        f"max model.max_output_tokens; Maximum output tokens does not apply to this model: "
+        f"{NA_SENTENCE}.")
+    assert embed.not_applicable_facets == [NotApplicableFacet(facet=OUTPUT, reason=NA_SENTENCE)]
+
+
+def test_an_eliminated_row_lists_the_fact_its_condition_names(na_index):
+    decision = na_decide(na_index, "full", where=["feature.tool_calling = true"],
+                         optimize={"min": "offering.price.input"})
+    (embed,) = next(row for row in decision.by_model if row.model == EMBED).offerings
+    assert embed.status == "eliminated"
+    assert embed.not_applicable_facets == [NotApplicableFacet(facet=TOOLS, reason=NA_SENTENCE)]
+
+
+# ── why_not for a fact that does not apply (MODEL-639) ──────────────────────
+
+WHY_NOT_TOOLS = (f"Tool calling does not apply to lab/embed: {NA_SENTENCE}. Drop the condition")
+NA_ADVICE = ("verif", "unknown(", "research", "wait")
+
+
+def test_why_not_a_condition_that_does_not_apply_offers_to_drop_or_scope_it(na_index):
+    decision = na_decide(na_index, "full", where=["feature.tool_calling = true"],
+                         optimize={"min": "offering.price.input"})
+    answer = why_not(decision, EMBED, snapshot=na_index)
+    assert answer.verdict == "eliminated"
+    assert answer.summary == (
+        f"{WHY_NOT_TOOLS}, or scope it with any(model.class = vectoriser; "
+        "feature.tool_calling = true).")
+    (failed,) = answer.failed
+    assert failed.condition.startswith("feature.tool_calling = true; Tool calling does not apply")
+    assert not any(word in answer.summary for word in NA_ADVICE)
+    assert why_not(decision, EMBED).summary == f"{WHY_NOT_TOOLS}."
+
+
+def test_why_not_a_model_the_objective_removed_names_the_objective(na_index):
+    decision = na_decide(na_index, "full", optimize={"max": OUTPUT})
+    expected = (f"Maximum output tokens does not apply to lab/embed: {NA_SENTENCE}. "
+                "The objective max model.max_output_tokens cannot rank it.")
+    for answer in (why_not(decision, EMBED, snapshot=na_index), why_not(decision, EMBED)):
+        assert answer.verdict == "eliminated"
+        assert answer.summary == expected
+        assert "failed" not in answer.summary
+        assert answer.constraint_costs == []
+
+
+def test_why_not_a_plain_failure_is_worded_as_before(na_index):
+    decision = na_decide(na_index, "full", where=["feature.tool_calling = true"],
+                         optimize={"min": "offering.price.input"})
+    answer = why_not(decision, "lab/beta", snapshot=na_index)
+    assert answer.summary.startswith(
+        "lab/beta was eliminated: it failed feature.tool_calling = true")

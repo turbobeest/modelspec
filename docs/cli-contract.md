@@ -175,8 +175,8 @@ is at most 128 characters and matches
 before validating those IDs, exactly as `decide` does. This form cannot use
 `--spec`, `--template` or `--to`. It sends exactly `{"models": [A, B, ...]}`
 to `POST /v1/compare-models`; no Spec or defaults are added. Its response has
-the independent `comparison_version: "1.3"`, with no `contract_version`.
-The shared Decision contract is 2.21 and the bounded projection is 1.5.
+the independent `comparison_version: "2.0"`, with no `contract_version`.
+The shared Decision contract is 3.0 and the bounded projection is 2.0.
 The CLI error contract stays 2.0. It returns models in request order with
 sourced facts, offering facts and benchmark evidence from the current signed snapshot.
 It computes no ranking or winner. Human output uses one column per model,
@@ -196,7 +196,9 @@ locally before reading the Spec or making a request. It sends exactly
 Spec fields. The server compares that Spec across the retained and current
 signed snapshots. Human output lists the old and new snapshot IDs and statuses,
 change counts, and one block per changed model with entered, departed or changed,
-the changed values and their record IDs. JSON output is the server body
+the changed values and their record IDs. A value side that carries
+`not_applicable_reason` (a fact that does not apply to the model's class)
+prints as `not applicable (<reason>)`, never as unknown. JSON output is the server body
 unchanged, without a CLI envelope. Unchanged comparisons exit 0.
 The origin does not host retained snapshots yet; a
 `409 comparison_snapshot_unavailable` adds next steps explaining that and
@@ -367,7 +369,7 @@ server already returned this representation when a request set `fields`.
 
 ### 1.2.0
 
-A minor release: `modelspec compare` prints `not applicable (<reason>)`, or `not applicable` when no reason is given, for a comparison fact in the `not_applicable` state. The service does not send that state yet, so no output changes today. The CLI error contract stays at 2.0.
+A minor release: `modelspec compare` prints `not applicable (<reason>)`, or `not applicable` when no reason is given, for a comparison fact in the `not_applicable` state. The snapshot form (`--to`) prints a compared value that carries `not_applicable_reason` the same way, never as unknown. The service does not send that state yet, so no output changes today. Older versions, the published 1.1.0 included, print plain `unknown` for a side of a decision comparison that carries only `not_applicable_reason`; they print `unknown (not_applicable)` for the named model comparison only. The CLI error contract stays at 2.0.
 
 ### 1.1.0
 

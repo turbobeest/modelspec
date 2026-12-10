@@ -2,7 +2,12 @@
 // built from the vocabulary's `coverage` counts and the decision's own funnel,
 // eliminations and unknowns; nothing is written per question.
 import type { Decision } from "../adapter/contract";
-import { facetName, renderContractCondition, valueWithUnit } from "../adapter/condition-label";
+import {
+  conditionWithoutSentence,
+  facetName,
+  renderContractCondition,
+  valueWithUnit,
+} from "../adapter/condition-label";
 import { contractCondition } from "../adapter/view-model";
 import type { Cond, Spec } from "../engine/types";
 import { CLASS_OF_TYPE } from "./index";
@@ -101,7 +106,9 @@ function neededLine(
   const coverage = v.coverage!;
   const [, facet, op, raw] = COMPARISON.exec(step.condition) ?? [];
   const label = renderContractCondition(step.condition);
-  const out = decision.eliminated.models.filter((m) => m.condition === step.condition);
+  const out = decision.eliminated.models.filter(
+    (m) => conditionWithoutSentence(m.condition) === step.condition,
+  );
   const may = new Set(
     decision.may_qualify
       .filter((m) => facet && m.unknown.includes(facet))

@@ -614,7 +614,9 @@ def test_not_applicable_to_is_refused_on_the_class_facet(tmp_path):
 
 
 def test_the_shipped_table_is_empty_until_the_contract_carries_the_state():
-    assert [f.id for f in reg.default().facets() if f.not_applicable_to] == []
+    assert [f.id for f in reg.default().facets() if f.not_applicable_to] == [], (
+        "Before the first rule is added, MODEL-649 must be closed: a row under may_qualify "
+        "that the objective cannot rank, and the vocabulary's coverage count.")
 
 
 def test_provider_attestation_must_be_sourced_or_unknown(tmp_path):

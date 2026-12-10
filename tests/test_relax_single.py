@@ -466,3 +466,31 @@ def test_single_gate_admissions_deduplicate_a_models_offerings():
     answer = _decide(snapshot, ["model.context_window >= 8000"])
     assert answer.relax_single.gates[0].admits == 1
     assert answer.relax_single.together_admits == 1
+
+
+# ── a fact that does not apply (MODEL-639) ──────────────────────────────────
+
+
+def test_a_condition_that_does_not_apply_admits_no_model_under_unknown_pass(
+        tmp_path, monkeypatch):
+    """Dropping the cap admits the model tool calling is known for, never the embedding model."""
+    from decision import registry as registry_module
+    from tests.snapshot_records import (
+        loaded_inputs,
+        not_applicable_inputs,
+        not_applicable_registry,
+    )
+
+    registry = not_applicable_registry(tmp_path)
+    index = loaded_inputs(not_applicable_inputs(), registry=registry)
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    lenient = "feature.tool_calling = true unknown(pass)"
+    decision = _decide(index, [lenient, "offering.price.input <= 0.5"],
+                       optimize={"min": "offering.price.input"})
+    assert decision.status == "no_feasible"
+    assert _gates(decision) == {
+        "status": "found",
+        "gates": [{"condition": "offering.price.input <= 0.5", "admits": 1}],
+        "together_admits": 3,
+        "question_admits": False,
+    }

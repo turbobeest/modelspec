@@ -323,6 +323,8 @@ export interface FunnelStep {
   n: number;
   may: number;
   idx?: number;
+  /** The engine's text for this step; absent for the population and a step it did not return. */
+  condition?: string;
 }
 export interface NearMiss {
   row: Row;

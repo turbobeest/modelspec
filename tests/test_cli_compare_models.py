@@ -377,3 +377,66 @@ def test_a_fact_that_does_not_apply_prints_as_not_applicable():
         == "not applicable (this kind of model returns vectors or scores, not generated text)"
     assert cli._model_comparison_value({"state": "not_applicable", "value": None}) == "not applicable"
     assert cli._model_comparison_value({"state": "not_disclosed", "value": None}) == "unknown (not_disclosed)"
+
+
+NOT_APPLICABLE = "this kind of model returns vectors or scores, not generated text"
+
+
+def test_a_compared_decision_value_that_does_not_apply_prints_as_not_applicable():
+    """MODEL-639: /v1/compare gives such a fact its reason in place of a value."""
+    assert cli._comparison_value({"not_applicable_reason": NOT_APPLICABLE}) == (
+        f"not applicable ({NOT_APPLICABLE})")
+
+
+def test_a_compared_decision_value_that_stops_applying_on_one_side_names_both_sides():
+    body = {"result": {
+        "changed": True,
+        "snapshot": {"old": {"id": "snap_old", "as_of": None},
+                     "new": {"id": "snap_new", "as_of": None}},
+        "status": {"old": "answered", "new": "answered"},
+        "counts": {"entered": 0, "left": 0, "rank_changed": 0, "may_qualify_changed": 0,
+                   "models_changed": 1},
+        "models": [{
+            "model": "lab/embed", "entered": False, "left": None, "rank_changed": None,
+            "may_qualify": None,
+            "values": [{"kind": "facet", "facet": "feature.tool_calling",
+                        "old": {"value": None, "unit": None, "records": []},
+                        "new": {"not_applicable_reason": NOT_APPLICABLE}}],
+        }],
+    }}
+    lines = cli._comparison_text(body).splitlines()
+    assert f"  feature.tool_calling: unknown -> not applicable ({NOT_APPLICABLE})" in lines
+    assert "  feature.tool_calling: unknown -> unknown" not in lines
+
+
+@pytest.mark.parametrize(("value", "shown"), [
+    ({"value": None, "unit": None, "records": []}, "unknown"),
+    ({}, "unknown"),
+    ({"value": 8000, "unit": "tokens", "records": ["lab/a#model.max_output_tokens"]},
+     "8000 tokens [records: lab/a#model.max_output_tokens]"),
+    ({"value": 0.71, "interval": [0.6, 0.8], "records": []}, "0.71 [interval: [0.6, 0.8]]"),
+    ({"value": True, "unit": None, "records": []}, "true"),
+])
+def test_a_compared_decision_value_without_the_reason_prints_as_before(value, shown):
+    assert cli._comparison_value(value) == shown
+
+
+def test_the_cli_contract_says_both_compare_forms_print_a_fact_that_does_not_apply():
+    from pathlib import Path
+
+    contract = " ".join((Path(__file__).resolve().parents[1] / "docs" / "cli-contract.md")
+                        .read_text(encoding="utf-8").split())
+    snapshot_form = contract.split("The snapshot form of `compare`", 1)[1].split("`vocab` calls", 1)[0]
+    release = contract.split("### 1.2.0", 1)[1].split("### 1.1.0", 1)[0]
+    for text in (snapshot_form, release):
+        assert "`not_applicable_reason`" in text
+        assert "`not applicable (<reason>)`" in text
+    # The value path older versions take: a side with no `value` prints "unknown" (see
+    # test_a_compared_decision_value_without_the_reason_prints_as_before).
+    assert ("Older versions, the published 1.1.0 included, print plain `unknown` for a side of "
+            "a decision comparison that carries only `not_applicable_reason`; they print "
+            "`unknown (not_applicable)` for the named model comparison only.") in release
+    design = " ".join((Path(__file__).resolve().parents[1] / "docs" / "design"
+                       / "not-applicable-state.md").read_text(encoding="utf-8").split())
+    assert ('older versions keep working and show "unknown (not_applicable)" for the named '
+            'model comparison, and plain "unknown" for a side of the decision comparison.') in design

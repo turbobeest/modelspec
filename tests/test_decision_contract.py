@@ -37,31 +37,36 @@ SCHEMA = REPO_ROOT / "docs" / "decision-contract.schema.json"
 BASELINE = REPO_ROOT / "tests" / "fixtures" / "contract-output-enums.json"
 
 
+#: Loads the contract as the Worker's older pydantic sees it: no native exclude_if.
+LEGACY_PYDANTIC = textwrap.dedent("""
+    import json
+    import pydantic
+    from pydantic.fields import FieldInfo
+
+    native_field = pydantic.Field
+    def legacy_field(*args, **kwargs):
+        predicate = kwargs.pop("exclude_if", None)
+        if predicate is not None:
+            extra = dict(kwargs.pop("json_schema_extra", None) or {})
+            extra["exclude_if"] = predicate
+            kwargs["json_schema_extra"] = extra
+        return native_field(*args, **kwargs)
+
+    pydantic.Field = legacy_field
+    # Hide native support from the feature probe while preserving the
+    # actual slots that pydantic needs to copy FieldInfo instances.
+    class LegacySlots(tuple):
+        def __contains__(self, name):
+            return name != "exclude_if" and super().__contains__(name)
+    FieldInfo.__slots__ = LegacySlots(FieldInfo.__slots__)
+    from decision import contract as c
+    assert c.NATIVE_EXCLUDE_IF is False
+""")
+
+
 def test_offering_identifiers_serialize_in_pre_212_compatibility_mode() -> None:
     """Run the Worker's serializer even when the test env has native exclude_if."""
-    script = textwrap.dedent("""
-        import json
-        import pydantic
-        from pydantic.fields import FieldInfo
-
-        native_field = pydantic.Field
-        def legacy_field(*args, **kwargs):
-            predicate = kwargs.pop("exclude_if", None)
-            if predicate is not None:
-                extra = dict(kwargs.pop("json_schema_extra", None) or {})
-                extra["exclude_if"] = predicate
-                kwargs["json_schema_extra"] = extra
-            return native_field(*args, **kwargs)
-
-        pydantic.Field = legacy_field
-        # Hide native support from the feature probe while preserving the
-        # actual slots that pydantic needs to copy FieldInfo instances.
-        class LegacySlots(tuple):
-            def __contains__(self, name):
-                return name != "exclude_if" and super().__contains__(name)
-        FieldInfo.__slots__ = LegacySlots(FieldInfo.__slots__)
-        from decision import contract as c
-        assert c.NATIVE_EXCLUDE_IF is False
+    script = LEGACY_PYDANTIC + textwrap.dedent("""
         field = c.OfferingRef.model_fields["api_model_id"]
         assert getattr(field, "exclude_if", None) is None
         assert callable(field.json_schema_extra["exclude_if"])
@@ -94,6 +99,168 @@ def test_offering_identifiers_serialize_in_pre_212_compatibility_mode() -> None:
             "nested": {"offering": offering, "facts": [], "contributions": [], "evidence": []},
         })
     assert json.loads(result.stdout) == expected
+
+
+# ── not_applicable: the fifth fact state (MODEL-639) ─────────────────────
+
+NA_SENTENCE = "this kind of model returns vectors or scores, not generated text"
+NA_OFFERING = {"model": "lab/alpha"}
+NA_FACETS = [{"facet": "feature.tool_calling", "reason": NA_SENTENCE}]
+
+#: Each type that gained a not-applicable field: a row without it, the field, and a row with it.
+NOT_APPLICABLE_FIELDS = [
+    ("Contribution", {"dimension": "feature.tool_calling"}, "not_applicable_reason",
+     {"dimension": "feature.tool_calling", "preference_status": "not_applicable",
+      "not_applicable_reason": NA_SENTENCE}),
+    ("CandidateValues", {"offering": NA_OFFERING}, "not_applicable_facets",
+     {"offering": NA_OFFERING, "not_applicable_facets": NA_FACETS}),
+    ("ModelOffering", {"offering": NA_OFFERING, "status": "ranked"}, "not_applicable_facets",
+     {"offering": NA_OFFERING, "status": "ranked", "not_applicable_facets": NA_FACETS}),
+    ("ModelEvidence", {"model": "lab/alpha", "status": "ranked", "offering": NA_OFFERING},
+     "not_applicable_facets",
+     {"model": "lab/alpha", "status": "ranked", "offering": NA_OFFERING,
+      "not_applicable_facets": NA_FACETS}),
+    ("ModelElimination", {"model": "lab/alpha", "condition": "feature.tool_calling = true"},
+     "not_applicable",
+     {"model": "lab/alpha", "condition": "feature.tool_calling = true",
+      "not_applicable": ["feature.tool_calling"]}),
+    ("OfferingElimination", {"offering": NA_OFFERING, "condition": "feature.tool_calling = true"},
+     "not_applicable",
+     {"offering": NA_OFFERING, "condition": "feature.tool_calling = true",
+      "not_applicable": ["feature.tool_calling"]}),
+    ("ComparisonFact",
+     {"facet": "feature.tool_calling", "state": "unknown", "value": None, "unit": None},
+     "not_applicable_reason",
+     {"facet": "feature.tool_calling", "state": "not_applicable", "value": None, "unit": None,
+      "not_applicable_reason": NA_SENTENCE}),
+]
+
+
+def test_the_three_contract_versions() -> None:
+    assert (c.CONTRACT_VERSION, c.MODEL_COMPARISON_VERSION, c.BOUNDED_VERSION) == (
+        "3.0", "2.0", "2.0")
+
+
+@pytest.mark.parametrize("name, empty, field, filled", NOT_APPLICABLE_FIELDS,
+                         ids=[entry[0] for entry in NOT_APPLICABLE_FIELDS])
+def test_a_not_applicable_field_is_left_out_until_it_is_filled(name, empty, field, filled) -> None:
+    model_type = getattr(c, name)
+    row = model_type.model_validate(empty)
+    assert field not in row.model_dump(mode="json", by_alias=True)
+    assert field not in json.loads(row.model_dump_json())
+    assert model_type.model_validate(filled).model_dump(mode="json")[field] == filled[field]
+
+
+def test_not_applicable_fields_are_left_out_on_the_workers_older_pydantic() -> None:
+    script = LEGACY_PYDANTIC + textwrap.dedent(f"""
+        out = []
+        for name, empty, field, filled in {NOT_APPLICABLE_FIELDS!r}:
+            model_type = getattr(c, name)
+            out.append([field in model_type.model_validate(empty).model_dump(mode="json"),
+                        field in model_type.model_validate(filled).model_dump(mode="json")])
+        print(json.dumps(out))
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=REPO_ROOT,
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [[False, True]] * len(NOT_APPLICABLE_FIELDS)
+
+
+def test_a_not_applicable_facet_names_the_facet_and_the_sentence() -> None:
+    entry = c.NotApplicableFacet.model_validate(NA_FACETS[0])
+    assert entry.model_dump(mode="json") == NA_FACETS[0]
+    with pytest.raises(ValueError):
+        c.NotApplicableFacet.model_validate({"facet": "feature.tool_calling"})
+    with pytest.raises(ValueError):
+        c.NotApplicableFacet.model_validate(NA_FACETS[0] | {"value": True})
+
+
+def test_a_not_applicable_facet_without_a_sentence_is_refused_on_both_pydantic_paths() -> None:
+    with pytest.raises(ValueError, match="at least 1 character"):
+        c.NotApplicableFacet.model_validate(NA_FACETS[0] | {"reason": ""})
+    script = LEGACY_PYDANTIC + textwrap.dedent(f"""
+        try:
+            c.NotApplicableFacet.model_validate({NA_FACETS[0]!r} | {{"reason": ""}})
+        except ValueError as error:
+            print("refused" if "at least 1 character" in str(error) else str(error))
+        else:
+            print("accepted")
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=REPO_ROOT,
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "refused"
+
+
+def test_the_comparison_fact_states_are_the_fact_states() -> None:
+    from typing import get_args
+
+    from decision.fact_state import FACT_STATES
+
+    assert set(get_args(c.ComparisonFact.model_fields["state"].annotation)) == set(FACT_STATES)
+    assert set(FACT_STATES) <= set(c.closed_values())
+
+
+NA_FACT = {"facet": "feature.tool_calling", "state": "not_applicable", "value": None,
+           "unit": None, "not_applicable_reason": NA_SENTENCE}
+
+
+def test_a_not_applicable_comparison_fact_carries_the_sentence_and_nothing_else() -> None:
+    fact = c.ComparisonFact.model_validate(NA_FACT)
+    assert fact.model_dump(mode="json") == {**NA_FACT, "record_id": None, "source_ids": []}
+
+
+@pytest.mark.parametrize("change, refusal", [
+    ({"value": True}, "carries no value"),
+    ({"value": False}, "carries no value"),
+    ({"source_ids": ["src-a"]}, "carries no value"),
+    ({"record_id": "rec-a"}, "carries no value"),
+    ({"citation": {"status": "cited", "sources": [{
+        "source_id": "src-a", "url": "https://example.org/a", "snapshot_ref": "sha256:" + "1" * 64,
+    }]}}, "carries no value"),
+    ({"verified_at": "2026-09-20"}, "carries no value"),
+    ({"not_applicable_reason": None}, "needs not_applicable_reason"),
+    ({"not_applicable_reason": ""}, "needs not_applicable_reason"),
+], ids=["value", "false-value", "sources", "record", "citation", "verified-at", "no-reason",
+        "empty-reason"])
+def test_a_not_applicable_comparison_fact_is_refused_with_a_value_or_a_source(
+        change, refusal) -> None:
+    with pytest.raises(ValueError, match=refusal):
+        c.ComparisonFact.model_validate(NA_FACT | change)
+
+
+@pytest.mark.parametrize("state", ["known", "unknown", "not_disclosed", "requires_contract"])
+def test_only_a_not_applicable_comparison_fact_has_a_reason(state) -> None:
+    row = {"facet": "feature.tool_calling", "state": state, "value": None, "unit": None}
+    c.ComparisonFact.model_validate(row)
+    with pytest.raises(ValueError, match="only a not_applicable fact carries not_applicable_reason"):
+        c.ComparisonFact.model_validate(row | {"not_applicable_reason": NA_SENTENCE})
+
+
+def test_a_preference_on_a_fact_that_does_not_apply_validates() -> None:
+    row = c.Contribution.model_validate({
+        "dimension": "feature.tool_calling", "preferred_value": True,
+        "preference_status": "not_applicable", "not_applicable_reason": NA_SENTENCE,
+    })
+    dumped = row.model_dump(mode="json")
+    assert dumped["preference_status"] == "not_applicable"
+    assert dumped["not_applicable_reason"] == NA_SENTENCE
+    assert "not_applicable" in c.closed_values()
+
+
+def test_the_optimiser_spells_the_preference_status_through_the_contract() -> None:
+    import inspect
+
+    from decision import optimise
+
+    assert optimise.DimensionContribution.__annotations__["preference_status"] == (
+        "PreferenceStatus | None")
+    assert optimise.PreferenceStatus is c.PreferenceStatus
+    assert '"not_applicable"]' not in inspect.getsource(optimise)
 
 
 # ── the DPF example, the one every section below leans on ────────────────
@@ -226,7 +393,7 @@ def test_objective_terms_accept_evidence_qualifiers() -> None:
         measured_by="independent", effort="default"
     )
     assert '"qualifiers"' in c.canonical_json(spec)
-    assert c.CONTRACT_VERSION == "2.21"
+    assert c.CONTRACT_VERSION == "3.0"
 
 
 def test_relative_condition_names_the_model() -> None:
@@ -796,17 +963,17 @@ def test_named_comparison_keeps_complete_and_bounded_decision_versions() -> None
     from decision.bounded import project
 
     decision = c.Decision.model_validate(DECISION)
-    assert decision.model_dump(mode="json")["contract_version"] == "2.21"
+    assert decision.model_dump(mode="json")["contract_version"] == "3.0"
     bounded = project(decision, c.ResponseOptions(fields=["cost_per_task"]), not_applied=[])
-    assert bounded["bounded_version"] == "1.5"
-    assert bounded["projects_contract"] == "2.21"
+    assert bounded["bounded_version"] == "2.0"
+    assert bounded["projects_contract"] == "3.0"
     assert "contract_version" not in bounded
     c.BoundedDecision.model_validate(bounded)
 
 
 def test_named_comparison_has_an_independent_contract_version() -> None:
     raw = {
-        "comparison_version": "1.3",
+        "comparison_version": "2.0",
         "endpoint": "compare-models",
         "snapshot": "snap_compare",
         "models": [
@@ -819,10 +986,11 @@ def test_named_comparison_has_an_independent_contract_version() -> None:
     comparison = c.ModelComparison.model_validate(raw)
     assert comparison.model_dump(mode="json") == raw
     properties = c.ModelComparison.model_json_schema(mode="serialization")["properties"]
-    assert properties["comparison_version"]["const"] == "1.3"
+    assert properties["comparison_version"]["const"] == "2.0"
     assert "contract_version" not in properties
-    with pytest.raises(ValueError, match="comparison_version"):
-        c.ModelComparison.model_validate(raw | {"comparison_version": "2.0"})
+    for old_or_unknown in ("1.3", "3.0"):
+        with pytest.raises(ValueError, match="comparison_version"):
+            c.ModelComparison.model_validate(raw | {"comparison_version": old_or_unknown})
     with pytest.raises(ValueError, match="contract_version"):
         c.ModelComparison.model_validate(raw | {"contract_version": "2.16"})
 
@@ -1010,6 +1178,9 @@ def _samples() -> list:
                     records=["r1", "r2"], formula="(1 × 40,000 + 5 × 4,000) ÷ 1,000,000 = 0.06"),
         c.TaskTokens(input=40000, output=4000),
         c.CandidateValues(offering=result.offering),
+        c.NotApplicableFacet(facet="feature.tool_calling", reason=NA_SENTENCE),
+        c.CandidateValues(offering=result.offering, not_applicable_facets=[
+            c.NotApplicableFacet(facet="feature.tool_calling", reason=NA_SENTENCE)]),
         c.NumberOrigin(path="/results/0/rank", basis="ordinal"),
         c.CitedSource(id="src-board", url="https://board.example.org/results",
                       date=date(2026, 9, 20)),
@@ -1168,6 +1339,154 @@ def test_doc_names_every_closed_value() -> None:
     text = DOC.read_text()
     missing = sorted(v for v in c.closed_values() if f"`{v}`" not in text)
     assert not missing, f"values not documented in {DOC.name}: {missing}"
+
+
+def _doc_section(heading: str) -> str:
+    """The text under ``heading``, up to the next heading of the same or a higher level."""
+    level = heading.split(" ", 1)[0]
+    body = DOC.read_text().split(f"\n{heading}\n", 1)[1]
+    return re.split(rf"\n#{{1,{len(level)}}} ", body, maxsplit=1)[0]
+
+
+def test_the_versioning_rule_names_preference_status_and_the_comparison_state_as_closed() -> None:
+    closed = next(item for item in _doc_section("## Versioning (MODEL-59)").split("\n- ")
+                  if "**closed**" in item)
+    assert "`preference_status`" in closed
+    assert "`ComparisonFact` `state`" in closed
+
+
+def test_the_comparison_section_lists_every_fact_state() -> None:
+    from decision.fact_state import FACT_STATES
+
+    section = _doc_section("## Comparing named models (MODEL-364)")
+    listed = re.search(r"`state` is ([^.]*)\.", section)
+    assert listed is not None
+    assert set(re.findall(r"`([a-z_]+)`", listed[1])) == set(FACT_STATES)
+
+
+def test_the_doc_quotes_every_text_for_a_fact_that_does_not_apply() -> None:
+    from decision import not_applicable as na
+    from decision.explain import normalisation_text
+    from decision.optimise import NO_APPLICABLE_OBJECTIVE, Normalisation
+    from decision.summary import _NO_APPLICABLE_OBJECTIVE
+
+    text = " ".join(DOC.read_text().split())
+    texts = [
+        na.elimination_suffix("{label}", "{sentence}"),
+        na.preference_text("{label}"),
+        na.comparison_text("{sentence}"),
+        na.comparison_heading("{model}"),
+        na.why_not_text("{label}", "{model}", "{sentence}", "{class}", "{condition}"),
+        na.why_not_text("{label}", "{model}", "{sentence}", None, "{condition}"),
+        na.why_not_objective_text("{label}", "{model}", "{sentence}", "{objective}"),
+        na.NO_REASON_RECORDED,
+        normalisation_text(Normalisation(None, None, "{direction}"), None),
+        NO_APPLICABLE_OBJECTIVE,
+        _NO_APPLICABLE_OBJECTIVE.format(objective=" ({objective})"),
+    ]
+    missing = [quoted for quoted in texts if f"`{quoted}`" not in text]
+    assert not missing, f"texts not quoted in {DOC.name}: {missing}"
+
+
+def test_the_doc_states_how_groups_combine_a_fact_that_does_not_apply() -> None:
+    from decision.filter import tri_and, tri_not, tri_or
+
+    section = " ".join(_doc_section("### Facts that do not apply (MODEL-639)").split())
+    rules = (
+        "`not(...)` of not applicable is not applicable.",
+        "`all(...)` fails if any part fails; otherwise it is not applicable if any part is; "
+        "otherwise it is unknown if any part is unknown; otherwise it passes.",
+        "`any(...)` passes if any part passes; otherwise it is unknown if any part is unknown; "
+        "otherwise it is not applicable if any part is; otherwise it fails.",
+    )
+    missing = [rule for rule in rules if rule not in section]
+    assert not missing, missing
+    assert ("A branch of an `any(...)` that passes keeps the model. A branch that is unknown "
+            "makes the whole `any(...)` unknown, and the condition's `unknown` policy then "
+            "decides as for any unknown condition: `unknown(pass)` keeps the model, "
+            "`unknown(list)` lists it under `may_qualify`, and `unknown(fail)` eliminates it as "
+            "unverified, never as not applicable.") in section
+    assert ("A soft part takes no part in its group's result; it costs its own penalty when it "
+            "fails, is unknown or comes out not applicable. A group with no hard part "
+            "passes.") in section
+    # tests/test_decision_filter.py pins both: the all-soft group and the class scope.
+    assert ("unverified, never as not applicable. For example, `any(model.class = vectoriser; "
+            "feature.tool_calling = true)` keeps an embedding model: its first branch "
+            "passes.") in section
+    assert "So `any(model.class = vectoriser" not in section
+    assert "that passes or is unknown keeps it" not in section
+    design = " ".join((REPO_ROOT / "docs" / "design" / "not-applicable-state.md").read_text().split())
+    assert ("A test on a fact that does not apply to a model cannot be met by that model, "
+            "whatever the form of the test.") in design
+    assert "A condition that names a fact which does not apply" not in design
+    # The order the sentences give is the order the filter keeps.
+    na = "not_applicable"
+    assert tri_not(na) == na
+    assert [tri_and("fail", na), tri_and(na, "unknown"), tri_and("unknown", "pass")] == [
+        "fail", na, "unknown"]
+    assert [tri_or("pass", "unknown"), tri_or("unknown", na), tri_or(na, "fail")] == [
+        "pass", "unknown", na]
+
+
+def test_the_doc_never_says_naming_a_fact_that_does_not_apply_is_enough() -> None:
+    text = " ".join(DOC.read_text().split())
+    for wrong in ("a hard condition on it removes the model",
+                  "A condition whose fact does not apply to a model removes",
+                  "A model whose fact does not apply to a soft condition"):
+        assert wrong not in text
+    unknown_values = " ".join(_doc_section("### Unknown values").split())
+    soft = " ".join(_doc_section("### Soft conditions").split())
+    section = " ".join(_doc_section("### Facts that do not apply (MODEL-639)").split())
+    hard_rule = section.split("**Hard conditions.**", 1)[1].split("**The objective.**", 1)[0]
+    soft_rule = section.split("**Soft conditions.**", 1)[1].split("**Rows.**", 1)[0]
+    for paragraph in (unknown_values, soft, hard_rule, soft_rule):
+        assert "comes out not applicable" in paragraph
+    for paragraph in (unknown_values, soft):
+        assert "(#facts-that-do-not-apply-model-639)" in paragraph
+
+
+def test_the_doc_scopes_the_objectives_removal_to_the_rows_the_hard_conditions_kept() -> None:
+    """The objective examines only the rows the hard conditions kept (MODEL-649 settles the rest)."""
+    section = " ".join(_doc_section("### Facts that do not apply (MODEL-639)").split())
+    objective = section.split("**The objective.**", 1)[1].split("Later `lexicographic` steps", 1)[0]
+    assert objective.startswith(
+        " `max`, `min` and the first step of `lexicographic` remove a model whose ranking fact "
+        "does not apply to it, from the rows the hard conditions kept.")
+    assert ("and `may_qualify` is 0. A row a hard condition left under `may_qualify` is not "
+            "examined by the objective: it stays listed whether or not the objective could rank "
+            "it.") in objective
+    assert "A model listed under `may_qualify` is not examined" not in objective
+    log = " ".join(_doc_section("## Change log").split())
+    assert ("`max`, `min` and a first `lexicographic` step remove a row their fact does not apply "
+            "to, from the rows the hard conditions kept, as an elimination") in log
+    design = " ".join((REPO_ROOT / "docs" / "design" / "not-applicable-state.md").read_text().split())
+    assert ("a model the fact does not apply to is removed from the rows the hard conditions "
+            "kept.") in design
+    assert ("A row a hard condition left unknown is not examined; whether the objective should "
+            "remove it too is open (MODEL-649) and is settled before the table holds a rule.") in design
+
+
+def test_the_change_log_names_what_3_0_adds_beyond_the_fields() -> None:
+    from decision.explain import normalisation_text
+    from decision.optimise import NO_APPLICABLE_OBJECTIVE, Normalisation
+
+    entry = " ".join(_doc_section("## Change log").split()).split("- **3.0, MODEL-639:**", 1)[1]
+    entry = entry.split("- **Comparison 2.0, MODEL-639:**", 1)[0]
+    assert ("Bounded moves 1.5 to 2.0 and projects 3.0: its contributions' `preference_status` "
+            "gains the same value, and `model_evidence` adds `not_applicable_facets`.") in entry
+    assert (f"When the objective removes every remaining row, the decision is `no_feasible` and "
+            f"`relax` is the single entry `{NO_APPLICABLE_OBJECTIVE}`, a new cause of "
+            f"`no_feasible`.") in entry
+    no_range = normalisation_text(Normalisation(None, None, "{direction}"), None)
+    assert (f"When no feasible row has a value for a `weights` term, its `normalisation` reads "
+            f"`{no_range}`.") in entry
+
+
+def test_the_vocabulary_bullet_names_the_mcp_vocab_result() -> None:
+    """mcp/test/vocabulary.test.ts pins that the compact rows keep ``not_applicable_to``."""
+    text = " ".join(DOC.read_text().split())
+    assert ("The Worker's display vocabulary and its compact and full lookups keep the key. The "
+            "MCP `vocab` result keeps it too.") in text
 
 
 def test_doc_examples_are_valid() -> None:

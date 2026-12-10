@@ -46,7 +46,7 @@ are the Worker's declared Python dependencies.
 
 The JSON body is a Spec from [`decision-contract.md`](decision-contract.md).
 `spec_version` is the integer `1`; the current compatible contract release is
-`2.21`.
+`3.0`.
 
 ```http
 POST /v1/decide
@@ -132,7 +132,10 @@ The thin keyed CLI wraps this endpoint as
 `modelspec compare --template ID --to SNAP [--json]`.
 
 The response groups changes by model and includes entries, departures, changed
-Must values, capability estimates, and prices with their record IDs. The
+Must values, capability estimates, and prices with their record IDs. From
+contract 3.0, a changed value's `old` or `new` side for a fact that does not
+apply to the model's class is `{"not_applicable_reason": <sentence>}`, with no
+`value`, `unit` or `records`; a missing value keeps `value: null`. The
 Worker resolves `/api/decision/snapshots/<snapshot-id>.json.gz` and verifies
 its signature with the same key as the current Snapshot. A bundled split
 deployment reads only its bundle and never falls back to the public origin.
@@ -148,7 +151,7 @@ to the legacy library/CLI path, not the installed thin CLI.
 ## Response
 
 A successful body is the decision contract's Decision object without a Worker
-wrapper, as compact JSON (contract 2.21). This keeps it byte-identical to the
+wrapper, as compact JSON (contract 3.0). This keeps it byte-identical to the
 JSON printed by `modelspec decide --json` for the same Spec and Snapshot. It is
 shown indented here for reading.
 
@@ -159,7 +162,7 @@ shown indented here for reading.
   "chart": null,
   "number_origins": [],
   "sources": [],
-  "contract_version": "2.21",
+  "contract_version": "3.0",
   "decision_id": "dec_0123456789abcdef01234567",
   "snapshot": "snap_0123456789abcdef",
   "spec_hash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -297,7 +300,7 @@ confusing `400 invalid_spec`, the page sends `X-ModelSpec-Snapshot`:
 
 ```json
 {
-  "contract_version": "2.21",
+  "contract_version": "3.0",
   "endpoint": "decide",
   "snapshot": "snap_new0123456789ab",
   "error": {

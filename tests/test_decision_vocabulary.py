@@ -28,7 +28,15 @@ from decision.vocabulary import (
     frontier_coverage,
     require_frontier_coverage,
 )
-from tests.snapshot_records import SOURCES, evidence, fact, model, offering
+from tests.snapshot_records import (
+    NA_SENTENCE,
+    SOURCES,
+    evidence,
+    fact,
+    model,
+    offering,
+    registry_with_not_applicable,
+)
 
 AS_OF = date(2026, 9, 24)
 DOMAINS = {
@@ -123,6 +131,19 @@ CARDS = {
 @pytest.fixture(scope="module")
 def vocabulary(snapshot):
     return build_vocabulary(snapshot, pages=PAGES, cards=CARDS)
+
+
+#: The facts the version-1 table names, each for the vectoriser and the orderer (MODEL-639).
+NA_FACTS = ("model.max_output_tokens", "feature.streaming", "feature.structured_output",
+            "feature.tool_calling", "feature.effort_controls")
+
+
+@pytest.fixture(scope="module")
+def na_vocabulary(snapshot, tmp_path_factory):
+    """The vocabulary built with a registry whose table names the version-1 pairs."""
+    rules = {facet: {"vectoriser": NA_SENTENCE, "orderer": NA_SENTENCE} for facet in NA_FACTS}
+    fixture = registry_with_not_applicable(tmp_path_factory.mktemp("na-vocabulary"), rules)
+    return build_vocabulary(snapshot, pages=PAGES, cards=CARDS, registry=fixture)
 
 
 def by_id(rows):
@@ -243,6 +264,33 @@ def test_every_decision_facet_is_listed_with_label_unit_subject_type_and_operato
     assert set(facets["origin.lab_jurisdiction"]["operators"]) == {"in", "not in", "known"}
     assert "<" not in facets["model.weights_openness"]["operators"]
     assert facets["model.weights_openness"]["objective"] is False
+
+
+def test_a_fact_the_table_names_lists_the_classes_it_does_not_apply_to(na_vocabulary):
+    klass = registry().facet("model.class")
+    facets = by_id(na_vocabulary["facets"])
+    for facet_id in NA_FACTS:
+        assert facets[facet_id]["not_applicable_to"] == [
+            {"class": "orderer", "label": klass.value_label("orderer"), "reason": NA_SENTENCE},
+            {"class": "vectoriser", "label": klass.value_label("vectoriser"),
+             "reason": NA_SENTENCE},
+        ], facet_id
+    assert (klass.value_label("orderer"), klass.value_label("vectoriser")) == (
+        "Reranker", "Embedding model")
+
+
+def test_a_fact_the_table_does_not_name_has_no_such_key(na_vocabulary):
+    unnamed = [row for row in na_vocabulary["facets"] if row["id"] not in NA_FACTS]
+    assert unnamed and all("not_applicable_to" not in row for row in unnamed)
+
+
+def test_the_key_is_the_only_difference_the_table_makes(vocabulary, na_vocabulary):
+    """With the shipped (empty) table no entry carries the key, so the file is unchanged."""
+    assert all("not_applicable_to" not in row for row in vocabulary["facets"])
+    stripped = [{key: value for key, value in row.items() if key != "not_applicable_to"}
+                for row in na_vocabulary["facets"]]
+    assert stripped == vocabulary["facets"]
+    assert na_vocabulary | {"facets": vocabulary["facets"]} == vocabulary
 
 
 def test_coverage_counts_what_the_snapshot_actually_knows(vocabulary):

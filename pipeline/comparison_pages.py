@@ -7,7 +7,8 @@ from decimal import Decimal, ROUND_HALF_UP
 import json
 from pathlib import Path
 
-from decision.fact_state import has_value
+from decision.fact_state import does_not_apply, has_value
+from decision.not_applicable import comparison_heading, comparison_text
 from decision.model_comparison import collect_models
 from pipeline import build, render as r
 
@@ -88,18 +89,33 @@ def _evidence(model: dict, sources: dict[str, str]) -> str:
             + "".join(rows) + '</tbody></table></div>')
 
 
-def _missing(model: dict, entry: dict | None) -> str:
+def _shown_facts(model: dict, entry: dict | None) -> list[dict]:
     facts = list(model["facts"])
     if entry:
         facts.extend(fact for offering in model["offerings"]
                      if offering["offering"] == entry["offering"] for fact in offering["facts"])
-    missing = [fact for fact in facts if not has_value(fact["state"])]
+    return facts
+
+
+def _missing(model: dict, entry: dict | None) -> str:
+    missing = [fact for fact in _shown_facts(model, entry) if not has_value(fact["state"])
+               and not does_not_apply(fact["state"])]
     if not missing:
         return '<p>No missing facts reported for this model and selected offering.</p>'
     return '<ul>' + "".join(
         f'<li><code>{r.esc(fact["facet"])}</code>: {r.esc(fact["state"])}</li>'
         for fact in missing
     ) + '</ul>'
+
+
+def _not_applicable(model: dict, entry: dict | None) -> str:
+    """The facts that cannot exist for this kind of model, each with its reason; none, no block."""
+    rows = [fact for fact in _shown_facts(model, entry) if does_not_apply(fact["state"])]
+    return '<ul>' + "".join(
+        f'<li><code>{r.esc(fact["facet"])}</code>: '
+        f'{r.esc(comparison_text(fact["not_applicable_reason"]))}</li>'
+        for fact in rows
+    ) + '</ul>' if rows else ''
 
 
 def comparison_page(template: dict, decision: dict, comparison: dict, as_of: date,
@@ -184,6 +200,9 @@ def comparison_page(template: dict, decision: dict, comparison: dict, as_of: dat
         body += (f'<h2>Evidence for {r.esc(names[model["model"]])}</h2>' + _evidence(model, sources)
                  + f'<h3>Missing facts for {r.esc(names[model["model"]])}</h3>'
                  + _missing(model, entries.get(model["model"])))
+        shown = _not_applicable(model, entries.get(model["model"]))
+        if shown:
+            body += f'<h3>{r.esc(comparison_heading(names[model["model"]]))}</h3>' + shown
     body += (f'<h2>What this template teaches</h2><p>{r.esc(template["teaches"])}</p>'
              f'<p>Decision <code>{r.esc(decision["decision_id"])}</code> on public snapshot '
              f'<code>{r.esc(decision["snapshot"])}</code>.</p>'

@@ -66,6 +66,7 @@ from decision.contract import (
     render_condition,
 )
 from decision.fact_state import does_not_apply, has_value, is_missing
+from decision.not_applicable import ELIMINATION_MARK
 from decision.regions import guarantees_countries
 from decision.resolve import Resolved
 
@@ -80,8 +81,14 @@ def governance_unverified_suffix(label: str) -> str:
 
 
 def strip_unverified_condition(condition: str) -> str:
-    """The condition text without an unverified note, so it still parses."""
-    text = condition.removesuffix(": " + UNVERIFIED_MAY_QUALIFY)
+    """The condition text without an unverified or a not-applicable note, so it still parses.
+
+    A not-applicable note is cut where the decide page cuts it: at the last ``; `` before its
+    mark."""
+    mark = condition.find(ELIMINATION_MARK)
+    cut = -1 if mark == -1 else condition.rfind("; ", 0, mark)
+    text = condition if cut == -1 else condition[:cut]
+    text = text.removesuffix(": " + UNVERIFIED_MAY_QUALIFY)
     marker = ": eliminated: "
     if text.endswith(_ELIMINATED_NOT_VERIFIED):
         cut = text.rfind(marker)

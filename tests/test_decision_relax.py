@@ -23,6 +23,7 @@ import pytest
 
 from decision.contract import CONTRACT_VERSION, Decision, parse_spec
 from decision.engine import decide
+from decision.optimise import NO_APPLICABLE_OBJECTIVE
 from decision.registry import facet as facets
 from decision.snapshot import SnapshotInputs, build_snapshot, load_built_snapshot
 from tests.snapshot_records import SOURCES, evidence, fact, model, offering
@@ -161,7 +162,7 @@ def test_an_answered_decision_suggests_nothing():
 
 
 def test_relax_to_remains_in_the_current_contract():
-    assert CONTRACT_VERSION == "2.21"
+    assert CONTRACT_VERSION == "3.0"
 
 
 def _counted_apply(monkeypatch):
@@ -884,3 +885,104 @@ def test_equally_small_relaxations_prefer_a_numeric_gate():
         "model.context_window >= 8000",
     ])
     assert answer.relax == ["model.context_window >= 8000"]
+
+
+# ── a fact that does not apply (MODEL-639) ──────────────────────────────────
+
+NA_TOOLS = "feature.tool_calling = true"
+NA_OUTPUT = "model.max_output_tokens"
+NA_WORDS = ("verif", "unknown(")
+
+
+@pytest.fixture(scope="module")
+def na_built(tmp_path_factory):
+    from tests.snapshot_records import (
+        loaded_inputs,
+        not_applicable_inputs,
+        not_applicable_registry,
+    )
+
+    registry = not_applicable_registry(tmp_path_factory.mktemp("na"))
+    return registry, loaded_inputs(not_applicable_inputs(), registry=registry)
+
+
+@pytest.fixture
+def na_index(na_built, monkeypatch):
+    from decision import registry as registry_module
+
+    registry, index = na_built
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    return index
+
+
+def na_decide(index, where, optimize, explain="full"):
+    return decide(parse_spec({"spec_version": 1, "where": where, "optimize": optimize,
+                              "explain": explain, "limit": 10}, facets=facets),
+                  index, facets=facets)
+
+
+def test_a_condition_that_does_not_apply_blocks_its_model_even_under_unknown_pass(na_index):
+    from decision.filter import _Run
+    from decision.relax import _blocked_bits
+    from decision.resolve import resolve
+
+    lenient = f"{NA_TOOLS} unknown(pass)"
+    spec = parse_spec({"spec_version": 1, "where": ["model.class = vectoriser", lenient],
+                       "optimize": {"min": "offering.price.input"}}, facets=facets)
+    run = _Run(resolve(spec), na_index)
+    blocked = _blocked_bits(run, resolve(spec).conditions[1])
+    assert {cid for cid in run.ids if blocked & 1 << run.pos[cid]} == {
+        "lab/beta", "sambanova/lab/beta/global/standard",
+        "lab/embed", "sambanova/lab/embed/global/standard"}
+    decision = decide(spec, na_index, facets=facets)
+    assert decision.status == "no_feasible"
+    assert decision.relax == [lenient]
+
+
+def test_a_cap_on_a_fact_that_does_not_apply_is_offered_only_as_a_drop(na_index):
+    cap = f"{NA_OUTPUT} >= 5000"
+    decision = na_decide(na_index, ["offering.price.input <= 1", cap],
+                         {"min": "offering.price.input"})
+    assert decision.status == "no_feasible"
+    assert decision.relax == ["offering.price.input <= 1"]
+    assert [(item.condition, item.relaxed, item.admits) for item in decision.relax_to] == [
+        ("offering.price.input <= 1", "offering.price.input <= 3", 1)]
+    assert [(gate.condition, gate.admits) for gate in decision.relax_single.gates] == [
+        ("offering.price.input <= 1", 1), (cap, 1)]
+    costs = {cost.condition: cost.admits for cost in decision.constraint_costs}
+    assert costs == {gate.condition: gate.admits for gate in decision.relax_single.gates}
+    assert costs == {"offering.price.input <= 1": 1, cap: 1}
+    texts = [*decision.relax, *(item.relaxed for item in decision.relax_to),
+             *(gate.condition for gate in decision.relax_single.gates)]
+    assert not any(word in text for text in texts for word in NA_WORDS)
+
+
+def test_no_relaxation_offers_a_change_the_objective_still_cannot_rank(na_index):
+    where = ["offering.price.input <= 1", "model.context_window >= 999999"]
+    decision = na_decide(na_index, where, {"max": NA_OUTPUT})
+    assert decision.status == "no_feasible"
+    # Dropping the context floor alone admits only the embedding model, which the
+    # objective then removes: only dropping both gives an answer.
+    assert decision.relax == where
+    assert decision.relax_to == []
+    assert decision.relax_single.model_dump() == {
+        "status": "none", "gates": [], "together_admits": 2, "question_admits": False}
+    assert {cost.condition: cost.admits for cost in decision.constraint_costs} == {
+        condition: 0 for condition in where}
+    answered = na_decide(na_index, [], {"max": NA_OUTPUT})
+    assert answered.status == "answered"
+    alone = na_decide(na_index, where[:1], {"max": NA_OUTPUT})
+    assert (alone.status, alone.relax) == ("no_feasible", [NO_APPLICABLE_OBJECTIVE])
+
+
+def test_without_the_state_the_same_request_is_relaxed_as_before(na_built):
+    from tests.snapshot_records import loaded_inputs, not_applicable_inputs
+
+    shipped = loaded_inputs(not_applicable_inputs())
+    where = ["offering.price.input <= 1", "model.context_window >= 999999"]
+    decision = na_decide(shipped, where, {"max": NA_OUTPUT})
+    assert decision.relax == ["model.context_window >= 999999"]
+    assert [(gate.condition, gate.admits) for gate in decision.relax_single.gates] == [
+        ("model.context_window >= 999999", 1)]
+    assert {cost.condition: cost.admits for cost in decision.constraint_costs} == {
+        "offering.price.input <= 1": 0, "model.context_window >= 999999": 1}

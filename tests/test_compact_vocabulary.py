@@ -12,7 +12,8 @@ import pytest
 
 from api.worker.src.display_vocabulary import PAGE_SIZE, SECTIONS, lookup, starter_ids, trim
 from decision.registry import default
-from tests.test_decision_vocabulary import snapshot, vocabulary  # noqa: F401
+from tests.test_decision_vocabulary import NA_FACTS, na_vocabulary, snapshot, vocabulary  # noqa: F401
+from tests.test_decision_vocabulary import by_id as rows_by_id
 
 
 def tokens(value):
@@ -24,12 +25,16 @@ def tokens(value):
     return len(tiktoken.get_encoding("cl100k_base").encode(text))
 
 
-@pytest.fixture(scope="module")
-def display(vocabulary):
+def _trim(source):
     registry = default()
     values = {f.id: ([True, False] if f.value_type.kind == "boolean" else sorted(registry.allowed_values(f) or ()))
               for f in registry.facets() if f.value_type.kind in {"enum", "boolean"}}
-    return trim(vocabulary, model_ids=set(vocabulary["models"]), facet_values=values)
+    return trim(source, model_ids=set(source["models"]), facet_values=values)
+
+
+@pytest.fixture(scope="module")
+def display(vocabulary):
+    return _trim(vocabulary)
 
 
 def test_trim_keeps_snapshot_date_without_catalogue_coverage(vocabulary, display, snapshot):
@@ -102,6 +107,39 @@ def test_trim_keeps_which_way_is_better_on_number_facets_only(vocabulary, displa
     priced = next(row for row in lookup(display, section="facets", search="input price")["facets"]
                   if row["id"] == "offering.price.input")
     assert priced["better"] == "lower"
+
+
+def test_trim_compact_and_full_keep_the_classes_a_fact_does_not_apply_to(na_vocabulary):
+    """MODEL-639: the page and agents read the pairs from the trimmed bundle and its lookups."""
+    source = rows_by_id(na_vocabulary["facets"])
+    public = _trim(na_vocabulary)
+    trimmed = rows_by_id(public["facets"])
+    named, unnamed = "feature.tool_calling", "model.context_window"
+    assert trimmed[named]["not_applicable_to"] == source[named]["not_applicable_to"]
+    assert len(trimmed[named]["not_applicable_to"]) == 2
+    assert all("not_applicable_to" not in row
+               for row in public["facets"] if row["id"] not in NA_FACTS)
+    for detail in ("compact", "full"):
+        found = lookup(public, section="facets", ids=[named, unnamed], detail=detail)
+        rows = rows_by_id(found["facets"])
+        assert rows[named]["not_applicable_to"] == source[named]["not_applicable_to"], detail
+        assert "not_applicable_to" not in rows[unnamed], detail
+    searched = rows_by_id(lookup(public, section="facets", search="tool calling")["facets"])
+    assert searched[named]["not_applicable_to"] == source[named]["not_applicable_to"]
+
+
+def test_compact_facet_pages_keep_their_budget_with_the_version_1_table(na_vocabulary):
+    public = _trim(na_vocabulary)
+    for source in (na_vocabulary, public):
+        offset = 0
+        while True:
+            result = lookup(source, section="facets", offset=offset)
+            envelope = {"origin": "https://api.modelspec.dev/v1/vocabulary?section=facets",
+                        "status": 200, "body": result["facets"]}
+            assert tokens(envelope) <= 4000, offset
+            if len(result["facets"]) < PAGE_SIZE:
+                break
+            offset += PAGE_SIZE
 
 
 def test_search_ids_intersection_full_detail_and_pages(display):

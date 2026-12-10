@@ -117,6 +117,21 @@ describe("published templates", () => {
     });
     expect(parsed.templates?.[0]?.id).toBe("maths");
   });
+
+  it("keeps the classes a fact does not apply to, and accepts a facet without them (MODEL-639)", () => {
+    const notApplicableTo = [
+      { class: "orderer", label: "Reranker", reason: "this kind of model returns vectors or scores, not generated text" },
+      { class: "vectoriser", label: "Embedding model", reason: "this kind of model returns vectors or scores, not generated text" },
+    ];
+    const named = v.facets[0].id;
+    const parsed = vocabularySchema.parse({
+      ...v,
+      facets: v.facets.map((row) => (row.id === named ? { ...row, not_applicable_to: notApplicableTo } : row)),
+    });
+    expect(parsed.facets[0].not_applicable_to).toEqual(notApplicableTo);
+    expect(parsed.facets.slice(1).every((row) => !("not_applicable_to" in row))).toBe(true);
+    expect(vocabularySchema.parse(v).facets.every((row) => !("not_applicable_to" in row))).toBe(true);
+  });
 });
 
 /** Every condition the facet editor can produce on each offered facet. */

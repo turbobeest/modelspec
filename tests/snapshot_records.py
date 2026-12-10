@@ -97,6 +97,43 @@ def registry_with_not_applicable(root: Path, rules: Mapping[str, Mapping[str, st
     return registry_module.load(copy, repo_root=repo)
 
 
+#: The sentence the not-applicable fixtures give a vectoriser (MODEL-639).
+NA_SENTENCE = "this kind of model returns vectors or scores, not generated text"
+#: The facts ``not_applicable_registry`` says cannot exist for a vectoriser.
+NA_FACTS = ("feature.tool_calling", "model.max_output_tokens", "model.parameters_active")
+
+
+def not_applicable_registry(root: Path):
+    """The shipped registry with one rule for each of ``NA_FACTS``: none applies to a vectoriser."""
+    return registry_with_not_applicable(root, {facet: {"vectoriser": NA_SENTENCE}
+                                               for facet in NA_FACTS})
+
+
+def not_applicable_inputs() -> SnapshotInputs:
+    """Two text models and the embedding model ``lab/embed``, each sold through one offering
+    and scored on ``swe_bench_pro``. ``lab/embed`` is the cheapest and records none of
+    ``NA_FACTS``; built with ``not_applicable_registry`` it holds each as ``not_applicable``."""
+    def text(mid, tools, output, active):
+        return model(mid, facts=[
+            *model(mid)["facts"],
+            fact("model", mid, "feature.tool_calling", tools),
+            fact("model", mid, "model.max_output_tokens", output),
+            fact("model", mid, "model.parameters_active", active),
+        ])
+
+    return SnapshotInputs(
+        models=[text("lab/alpha", True, 8000, 20), text("lab/beta", False, 4000, 10),
+                embedding_model("lab/embed")],
+        offerings=[offering("lab/alpha", price=3.0), offering("lab/beta", price=2.0),
+                   offering("lab/embed", price=1.0)],
+        evidence=[evidence("lab/alpha", "swe_bench_pro", 70),
+                  evidence("lab/beta", "swe_bench_pro", 60),
+                  evidence("lab/embed", "swe_bench_pro", 50)],
+        sources=SOURCES,
+        benchmark_domains={"swe_bench_pro": [("software_engineering", "direct")]},
+    )
+
+
 def offering(mid, provider="sambanova", *, price=3.0, batch="not_offered", facts=None):
     oid = f"{provider}/{mid}/global/standard"
     base = [
