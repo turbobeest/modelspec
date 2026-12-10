@@ -105,7 +105,7 @@ def test_the_broader_data_tests_run_on_two_workers_with_each_file_kept_whole() -
     # each worker builds on a runner with little memory.
     step = next(s for s in _jobs()["recall"]["steps"] if s["name"] == "Run broader data tests")
     lines = step["run"].splitlines()
-    assert lines[0] == "python -m pytest -q -n 2 --dist loadfile .github/scripts/tests \"
+    assert lines[0] == "python -m pytest -q -n 2 --dist loadfile .github/scripts/tests \\"
     assert step["run"].count("pytest") == 1
     # Nothing may swallow a failure: the last test line ends the command, and the next
     # line is the owner-rulings check.
