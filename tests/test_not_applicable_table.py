@@ -156,8 +156,11 @@ def test_every_form_of_the_condition_eliminates_with_the_sentence(image, conditi
     _, snap = image
     eight = _eight(snap)
     decision = _decide(snap, where=["model.class = vectoriser", condition])
-    assert _conditions(decision, eight)[condition + suffix] == 4
-    assert not {row.model for row in decision.may_qualify} & eight
+    assert not _kept(decision) & eight
+    # Two embedding models leave on the implied self-host condition, and the class
+    # condition removes the two rerankers.
+    assert _conditions(decision, eight) == {condition + suffix: 4, SELF_HOST: 2,
+                                            "model.class = vectoriser": 2}
 
 
 def test_an_objective_on_such_a_fact_removes_the_rows(image):
