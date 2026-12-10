@@ -90,7 +90,7 @@ Each item is in exactly one state (`scripts/fill_loop/states.py`, `place`). The 
 
 | State | Meaning | What happens next |
 |---|---|---|
-| `to_search` | A rung of its ladder has no finished search newer than 90 days | The finder searches the rungs that are missing |
+| `to_search` | A rung of its ladder has no finished search that stands: none newer than 90 days, or the newest one holds an address skipped as `host_unclassed` on a host that has a class today | The finder searches the rungs that are missing |
 | `to_read` | Pages were found and not yet read | The gate reads them, in ladder order (step 2) |
 | `filed` | The gate filed a value on the loop's branch | Off the list; counted as waiting for review until it merges |
 | `conflict` | Two proved values differ | The owner rules (design 2) |
@@ -106,27 +106,27 @@ Step 1 reaches `to_search`, `to_read`, `resting` and `blocked`, and of the reaso
 1. no ladder: `blocked`, `no_ladder`;
 2. the lab has no location: `blocked`, `no_first_party_host`;
 3. the lab has locations and none is on a classed host: `blocked`, `host_unclassed`;
-4. a rung of the ladder is not covered: `to_search`;
+4. a rung of the ladder has no finished search that stands (none newer than 90 days, or the newest one holds an address skipped as `host_unclassed` on a host that has a class today): `to_search`;
 5. the newest lines for the model hold a `known` or `candidate` address on a classed host: `to_read`;
-6. they hold an address skipped as `host_unclassed`, or a `known` address on a host with no terms class: `blocked`, `host_unclassed`;
+6. they hold an address skipped as `host_unclassed`, or a `known` or `candidate` address on a host with no terms class: `blocked`, `host_unclassed`;
 7. else `resting`.
 
-Rules 5 and 6 judge a `known` or `candidate` address by today's terms register, not by the `classed` flag its line was written with, which records only what was true then. An item blocked by an address skipped as `host_unclassed` stays blocked until its search is made again, even after the host gains a class: that address was never judged as a candidate.
+Rules 5 and 6 judge a `known` or `candidate` address by today's terms register, not by the `classed` flag its line was written with, which records only what was true then. An address skipped as `host_unclassed` was never judged as a candidate, so its host gaining a class does not open it. Its search no longer stands instead, and the next run makes it again, at the fixed charge and under the limits of 8.9: for a rung of the ladder the item is `to_search`; for the discovery search the item stays blocked until that search is made.
 
-A "not disclosed" row with no search record is `to_search`. Nothing reads in step 1, so a `to_read` item stays there until its searches are older than 90 days and are made again.
+A "not disclosed" row with no search record is `to_search`. Nothing reads in step 1, so a `to_read` item stays there until its searches are older than 90 days, or a host one of its searches skipped as `host_unclassed` has gained a class, and are made again.
 
 ### 8.3 Where to look: the source ladder
 
 - **A ladder per fact**, in `registry/fill-loop.yaml`, written once. Each rung has an id, a source kind and the words of its search. A rung whose kind the fact does not permit is a vocabulary error, as are a rung named twice in one ladder, a rung id that is not a plain id or is `registered` or `discovery`, and a template that holds a field other than its own or the search syntax `site:` or `OR`.
 - **The rungs, as built**: `model_page`, `api_reference`, `release_post` and `model_list`. The design's fifth rung, the model card on the weights host, is left out (section 13, call 2).
 - **Two ways to fill a rung.** First, pages already registered for the model: the run writes one `registered` line for each model with the model's cited sources that its lab publishes, each marked `known`, and writes it again once it is older than 90 days. Second, a search limited to the lab's locations. A query holds at most 500 characters, so a lab with more site terms than fit is searched under its leading locations (section 14).
-- **A lab's locations** (`scripts/fill_loop/hosts.py`, `locations`) come from registered rows of the kinds `lab_documentation` and `lab_announcement` whose `publisher` is that lab. A whole host is a location when no other named publisher uses it. On a shared host (section 13, call 3), or a subdomain of one, a location is the path prefix the lab owns there; a first path segment listed in `not_lab_segments`, or one that holds a percent-escape, is never a lab's, and a prefix that two named publishers give is nobody's. A row with no `publisher` names nobody. A lab with no location is `blocked`, on a list for a person.
+- **A lab's locations** (`scripts/fill_loop/hosts.py`, `locations`) come from registered rows of the kinds `lab_documentation` and `lab_announcement` whose `publisher` is that lab. A whole host is a location when no other named publisher uses it. On a shared host (section 13, call 3), or a subdomain of one, a location is the path prefix the lab owns there; a first path segment listed in `not_lab_segments`, or one that holds a percent-escape, is never a lab's, and a prefix that two named publishers give, under any spelling of the shared host, is nobody's. A row with no `publisher` names nobody. A lab with no location is `blocked`, on a list for a person.
 - **First-party only.** An address is a candidate only when it is inside one of the lab's locations, on a classed host, on a path no rule of `never_paths` marks as not lab-authored. An address on any other site is never a candidate.
 - **One open search per model** (section 13, call 1). Its results outside the lab's locations are recorded as `new_host` and are never candidates.
 - **A new page on a host that a merged registry row already ties to the lab** may be registered and read in the same run (decision 3 of section 11). That is step 2 and is not built yet.
-- **A page on a host with no terms class** is not requested. A lab whose locations are all on such hosts has its items blocked (`host_unclassed`) before any search of their ladders. A page a search finds on such a host is recorded `skipped` with `host_unclassed`, and a registered page there is recorded `known` with `classed` false; the item is blocked for either unless a `known` or `candidate` address on a classed host was also found (8.2, rules 5 and 6). The weekly page lists such hosts as having no terms class. A registered page whose row gives the lab no location (a first path segment that is never a lab's or holds a percent-escape, a path with too few segments for its shared host, or a prefix or host that two publishers give) is not on that list, and its item is still listed under blocked with `host_unclassed`.
+- **A page on a host with no terms class** is not requested. A lab whose locations are all on such hosts has its items blocked (`host_unclassed`) before any search of their ladders. A page a search finds on such a host is recorded `skipped` with `host_unclassed`, and a registered page there is recorded `known` with `classed` false; the item is blocked for either unless a `known` or `candidate` address on a classed host was also found (8.2, rules 5 and 6). A candidate whose host has since lost its class blocks the item as a `known` one does. The weekly page lists such hosts as having no terms class. A registered page whose row gives the lab no location (a first path segment that is never a lab's or holds a percent-escape, a path with too few segments for its shared host, or a prefix or host that two publishers give) is not on that list, and its item is still listed under blocked with `host_unclassed`.
 - **Excluded sources are dropped first** (`decision/excluded.py`).
-- **A model's name is data.** Quotes in it become spaces and it is searched as one quoted phrase, so a name cannot widen a search; code still checks every result against the lab's locations.
+- **A model's name is data.** Quotes in it become spaces and it is searched as one quoted phrase, so a name cannot widen a search; code still checks every result against the lab's locations. A lab id that is `AND`, `OR` or `NOT`, in any letter case, is refused, and its models are skipped.
 
 ### 8.4 The search record
 
@@ -148,7 +148,7 @@ An address entry has exactly the keys `address`, `host`, `classed`, `decision` (
 - `record.read` refuses a line that `append` would have refused, a line that gives a key twice, a line with any byte before or after its one JSON object, and a last line with no newline, naming the line's number. The `items` of a `run` line hold counts under the eight state names of 8.2 only.
 - It is a log under the append-only guard (`scripts/append_only_guard.py`), and it has one writer: the run. The readers rely on the lines alone, so a merge by git's `union` rule leaves them right. The guard passes such a merge only while main's copy of the record is a prefix of the branch's: once a second branch has appended to it and reached main first, the guard refuses the merge.
 - It is not tied to a fact's epoch, because where a page lives does not change when a fact's definition does. So the searches of step 1 still count after design 2 opens the new epochs.
-- A finished search covers its rung for 90 days (`SEARCH_MAX_AGE_DAYS`). A started or failed search does not cover.
+- A finished search covers its rung for 90 days (`SEARCH_MAX_AGE_DAYS`). A started or failed search does not cover. A rung that is covered is still searched again when its finished search no longer stands (8.2, rule 4).
 
 ### 8.5 Reading
 
@@ -182,7 +182,7 @@ The fact then rests and comes back (8.7). A "not disclosed" row that exists toda
 
 ### 8.7 Coming back
 
-Dates and triggers are step 3 and are not built yet. In step 1 a rung comes back only when its last finished search is older than 90 days.
+Dates and triggers are step 3 and are not built yet. In step 1 a rung comes back only when its last finished search is older than 90 days, or a host one of its searches skipped as `host_unclassed` has gained a class.
 
 As designed, a resting fact is worked again:
 

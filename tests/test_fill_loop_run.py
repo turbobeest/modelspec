@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from decision import retention
 from decision.model import value_hash
 from scripts.fill_loop import __main__ as fill_main
 from scripts.fill_loop import record
@@ -554,7 +555,7 @@ def _done(model, rung, day):
 def test_labs_take_turns():
     placed = [_placed(m, "model_page") for m in
               ("acme/a", "acme/b", "acme/c", "other/x", "other/y", "zeta/q")]
-    got = order(placed, config=_config(), lines=(), today=NOW.date())
+    got = order(placed, config=_config(), lines=(), classified=frozenset(), today=NOW.date())
     assert [m for m, _ in got] == ["acme/a", "other/x", "zeta/q", "acme/b", "other/y", "acme/c"]
 
 
@@ -581,22 +582,99 @@ def test_inside_a_lab_the_longest_unsearched_model_comes_first():
     lines_ += [_done(m, DISCOVERY, "2026-12-01") for m in ("acme/a", "acme/b", "acme/c")]
     placed = [_placed("acme/a", "model_page"), _placed("acme/b", "model_page"),
               _placed("acme/c", "model_page")]
-    got = [m for m, _ in order(placed, config=_config(), lines=lines_, today=NOW.date())]
+    got = [m for m, _ in order(placed, config=_config(), lines=lines_, classified=frozenset(),
+                               today=NOW.date())]
     assert got == ["acme/c", "acme/b", "acme/a"]
 
 
 def test_a_models_rungs_are_the_union_in_config_order_with_discovery_last():
     placed = [_placed("acme/a", "release_post", "model_page", facet="f.one"),
               _placed("acme/a", "api_reference", "model_page", facet="f.two")]
-    assert order(placed, config=_config(), lines=(), today=NOW.date()) == (
+    assert order(placed, config=_config(), lines=(), classified=frozenset(),
+                 today=NOW.date()) == (
         ("acme/a", ("model_page", "api_reference", "release_post", DISCOVERY)),)
 
 
 def test_a_model_with_nothing_to_search_and_discovery_covered_is_left_out():
     placed = [_placed("acme/a", state_="resting"), _placed("acme/b", state_="blocked")]
     lines_ = [_done("acme/a", DISCOVERY, "2026-12-01")]
-    assert order(placed, config=_config(), lines=lines_, today=NOW.date()) == (
+    assert order(placed, config=_config(), lines=lines_, classified=frozenset(),
+                 today=NOW.date()) == (
         ("acme/b", (DISCOVERY,)),)
+
+
+BLOG_SKIP = {"address": "https://blog.acme.example/w", "host": "blog.acme.example",
+             "classed": False, "decision": "skipped", "reason": "host_unclassed",
+             "source_id": None}
+
+
+def test_a_discovery_search_that_skipped_a_host_since_classed_is_planned_again():
+    skip = {"address": "https://blog.acme.example/w", "host": "blog.acme.example",
+            "classed": False, "decision": "skipped", "reason": "host_unclassed", "source_id": None}
+    lines_ = [{**_done("acme/a", DISCOVERY, "2026-12-01"), "addresses": [skip]}]
+    placed = [_placed("acme/a", state_="blocked")]
+    assert order(placed, config=_config(), lines=lines_, classified=frozenset(),
+                 today=NOW.date()) == ()
+    assert order(placed, config=_config(), lines=lines_,
+                 classified=frozenset({"blog.acme.example"}), today=NOW.date()) == (
+        ("acme/a", (DISCOVERY,)),)
+
+
+def test_a_discovery_search_is_planned_again_for_no_other_address_and_no_other_line():
+    """On a host classed today, every verdict but ``host_unclassed`` leaves the discovery
+    search standing, and so does that skip in a line of another rung or another model."""
+    there = {**BLOG_SKIP, "reason": None}
+    held = [{**there, "decision": "candidate"}, {**there, "decision": "known"},
+            *({**there, "reason": reason} for reason in
+              ("excluded_source", "new_host", "not_lab_authored", "over_rung_limit"))]
+    placed = [_placed("acme/a", state_="blocked")]
+    for lines_ in ([{**_done("acme/a", DISCOVERY, "2026-12-01"), "addresses": held}],
+                   [_done("acme/a", DISCOVERY, "2026-12-01"),
+                    {**_done("acme/a", "model_page", "2026-12-01"), "addresses": [BLOG_SKIP]},
+                    {**_done("acme/b", DISCOVERY, "2026-12-01"), "addresses": [BLOG_SKIP]}]):
+        assert order(placed, config=_config(), lines=lines_,
+                     classified=frozenset({"blog.acme.example"}), today=NOW.date()) == ()
+
+
+def test_a_host_that_gains_a_class_is_searched_again_once(tree, state):
+    data = tree()  # its lab has a second location, blog.acme.example, with no terms class
+    blog = "https://blog.acme.example/widget-7b"
+    assert go(data, state, Fake(addresses=(blog,))).searches == PER_MODEL
+    assert {e["reason"] for x in lines(data) if x["step"] == "search_done"
+            for e in x["addresses"]} == {"host_unclassed"}
+    assert go(data, state, Fake(addresses=(blog,))).searches == 0
+    (data / "registry" / "source-terms.json").write_text(
+        json.dumps({**TERMS, "blog.acme.example": "restricts"}))
+    retention.cite_only_hosts.cache_clear()  # the register is cached for the process
+    assert go(data, state, Fake(addresses=(blog,))).searches == PER_MODEL
+    newest = [x for x in lines(data) if x["step"] == "search_done"][-PER_MODEL:]
+    assert {e["decision"] for x in newest for e in x["addresses"]} == {"candidate"}
+    assert go(data, state, Fake(addresses=(blog,))).searches == 0
+
+
+def test_a_host_that_gains_a_class_adds_no_search_when_no_search_skipped_an_address_on_it(
+        tree, state):
+    data = tree()
+    assert go(data, state, Fake()).searches == PER_MODEL  # a candidate and a new host each
+    (data / "registry" / "source-terms.json").write_text(
+        json.dumps({**TERMS, "blog.acme.example": "restricts", "elsewhere.example": "restricts"}))
+    retention.cite_only_hosts.cache_clear()  # the register is cached for the process
+    assert go(data, state, Fake()).searches == 0
+
+
+def test_only_the_rung_whose_search_skipped_the_host_is_searched_again(tree, state):
+    data = tree(terms={**TERMS, "blog.acme.example": "restricts"})
+    raw = _fill_loop_yaml()
+    ladder = sorted({rung for fact in raw["facts"] if fact["searched"] for rung in fact["ladder"]})
+    assert "model_page" in ladder
+    seed(data, line("registered", model=ACME, addresses=[]),
+         *(line("search_done", search=f"prior-{n}", model=ACME, rung=rung,
+                addresses=[BLOG_SKIP] if rung == "model_page" else [], dropped=0,
+                credits=SEARCH_CHARGE)
+           for n, rung in enumerate((*ladder, DISCOVERY), start=1)))
+    assert go(data, state, Fake()).searches == 1
+    assert [x["rung"] for x in lines(data) if x["step"] == "search_started"] == ["model_page"]
+    assert go(data, state, Fake()).searches == 0
 
 
 def test_no_rung_is_searched_twice_for_a_model_in_a_run(tree, state):

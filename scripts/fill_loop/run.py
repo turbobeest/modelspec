@@ -43,7 +43,7 @@ from scripts.fill_loop.limits import (
     SEARCH_CHARGE,
 )
 from scripts.fill_loop.search import Runner, SearchError, balance, cli_runner, search, sendable
-from scripts.fill_loop.states import DISCOVERY, STATES, Placed, place
+from scripts.fill_loop.states import DISCOVERY, STATES, Placed, place, stands
 from scripts.fill_loop.worklist import Item, cited_sources, work_items
 
 LOCK = "fill-loop.lock"
@@ -98,12 +98,12 @@ def allowance(balance: int, month_charged: int) -> tuple[int, str | None]:
 
 
 def order(placed: Sequence[Placed], *, config: Config, lines: Sequence[dict],
-          today: date) -> tuple[tuple[str, tuple[str, ...]], ...]:
+          classified: frozenset[str], today: date) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """(model, rungs to search) for each model with an item ``to_search`` or a discovery search
-    that does not stand. A model's rungs are the union of its items' ``missing`` in the order of
-    ``config.rungs``, with discovery last. Labs take turns in id order; inside a lab, the model
-    whose oldest rung to search was searched longest ago comes first, never-searched first,
-    then by id."""
+    that does not stand (``states.stands``, by the hosts ``classified`` today). A model's rungs
+    are the union of its items' ``missing`` in the order of ``config.rungs``, with discovery
+    last. Labs take turns in id order; inside a lab, the model whose oldest rung to search was
+    searched longest ago comes first, never-searched first, then by id."""
     rank = {rung: n for n, rung in enumerate(config.rungs)}
     lab_of: dict[str, str] = {}
     missing: dict[str, set[str]] = {}
@@ -113,7 +113,7 @@ def order(placed: Sequence[Placed], *, config: Config, lines: Sequence[dict],
     rungs: dict[str, tuple[str, ...]] = {}
     for model, wanted in missing.items():
         todo = sorted(wanted, key=rank.__getitem__)
-        if not record.covered(lines, model, DISCOVERY, today=today):
+        if not stands(lines, model, DISCOVERY, classified=classified, today=today):
             todo.append(DISCOVERY)
         if todo:
             rungs[model] = tuple(todo)
@@ -229,7 +229,8 @@ def _plan(prepared: _Data, placed: Sequence[Placed], lines: Sequence[dict],
     search: a template that cannot be filled stops the run."""
     lab_of = {p.item.model: p.item.lab for p in placed}
     models, skipped, narrowed = [], 0, 0
-    for model, rungs in order(placed, config=prepared.config, lines=lines, today=today):
+    for model, rungs in order(placed, config=prepared.config, lines=lines,
+                              classified=prepared.classified, today=today):
         lab = lab_of[model]
         locs = prepared.locs[lab]
         name = prepared.names.get(model) or model.split("/", 1)[-1]
