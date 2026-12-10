@@ -21,8 +21,7 @@ A missing fact today is worked once, by hand, and then left.
 - Data entry gets more logic, and that logic is code.
 - Firecrawl is used for search, under limits written in code.
 - The owner hears how it is going, on one page a week.
-- The dossier is designed after this loop, from the public image.
-- Standing rules this design touches: limits live in code, not in prompts; a scheduled job needs the owner's approval by ticket and a monthly cap in code; a host's terms class is the owner's call, taken with counsel; nothing is kept from a cite-only page; an excluded source (`decision/excluded.py`) is never a source; a different model family reviews a pull request before it is ready; the operator's machine is shared, so each run is small and bounded.
+- Standing rules this design touches: limits live in code, not in prompts; a scheduled job needs the owner's approval by ticket and a monthly cap in code; a host's terms class is the owner's call; nothing is kept from a cite-only page; an excluded source (`decision/excluded.py`) is never a source; a different model family reviews a pull request before it is ready; the operator's machine is shared, so each run is small and bounded.
 
 ## 3. Goals
 
@@ -42,7 +41,7 @@ A missing fact today is worked once, by hand, and then left.
 - **Prices, benchmark scores and speed.** The weekly re-reads and the leaderboard refresh own the first two. Speed is out of scope.
 - **New cards.** The daily research job and the release watch.
 - **Merging.** Section 8.10 and decision 2 of section 11.
-- **The dossier.**
+- **Any page built from the results.** This loop fills facts; what is built from them is designed separately.
 
 ## 5. What would make this a failure
 
@@ -60,7 +59,7 @@ A missing fact today is worked once, by hand, and then left.
 - The gate's logs are append-only, and a filed fact points at its log line by hash (design 2).
 - A host with no class in the terms register is never requested (`host_unclassed`). When the design was written the register held 119 hosts, 74 of them classed `forbids` or `cite-only`.
 - The gate reads only a registered page, of a source kind the fact permits, whose `publisher` is the model's lab. When the design was written only 104 of 870 registered pages carried a `publisher`.
-- The two readers are CLI logins on the operator's machine. They are not available in GitHub Actions without paid keys, so the loop runs there.
+- The two readers are CLI logins on the operator's machine. They are not available in GitHub Actions without paid keys, so the loop runs on the operator's machine.
 - Reading and filing depend on design 2. Until a fact's new epoch opens, a miss still locks that fact (today's rule), so the loop must not read it.
 - Today a silence is accepted on one page only, and only to confirm a row that already says "not disclosed" (`_check_silence`). Nothing writes a "not disclosed" across several pages.
 - The operator's machine is shared with other work and other agent sessions.
@@ -71,7 +70,7 @@ A missing fact today is worked once, by hand, and then left.
 1. **A record in the data, a runner in the engine, a timer on the operator's machine** (chosen). The list of work is computed from the data. What happened to each fact is an append-only log beside the gate's logs. Code decides the next step for each fact. Agents do two jobs only: find pages and read them. A timer runs one bounded batch a day.
 2. **A standing agent session** told to keep filling. Quick to start. But its memory is a conversation, its limits are a prompt, and it ends when the session does. The pilot was this, and it needed tools outside the engine.
 3. **A GitHub workflow**, like the weekly re-reads. Scheduling and pull requests come free. But the readers cannot run there without paid keys.
-4. **Items on the executor queue.** That queue runs one ticket per run, does not use Firecrawl and has no place for a script. It does not fit.
+4. **One coding-agent ticket per item.** A coding agent's run takes one ticket, does not use Firecrawl and has no place for a script. It does not fit.
 
 ## 8. The design
 
@@ -83,7 +82,7 @@ A missing fact today is worked once, by hand, and then left.
 - **Scope is a list in `registry/fill-loop.yaml` with two switches for each fact.** `searched`: the fact has a source ladder (8.3). `read`: the fact's entry path is ready (design 2 has opened its epoch). Step 1 turns on only `searched`, and a test fails if any fact has `read` on.
 - **Version 1** is the ten facts of design 2 on the lineup models. When the design was approved they held 159 "not disclosed" rows, 40 of them on facts that do not apply, which left 119. When step 1 was planned the work list held 117 facts on 28 lineup models; 44 facts on the held list and the 40 that do not apply were left out.
 - **Until design 1's table holds its pairs**, the loop carries the same ten pairs in a skip list (`not_applicable_skip`: two classes by five facts). A test fails as soon as the registry names a pair the skip list also names, so the skip list cannot outlive its purpose.
-- **Order** (as built): searches are made model by model. Labs take turns, in id order, so a run does not lean on one host. Inside a lab, the model whose oldest rung to search was searched longest ago comes first, a model never searched before all others, then by id.
+- **Order** (as built): searches are made model by model. Labs take turns, in id order, so a run does not lean on one host. Inside a lab, the models with a rung to search that was never started come first, by id; then the rest, the model whose rungs to search were last started longest ago first (the earliest of their latest `search_started` lines), then by id.
 
 ### 8.2 The states of a work item
 
@@ -123,7 +122,7 @@ A "not disclosed" row with no search record is `to_search`. Nothing reads in ste
 - **First-party only.** An address is a candidate only when it is inside one of the lab's locations, on a classed host, on a path no rule of `never_paths` marks as not lab-authored. An address on any other site is never a candidate.
 - **One open search per model** (section 13, call 1). Its results outside the lab's locations are recorded as `new_host` and are never candidates.
 - **A new page on a host that a merged registry row already ties to the lab** may be registered and read in the same run (decision 3 of section 11). That is step 2 and is not built yet.
-- **A page on a host with no terms class** is not requested. The item is blocked, and the host goes on a list for the owner.
+- **A page on a host with no terms class** is not requested. A lab whose locations are all on such hosts has its items blocked (`host_unclassed`) before any search of their ladders. A page a search finds on such a host is recorded `skipped` with `host_unclassed`, and the item is blocked for it unless a `known` or `candidate` address was also found (8.2, rules 5 and 6). The weekly page lists such hosts as having no terms class.
 - **Excluded sources are dropped first** (`decision/excluded.py`).
 - **A model's name is data.** Quotes are removed from it and it is searched as one quoted phrase, so a name cannot widen a search; code still checks every result against the lab's locations.
 
@@ -212,7 +211,7 @@ The limits are constants in `scripts/fill_loop/limits.py`. None is read from the
 | Balance floor (`MIN_BALANCE`) | 500 | yes |
 | Results asked of one search (`SEARCH_RESULTS`) | 8 | yes |
 | One search (`SEARCH_TIMEOUT_SECONDS`) | 120 seconds | yes |
-| Wall-clock time of a run (`MAX_RUN_SECONDS`) | 5,400 seconds | yes |
+| Time after which no new search starts, on the monotonic clock (`MAX_RUN_SECONDS`) | 5,400 seconds | yes |
 | Pages kept for one search (`MAX_PAGES_PER_RUNG`) | 3 | yes |
 | Age at which a search no longer stands (`SEARCH_MAX_AGE_DAYS`) | 90 days | yes |
 | Facts worked in a run | 8 | step 2 |
@@ -223,9 +222,9 @@ The limits are constants in `scripts/fill_loop/limits.py`. None is read from the
 | Fills waiting for review | 40 (8.10) | step 2 |
 
 - The monthly credit count is read from the record itself (`record.charged_in_month`). There is no other ledger.
-- The run reads the live balance before its first search and after its last, and records both on its `run` line.
+- The run reads the live balance before its first search and after its last. Its `run` line records the first as `balance_before` and the second as `balance_after`, which is null when the closing read fails or the run ended on an error.
 - The search child gets the caller's environment without `FIRECRAWL_API_KEY`: the CLI uses its stored login. The loop stores no key.
-- Section 14 says exactly what these limits hold.
+- Section 14 says what these limits do and do not hold.
 
 ### 8.10 What comes out: one pull request a week
 
@@ -285,7 +284,7 @@ Tests that must exist by the end of step 5:
 
 ## 11. Decisions
 
-Approved, 2026-12-09.
+Approved, 2026-12-09. Decision 1 is the approval step 1 runs under. Decisions 2, 3 and 5 apply from step 2 and decision 4 from step 3, the steps that build what they govern; none of them is built yet.
 
 1. **The loop may run unattended on a timer on the operator's machine**, under the limits of 8.9, with 400 Firecrawl credits a month. This is the approval a scheduled job needs.
 2. **The weekly pull request.** The owner reviews and merges the first four. After that, a pull request that holds only fills proved by both readers on pages we may keep may be marked ready once the private check and the cross-family review pass. Conflicts, new registry rows and fills from cite-only pages stay his.
@@ -299,10 +298,10 @@ Approved, 2026-12-09.
 - **The loop reads nothing until design 2 opens a fact's epoch** (section 6). Step 1 is still useful alone.
 - **Firecrawl is used for search only.** It returns addresses. The loop never asks it to fetch or map a page, so no third party holds a copy of a page for us. Whether it may do more on some hosts is a terms question.
 - **The loop uses the Firecrawl CLI's stored login**, as it uses the readers' logins. The search child's environment holds no vendor key, and the loop stores none.
-- **A page version is read at most twice** (8.5), in place of design 2's five-page limit.
+- **From step 2, a page version is to be read at most twice** (8.5), in place of design 2's five-page limit. Not built yet.
 - **Searches are not tied to an epoch** (8.4).
 - **Held facts are not the loop's** (section 4).
-- **A "not disclosed" row with no search record counts as never searched** (8.6). So every fact in version 1 is searched once.
+- **A "not disclosed" row with no search record counts as never searched** (8.6). So in step 1 such a fact is `to_search` until its ladder has been searched, unless it is blocked first (8.2, rules 1 to 3); a blocked item's ladder is not searched, and its model gets only the discovery search when none of its items needs a rung.
 - **First-party pages only** (8.3).
 - **The release watch is not a trigger yet** (8.7).
 - **The numbers of 8.9.**
@@ -320,7 +319,7 @@ The calls made while planning step 1:
 3. **Shared hosts.** On a host that several labs use, a lab's own pages are the ones under its organisation's path. `registry/fill-loop.yaml` lists four shared hosts: `huggingface.co`, `github.com`, `raw.githubusercontent.com` and `arxiv.org`. arXiv has no path of a lab's own, so no lab has a location there and no search is limited to it.
 4. **No model chooses pages in step 1.** Code keeps the first three allowed addresses of a search, in the search's own order. A model would spend reader quota for little gain before anything is read.
 5. **The record says whether a host is classed, not which class.** The gate decides what a class permits when it reads.
-6. **Credits are counted by calendar month (UTC), and charged before each search**, so a run that is killed part way still counts what it spent.
+6. **Credits are counted by calendar month (UTC), and charged before each search**, so a run that is killed part way still counts each search it started, at the fixed charge of 2 at least. Anything the tool charged above 2 for a search in flight is not counted (section 14).
 7. **One pull request for the whole first pass, not one a week.** Nothing in step 1 needs a weekly review. The wrapper pushes the record's branch after each run as a backup and opens one draft pull request in the private data when the pass ends. The weekly pull requests, and the owner's review of the first four, start with step 2.
 8. **The job runs the engine commit that the private data pins** (`.engine-pin`), so it builds the data with the same code as the data's own checks. After the engine pull request merges, one small data pull request moves the pin.
 9. **A stopped loop opens one issue in the private data repository** after three failed runs in a row. A scheduled job cannot send a push notification; the repository's own notice stands in for it.
@@ -335,12 +334,12 @@ This section is written from `scripts/fill_loop/run.py`, `record.py`, `limits.py
 
 The run checks, in this order:
 
-1. **Time.** If 5,400 seconds (`MAX_RUN_SECONDS`) have passed on the monotonic clock since the run began, it stops with `time`. The time spent building the data counts.
+1. **Time.** If 5,400 seconds (`MAX_RUN_SECONDS`) have passed on the monotonic clock since the run began, no new search starts and the run stops with `time`. The balance read and the build before the first check count toward the 5,400 seconds.
 2. **Credits in the run.** A search starts only if 40 (`MAX_CREDITS_PER_RUN`) less what this run has charged leaves at least 2 (`SEARCH_CHARGE`). Else the run stops with `credits_run`.
 3. **Credits in the month.** A search starts only if 400 (`MAX_CREDITS_PER_MONTH`) less what the record charged in the run's month before the run began, less what this run has charged, leaves at least 2. Else `credits_month`.
 4. **The balance floor.** A search starts only if the balance read before the first search, less what this run has charged, leaves at least 2 above 500 (`MIN_BALANCE`). Else `balance_floor`.
 
-The first of the three credit limits that fails names the stop. A balance that cannot be read before the first search ends the run with exit 2, before any search. One search waits at most 120 seconds (`SEARCH_TIMEOUT_SECONDS`) for the tool; then the tool and anything it started are killed and the search fails as `timeout`.
+The first of the three credit limits that fails names the stop. A balance that cannot be read before the first search ends the run with exit 2, before any search. One search waits at most 120 seconds (`SEARCH_TIMEOUT_SECONDS`) for the tool; then the tool and its process group are killed and the search fails as `timeout`.
 
 ### How a search is counted
 
@@ -350,28 +349,29 @@ So every search counts at least 2, and a run makes at most `MAX_CREDITS_PER_RUN 
 
 ### What the limits do not hold
 
-- **A search the tool reports above the fixed charge.** The charge is known only after the search. So a run can pass 40, the month 400 and the floor 500 by that one search's excess over 2, and no further: the next check stops the run.
-- **A record that cannot be written.** If the record refuses a line after a search's start line was written, the record still holds that search at its fixed charge of 2. Anything the tool reported above 2 is counted only in the run's printed JSON line, not in the record.
+- **The time limit does not bound the run's length.** It is checked only before each search. The build before the first check has no time limit of its own; the balance read before it waits at most 120 seconds for the tool. Once the last check passes, one search and the closing balance read still run, the tool waited on for at most 120 seconds (`SEARCH_TIMEOUT_SECONDS`) each, besides the time to write the record and count the items.
+- **A search the tool reports above the fixed charge.** The charge is known only after the search. When the record holds what the tool reported, a run can pass 40, the month 400 and the floor 500 by that one search's excess over 2, and the next check in that run stops it. Excess the record does not hold (the next point, and the interrupt and kill points below) is not counted at all, in that run or a later one. The balance floor reads the live balance at the start of each run, so it sees all spending on the account up to that read.
+- **A record that cannot be written.** When only a search's `search_done` line is refused, a `search_failed` line holding the credits the tool reported takes its place, so the record holds them. If no closing line can be written for a search after its start line was written, the record holds that search at its fixed charge of 2. Anything the tool reported above 2 is then in the run's printed JSON line, and in the `run` line's `charged` if that line can be written; the month's count reads neither.
 - **The host's clock.** The run reads the wall clock once, at its start. The run's day, its month and the 90-day window for a search to stand all come from that one reading; each line's `at` is that start plus the time elapsed on the monotonic clock. A wrong clock at the start dates the whole run wrongly, and nothing in the run can detect it. The balance floor does not depend on the clock.
 - **A run that crosses the end of a UTC month** checks its limits against the month it started in, and each line is counted in the month of its own `at`. So the charges it makes after midnight are counted in the new month without being checked against it. The new month's limit still holds unless the new month already held charges when the run crossed into it, which needs lines dated ahead by a wrong clock or a second run at the same time (next points).
 - **The balance is read once before the first search.** Credits spent on the same account by anything else during the run are not seen by the floor.
 - **The lock holds one state directory.** Two runs given different state directories are not kept apart, and each checks the month against the record as it read it at its start.
-- **An interrupt during a search.** Ctrl-C, or any signal that a handler turns into a Python exception (the command installs none), ends the run with exit 2 and one line on stderr. It prints no JSON line on stdout and writes no `run` line to the record. The `search_started` line already written holds that search's charge, so the month's count stays right and the next run searches that rung again. A search child already started is not stopped by the interrupt. An interrupt while the arguments are being parsed is not handled.
-- **A run killed outright** (a signal with no handler, or the machine going down) writes no `run` line. Its `search_started` lines hold its charges, and the next run counts them and searches those rungs again. The weekly page shows such a run (section 15).
+- **An interrupt during a search.** Ctrl-C, or any signal that a handler turns into a Python exception (the command installs none), ends the run with exit 2 and one line on stderr. It prints no JSON line on stdout and writes no `run` line to the record. The record holds that search's `search_started` line at its fixed charge of 2; the next run counts that charge and searches the rung again. Anything the tool charged above 2 is in no record line and no printed line, and the next run does not see it. That is so also when the interrupt comes after the tool returned and before the `search_done` line was written. The search child runs in its own session and is not stopped by the interrupt: it may keep running, and may still spend. An interrupt while the arguments are being parsed is not handled.
+- **A run killed outright** (a signal with no handler, or the machine going down) writes no `run` line. Each search it started is in the record at its fixed charge of 2 at least; the next run counts those charges and searches again the rungs that have no `search_done` line. For a search in flight only the `search_started` line is written, so anything the tool charged above 2 for it is in no record line, and the next run does not see it. A search child already started runs in its own session and may keep running after the run is killed, and may still spend. The weekly page shows such a run (section 15).
 
 ### Exit codes
 
 The `run` command decides one of three codes:
 
 - **0**: done. The run finished, stopped on a limit or on time, or had nothing to do. The one JSON line on stdout is its summary.
-- **2**: a person is needed. A search failed; a model was skipped because its search words could not be made or its `registered` line was refused; the record, the balance or the data could not be read; the record could not be written; the state directory is inside the data directory; the arguments were bad; stdout could not be written; or an unexpected error or an interrupt. The record may hold this run's lines and must be kept: it is the only account of the credits charged. A caller counts it as a failed run. The JSON line may be absent, so a caller reads it only on exit 0.
+- **2**: a person is needed. A search failed; a model was skipped because its search words could not be made or its `registered` line was refused; the record, the balance read before the first search, or the data could not be read; the record could not be written; the state directory is inside the data directory; the arguments were bad; stdout could not be written; or an unexpected error or an interrupt. The record may hold this run's lines and must be kept: it is the only account of the credits charged. A caller counts it as a failed run. The JSON line may be absent, so a caller reads it only on exit 0.
 - **4**: another run holds the lock. This run searched nothing and wrote nothing.
 
 A process killed by a signal ends with another code, which `main` cannot decide because no Python code runs then. A caller must treat any code other than 0, 2 and 4 as a failed run.
 
 ### The `stopped` value
 
-The `run` line's `stopped` is null when the run finished with nothing left to search, or one of `record.STOPS`: `credits_run`, `credits_month`, `balance_floor`, `time`, `search_failed` and `error`. `error` means the run ended on an error and needs a person. When the `run` line can be written, it still holds the searches the run made and their charge.
+The `run` line's `stopped` is null when no stop held: the run went through every model it planned to search, or had none. That includes a run that skipped models because their search words could not be made or their `registered` line was refused; such a run exits 2, and the weekly page counts it as finished. Otherwise `stopped` is one of `record.STOPS`: `credits_run`, `credits_month`, `balance_floor`, `time`, `search_failed` and `error`. `error` means the run ended on an error and needs a person. When the `run` line can be written, it still holds the searches the run made and their charge.
 
 ### Standard output and standard error
 
