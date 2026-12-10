@@ -505,6 +505,14 @@ it("separates not-yet-tracked facets", () => {
   expect(groupFacets(vocabulary).untracked.map((facet) => facet.id)).toContain(vocabulary.facets[0].id);
 });
 
+it("leaves out a fact that applies to no model", () => {
+  const vocabulary = { ...smallVocabulary, facets: smallVocabulary.facets.map((facet, index) => index === 0 ? { ...facet, known: 0, of: 0 } : facet) };
+  const grouped = groupFacets(vocabulary);
+  const listed = [...grouped.groups.flatMap((group) => group.facets), ...grouped.untracked].map((facet) => facet.id);
+  expect(listed).not.toContain(vocabulary.facets[0].id);
+  expect(grouped.untracked.every((facet) => facet.of !== 0)).toBe(true);
+});
+
 it("says a group changed nothing only when no Must in it is cutting", () => {
   render(<FacetBoard
     vocabulary={realVocabulary}
