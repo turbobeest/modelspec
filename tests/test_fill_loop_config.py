@@ -22,8 +22,14 @@ def test_the_shipped_file_loads_and_holds_ten_facts_four_rungs():
     config = cfg.load(ROOT, default())
     assert len(config.facts) == 10
     assert len(config.rungs) == 4
-    assert config.skip and all(len(pair) == 2 for pair in config.skip)
     assert config.shared_hosts["arxiv.org"] == 0
+
+
+def test_the_shipped_file_has_no_skip_list():
+    assert "not_applicable_skip" not in SHIPPED
+    raw = copy.deepcopy(SHIPPED) | {"not_applicable_skip": {"classes": [], "facets": []}}
+    with pytest.raises(cfg.ConfigError, match="unknown keys"):
+        cfg.parse(raw, default())
 
 
 def test_the_shipped_segments_that_are_never_a_labs():
@@ -95,7 +101,6 @@ def _repeat(key):
     (_set([], "extra", 1), "unknown keys"),
     (_set(["rungs", 0], "extra", 1), "rungs 1: unknown keys"),
     (_set(["facts", 0], "extra", 1), "facts 1: unknown keys"),
-    (_set(["not_applicable_skip"], "extra", []), "not_applicable_skip holds exactly"),
     (_set(["shared_hosts", 0], "extra", 1), "shared_hosts 1: unknown keys"),
     (_set([], "schema_version", 2), "schema_version must be 1"),
     (_repeat("rungs"), "rung model_page: repeated"),
@@ -113,8 +118,6 @@ def _repeat(key):
     (_set(["rungs", 0], "query", "no placeholder"), "query holds {name}"),
     (_set([], "discovery", '"{name}" official'), "discovery holds {name} and {lab}"),
     (_set([], "discovery", "{lab} official"), "discovery holds {name} and {lab}"),
-    (_set(["not_applicable_skip"], "classes", ["vectoriser", "notaclass"]), "not a model class"),
-    (_set(["not_applicable_skip"], "facets", ["model.unknown_fact"]), "the registry does not know"),
     (_set(["shared_hosts", 0], "lab_segments", 3), "lab_segments is 0, 1 or 2"),
     (_set(["shared_hosts", 0], "lab_segments", -1), "lab_segments is 0, 1 or 2"),
     (_set(["shared_hosts", 0], "lab_segments", 1.0), "lab_segments is 0, 1 or 2"),
@@ -215,16 +218,3 @@ def test_the_tables_cannot_be_changed(table):
     with pytest.raises(TypeError):
         del mapping[key]
 
-
-def _named(registry):
-    return {(c, f.id) for f in registry.facets() for c in f.not_applicable_to}
-
-
-def test_skip_list_names_no_pair_the_registry_names():
-    assert not (cfg.load(ROOT, default()).skip & _named(default()))
-
-
-def test_the_guard_can_fail(tmp_path):
-    skipped = sorted(cfg.load(ROOT, default()).skip)[0]
-    registry = registry_with_not_applicable(tmp_path, {skipped[1]: {skipped[0]: "never has one"}})
-    assert cfg.load(ROOT, registry).skip & _named(registry) == {skipped}

@@ -53,7 +53,7 @@ SOURCES = {s.id: s for s in [
     source("src-other-docs", "https://docs.other.example/models", publisher="other"),
 ]}
 CONFIG = Config(rungs={}, discovery='"{name}" {lab} official documentation', facts={},
-                skip=frozenset(), shared_hosts={"hub.example": 1, "preprints.example": 0},
+                shared_hosts={"hub.example": 1, "preprints.example": 0},
                 never_paths=("/discussions", "/blob/"))
 # acmewiki.example has no class; docs.acme.example is classed through its parent domain.
 CLASSIFIED = frozenset({"acme.example", "hub.example", "preprints.example", "mirror.example",

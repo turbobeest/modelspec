@@ -34,10 +34,10 @@ SOURCES = {
 RUNG = Rung("model_page", "lab_documentation", '"{name}"')
 
 
-def config(*searched, skip=frozenset({("orderer", TOOLS)})):
+def config(*searched):
     facts = {facet: FactScope(facet, True, False, (RUNG.id,)) for facet in searched}
     facts[BATCH] = FactScope(BATCH, False, False, ())
-    return Config(rungs={RUNG.id: RUNG}, discovery='"{name}" {lab}', facts=facts, skip=skip,
+    return Config(rungs={RUNG.id: RUNG}, discovery='"{name}" {lab}', facts=facts,
                   shared_hosts={}, never_paths=())
 
 
@@ -70,7 +70,7 @@ def built(registry, models, offerings=(), *, rejected=None):
                  names={}, classified=frozenset())
 
 
-# One model for each of the seven rules, in order.
+# One model for each rule, in order; RERANKER is a class the fixture's table does not name.
 KNOWN = "acme/widget-1b"
 EMBEDDER = "acme/widget-2b"
 RERANKER = "acme/widget-3b"
@@ -100,6 +100,7 @@ def test_each_rule_places_its_model(registry):
     items = work_items(built(registry, lineup(), rejected={(HELD, TOOLS): HELD_LISTED}),
                        config(TOOLS))
     assert items == (
+        Item(RERANKER, "acme", TOOLS, "not_disclosed", None),
         Item(HIDDEN, "acme", TOOLS, "not_disclosed", None),
         Item(MISSING, "acme", TOOLS, "none", None),
         Item(STATED_UNKNOWN, "acme", TOOLS, "unknown", None),
@@ -152,16 +153,12 @@ def test_a_held_fact_is_not_an_item(registry):
         Item(MISSING, "acme", TOOLS, "none", None),)
 
 
-def test_a_skip_pair_is_not_an_item_and_the_same_fact_on_another_class_is(registry):
-    rows = [card(RERANKER, tools(RERANKER, "not_disclosed"), klass="orderer"),
-            card("acme/widget-3c", klass="orderer"),
-            card(HIDDEN, tools(HIDDEN, "not_disclosed")),
-            card(MISSING)]
+def test_a_fact_the_build_holds_as_not_applicable_is_not_an_item_on_another_class_it_is(registry):
+    rows = [{**card(EMBEDDER, tools(EMBEDDER, "not_disclosed"), klass="vectoriser"),
+             "model_type": "embedding-text"},
+            card(RERANKER, tools(RERANKER, "not_disclosed"), klass="orderer")]
     assert work_items(built(registry, rows), config(TOOLS)) == (
-        Item(HIDDEN, "acme", TOOLS, "not_disclosed", None),
-        Item(MISSING, "acme", TOOLS, "none", None),
-    )
-    assert len(work_items(built(registry, rows), config(TOOLS, skip=frozenset()))) == 4
+        Item(RERANKER, "acme", TOOLS, "not_disclosed", None),)
 
 
 def test_a_fact_that_is_not_searched_is_never_an_item(registry):

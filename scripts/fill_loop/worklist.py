@@ -4,11 +4,10 @@ For each lineup model and each fact the config marks ``searched``, in this order
 
 1. the fact has a value: no item;
 2. it does not apply to the model's class: no item;
-3. the model's served ``model.class`` and the fact are a skip pair: no item;
-4. the build holds it as listed (``HELD_LISTED``): no item;
-5. its stored state is ``not_disclosed`` or ``unknown``: an item with that row;
-6. its stored state is ``requires_contract``: no item;
-7. no row is stored: an ``unknown`` item when the build rejected it because the card
+3. the build holds it as listed (``HELD_LISTED``): no item;
+4. its stored state is ``not_disclosed`` or ``unknown``: an item with that row;
+5. its stored state is ``requires_contract``: no item;
+6. no row is stored: an ``unknown`` item when the build rejected it because the card
    states ``unknown``; a ``rejected`` item with the build's reason when it has any other;
    else a ``none`` item.
 
@@ -17,7 +16,6 @@ States are read through ``decision.fact_state`` only.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -54,23 +52,16 @@ def _stored(built: Built) -> dict[str, dict[str, tuple[Any, Any, list[str]]]]:
     return out
 
 
-def _served_class(row: Mapping[str, tuple[Any, Any, list[str]]]) -> str | None:
-    state, value, _sources = row.get("model.class", (None, None, []))
-    return value if has_value(state) and isinstance(value, str) else None
-
-
 def work_items(built: Built, config: Config) -> tuple[Item, ...]:
     """The lineup's (model, fact) pairs the loop works on, sorted by model, then fact."""
     searched = [facet for facet, scope in config.facts.items() if scope.searched]
     rejected = built.audit.rejected
     items: list[Item] = []
     for mid, row in _stored(built).items():
-        lab, klass = lab_id_of(mid), _served_class(row)
+        lab = lab_id_of(mid)
         for facet in searched:
             state = row[facet][0] if facet in row else None
             if has_value(state) or does_not_apply(state):
-                continue
-            if (klass, facet) in config.skip:
                 continue
             if rejected.get((mid, facet)) == HELD_LISTED:
                 continue
