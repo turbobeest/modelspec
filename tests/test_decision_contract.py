@@ -1382,6 +1382,18 @@ def test_the_doc_states_how_groups_combine_a_fact_that_does_not_apply() -> None:
     )
     missing = [rule for rule in rules if rule not in section]
     assert not missing, missing
+    assert ("A branch of an `any(...)` that passes keeps the model. A branch that is unknown "
+            "makes the whole `any(...)` unknown, and the condition's `unknown` policy then "
+            "decides as for any unknown condition: `unknown(pass)` keeps the model, "
+            "`unknown(list)` lists it under `may_qualify`, and `unknown(fail)` eliminates it as "
+            "unverified, never as not applicable.") in section
+    assert ("A soft part takes no part in its group's result; it costs its own penalty when it "
+            "fails, is unknown or comes out not applicable.") in section
+    assert "that passes or is unknown keeps it" not in section
+    design = " ".join((REPO_ROOT / "docs" / "design" / "not-applicable-state.md").read_text().split())
+    assert ("A test on a fact that does not apply to a model cannot be met by that model, "
+            "whatever the form of the test.") in design
+    assert "A condition that names a fact which does not apply" not in design
     # The order the sentences give is the order the filter keeps.
     na = "not_applicable"
     assert tri_not(na) == na

@@ -1509,6 +1509,39 @@ def test_groups_carry_not_applicable_as_the_tables_say(na_index, condition, disp
     assert_partition(out, na_index.candidates())
 
 
+@pytest.mark.parametrize(("condition", "disposition"), [
+    ("any(feature.tool_calling = true; model.release_date >= 2020-01-01) unknown(pass)", "feasible"),
+    ("any(feature.tool_calling = true; model.release_date >= 2020-01-01) unknown(list)", "maybe"),
+    ("any(feature.tool_calling = true; model.release_date >= 2020-01-01) unknown(fail)",
+     "eliminated"),
+    # A governance fact's default policy is fail.
+    ("any(feature.tool_calling = true; licence.commercial_use = permitted)", "eliminated"),
+])
+def test_an_unknown_branch_of_any_leaves_it_to_the_unknown_policy(na_index, condition,
+                                                                  disposition):
+    out = na_run(na_index, condition)
+    assert {kind for kind in ("feasible", "maybe", "eliminated")
+            if EMBEDDER in names(out, kind)} == {disposition}
+    if disposition == "eliminated":
+        gone = reason(out, EMBEDDER)
+        assert gone.unverified is True and gone.not_applicable is False
+
+
+@pytest.mark.parametrize(("condition", "disposition", "charged"), [
+    ("all(feature.tool_calling = true soft(0.2); model.context_window >= 1)", "feasible", True),
+    ("any(feature.tool_calling = true soft(0.2); model.context_window >= 1000000)",
+     "eliminated", True),
+])
+def test_a_soft_part_takes_no_part_in_its_groups_result(na_index, condition, disposition,
+                                                        charged):
+    out = na_run(na_index, condition)
+    assert {kind for kind in ("feasible", "maybe", "eliminated")
+            if EMBEDDER in names(out, kind)} == {disposition}
+    if disposition == "eliminated":
+        assert reason(out, EMBEDDER).not_applicable is False
+    assert (EMBEDDER in out.penalties[0].not_applicable) is charged
+
+
 def test_a_may_qualify_row_the_next_condition_does_not_apply_to_is_eliminated(na_index):
     out = na_run(na_index, "model.release_date >= 2020-01-01", "feature.tool_calling = true")
     assert out.funnel[0].may_qualify == 1

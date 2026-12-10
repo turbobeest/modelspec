@@ -1196,7 +1196,8 @@ applicable for that model: comparisons (`!=` included), windows, `in` and
 `not in`, tests relative to another model or to the best, and `known()`. A
 test relative to a model whose own fact does not apply is unknown for the
 other models, as when that model's value is unknown. Groups combine their
-parts in a fixed order:
+parts in a fixed order. A soft part takes no part in its group's result; it
+costs its own penalty when it fails, is unknown or comes out not applicable.
 
 - `not(...)` of not applicable is not applicable.
 - `all(...)` fails if any part fails; otherwise it is not applicable if any
@@ -1206,8 +1207,12 @@ parts in a fixed order:
   is unknown; otherwise it is not applicable if any part is; otherwise it
   fails.
 
-So naming such a fact is not enough to remove a model: another branch of an
-`any(...)` that passes or is unknown keeps it, and
+So naming such a fact is not enough to remove a model. A branch of an
+`any(...)` that passes keeps the model. A branch that is unknown makes the
+whole `any(...)` unknown, and the condition's `unknown` policy then decides as
+for any unknown condition: `unknown(pass)` keeps the model, `unknown(list)`
+lists it under `may_qualify`, and `unknown(fail)` eliminates it as
+unverified, never as not applicable. So
 `any(model.class = vectoriser; feature.tool_calling = true)` keeps an
 embedding model. An `unknown(...)` policy, on a test or on a group, never
 changes not applicable. The two negated forms can differ: with fact A not

@@ -145,7 +145,7 @@ An `unknown` fact is stored today as an absence. A "not applicable" fact must be
 
 ### 8.3 Hard conditions
 
-A condition that names a fact which does not apply to a model cannot be met by that model, in any form.
+A test on a fact that does not apply to a model cannot be met by that model, whatever the form of the test.
 
 - Every test on the fact gives "not applicable": comparisons (including `!=`), windows, `in` and `not in`, tests relative to another model or to the best, and `known()`.
 - `not(...)` of "not applicable" is still "not applicable". This keeps `x != v` and `not(x = v)` the same, as they are today for unknown values.
