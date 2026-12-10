@@ -98,6 +98,15 @@ def test_the_recall_job_takes_its_runner_from_one_variable_and_falls_back_to_the
     assert "secrets." not in text
 
 
+def test_the_broader_data_tests_run_in_parallel_one_file_to_a_worker() -> None:
+    # This step is most of the job's time. Run one file after another it sits close to the
+    # job's time limit; a run that passes it is cancelled, which reads as a failed check.
+    step = next(s for s in _jobs()["recall"]["steps"] if s["name"] == "Run broader data tests")
+    command = step["run"].splitlines()[0]
+    assert command.startswith("python -m pytest -q -n auto --dist loadfile ")
+    assert step["run"].count("pytest") == 1
+
+
 def test_only_the_status_jobs_hold_statuses_write_and_nothing_else() -> None:
     document = _document()
     assert "statuses" not in document["permissions"]
