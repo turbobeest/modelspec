@@ -260,8 +260,11 @@ def test_a_search_is_started_in_the_record_before_the_tool_runs(tree, state):
     def check():
         seen.append(steps(data))
 
-    go(data, state, Fake(check=check))
-    for before in seen[1:-1]:  # every search call; the first and last are the balance reads
+    fake = Fake(check=check)
+    go(data, state, fake)
+    assert len(fake.searches) == PER_MODEL
+    assert len(seen) == PER_MODEL + 2  # each search, and a balance read before and after
+    for before in seen[1:-1]:
         assert before[-1] == "search_started"
 
 
@@ -380,6 +383,37 @@ def test_a_search_reported_at_nothing_still_counts_the_charge(tree, state):
     assert len(fake.searches) == summary.searches == MAX_CREDITS_PER_RUN // SEARCH_CHARGE
     assert summary.charged == summary.searches * SEARCH_CHARGE
     assert summary.stopped == "credits_run"
+
+
+def test_a_refused_end_keeps_the_reported_charge_for_the_next_run(tree, state, monkeypatch):
+    data = tree()
+    seed(data, started(charged=MAX_CREDITS_PER_MONTH - REPORTED_HIGH - 2 * SEARCH_CHARGE))
+    real = run_module.judge
+
+    def refused(*args, **kwargs):
+        return tuple(dataclasses.replace(v, decision="invented") for v in real(*args, **kwargs))
+
+    monkeypatch.setattr(run_module, "judge", refused)
+    first = go(data, state, Fake(credits=REPORTED_HIGH))
+    failed = [x for x in lines(data) if x["step"] == "search_failed"]
+    assert len(failed) == 1 and failed[0]["credits"] == REPORTED_HIGH
+    assert first.searches == 1 and first.charged == REPORTED_HIGH
+    month = NOW.strftime("%Y-%m")
+    assert record.charged_in_month(lines(data), month) == MAX_CREDITS_PER_MONTH - 2 * SEARCH_CHARGE
+    monkeypatch.setattr(run_module, "judge", real)
+    second = go(data, state, Fake())
+    assert second.searches == 2 and second.stopped == "credits_month"
+
+
+def test_a_lines_time_never_goes_back_before_the_runs_start(tree, state):
+    data = tree()
+    start = datetime(2026, 12, 1, 0, 0, 5, tzinfo=UTC)
+    moments = iter([start] + [datetime(2026, 11, 1, 0, 0, s, tzinfo=UTC) for s in range(50)])
+    summary = go(data, state, Fake(), now=lambda: next(moments))
+    got = lines(data)
+    assert got and all(x["at"] == "2026-12-01T00:00:05Z" for x in got)
+    assert record.charged_in_month(got, "2026-12") == summary.charged > 0
+    assert record.charged_in_month(got, "2026-11") == 0
 
 
 def test_a_killed_run_is_charged_and_its_rung_searched_again(tree, state):
@@ -819,7 +853,90 @@ def test_an_unexpected_error_exits_2_naming_only_its_type(tree, state, capfd, mo
     out, err = capfd.readouterr()
     assert "RuntimeError" in err and "SECRET" not in err and "SECRET" not in out
     assert len(err.strip().splitlines()) == 1
-    assert json.loads(out)["run"] is None
+    printed = json.loads(out)
+    assert printed["searches"] == 1 and printed["charged"] == SEARCH_CHARGE
+    got = lines(data)
+    assert printed["run"] == got[-1]["run"]
+    assert [x["step"] for x in got] == ["registered", "search_started", "search_failed", "run"]
+    assert got[2]["failure"] == "output" and got[2]["credits"] == SEARCH_CHARGE
+    assert got[-1]["searches"] == 1 and got[-1]["charged"] == SEARCH_CHARGE
+
+
+def test_an_error_before_the_tool_returns_closes_the_search_with_no_credits(tree, state):
+    data = tree()
+
+    def check():
+        if fake.calls[-1][1] == "search":
+            raise RuntimeError("SECRET")
+
+    fake = Fake(check=check)
+    with pytest.raises(NeedsPerson) as caught:
+        go(data, state, fake)
+    assert "SECRET" not in str(caught.value) and caught.value.__cause__ is None
+    got = lines(data)
+    assert [x["step"] for x in got] == ["registered", "search_started", "search_failed", "run"]
+    assert got[2]["credits"] is None
+    summary = caught.value.summary
+    assert summary.searches == 1 and summary.charged == SEARCH_CHARGE
+    assert summary.run == got[-1]["run"]
+
+
+def test_a_search_whose_started_line_was_not_written_is_not_counted(tree, state, monkeypatch):
+    data = tree()
+    real = record.append
+
+    def refuse_started(where, line):
+        if line["step"] == "search_started":
+            raise OSError("disk full")
+        real(where, line)
+
+    monkeypatch.setattr(record, "append", refuse_started)
+    fake = Fake()
+    with pytest.raises(NeedsPerson) as caught:
+        go(data, state, fake)
+    assert fake.searches == []
+    assert caught.value.summary.searches == 0 and caught.value.summary.charged == 0
+    assert [x["step"] for x in lines(data)] == ["registered", "run"]
+    assert lines(data)[-1]["searches"] == 0
+
+
+class _BrokenStdout:
+    def write(self, text):
+        raise BrokenPipeError
+
+    def flush(self):
+        pass
+
+
+def test_a_stdout_that_cannot_be_written_exits_2_without_a_traceback(tree, state, capfd,
+                                                                      monkeypatch):
+    data = tree()
+    monkeypatch.setattr("sys.stdout", _BrokenStdout())
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], Fake()) == 2
+    err = capfd.readouterr().err
+    assert "BrokenPipeError" in err and "Traceback" not in err
+    assert steps(data)[-1] == "run"
+
+
+def test_the_worklist_into_a_closed_pipe_exits_2_without_a_traceback(tree):
+    import subprocess
+    import sys
+
+    data = tree()
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        child = subprocess.run(
+            [sys.executable, "-m", "scripts.fill_loop", "worklist", "--data-dir", str(data),
+             "--date", "2026-12-09"],
+            cwd=ENGINE, stdout=write_end, stderr=subprocess.PIPE, timeout=120,
+            env={**os.environ, "PYTHONPATH": str(ENGINE), "PYTHONDONTWRITEBYTECODE": "1"})
+    finally:
+        os.close(write_end)
+    err = child.stderr.decode()
+    assert child.returncode == 2
+    assert "Traceback" not in err and "Exception ignored" not in err
+    assert "BrokenPipeError" in err
 
 
 def test_a_bad_argument_is_not_echoed(tree, capsys):

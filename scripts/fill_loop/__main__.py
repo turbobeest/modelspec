@@ -14,7 +14,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, suppress
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -51,7 +51,25 @@ def _stdout_to_stderr() -> Iterator[None]:
 
 
 def _say(text: str) -> None:
-    print(f"fill loop: {text}", file=sys.stderr)
+    with suppress(Exception):
+        print(f"fill loop: {text}", file=sys.stderr)
+
+
+def _emit(line: dict, code: int) -> int:
+    """Print the command's one JSON line and return ``code``. A stdout that cannot be written
+    is exit 2: descriptor 1 then points at the null device, so the interpreter's own flush at
+    exit cannot fail a second time."""
+    try:
+        print(json.dumps(line))
+        sys.stdout.flush()
+    except Exception as exc:
+        with suppress(OSError):
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, 1)
+            os.close(null)
+        _say(f"needs a person: the output could not be written ({type(exc).__name__})")
+        return NEEDS_PERSON
+    return code
 
 
 def _nothing_run() -> dict:
@@ -67,10 +85,9 @@ def _worklist(args) -> int:
     except Exception as exc:
         _say(f"needs a person: the data does not build ({type(exc).__name__})")
         return NEEDS_PERSON
-    print(json.dumps({"count": len(items),
-                      "rows": {row: sum(item.row == row for item in items) for row in ROWS},
-                      "items": [dataclasses.asdict(item) for item in items]}))
-    return DONE
+    return _emit({"count": len(items),
+                  "rows": {row: sum(item.row == row for item in items) for row in ROWS},
+                  "items": [dataclasses.asdict(item) for item in items]}, DONE)
 
 
 def _run(args) -> int:
@@ -81,18 +98,15 @@ def _run(args) -> int:
                                dry_run=args.dry_run)
     except Busy:
         _say("another run holds the lock")
-        print(json.dumps(_nothing_run()))
-        return BUSY
+        return _emit(_nothing_run(), BUSY)
     except NeedsPerson as exc:
         _say(f"needs a person: {exc}")
-        print(json.dumps(exc.summary.line() if exc.summary else _nothing_run()))
-        return NEEDS_PERSON
+        return _emit(exc.summary.line() if exc.summary else _nothing_run(), NEEDS_PERSON)
     except Exception as exc:  # the message may hold private text: the type only
         _say(f"needs a person: unexpected {type(exc).__name__}")
-        print(json.dumps(_nothing_run()))
-        return NEEDS_PERSON
-    print(json.dumps(summary.line()))
-    return NEEDS_PERSON if summary.stopped == "search_failed" or summary.skipped else DONE
+        return _emit(_nothing_run(), NEEDS_PERSON)
+    return _emit(summary.line(), NEEDS_PERSON if summary.stopped == "search_failed"
+                 or summary.skipped else DONE)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -108,7 +122,11 @@ def main(argv: list[str] | None = None) -> int:
                      help="where the lock lives (default: a directory under the system temp)")
     run.add_argument("--dry-run", action="store_true", help="search nothing, write nothing")
     args = parser.parse_args(argv)
-    return _worklist(args) if args.command == "worklist" else _run(args)
+    try:
+        return _worklist(args) if args.command == "worklist" else _run(args)
+    except Exception as exc:  # every way out is 0, 2 or 4; the type only
+        _say(f"needs a person: unexpected {type(exc).__name__}")
+        return NEEDS_PERSON
 
 
 if __name__ == "__main__":

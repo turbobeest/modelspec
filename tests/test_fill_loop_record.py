@@ -61,9 +61,9 @@ def done(search="s1", rung="context", at=AT, credits=2, addrs=None, model="acme/
             "credits": credits}
 
 
-def failed(search="s1", rung="context", failure="timeout", at=AT):
+def failed(search="s1", rung="context", failure="timeout", at=AT, credits=None):
     return {**base("search_failed", at), "search": search, "model": "acme/widget-7b",
-            "rung": rung, "failure": failure}
+            "rung": rung, "failure": failure, "credits": credits}
 
 
 def run_line(**over):
@@ -288,6 +288,35 @@ def test_the_larger_of_charged_and_credits_counts():
                             "2026-12") == 4
 
 
+def test_a_failed_search_that_reported_more_counts_what_it_reported():
+    assert charged_in_month((started(charged=2), failed(credits=7)), "2026-12") == 7
+    assert charged_in_month((started(charged=6), failed(credits=1)), "2026-12") == 6
+    assert charged_in_month((started(charged=2), failed(credits=None)), "2026-12") == 2
+    assert charged_in_month((started(charged=2), done(credits=3), failed(credits=7)),
+                            "2026-12") == 7
+    other_run = {**failed(credits=9), "run": "r-other"}
+    assert charged_in_month((started(charged=2), other_run), "2026-12") == 2
+
+
+@pytest.mark.parametrize("credits", [0, 7, None])
+def test_a_failed_line_holds_its_reported_credits_or_null(tmp_path, credits):
+    append(tmp_path, failed(credits=credits))
+    assert read(tmp_path)[0]["credits"] == credits
+
+
+def test_a_failed_line_without_credits_is_refused(tmp_path):
+    line = failed()
+    del line["credits"]
+    with pytest.raises(RecordError, match="search_failed: credits is missing"):
+        append(tmp_path, line)
+
+
+@pytest.mark.parametrize("credits", ["2", -1, True, 2.5, [2]])
+def test_a_failed_lines_credits_of_the_wrong_type_is_refused(tmp_path, credits):
+    with pytest.raises(RecordError, match="search_failed: credits"):
+        append(tmp_path, failed(credits=credits))
+
+
 def test_a_line_that_appears_twice_counts_twice():
     assert charged_in_month((started(), started()), "2026-12") == 4
 
@@ -437,7 +466,8 @@ def test_two_appends_from_two_processes_keep_both_lines(tmp_path):
         "for n in range(25):\n"
         "    append(Path(sys.argv[1]), {'schema': 1, 'step': 'search_failed',\n"
         "        'at': '2026-12-01T10:00:00Z', 'run': who, 'search': f'{who}-{n}',\n"
-        "        'model': 'acme/widget-7b', 'rung': 'context', 'failure': 'exit'})\n"
+        "        'model': 'acme/widget-7b', 'rung': 'context', 'failure': 'exit',\n"
+        "        'credits': None})\n"
     )
     env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"}
     procs = [subprocess.Popen([sys.executable, "-c", code, str(tmp_path), who], env=env,

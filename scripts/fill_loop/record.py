@@ -38,7 +38,7 @@ _SHAPES = {
     "search_done": {"search": "token", "model": "token", "rung": "token",
                     "addresses": "entries", "dropped": "count", "credits": "count"},
     "search_failed": {"search": "token", "model": "token", "rung": "token",
-                      "failure": "failure"},
+                      "failure": "failure", "credits": "count_or_null"},
     "run": {"balance_before": "count", "balance_after": "count_or_null", "charged": "count",
             "searches": "count", "stopped": "stop", "items": "counts"},
 }
@@ -225,14 +225,15 @@ def read(data: Path) -> tuple[dict, ...]:
 
 def charged_in_month(lines: Sequence[dict], month: str) -> int:
     """Credits charged in ``month`` (``YYYY-MM``, UTC): for each ``search_started`` of the
-    month, the larger of its ``charged`` and the ``credits`` of the ``search_done`` of the same
-    search in the same run. A search that never ended still counts. Raises ``ValueError`` for
-    a ``month`` that is not one: a wrong argument must never read as nothing charged."""
+    month, the largest of its ``charged`` and the ``credits`` of the ``search_done`` and
+    ``search_failed`` lines of the same search in the same run (a null ``credits`` counts as
+    nothing). A search that never ended still counts. Raises ``ValueError`` for a ``month``
+    that is not one: a wrong argument must never read as nothing charged."""
     if not _is_text(month, _MONTH):
         raise ValueError("month is not YYYY-MM")
     credits: dict[tuple[str, str], int] = {}
     for line in lines:
-        if line["step"] == "search_done":
+        if line["step"] in ("search_done", "search_failed") and line["credits"] is not None:
             key = (line["run"], line["search"])
             credits[key] = max(credits.get(key, 0), line["credits"])
     return sum(max(line["charged"], credits.get((line["run"], line["search"]), 0))

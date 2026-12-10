@@ -20,7 +20,7 @@ import secrets
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from itertools import zip_longest
@@ -270,8 +270,9 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
              now: Callable[[], datetime] = _utc_now,
              runner: Runner = cli_runner, dry_run: bool = False) -> Summary:
     """One bounded run. The day and the credit month are the UTC date of ``now()`` at the start;
-    each line's ``at`` is ``now()`` when it is written. With ``dry_run`` nothing is searched,
-    no runner is called and nothing is written."""
+    each line's ``at`` is ``now()`` when it is written, never earlier than the start or the
+    line before. With ``dry_run`` nothing is searched, no runner is called and nothing is
+    written."""
     start = clock()
     begun = now().astimezone(UTC)
     today, month = begun.date(), begun.strftime("%Y-%m")
@@ -303,12 +304,24 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
 
         month_charged = record.charged_in_month(lines, month)
         written: list[dict] = []
-        searches, stopped = 0, None
+        searches, stopped, n = 0, None, 0
+        last = begun
+        # The search whose started line is written and whose end is not, and what the tool
+        # reported for it once it returned.
+        open_search: dict | None = None
+        reported: int | None = None
 
         def append(step: str, **fields: object) -> None:
-            line = {"schema": 1, "step": step, "at": _at(now()), "run": run, **fields}
+            nonlocal last
+            # A line's time never goes back before the start, so every charge falls in a
+            # month whose allowance was read.
+            last = max(last, now().astimezone(UTC))
+            line = {"schema": 1, "step": step, "at": _at(last), "run": run, **fields}
             record.append(data, line)
             written.append(line)
+
+        def items_now() -> dict[str, int]:
+            return _counts(_place(prepared, (*lines, *written), today))
 
         try:
             for m in models:
@@ -328,15 +341,18 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
                     stopped = _left(balance_before, month_charged, _charged(written))[1]
                     if stopped:
                         break
-                    searches += 1
-                    common = {"search": f"{run}-{searches}", "model": m.model, "rung": rung}
+                    n += 1
+                    common = {"search": f"{run}-{n}", "model": m.model, "rung": rung}
                     append("search_started", **common, query=words, charged=SEARCH_CHARGE)
+                    searches += 1
+                    open_search, reported = common, None
                     try:
                         found = search(words, runner)
                     except SearchError as err:
-                        append("search_failed", **common, failure=err.kind)
-                        stopped = "search_failed"
+                        append("search_failed", **common, failure=err.kind, credits=None)
+                        open_search, stopped = None, "search_failed"
                         break
+                    reported = found.credits
                     verdicts = judge(found.addresses, locs=m.locs, sources=prepared.sources,
                                      classified=prepared.classified, config=prepared.config,
                                      guard=excluded_sources())
@@ -346,22 +362,40 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
                                addresses=[dataclasses.asdict(v) for v in verdicts],
                                dropped=found.dropped, credits=credits)
                     except record.RecordError:
-                        # An address the record refuses: the search is charged and ends here.
-                        append("search_failed", **common, failure="output")
-                        stopped = "search_failed"
+                        # The record refuses the end: the search ends as failed, holding what
+                        # the tool reported.
+                        append("search_failed", **common, failure="output", credits=reported)
+                        open_search, stopped = None, "search_failed"
                         break
+                    open_search = None
             try:
                 balance_after = balance(runner)
             except SearchError:
                 balance_after = None
             charged = _charged(written)
-            items = _counts(_place(prepared, (*lines, *written), today))
+            items = items_now()
             append("run", balance_before=balance_before, balance_after=balance_after,
                    charged=charged, searches=searches, stopped=stopped, items=items)
-        except (record.RecordError, OSError):
-            so_far = Summary(run, searches, _charged(written), stopped,
-                             _counts(_place(prepared, (*lines, *written), today)), skipped)
-            raise NeedsPerson("the record cannot be written", so_far) from None
+        except Exception as exc:
+            # Whatever failed, the search in flight is closed with what the tool reported and
+            # the run line is tried, so the record and the summary hold the charge.
+            if open_search is not None:
+                with suppress(Exception):
+                    append("search_failed", **open_search, failure="output", credits=reported)
+            try:
+                so_far_items = items_now()
+            except Exception:
+                so_far_items = {name: 0 for name in STATES}
+            so_far = Summary(run, searches, _charged(written), stopped, so_far_items, skipped)
+            if not written or written[-1]["step"] != "run":
+                with suppress(Exception):
+                    append("run", balance_before=balance_before, balance_after=None,
+                           charged=so_far.charged, searches=searches, stopped=stopped,
+                           items=so_far_items)
+            message = ("the record cannot be written"
+                       if isinstance(exc, (record.RecordError, OSError))
+                       else f"unexpected {type(exc).__name__}")
+            raise NeedsPerson(message, so_far) from None
         _say(f"{searches} searches, {charged} credits charged, "
              f"stopped: {stopped or 'no'}")
         return Summary(run, searches, charged, stopped, items, skipped)

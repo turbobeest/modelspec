@@ -10,8 +10,6 @@ import copy
 from datetime import date
 from types import MappingProxyType
 
-import pytest
-
 from scripts.fill_loop import record
 from scripts.fill_loop.config import Config, FactScope, Rung
 from scripts.fill_loop.hosts import Location
@@ -69,7 +67,7 @@ def started(rung="model_page", model=MODEL, day="2026-12-01", search="s1"):
 
 def failed(rung="model_page", model=MODEL, day="2026-12-01", search="s1"):
     return {**base("search_failed", day), "search": search, "model": model, "rung": rung,
-            "failure": "timeout"}
+            "failure": "timeout", "credits": None}
 
 
 def placed(it=None, *, cfg=None, locs=(DOCS,), classified=CLASSED, lines=(), today=TODAY):
