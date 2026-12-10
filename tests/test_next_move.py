@@ -412,6 +412,26 @@ def test_a_missing_objective_value_is_still_named():
     assert "ModelSpec lacks reasoning values" in move["say"]
 
 
+def test_the_next_move_names_the_facts_the_gap_entry_names():
+    spec = _spec(optimize={"weights": {"reasoning": 0.5, "-offering.cost_per_task": 0.5}})
+
+    def say(entry):
+        decision = _decision(status="no_feasible", results=[], answer=None, relax=[entry])
+        inp = next_move_input_from_decision(decision, spec)
+        body = project(decision, ResponseOptions(fields=["model"]), spec=spec, not_applied=[])
+        assert next_move_input_from_bounded(spec.model_dump(mode="json"), body) == inp
+        return build_next_move(inp)["say"]
+
+    gap = "no model that meets the requirements has a value for "
+    assert "lacks offering.cost_per_task values for every" in say(gap + "offering.cost_per_task")
+    both = "lacks offering.cost_per_task and reasoning values for every"
+    assert both in say(gap + "reasoning, offering.cost_per_task")
+    # An entry that names anything but the objective's own facts leaves none out.
+    assert both in say(gap + "offering.cost_per_task, coding_quality")
+    assert both in say(gap + "the objective")
+    assert both in say("no complete objective values")
+
+
 def test_the_conditions_keep_nothing_and_the_objective_removes_the_rest(tmp_path, monkeypatch):
     """No condition to change: dropping it leaves only a model the objective cannot rank."""
     from tests.snapshot_records import not_applicable_registry

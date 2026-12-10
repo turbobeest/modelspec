@@ -22,7 +22,7 @@ from decision.contract import ResponseOptions, parse_spec
 from decision.engine import decide
 from decision.excluded import excluded_sources
 from decision.not_applicable import elimination_suffix, ranking_fact, rule_class_of
-from decision.optimise import NO_APPLICABLE_OBJECTIVE
+from decision.optimise import NO_APPLICABLE_OBJECTIVE, OBJECTIVE_GAP_PREFIX
 from decision.registry import default
 from decision.snapshot import (
     CompletenessError,
@@ -278,6 +278,53 @@ def test_a_fact_that_does_not_apply_is_not_called_missing_leaderboard_data(image
     assert [text for text in told["must_mention"]
             if text.startswith(f"{top}'s position on software_engineering is estimated from ")]
     assert _unmeasured_sentences(told) == []
+
+
+SPLIT = {"weights": {"model.max_output_tokens": 0.5, "-offering.cost_per_task": 0.5}}
+NO_SPEED = {"weights": {"model.max_output_tokens": 0.5, "offering.speed.throughput": 0.5}}
+
+
+def test_the_gap_sentence_names_no_fact_that_applies_to_none_of_the_rows(image):
+    _, snap = image
+    decision, body = _bounded(snap, where=["model.class = vectoriser"], optimize=SPLIT)
+    assert decision.status == "no_feasible"
+    listed = decision.may_qualify
+    assert listed and {row.model for row in listed} <= _eight(snap)
+    assert {facet for row in listed for facet in row.unknown} == {"offering.cost_per_task"}
+    assert decision.relax == [OBJECTIVE_GAP_PREFIX + "offering.cost_per_task"]
+    say, summary = body["next_move"]["say"], body["summary_for_user"]
+    assert say.startswith("Next step: ModelSpec lacks offering.cost_per_task values for every ")
+    assert "complete values for the objective (offering.cost_per_task), so" in summary
+    assert "model.max_output_tokens" not in say + summary
+    claims = body["reading"]["do_not_claim"]
+    assert any("offering.cost_per_task" in claim for claim in claims)
+    assert not any("model.max_output_tokens" in claim for claim in claims)
+
+
+@pytest.mark.parametrize("where", [["model.class = text-generator"], []])
+def test_the_gap_sentence_names_a_fact_that_applies_to_a_row_as_before(image, where):
+    _, snap = image
+    decision, body = _bounded(snap, where=where, optimize=NO_SPEED)
+    assert decision.status == "no_feasible"
+    # With no class asked for, the embedding models are among the rows, and so are
+    # text generators with no maximum recorded.
+    assert bool({row.model for row in decision.may_qualify} & _eight(snap)) == (not where)
+    assert decision.relax == [
+        OBJECTIVE_GAP_PREFIX + "model.max_output_tokens, offering.speed.throughput"]
+    assert body["next_move"]["say"].startswith(
+        "Next step: ModelSpec lacks model.max_output_tokens and offering.speed.throughput "
+        "values for every ")
+    assert ("complete values for the objective (model.max_output_tokens, "
+            "offering.speed.throughput), so") in body["summary_for_user"]
+
+
+def test_the_same_objective_on_text_generators_is_answered_as_before(image):
+    _, snap = image
+    decision, body = _bounded(snap, where=["model.class = text-generator"], optimize=SPLIT)
+    assert (decision.status, decision.relax) == ("partial", [])
+    assert body["next_move"]["say"].startswith(
+        "Next step: ModelSpec lacks model.max_output_tokens and offering.cost_per_task "
+        "values for some candidates")
 
 
 def test_the_vocabulary_leaves_them_out_of_of(image):

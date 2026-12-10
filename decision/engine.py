@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from math import inf, isfinite, sqrt
 
@@ -40,7 +40,11 @@ from decision.contract import (
 )
 from decision.fact_state import has_value
 from decision.filter import FilterResult, apply
-from decision.not_applicable import objective_cannot_rank, set_aside_unrankable
+from decision.not_applicable import (
+    applies_to_none,
+    objective_cannot_rank,
+    set_aside_unrankable,
+)
 from decision.optimise import (
     NO_APPLICABLE_OBJECTIVE,
     NO_COMPLETE_OBJECTIVE_VALUES,
@@ -65,8 +69,15 @@ from decision.resolve import Resolved, resolve
 from decision.snapshot import ExplanationIndex
 
 
-def _objective_gap(spec: Spec) -> str:
+def _objective_gap(spec: Spec, snapshot, rows: Iterable[str]) -> str:
+    """``relax`` for ``rows``, which passed every hard condition and lack an objective value.
+
+    A fact of the objective that applies to none of them is not a value they lack, so it
+    is not named; ``gap_facts`` gives a reader the facts that are.
+    """
+    rows = frozenset(rows)
     names = [name.removeprefix("-") for name in _objective_names(spec)]
+    names = [name for name in names if not applies_to_none(snapshot, name, rows)]
     named = ", ".join(names) if names else "the objective"
     return OBJECTIVE_GAP_PREFIX + named
 
@@ -995,7 +1006,7 @@ def _decide(
                 relax = [binding]
         # Only a missing value is a gap to name; NO_APPLICABLE_OBJECTIVE says itself.
         if not relax and filtered.feasible and ordered.reason == NO_COMPLETE_OBJECTIVE_VALUES:
-            relax = [_objective_gap(spec)]
+            relax = [_objective_gap(spec, snapshot, ordered.missing)]
         # The hard conditions kept nothing and the objective removed every row they had
         # set aside, none left listed: no condition names a change that admits a row it
         # can rank.
