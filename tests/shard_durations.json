@@ -187,6 +187,7 @@
   "tests/test_fetch_pricing.py": 32.411,
   "tests/test_fetch_ranking_leaderboards.py": 0.005,
   "tests/test_fetch_total_parameters.py": 0.031,
+  "tests/test_fill_loop_worklist.py": 0.9,
   "tests/test_fresh_cited_read.py": 1.9,
   "tests/test_friends_access.py": 0.046,
   "tests/test_friends_billing.py": 0.043,
