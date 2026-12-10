@@ -1416,3 +1416,55 @@ def test_the_default_runner_is_never_used(tree, state):
     with pytest.raises(AssertionError, match="the real search tool was called"):
         fill_main.cli_runner(["firecrawl"], {}, 1)
 
+
+
+# ── a lab with many locations ────────────────────────────────────────────────
+
+MANY = 40
+WIDE = {"acme.example": "restricts"}
+
+
+def _many_sources():
+    return [_source(f"src-acme-{i:02d}", f"https://docs-{i:02d}.acme.example/models", "acme")
+            for i in range(MANY)]
+
+
+def test_a_lab_with_more_site_terms_than_fit_is_searched_under_the_leading_ones(tree, state, capfd):
+    data = tree([(ACME, "Widget 7B", "src-acme-00")], sources=_many_sources(), terms=WIDE)
+    fake = Fake(addresses=(f"https://docs-{MANY - 1:02d}.acme.example/widget-7b",))
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 0
+    _out, err = capfd.readouterr()
+    started_ = [x for x in lines(data) if x["step"] == "search_started"]
+    assert len(started_) == PER_MODEL
+    for row in started_:
+        words = row["query"]
+        assert len(words) <= 500
+        if row["rung"] == DISCOVERY:
+            assert "site:" not in words
+            continue
+        held = words.count("site:")
+        assert 1 <= held < MANY
+        assert [f"site:docs-{i:02d}.acme.example" in words for i in range(MANY)] == [
+            i < held for i in range(MANY)]
+        assert len(words) + len(f" OR site:docs-{held:02d}.acme.example") > 500
+    done_ = [x for x in lines(data) if x["step"] == "search_done"]
+    assert done_[0]["addresses"][0]["decision"] == "candidate"  # on a location the query left out
+    assert ("fill loop: 1 models searched with fewer site terms than their lab has classed "
+            "locations") in _said(err)
+
+
+def test_a_lab_whose_site_terms_fit_is_searched_under_all_of_them(tree, state, capfd):
+    data = tree()
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], Fake()) == 0
+    ladder = [x["query"] for x in lines(data)
+              if x["step"] == "search_started" and x["rung"] != DISCOVERY]
+    assert ladder and all(q.endswith(" site:docs.acme.example") for q in ladder)
+    assert "fewer site terms" not in capfd.readouterr().err
+
+
+def test_a_name_that_leaves_no_room_for_one_site_term_still_skips_the_model(tree, state, capfd):
+    data = tree([(ACME, "W" * 480, "src-acme-docs")])
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], Fake()) == 2
+    assert "search_started" not in steps(data)
+    assert "fill loop: 1 models skipped: their search words could not be made" in _said(
+        capfd.readouterr().err)

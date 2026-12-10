@@ -202,40 +202,54 @@ def _counts(placed: Sequence[Placed]) -> dict[str, int]:
     return {name: sum(p.state == name for p in placed) for name in STATES}
 
 
-def _words(config: Config, rung: str, *, name: str, lab: str, locs: Sequence[Location]) -> str:
+def _words(config: Config, rung: str, *, name: str, lab: str,
+           locs: Sequence[Location]) -> tuple[str, bool]:
+    """The search words of one rung, and whether their site terms leave out some of ``locs``
+    (never for discovery). A query holds at most 500 characters, so a ladder rung with more
+    site terms than fit keeps the leading locations, as many as fit and at least one."""
     if rung == DISCOVERY:
-        return query(config.discovery, name=name, lab=lab, locs=None)
+        return query(config.discovery, name=name, lab=lab, locs=None), False
     if not locs:
         raise ValueError("a site-limited search needs a classed location")
-    return query(config.rungs[rung].query, name=name, lab=lab, locs=locs)
+    template = config.rungs[rung].query
+    full = query(template, name=name, lab=lab, locs=locs)
+    for held in range(len(locs), 0, -1):
+        words = full if held == len(locs) else query(template, name=name, lab=lab,
+                                                      locs=locs[:held])
+        if sendable(words):
+            return words, held < len(locs)
+    return full, False
 
 
 def _plan(prepared: _Data, placed: Sequence[Placed], lines: Sequence[dict],
-          today: date) -> tuple[tuple[_Model, ...], int]:
-    """Each model's searches, in order, and the count of models skipped because their search
-    words could not be made. Every query is made here, before any search: a template that
-    cannot be filled stops the run."""
+          today: date) -> tuple[tuple[_Model, ...], int, int]:
+    """Each model's searches, in order, the count of models skipped because their search
+    words could not be made, and the count of planned models with a rung whose site terms
+    leave out some of the lab's classed locations. Every query is made here, before any
+    search: a template that cannot be filled stops the run."""
     lab_of = {p.item.model: p.item.lab for p in placed}
-    models, skipped = [], 0
+    models, skipped, narrowed = [], 0, 0
     for model, rungs in order(placed, config=prepared.config, lines=lines, today=today):
         lab = lab_of[model]
         locs = prepared.locs[lab]
         name = prepared.names.get(model) or model.split("/", 1)[-1]
         site = classed(locs, prepared.classified)
         try:
-            words = [_words(prepared.config, rung, name=name, lab=lab, locs=site)
-                     for rung in rungs]
+            made = [_words(prepared.config, rung, name=name, lab=lab, locs=site)
+                    for rung in rungs]
         except (KeyError, IndexError):
             raise NeedsPerson("a search template cannot be filled") from None
         except ValueError:
             skipped += 1
             continue
+        words = [w for w, _ in made]
         if not all(sendable(w) for w in words):
             skipped += 1
             continue
+        narrowed += any(cut for _, cut in made)
         models.append(_Model(model, locs, tuple(zip(rungs, words, strict=True)),
                              prepared.registered.get(model, ())))
-    return tuple(models), skipped
+    return tuple(models), skipped, narrowed
 
 
 def _charged(lines: Sequence[dict]) -> int:
@@ -354,9 +368,12 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
                 raise NeedsPerson(f"the balance cannot be read ({err.kind})") from None
         prepared = _prepare(engine, data, today)
         placed = _place(prepared, lines, today)
-        models, skipped = _plan(prepared, placed, lines, today)
+        models, skipped, narrowed = _plan(prepared, placed, lines, today)
         if skipped:
             say(f"{skipped} models skipped: their search words could not be made")
+        if narrowed:
+            say(f"{narrowed} models searched with fewer site terms than their lab has "
+                "classed locations")
         if dry_run:
             planned = sum(len(m.searches) for m in models)
             say(f"dry run: {planned} searches planned for {len(models)} models; "
