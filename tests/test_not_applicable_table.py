@@ -254,6 +254,32 @@ def test_the_reach_path_names_the_condition_while_a_rankable_row_is_left_listed(
     assert body["next_move"]["kind"] == "ask_user"
 
 
+def _unmeasured_sentences(body):
+    return [text for text in (*body["must_mention"], body["summary_for_user"])
+            if "no leaderboard data" in text or "not measured" in text]
+
+
+def test_a_fact_that_does_not_apply_is_not_called_missing_leaderboard_data(image):
+    _, snap = image
+    decision, body = _bounded(
+        snap, where=["model.class = vectoriser"],
+        optimize={"lexicographic": [{"max": "model.context_window"}, OUTPUT]})
+    assert decision.results and {row.offering.model for row in decision.results} <= _eight(snap)
+    reasons = [c.not_applicable_reason for row in decision.results for c in row.contributions
+               if c.dimension == "model.max_output_tokens"]
+    assert reasons and all(reasons)
+    assert _unmeasured_sentences(body) == []
+    # A text generator's estimated position is still said.
+    control, told = _bounded(
+        snap, where=["model.class = text-generator"],
+        optimize={"lexicographic": [{"max": "software_engineering"}, OUTPUT]})
+    top = control.results[0].offering.model
+    assert not any(c.not_applicable_reason for row in control.results for c in row.contributions)
+    assert [text for text in told["must_mention"]
+            if text.startswith(f"{top}'s position on software_engineering is estimated from ")]
+    assert _unmeasured_sentences(told) == []
+
+
 def test_the_vocabulary_leaves_them_out_of_of(image):
     facets = {r["id"]: r for r in build_vocabulary(image[1])["facets"]}
     assert {f: facets[f]["of"] for f in FACTS} == {f: 36 for f in FACTS}

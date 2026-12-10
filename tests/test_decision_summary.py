@@ -1287,6 +1287,24 @@ def test_an_estimated_position_is_not_leaderboard_data() -> None:
     ]
 
 
+def test_a_fact_that_does_not_apply_is_not_an_unmeasured_position() -> None:
+    def mentions(**contribution):
+        decision = _decision(
+            answer=_separated("lab/a"),
+            results=[_row("lab/a", contributions=[
+                {"dimension": "model.max_output_tokens", "weight": 1.0} | contribution])],
+        )
+        spec = _spec(where=["model.class = vectoriser"],
+                     optimize={"max": "model.max_output_tokens"})
+        return summarize(decision, spec)[1]
+
+    board = ("lab/a has no leaderboard data for model.max_output_tokens; "
+             "its position is estimated, not measured.")
+    assert mentions() == [board, CHECKED_ONLY]
+    assert mentions(not_applicable_reason="A model of this class emits no tokens.") == [
+        CHECKED_ONLY]
+
+
 def _record(record_id: str, directness: str, benchmark: str) -> dict:
     item = _evidence(directness=directness, benchmark=benchmark)
     item["record_id"] = record_id

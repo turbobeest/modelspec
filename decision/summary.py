@@ -1160,6 +1160,9 @@ def _contribution_matches(contribution: Contribution, dimension: str, base: str)
 
 
 def _contribution_measured(contribution: Contribution) -> bool:
+    # A fact that cannot exist for the candidate's class is no position left to measure.
+    if contribution.not_applicable_reason:
+        return True
     formula = (contribution.formula or "").lower()
     if contribution.unit == _LATENT_UNIT or "estimate" in formula:
         return False
