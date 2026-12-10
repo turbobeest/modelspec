@@ -59,7 +59,9 @@ def count(data_dir: Path, *, as_of: date, private: bool) -> Counts:
 def _maximum(limits: Path) -> int | None:
     """The stored maximum, None when there is no file; ValueError when it cannot be used."""
     try:
-        if not limits.exists():
+        try:
+            limits.lstat()
+        except FileNotFoundError:
             return None
         data = json.loads(limits.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as exc:

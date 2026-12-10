@@ -565,3 +565,31 @@ def test_a_data_directory_that_cannot_be_resolved_is_a_refused_build(tmp_path, c
     assert "Traceback" not in captured.err
     assert str(tmp_path) not in captured.err
     assert os.environ.get(retention.DATA_DIR_ENV) == before
+
+
+@pytest.mark.parametrize("case", ["self-link", "dangling-link", "under-self-link", "nothing"])
+def test_a_limits_path_that_cannot_be_looked_at_is_unusable_not_absent(
+        tmp_path, monkeypatch, capsys, case):
+    if case == "self-link":
+        path = tmp_path / "limits.json"
+        os.symlink(path, path)
+    elif case == "dangling-link":
+        path = tmp_path / "limits.json"
+        os.symlink(tmp_path / "missing.json", path)
+    elif case == "under-self-link":
+        loop = tmp_path / "loop"
+        os.symlink(loop, loop)
+        path = loop / "limits.json"
+    else:
+        path = tmp_path / "limits.json"
+    counts = ratchet.Counts({f: 8 for f in FACTS}, 0)
+    if case == "nothing":
+        assert ratchet._maximum(path) is None
+        return
+    with pytest.raises(ValueError):
+        ratchet._maximum(path)
+    assert ratchet.verdict(counts, path) == 2
+    if case == "self-link":
+        monkeypatch.setattr(ratchet, "count", lambda *args, **kwargs: counts)
+        assert ratchet.main(["--data-dir", str(tmp_path), "--limits", str(path)]) == 2
+        assert "limits file unusable: " in capsys.readouterr().err
