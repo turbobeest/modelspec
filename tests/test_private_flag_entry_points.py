@@ -59,6 +59,7 @@ CASES = [
     ("scripts.premier_slice1", "build", _stub, ["--data-dir", "{data}"]),
     ("scripts.accuracy", "run_profile", lambda seen: _stub(seen, "private_data"), []),
     ("scripts.recall_run", "run", _stub, []),
+    ("scripts.not_applicable_ratchet", "count", _stub, ["--data-dir", "{data}"]),
 ]
 
 

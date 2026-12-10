@@ -3,7 +3,9 @@ repository's frozen public image."""
 
 from __future__ import annotations
 
+import json
 from collections import Counter
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -15,13 +17,20 @@ from decision.excluded import excluded_sources
 from decision.not_applicable import elimination_suffix, ranking_fact, rule_class_of
 from decision.optimise import NO_APPLICABLE_OBJECTIVE
 from decision.registry import default
-from decision.snapshot import audit_build, collect_repo, load_built_snapshot, load_premier
+from decision.snapshot import (
+    SnapshotBuildError,
+    audit_build,
+    collect_repo,
+    load_built_snapshot,
+    load_premier,
+)
 from decision.templates import load_catalogue
 from decision.vocabulary import build_vocabulary
 from pipeline.build import use_case_image_date
 from scripts.fill_loop.build import Built
 from scripts.fill_loop.config import load as load_fill_loop_config
 from scripts.fill_loop.worklist import work_items
+from scripts import not_applicable_ratchet as ratchet
 from tests.snapshot_records import (
     loaded_inputs,
     not_applicable_inputs,
@@ -179,3 +188,56 @@ def test_an_offering_of_an_embedding_model_is_eliminated_with_the_sentence(tmp_p
     assert embed_row(gated).condition == "feature.tool_calling = true" + TOOLS_SUFFIX
     ranked = _decide(index, optimize={"max": "model.max_output_tokens"})
     assert embed_row(ranked).condition == "max model.max_output_tokens" + OUTPUT_SUFFIX
+
+
+def test_the_verdict_has_three_exits(tmp_path):
+    counts = ratchet.Counts({f: 8 for f in FACTS}, 0)
+    limits = tmp_path / "limits.json"
+    assert ratchet.verdict(counts, limits) == 0  # absent
+    for text, exit_code in (
+        ('{"max_overridden_rows": 40}', 0),
+        ('{"max_overridden_rows": 39}', 1),
+        ('"x"', 2),
+        ("{}", 2),
+        ('{"max_overridden_rows": -1}', 2),
+        ("not json", 2),
+    ):
+        limits.write_text(text)
+        assert ratchet.verdict(counts, limits) == exit_code, text
+
+
+def test_the_public_image_counts_forty():
+    counts = ratchet.count(ROOT, as_of=use_case_image_date(ROOT), private=False)
+    assert counts == ratchet.Counts({f: 8 for f in FACTS}, 0)
+    assert counts.overridden_rows == 40
+
+
+def test_main_prints_one_line_and_exits_on_the_verdict(tmp_path, monkeypatch, capsys):
+    seen = []
+
+    def stub(data_dir, *, as_of, private):
+        seen.append((data_dir, as_of, private))
+        return ratchet.Counts({f: 8 for f in FACTS}, 0)
+
+    monkeypatch.setattr(ratchet, "count", stub)
+    limits = tmp_path / "limits.json"
+    limits.write_text('{"max_overridden_rows": 39}')
+    argv = ["--data-dir", str(tmp_path), "--date", "2026-12-10", "--limits", str(limits)]
+    assert ratchet.main(argv) == 1
+    out = capsys.readouterr().out
+    assert len(out.splitlines()) == 1
+    line = json.loads(out)
+    assert line == {"overridden_rows": 40, "by_facet": {f: 8 for f in FACTS},
+                    "class_signals_disagree": 0, "max_overridden_rows": 39}
+    assert seen == [(tmp_path, date(2026, 12, 10), False)]
+
+
+def test_a_refused_build_exits_2_and_names_no_model(tmp_path, monkeypatch, capsys):
+    def refuse(*args, **kwargs):
+        raise SnapshotBuildError("lab/x: feature.tool_calling holds a verified value")
+
+    monkeypatch.setattr(ratchet, "count", refuse)
+    assert ratchet.main(["--data-dir", str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "build refused: SnapshotBuildError\n"
