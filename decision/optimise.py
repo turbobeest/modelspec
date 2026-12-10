@@ -168,7 +168,8 @@ class Optimisation:
     #: Each missing candidate's objective facets without a value, unsigned.
     unknown: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: ``(candidate, facet)``, unsigned, for each candidate removed because the fact
-    #: that ``max``, ``min`` or the first lexicographic step orders on does not apply.
+    #: that ``max``, ``min`` or the first lexicographic step orders on does not apply,
+    #: whether the hard conditions kept its row or set it aside (MODEL-649).
     not_applicable: tuple[tuple[str, str], ...] = ()
 
 

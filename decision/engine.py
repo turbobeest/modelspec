@@ -40,6 +40,7 @@ from decision.contract import (
 )
 from decision.fact_state import has_value
 from decision.filter import FilterResult, apply
+from decision.not_applicable import set_aside_unrankable
 from decision.optimise import (
     NO_COMPLETE_OBJECTIVE_VALUES,
     OBJECTIVE_GAP_PREFIX,
@@ -790,9 +791,18 @@ def _decide(
                      evidence_used=citation_use.observe_evidence)
     if _filter_trace is not None:
         _filter_trace(filtered)
+    # A row a hard condition or the reach set aside goes too when the objective cannot rank it.
+    unrankable = set_aside_unrankable(snapshot, spec.optimize,
+                                      (row.candidate for row in filtered.may_qualify))
+    if unrankable:
+        gone = {cid for cid, _ in unrankable}
+        filtered = replace(filtered, may_qualify=tuple(
+            row for row in filtered.may_qualify if row.candidate not in gone))
     ordered, objective_unknown = split_missing(
         run_optimise(citation_use, filtered, spec, selectors, domains)
     )
+    if unrankable:
+        ordered = replace(ordered, not_applicable=ordered.not_applicable + unrankable)
     digest = spec_hash(spec)
     identity = digest if _identity is None else spec_hash(_identity)
     objective_domains = [name.removeprefix("-") for name in names

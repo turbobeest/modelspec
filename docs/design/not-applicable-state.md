@@ -161,7 +161,7 @@ A test on a fact that does not apply to a model cannot be met by that model, wha
 
 - **Soft condition** `... soft(p)`: the model stays, the penalty `p` applies as for a model that fails the condition, and the entry is labelled "not applicable".
 - **Preference**: status `not_applicable`, no credit, no `unknown_preference_value` warning.
-- **`max` or `min` on one fact, and the first step of `lexicographic`**: a model the fact does not apply to is removed from the rows the hard conditions kept. It is reported as an elimination whose condition is the objective itself, with the "not applicable" reason. If that removes every remaining model, the decision is `no_feasible` and says the objective applies to none of them. A row a hard condition left unknown is not examined; whether the objective should remove it too is open (MODEL-649) and is settled before the table holds a rule.
+- **`max` or `min` on one fact, and the first step of `lexicographic`**: a model the fact does not apply to is removed, whether the hard conditions kept its row or left it unknown (MODEL-649). It is reported as an elimination whose condition is the objective itself, with the "not applicable" reason. If that removes every row the hard conditions kept, the decision is `no_feasible` and says the objective applies to none of them.
 - **Later steps of `lexicographic`**: the model takes the worst place on that step.
 - **`weights`**: that term contributes zero, for either direction. The contribution is labelled, and the row keeps a real score with no `missing_objective_value` warning.
 - **`pareto`**: the model is worst on that dimension, labelled.

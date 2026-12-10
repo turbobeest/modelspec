@@ -9,6 +9,7 @@ The words a decision and a comparison use for such a fact live here too (MODEL-6
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from api.classes import CLASS_BY_ID, class_for_model_type
@@ -138,3 +139,14 @@ def objective_cannot_rank(snapshot: SnapshotIndex, objective: Objective) -> froz
         return frozenset()
     return frozenset(cid for cid in snapshot.candidates()
                      if does_not_apply(snapshot.fact(cid, facet_id).state))
+
+
+def set_aside_unrankable(snapshot: SnapshotIndex, objective: Objective,
+                         set_aside: Iterable[str]) -> tuple[tuple[str, str], ...]:
+    """The set-aside candidates ``objective`` cannot rank, each with its ranking fact, in
+    the order given. Empty, without reading a row, when ``objective_cannot_rank`` is."""
+    cannot = objective_cannot_rank(snapshot, objective)
+    facet_id = ranking_fact(objective)
+    if not cannot or facet_id is None:
+        return ()
+    return tuple((cid, facet_id) for cid in set_aside if cid in cannot)
