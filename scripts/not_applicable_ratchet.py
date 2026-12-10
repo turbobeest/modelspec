@@ -62,7 +62,7 @@ def _maximum(limits: Path) -> int | None:
         if not limits.exists():
             return None
         data = json.loads(limits.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ValueError("unreadable") from exc
     value = data.get(KEY) if isinstance(data, dict) else None
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:

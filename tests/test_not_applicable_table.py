@@ -539,3 +539,15 @@ def test_the_count_script_resolves_a_relative_data_directory(tmp_path, monkeypat
     assert seen == [(tmp_path.resolve(), str(tmp_path.resolve()))]
     assert seen[0][0].is_absolute()
     assert os.environ.get(retention.DATA_DIR_ENV) == before
+
+
+def test_a_limits_file_nested_too_deeply_is_unusable(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ratchet, "count",
+                        lambda *args, **kwargs: ratchet.Counts({f: 8 for f in FACTS}, 0))
+    limits = tmp_path / "limits.json"
+    limits.write_text("[" * 200_000 + "]" * 200_000)
+    assert ratchet.main(["--data-dir", str(tmp_path), "--limits", str(limits)]) == 2
+    err = capsys.readouterr().err
+    assert "limits file unusable: limits.json" in err
+    assert "Traceback" not in err
+    assert ratchet.verdict(ratchet.Counts({f: 8 for f in FACTS}, 0), limits) == 2
