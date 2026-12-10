@@ -135,10 +135,10 @@ class Fake:
     """Stands in for the search tool: the balance, then the results each search returns."""
 
     def __init__(self, balance=100_000, addresses=(PAGE, OUTSIDE), credits=SEARCH_CHARGE,
-                 fail_at=None, balances=None, check=None):
+                 fail_at=None, balances=None, check=None, clock=None, bad_body=False):
         self.balances = list(balances) if balances is not None else None
         self.balance, self.addresses, self.credits = balance, addresses, credits
-        self.fail_at, self.check = fail_at, check
+        self.fail_at, self.check, self.clock, self.bad_body = fail_at, check, clock, bad_body
         self.calls: list[list[str]] = []
 
     @property
@@ -154,8 +154,13 @@ class Fake:
             if value is None:
                 return 1, b""
             return 0, json.dumps({"success": True, "data": {"remainingCredits": value}}).encode()
+        if self.clock is not None:
+            self.clock.t += self.clock.per_search
         if self.fail_at is not None and len(self.searches) - 1 == self.fail_at:  # 0-based
             return 1, b""
+        if self.bad_body:  # a parsed body with a count and no list of results
+            return 0, json.dumps({"success": True, "data": [],
+                                  "creditsUsed": self.credits}).encode()
         web = [{"url": a, "title": TITLE, "description": EXCERPT, "position": n}
                for n, a in enumerate(self.addresses, 1)]
         return 0, json.dumps({"success": True, "data": {"web": web},
@@ -163,13 +168,13 @@ class Fake:
 
 
 class Clock:
-    def __init__(self, step=1.0):
-        self.t, self.step = 0.0, step
+    """The run's monotonic clock: time passes only while a search runs (the fake ticks it)."""
+
+    def __init__(self, per_search=0.0):
+        self.t, self.per_search = 0.0, per_search
 
     def __call__(self):
-        value = self.t
-        self.t += self.step
-        return value
+        return self.t
 
 
 def fixed_now(moment=NOW):
@@ -280,13 +285,15 @@ def _stop_case(stop, data):
     if stop == "balance_floor":
         return Fake(balance=MIN_BALANCE + 2 * SEARCH_CHARGE), Clock(), 2
     if stop == "time":
-        return Fake(), Clock(step=MAX_RUN_SECONDS / 2.5), 2
+        clock = Clock(per_search=MAX_RUN_SECONDS / 1.9)
+        return Fake(clock=clock), clock, 2
     assert stop == "search_failed"
     return Fake(fail_at=2), Clock(), 3
 
 
-@pytest.mark.parametrize("stop", STOPS)
+@pytest.mark.parametrize("stop", [s for s in STOPS if s != "error"])
 def test_each_limit_stops_the_run(stop, tree, state):
+    """Every stop but ``error``, which the error tests below cover."""
     data = tree(acme(MAX_CREDITS_PER_RUN // SEARCH_CHARGE // PER_MODEL + 2))
     fake, clock, expected = _stop_case(stop, data)
     before = len(lines(data))
@@ -304,7 +311,8 @@ def test_each_limit_stops_the_run(stop, tree, state):
 def test_the_time_stop_holds_at_the_limit_itself(tree, state):
     data = tree()
     fake = Fake()
-    summary = go(data, state, fake, clock=Clock(step=MAX_RUN_SECONDS))
+    readings = iter([0.0] + [float(MAX_RUN_SECONDS)] * 100)
+    summary = go(data, state, fake, clock=lambda: next(readings))
     assert fake.searches == [] and summary.stopped == "time"
 
 
@@ -416,6 +424,34 @@ def test_a_lines_time_never_goes_back_before_the_runs_start(tree, state):
     assert record.charged_in_month(got, "2026-11") == 0
 
 
+def test_a_wall_clock_that_jumps_ahead_does_not_move_a_lines_month(tree, state):
+    data = tree()
+    start = datetime(2026, 12, 31, 23, 0, 0, tzinfo=UTC)
+    moments = iter([start] + [start + timedelta(days=40)] * 100)
+    summary = go(data, state, Fake(), now=lambda: next(moments))
+    got = lines(data)
+    assert got and all(x["at"] == "2026-12-31T23:00:00Z" for x in got)
+    assert record.charged_in_month(got, "2026-12") == summary.charged > 0
+
+
+BAD_BODY_CREDITS = 100
+
+
+def test_a_failed_search_keeps_the_count_of_a_body_it_could_not_use(tree, state):
+    data = tree()
+    seed(data, started(charged=MAX_CREDITS_PER_MONTH - BAD_BODY_CREDITS - 2 * SEARCH_CHARGE))
+    first = go(data, state, Fake(bad_body=True, credits=BAD_BODY_CREDITS))
+    failed = [x for x in lines(data) if x["step"] == "search_failed"]
+    assert len(failed) == 1 and failed[0]["failure"] == "output"
+    assert failed[0]["credits"] == BAD_BODY_CREDITS
+    assert first.searches == 1 and first.charged == BAD_BODY_CREDITS
+    assert first.stopped == "search_failed" and lines(data)[-1]["charged"] == BAD_BODY_CREDITS
+    month = NOW.strftime("%Y-%m")
+    assert record.charged_in_month(lines(data), month) == MAX_CREDITS_PER_MONTH - 2 * SEARCH_CHARGE
+    second = go(data, state, Fake())
+    assert second.searches == 2 and second.stopped == "credits_month"
+
+
 def test_a_killed_run_is_charged_and_its_rung_searched_again(tree, state):
     data = tree()
     killed = started(at="2026-12-09T09:00:00Z", search="dead-1", run="dead")
@@ -433,11 +469,14 @@ def test_the_day_and_the_month_are_read_once_at_the_start(tree, state):
     seed(data, started(at="2026-11-30T08:00:00Z", charged=MAX_CREDITS_PER_MONTH - SEARCH_CHARGE))
     moments = iter([datetime(2026, 11, 30, 23, 59, 58, tzinfo=UTC)]
                    + [datetime(2026, 12, 1, 0, 0, s, tzinfo=UTC) for s in range(50)])
-    fake = Fake()
-    summary = go(data, state, fake, now=lambda: next(moments))
+    clock = Clock(per_search=5)
+    fake = Fake(clock=clock)
+    summary = go(data, state, fake, now=lambda: next(moments), clock=clock)
     assert summary.searches == 1 and summary.stopped == "credits_month"
+    # Each line is the start plus the time elapsed on the monotonic clock: the search took 5s.
     new = lines(data)[1:]
-    assert [x["at"] for x in new] == [f"2026-12-01T00:00:{s:02d}Z" for s in range(len(new))]
+    assert [x["at"] for x in new] == ["2026-11-30T23:59:58Z", "2026-11-30T23:59:58Z",
+                                      "2026-12-01T00:00:03Z", "2026-12-01T00:00:03Z"]
 
 
 # ── torn record, balance and data that cannot be read ────────────────────────────────
@@ -860,6 +899,7 @@ def test_an_unexpected_error_exits_2_naming_only_its_type(tree, state, capfd, mo
     assert [x["step"] for x in got] == ["registered", "search_started", "search_failed", "run"]
     assert got[2]["failure"] == "output" and got[2]["credits"] == SEARCH_CHARGE
     assert got[-1]["searches"] == 1 and got[-1]["charged"] == SEARCH_CHARGE
+    assert got[-1]["stopped"] == "error" and printed["stopped"] == "error"
 
 
 def test_an_error_before_the_tool_returns_closes_the_search_with_no_credits(tree, state):
@@ -916,6 +956,65 @@ def test_a_stdout_that_cannot_be_written_exits_2_without_a_traceback(tree, state
     err = capfd.readouterr().err
     assert "BrokenPipeError" in err and "Traceback" not in err
     assert steps(data)[-1] == "run"
+
+
+class _BrokenStream:
+    def write(self, text):
+        raise OSError("stream closed")
+
+    def flush(self):
+        raise OSError("stream closed")
+
+
+def test_a_run_whose_stderr_cannot_be_written_still_prints_its_counts(tree, state, capfd,
+                                                                      monkeypatch):
+    data = tree()
+    monkeypatch.setattr("sys.stderr", _BrokenStream())
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], Fake()) == 0
+    printed = json.loads(capfd.readouterr().out)
+    assert printed["searches"] == PER_MODEL and printed["charged"] == PER_MODEL * SEARCH_CHARGE
+    assert printed["run"] == lines(data)[-1]["run"]
+
+
+def test_a_search_whose_end_cannot_be_written_is_counted_at_what_was_reported(
+        tree, state, capfd, monkeypatch):
+    data = tree()
+    real = record.append
+    started_ = []
+
+    def refuse_after_start(where, line):
+        if started_:
+            raise OSError("disk full")
+        real(where, line)
+        if line["step"] == "search_started":
+            started_.append(line)
+
+    monkeypatch.setattr(record, "append", refuse_after_start)
+    fake = Fake(credits=REPORTED_HIGH)
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
+    printed = json.loads(capfd.readouterr().out)
+    assert printed["searches"] == 1 and printed["charged"] == REPORTED_HIGH
+    assert printed["stopped"] == "error"
+    assert [x["step"] for x in lines(data)] == ["registered", "search_started"]
+
+
+@pytest.mark.parametrize("raised", [KeyboardInterrupt(), SystemExit(7)],
+                         ids=["KeyboardInterrupt", "SystemExit-7"])
+def test_any_other_exit_from_inside_the_run_is_exit_2(tree, state, capfd, raised):
+    data = tree()
+
+    def check():
+        raise raised
+
+    try:
+        code = _main(["run", "--data-dir", str(data), "--state-dir", str(state)],
+                     Fake(check=check))
+    except BaseException as escaped:  # noqa: BLE001  (the test reports what left main)
+        pytest.fail(f"{type(escaped).__name__} left main")
+    assert code == 2
+    err = capfd.readouterr().err
+    assert len(err.strip().splitlines()) == 1 and type(raised).__name__ in err
+    assert "Traceback" not in err
 
 
 def test_the_worklist_into_a_closed_pipe_exits_2_without_a_traceback(tree):

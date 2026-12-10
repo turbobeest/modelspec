@@ -35,13 +35,15 @@ _DROPPED_FROM_ENV = ("FIRECRAWL_API_KEY", "TMUX", "TMUX_PANE")
 
 class SearchError(Exception):
     """A search or balance read that failed. ``kind`` is one of ``record.FAILURES``; the
-    message is the kind."""
+    message is the kind. ``credits`` is the count the tool reported in a body it returned and
+    that could not be used, or None."""
 
-    def __init__(self, kind: str) -> None:
+    def __init__(self, kind: str, credits: object = None) -> None:
         if kind not in FAILURES:
             raise ValueError("not a failure kind")
         super().__init__(kind)
         self.kind = kind
+        self.credits = credits if _is_count(credits) else None
 
 
 @dataclass(frozen=True)
@@ -150,7 +152,8 @@ def search(query: str, runner: Runner = cli_runner) -> Found:
     data = body.get("data") if isinstance(body, dict) else None
     web = data.get("web") if isinstance(data, dict) else None
     if not isinstance(web, list):
-        raise SearchError("output")
+        raise SearchError("output", credits=body.get("creditsUsed") if isinstance(body, dict)
+                          else None)
     addresses: list[str] = []
     dropped = 0
     for result in web[:SEARCH_RESULTS]:

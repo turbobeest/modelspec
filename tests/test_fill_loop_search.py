@@ -250,6 +250,23 @@ def test_search_refuses_by_sendable(monkeypatch):
     assert fake.calls == []
 
 
+@pytest.mark.parametrize("credits, expected", [(100, 100), (0, 0), (None, None), (True, None),
+                                               ("7", None), (-1, None)])
+def test_an_unusable_body_carries_the_count_it_reported(credits, expected):
+    payload = {"success": True, "data": [], "creditsUsed": credits}
+    with pytest.raises(SearchError) as caught:
+        search("acme widget-7b", Fake(stdout=json.dumps(payload).encode()))
+    assert caught.value.kind == "output" and caught.value.credits == expected
+    assert str(caught.value) == "output"
+
+
+def test_a_search_error_with_no_body_has_no_count():
+    assert SearchError("timeout").credits is None
+    with pytest.raises(SearchError) as caught:
+        search("acme widget-7b", Fake(exit_code=1))
+    assert caught.value.credits is None
+
+
 def test_a_query_at_the_limit_runs():
     fake = Fake(stdout=_body(GOOD))
     search("x" * 500, fake)

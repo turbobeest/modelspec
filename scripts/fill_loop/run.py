@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from itertools import zip_longest
 from pathlib import Path
 
@@ -261,18 +261,22 @@ def _lock(state_dir: Path) -> Iterator[None]:
         os.close(fd)
 
 
-def _say(text: str) -> None:
-    print(f"fill loop: {text}", file=sys.stderr)
+def say(text: str) -> None:
+    """One line for a person on stderr. It never raises: a stderr that cannot be written must
+    not turn a charged run into one that reports nothing."""
+    with suppress(Exception):
+        print(f"fill loop: {text}", file=sys.stderr)
 
 
 def run_once(engine: Path, data: Path, state_dir: Path, *,
              clock: Callable[[], float] = time.monotonic,
              now: Callable[[], datetime] = _utc_now,
              runner: Runner = cli_runner, dry_run: bool = False) -> Summary:
-    """One bounded run. The day and the credit month are the UTC date of ``now()`` at the start;
-    each line's ``at`` is ``now()`` when it is written, never earlier than the start or the
-    line before. With ``dry_run`` nothing is searched, no runner is called and nothing is
-    written."""
+    """One bounded run. The wall clock ``now()`` is read once, at the start: the day and the
+    credit month are its UTC date, and each line's ``at`` is that start plus the time elapsed
+    on the monotonic ``clock`` since the start, so a wall clock that jumps either way cannot
+    date a charge in another month. With ``dry_run`` nothing is searched, no runner is called
+    and nothing is written."""
     start = clock()
     begun = now().astimezone(UTC)
     today, month = begun.date(), begun.strftime("%Y-%m")
@@ -295,28 +299,24 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
         placed = _place(prepared, lines, today)
         models, skipped = _plan(prepared, placed, lines, today)
         if skipped:
-            _say(f"{skipped} models skipped: their search words could not be made")
+            say(f"{skipped} models skipped: their search words could not be made")
         if dry_run:
             planned = sum(len(m.searches) for m in models)
-            _say(f"dry run: {planned} searches planned for {len(models)} models; "
+            say(f"dry run: {planned} searches planned for {len(models)} models; "
                  "nothing searched")
             return Summary(run, 0, 0, None, _counts(placed), skipped)
 
         month_charged = record.charged_in_month(lines, month)
         written: list[dict] = []
         searches, stopped, n = 0, None, 0
-        last = begun
         # The search whose started line is written and whose end is not, and what the tool
         # reported for it once it returned.
         open_search: dict | None = None
         reported: int | None = None
 
         def append(step: str, **fields: object) -> None:
-            nonlocal last
-            # A line's time never goes back before the start, so every charge falls in a
-            # month whose allowance was read.
-            last = max(last, now().astimezone(UTC))
-            line = {"schema": 1, "step": step, "at": _at(last), "run": run, **fields}
+            at = begun + timedelta(seconds=clock() - start)
+            line = {"schema": 1, "step": step, "at": _at(at), "run": run, **fields}
             record.append(data, line)
             written.append(line)
 
@@ -332,7 +332,7 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
                         append("registered", model=m.model, addresses=list(m.registered))
                     except record.RecordError:
                         skipped += 1
-                        _say("1 model skipped: its registered line was refused")
+                        say("1 model skipped: its registered line was refused")
                         continue
                 for rung, words in m.searches:
                     if clock() - start >= MAX_RUN_SECONDS:
@@ -349,7 +349,8 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
                     try:
                         found = search(words, runner)
                     except SearchError as err:
-                        append("search_failed", **common, failure=err.kind, credits=None)
+                        reported = err.credits
+                        append("search_failed", **common, failure=err.kind, credits=reported)
                         open_search, stopped = None, "search_failed"
                         break
                     reported = found.credits
@@ -379,23 +380,29 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
         except Exception as exc:
             # Whatever failed, the search in flight is closed with what the tool reported and
             # the run line is tried, so the record and the summary hold the charge.
+            unclosed = 0
             if open_search is not None:
-                with suppress(Exception):
+                try:
                     append("search_failed", **open_search, failure="output", credits=reported)
+                except Exception:
+                    # Only its started line is in the record: the summary still counts what
+                    # the tool reported for it.
+                    unclosed = max((reported or 0) - SEARCH_CHARGE, 0)
             try:
                 so_far_items = items_now()
             except Exception:
                 so_far_items = {name: 0 for name in STATES}
-            so_far = Summary(run, searches, _charged(written), stopped, so_far_items, skipped)
+            so_far = Summary(run, searches, _charged(written) + unclosed, "error",
+                             so_far_items, skipped)
             if not written or written[-1]["step"] != "run":
                 with suppress(Exception):
                     append("run", balance_before=balance_before, balance_after=None,
-                           charged=so_far.charged, searches=searches, stopped=stopped,
+                           charged=so_far.charged, searches=searches, stopped="error",
                            items=so_far_items)
             message = ("the record cannot be written"
                        if isinstance(exc, (record.RecordError, OSError))
                        else f"unexpected {type(exc).__name__}")
             raise NeedsPerson(message, so_far) from None
-        _say(f"{searches} searches, {charged} credits charged, "
+        say(f"{searches} searches, {charged} credits charged, "
              f"stopped: {stopped or 'no'}")
         return Summary(run, searches, charged, stopped, items, skipped)

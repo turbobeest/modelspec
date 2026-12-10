@@ -83,7 +83,8 @@ def test_append_then_read_round_trips_each_step(tmp_path):
     raw = (tmp_path / FILE).read_bytes()
     assert raw.endswith(b"\n") and raw.count(b"\n") == len(lines)
     assert FAILURES == ("missing", "timeout", "exit", "output")
-    assert STOPS == ("credits_run", "credits_month", "balance_floor", "time", "search_failed")
+    assert STOPS == ("credits_run", "credits_month", "balance_floor", "time", "search_failed",
+                     "error")
 
 
 def test_read_of_an_absent_file_is_empty(tmp_path):
@@ -315,6 +316,13 @@ def test_a_failed_line_without_credits_is_refused(tmp_path):
 def test_a_failed_lines_credits_of_the_wrong_type_is_refused(tmp_path, credits):
     with pytest.raises(RecordError, match="search_failed: credits"):
         append(tmp_path, failed(credits=credits))
+
+
+def test_a_run_line_may_say_it_ended_in_an_error(tmp_path):
+    line = {**base("run"), "balance_before": 900, "balance_after": None, "charged": 2,
+            "searches": 1, "stopped": "error", "items": {"to_search": 1}}
+    append(tmp_path, line)
+    assert read(tmp_path)[0]["stopped"] == "error"
 
 
 def test_a_line_that_appears_twice_counts_twice():

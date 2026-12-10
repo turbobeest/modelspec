@@ -27,7 +27,7 @@ from scripts.fill_loop.limits import SEARCH_MAX_AGE_DAYS
 FILE = "verification/fill-searches.jsonl"
 STEPS = ("registered", "search_started", "search_done", "search_failed", "run")
 FAILURES = ("missing", "timeout", "exit", "output")
-STOPS = ("credits_run", "credits_month", "balance_floor", "time", "search_failed")
+STOPS = ("credits_run", "credits_month", "balance_floor", "time", "search_failed", "error")
 
 _ADDRESS_KEYS = frozenset({"address", "host", "classed", "decision", "reason", "source_id"})
 _COMMON = {"schema": "schema", "step": "step", "at": "at", "run": "token"}

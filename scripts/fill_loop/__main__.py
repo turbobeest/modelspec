@@ -20,7 +20,7 @@ from pathlib import Path
 
 from scripts.fill_loop.build import private_build
 from scripts.fill_loop.config import load
-from scripts.fill_loop.run import Busy, NeedsPerson, run_once
+from scripts.fill_loop.run import Busy, NeedsPerson, run_once, say
 from scripts.fill_loop.search import cli_runner
 from scripts.fill_loop.states import STATES
 from scripts.fill_loop.worklist import ROWS, work_items
@@ -45,14 +45,10 @@ def _stdout_to_stderr() -> Iterator[None]:
         with redirect_stdout(sys.stderr):
             yield
     finally:
-        sys.stderr.flush()
+        with suppress(Exception):
+            sys.stderr.flush()
         os.dup2(saved, 1)
         os.close(saved)
-
-
-def _say(text: str) -> None:
-    with suppress(Exception):
-        print(f"fill loop: {text}", file=sys.stderr)
 
 
 def _emit(line: dict, code: int) -> int:
@@ -67,7 +63,7 @@ def _emit(line: dict, code: int) -> int:
             null = os.open(os.devnull, os.O_WRONLY)
             os.dup2(null, 1)
             os.close(null)
-        _say(f"needs a person: the output could not be written ({type(exc).__name__})")
+        say(f"needs a person: the output could not be written ({type(exc).__name__})")
         return NEEDS_PERSON
     return code
 
@@ -83,7 +79,7 @@ def _worklist(args) -> int:
         with _stdout_to_stderr(), private_build(ENGINE, args.data_dir, as_of=day) as built:
             items = work_items(built, load(ENGINE, built.registry))
     except Exception as exc:
-        _say(f"needs a person: the data does not build ({type(exc).__name__})")
+        say(f"needs a person: the data does not build ({type(exc).__name__})")
         return NEEDS_PERSON
     return _emit({"count": len(items),
                   "rows": {row: sum(item.row == row for item in items) for row in ROWS},
@@ -97,13 +93,13 @@ def _run(args) -> int:
             summary = run_once(ENGINE, args.data_dir, state, runner=cli_runner,
                                dry_run=args.dry_run)
     except Busy:
-        _say("another run holds the lock")
+        say("another run holds the lock")
         return _emit(_nothing_run(), BUSY)
     except NeedsPerson as exc:
-        _say(f"needs a person: {exc}")
+        say(f"needs a person: {exc}")
         return _emit(exc.summary.line() if exc.summary else _nothing_run(), NEEDS_PERSON)
     except Exception as exc:  # the message may hold private text: the type only
-        _say(f"needs a person: unexpected {type(exc).__name__}")
+        say(f"needs a person: unexpected {type(exc).__name__}")
         return _emit(_nothing_run(), NEEDS_PERSON)
     return _emit(summary.line(), NEEDS_PERSON if summary.stopped == "search_failed"
                  or summary.skipped else DONE)
@@ -121,11 +117,11 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--state-dir", type=Path,
                      help="where the lock lives (default: a directory under the system temp)")
     run.add_argument("--dry-run", action="store_true", help="search nothing, write nothing")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv)  # its own exits, 0 and 2, pass unchanged
     try:
         return _worklist(args) if args.command == "worklist" else _run(args)
-    except Exception as exc:  # every way out is 0, 2 or 4; the type only
-        _say(f"needs a person: unexpected {type(exc).__name__}")
+    except BaseException as exc:  # noqa: BLE001  (every way out is 0, 2 or 4; the type only)
+        say(f"needs a person: unexpected {type(exc).__name__}")
         return NEEDS_PERSON
 
 
