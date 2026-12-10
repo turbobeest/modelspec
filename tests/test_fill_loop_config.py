@@ -102,6 +102,21 @@ def _repeat(key):
     (_set(["not_applicable_skip"], "facets", ["model.unknown_fact"]), "the registry does not know"),
     (_set(["shared_hosts", 0], "lab_segments", 3), "lab_segments is 0, 1 or 2"),
     (_set(["shared_hosts", 0], "lab_segments", -1), "lab_segments is 0, 1 or 2"),
+    (_set(["shared_hosts", 0], "lab_segments", 1.0), "lab_segments is 0, 1 or 2"),
+    (_set(["shared_hosts", 0], "lab_segments", True), "lab_segments is 0, 1 or 2"),
+    (_set([], "schema_version", True), "schema_version must be 1"),
+    (_set([], "schema_version", 1.0), "schema_version must be 1"),
+    (lambda raw: raw.pop("never_paths"), "missing key never_paths"),
+    (lambda raw: _fact(raw, "model.context_window").update(searched="yes"),
+     "fact model.context_window: searched and read are true or false"),
+    (lambda raw: _fact(raw, "model.context_window").update(read="no"),
+     "fact model.context_window: searched and read are true or false"),
+    (_set([], "never_paths", "/blob/"), "never_paths is a list of strings"),
+    (_set(["rungs", 0], "id", ["model_page"]), "a rung's id is a string"),
+    (_set(["rungs", 0], "id", 7), "a rung's id is a string"),
+    (_set(["rungs", 0], "source_kind", 3), "rung model_page: source_kind is a string"),
+    (_set(["shared_hosts", 0], "host", ["huggingface.co"]), "a shared host's host is a string"),
+    (_set(["shared_hosts", 0], "host", 7), "a shared host's host is a string"),
 ])
 def test_parse_refuses(edit, message):
     with pytest.raises(cfg.ConfigError, match=message.replace("{", r"\{").replace("}", r"\}")):
@@ -127,6 +142,36 @@ def test_load_refuses_a_repeated_key(tmp_path):
     (tmp_path / cfg.PATH).write_text("schema_version: 1\nschema_version: 1\n")
     with pytest.raises(cfg.ConfigError, match="repeats a key"):
         cfg.load(tmp_path, default())
+
+
+@pytest.mark.parametrize("text", ["rungs: [\n", "schema_version: {1\n"])
+def test_load_refuses_a_file_that_is_not_yaml(tmp_path, text):
+    (tmp_path / "registry").mkdir()
+    (tmp_path / cfg.PATH).write_text(text)
+    with pytest.raises(cfg.ConfigError, match="cannot load"):
+        cfg.load(tmp_path, default())
+
+
+def test_load_refuses_a_missing_file(tmp_path):
+    with pytest.raises(cfg.ConfigError, match="cannot load"):
+        cfg.load(tmp_path, default())
+
+
+def test_load_refuses_a_file_that_is_not_text(tmp_path):
+    (tmp_path / "registry").mkdir()
+    (tmp_path / cfg.PATH).write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(cfg.ConfigError, match="cannot load"):
+        cfg.load(tmp_path, default())
+
+
+@pytest.mark.parametrize("table", ["rungs", "facts", "shared_hosts"])
+def test_the_tables_cannot_be_changed(table):
+    mapping = getattr(cfg.load(ROOT, default()), table)
+    key = next(iter(mapping))
+    with pytest.raises(TypeError):
+        mapping[key] = mapping[key]
+    with pytest.raises(TypeError):
+        del mapping[key]
 
 
 def _named(registry):

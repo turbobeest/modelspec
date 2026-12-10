@@ -10,7 +10,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
+
+import yaml
 
 from decision.registry import Registry, UnknownIdError
 
@@ -86,7 +89,8 @@ def parse(raw: object, registry: Registry) -> Config:
         errors.append(f"unknown keys {sorted(map(str, raw.keys() - _TOP))}")
     for key in sorted(_TOP - raw.keys()):
         errors.append(f"missing key {key}")
-    if "schema_version" in raw and raw["schema_version"] != 1:
+    if "schema_version" in raw and (type(raw["schema_version"]) is not int
+                                    or raw["schema_version"] != 1):
         errors.append("schema_version must be 1")
     if errors and not (_TOP <= raw.keys()):
         raise ConfigError("invalid " + PATH + ":\n  " + "\n  ".join(errors))
@@ -94,13 +98,19 @@ def parse(raw: object, registry: Registry) -> Config:
     rungs: dict[str, Rung] = {}
     for row in _rows(errors, raw, "rungs", _RUNG):
         rid, kind, query = row["id"], row["source_kind"], row["query"]
+        if not isinstance(rid, str):
+            errors.append("a rung's id is a string")
+            continue
         if rid in rungs:
             errors.append(f"rung {rid}: repeated")
+            continue
+        if not isinstance(kind, str):
+            errors.append(f"rung {rid}: source_kind is a string")
             continue
         if not isinstance(query, str) or "{name}" not in query:
             errors.append(f"rung {rid}: query holds {{name}}")
             query = str(query)
-        rungs[str(rid)] = Rung(str(rid), str(kind), query)
+        rungs[rid] = Rung(rid, kind, query)
 
     discovery = raw["discovery"]
     if not isinstance(discovery, str) or "{name}" not in discovery or "{lab}" not in discovery:
@@ -152,14 +162,16 @@ def parse(raw: object, registry: Registry) -> Config:
                 registry.facet(facet_id)
             except UnknownIdError:
                 errors.append(f"not_applicable_skip names {facet_id!r}, which the registry does not know")
-        skip = {(c, f) for c in classes if c in CLASS_BY_ID for f in skip_facets}
+        skip = {(c, f) for c in classes for f in skip_facets}
 
     hosts: dict[str, int] = {}
     for row in _rows(errors, raw, "shared_hosts", _HOST):
-        host, segments = str(row["host"]), row["lab_segments"]
-        if host in hosts:
+        host, segments = row["host"], row["lab_segments"]
+        if not isinstance(host, str):
+            errors.append("a shared host's host is a string")
+        elif host in hosts:
             errors.append(f"host {host}: repeated")
-        elif isinstance(segments, bool) or segments not in (0, 1, 2):
+        elif type(segments) is not int or segments not in (0, 1, 2):
             errors.append(f"host {host}: lab_segments is 0, 1 or 2")
         else:
             hosts[host] = segments
@@ -168,8 +180,9 @@ def parse(raw: object, registry: Registry) -> Config:
 
     if errors:
         raise ConfigError("invalid " + PATH + ":\n  " + "\n  ".join(errors))
-    return Config(rungs=rungs, discovery=discovery, facts=facts, skip=frozenset(skip),
-                  shared_hosts=hosts, never_paths=never_paths)
+    return Config(rungs=MappingProxyType(rungs), discovery=discovery,
+                  facts=MappingProxyType(facts), skip=frozenset(skip),
+                  shared_hosts=MappingProxyType(hosts), never_paths=never_paths)
 
 
 def load(root: Path, registry: Registry) -> Config:
@@ -180,4 +193,6 @@ def load(root: Path, registry: Registry) -> Config:
         raw = load_yaml_unique((Path(root) / PATH).read_text(encoding="utf-8"))
     except DuplicateKeyError:
         raise ConfigError(f"{PATH} repeats a key") from None
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise ConfigError(f"cannot load {PATH}: {exc}") from exc
     return parse(raw, registry)
