@@ -2928,7 +2928,8 @@ def build_spec() -> dict[str, Any]:
         ]},
         schema="ComparisonAccessRefused",
     )
-    comparison_unavailable["headers"] = copy.deepcopy(decision_unavailable["headers"])
+    # The three 503s share one headers object, which the YAML writes once and aliases.
+    comparison_unavailable["headers"] = decision_unavailable["headers"]
     model_comparison_unavailable = refused_by_access(
         "The verified snapshot or access store is unavailable. Retry later.",
         {"oneOf": [
@@ -2937,7 +2938,9 @@ def build_spec() -> dict[str, Any]:
         ]},
         schema="ModelComparisonAccessRefused",
     )
-    model_comparison_unavailable["headers"] = copy.deepcopy(decision_unavailable["headers"])
+    model_comparison_unavailable["headers"] = decision_unavailable["headers"]
+    hardware_fit_refused = {"application/json": {
+        "schema": {"$ref": "#/components/schemas/HardwareFitRefused"}}}
     decide_snapshot_headers = {
         "X-ModelSpec-Snapshot": {
             "description": "The verified snapshot that answered (MODEL-159).",
@@ -3440,9 +3443,9 @@ def build_spec() -> dict[str, Any]:
                             ),
                             "headers": decide_snapshot_headers,
                         },
+                        # One shared content object: the YAML writes it once and aliases it.
                         **{
-                            str(status): _json_body(description, {
-                                "$ref": "#/components/schemas/HardwareFitRefused"})
+                            str(status): {"description": description, "content": hardware_fit_refused}
                             for status, description in {
                                 400: "Invalid JSON, field types, or unknown request fields.",
                                 401: "A live API key is missing or invalid, even with access enforcement off.",

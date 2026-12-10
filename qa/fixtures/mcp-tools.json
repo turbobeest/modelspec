@@ -1,7 +1,7 @@
 {
   "source_hashes": {
     "api/worker/openapi.yaml":
-      "ddc52a661a8071f552e3de3b53e3b50da1f24e36cd1e921542984a480bb82237",
+      "2e5506a5c0c58e43e643b74dc77e1512bb7d7354325eb158404fa0c77a564574",
     "docs/agents.md":
       "ba45d1e97274ec948ec1d09f6ebe44d22f2b96c1120a2f1a1ff2d1d0e78db0c5",
     "docs/decision-contract.schema.json":
