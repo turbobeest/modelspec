@@ -12,7 +12,6 @@ from decision.registry import default
 from pipeline.data_source import DATA_PATHS
 from scripts.fill_loop import config as cfg
 from scripts.fill_loop import limits
-from tests.snapshot_records import registry_with_not_applicable
 
 ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = yaml.safe_load((ROOT / cfg.PATH).read_text(encoding="utf-8"))
