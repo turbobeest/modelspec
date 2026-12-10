@@ -1,6 +1,6 @@
 # ModelSpec agent guide
 
-Guide version: 1-9135abd62c344ffd.
+Guide version: 1-bdda537d409cf946.
 Canonical URL: https://modelspec.dev/agents.md
 Full API reference: https://modelspec.dev/openapi.yaml
 Coverage: https://modelspec.dev/api/coverage.json
@@ -160,6 +160,7 @@ Never add a gate or constraint the user didn't state. Relax only constraints the
 If `reading.omitted` reports truncation, use the complete answer.members and issues
 lists. These rules also apply when reading is absent: inspect answer, issues, and
 result evidence directly. `may_qualify` means a required fact is unknown, not a pass.
+A model is eliminated as not applicable when a condition names a fact that does not apply to its class; it never appears under may_qualify for that reason.
 `status=partial` is incomplete evidence. `no_match` is not a winner. No single leader
 is an answer: report the tie. Do not fall back to `rank`. An undetermined policy is
 not permission.

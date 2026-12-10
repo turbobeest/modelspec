@@ -1,13 +1,13 @@
 {
   "source_hashes": {
     "api/worker/openapi.yaml":
-      "bacea1467b13e136e65726ff5cbf90b51ad2c0ed569e49c96d6974e5791c6d2b",
+      "c1e936cbeffc0ccbe75afca27740fc9a76d7055c8f190ae1b4c1236f3a205a35",
     "docs/agents.md":
-      "dbdbad3f62fae2e1aa4c501765cde583c80e01d4f8fdd33c2d8e5e7b2776e146",
+      "4584728409efc26e0e263f3b27793d56d714ec315c169313db7ab26fc2287c86",
     "docs/decision-contract.schema.json":
       "95d2b142279e99f0b88a00f67f50b9ef200eb596d34ba591233a99b43a7ccb65",
     "mcp/src/agent-copy.json":
-      "650e4fbd502cc97191e1cec9118ed94e55721dcb2262cd07e18bb323e63bd00e",
+      "89b70f95215780a8994bbe469b5aa72abb4dd24557c0fb7ef2399a9281822bba",
     "mcp/src/server.ts":
       "d9fbc11bcea0af19748ad1289317d20311ebec2d823cb1381be5540bffe7fbde",
     "mcp/src/vocabulary.ts":
@@ -1641,7 +1641,7 @@
     },
     {
       "name": "compare_models",
-      "description": "What facts do 2 to 4 named models have? Returns sourced snapshot facts, offerings and evidence in caller order; unknowns stay null. Needs an API key (Authorization: Bearer). Costs 2 credits a call; $0.0053–$0.02 per credit by plan or pack (https://modelspec.dev/pricing/). It doesn't choose a model and does not rank. Proxies POST https://api.modelspec.dev/v1/compare-models with {models: [...]} at most 16 KB.",
+      "description": "What facts do 2 to 4 named models have? Returns sourced snapshot facts, offerings and evidence in caller order; unknowns stay null. A fact that does not apply to a model's class has state not_applicable and a reason, never a value. Needs an API key (Authorization: Bearer). Costs 2 credits a call; $0.0053–$0.02 per credit by plan or pack (https://modelspec.dev/pricing/). It doesn't choose a model and does not rank. Proxies POST https://api.modelspec.dev/v1/compare-models with {models: [...]} at most 16 KB.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {

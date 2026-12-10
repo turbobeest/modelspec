@@ -573,6 +573,7 @@ quality on the user's exact prompt. Replace the example hardware ID with the use
 If `reading.omitted` reports truncation, use the complete answer.members and issues
 lists. These rules also apply when reading is absent: inspect answer, issues, and
 result evidence directly. `may_qualify` means a required fact is unknown, not a pass.
+A model is eliminated as not applicable when a condition names a fact that does not apply to its class; it never appears under may_qualify for that reason.
 `status=partial` is incomplete evidence. `no_match` is not a winner. No single leader
 is an answer: report the tie. Do not fall back to `rank`. An undetermined policy is
 not permission.
@@ -743,6 +744,7 @@ def copy(tiers: dict[str, Any] | None = None) -> dict[str, Any]:
         "compare_models": (
             "What facts do 2 to 4 named models have? "
             "Returns sourced snapshot facts, offerings and evidence in caller order; unknowns stay null. "
+            "A fact that does not apply to a model's class has state not_applicable and a reason, never a value. "
             f"{price([w['decide.full']], tiers)} "
             "It doesn't choose a model and does not rank. "
             f"Proxies POST {API}/v1/compare-models with {{models: [...]}} "
