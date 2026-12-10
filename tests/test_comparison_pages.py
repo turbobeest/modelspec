@@ -286,7 +286,7 @@ def test_evidence_as_of_is_the_newest_corpus_evidence_date():
 
 
 def test_a_fact_that_does_not_apply_shows_its_reason_and_is_not_missing(example):
-    from decision.not_applicable import comparison_text
+    from decision.not_applicable import comparison_heading, comparison_text
     from pipeline.comparison_pages import comparison_page
 
     sentence = "this kind of model returns vectors or scores, not generated text"
@@ -299,6 +299,7 @@ def test_a_fact_that_does_not_apply_shows_its_reason_and_is_not_missing(example)
     raw = comparison_page(template, decision, comparison, DAY)
     visible = Page(raw).visible
     assert comparison_text(sentence) in visible
+    assert comparison_heading("lab/z-leader") in visible
     assert "feature.tool_calling: not_applicable" not in visible
     # the unknown fact is still missing, the other is not
     assert "model.release_date" in visible

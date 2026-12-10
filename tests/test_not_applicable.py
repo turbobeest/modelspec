@@ -10,6 +10,7 @@ from decision import registry as registry_module
 from decision.filter import strip_unverified_condition
 from decision.not_applicable import (
     NO_REASON_RECORDED,
+    comparison_heading,
     comparison_text,
     elimination_suffix,
     objective_cannot_rank,
@@ -73,6 +74,7 @@ def test_the_three_texts_are_exact():
         "Tool calling does not apply to this model, so it earned no credit for that preference.")
     assert comparison_text(SENTENCE) == (
         "Not applicable: this kind of model returns vectors or scores, not generated text.")
+    assert comparison_heading("lab/embed") == "Facts that do not apply to lab/embed"
 
 
 def test_stripping_returns_the_bare_condition():

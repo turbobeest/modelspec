@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from decision.fact_state import does_not_apply, has_value
-from decision.not_applicable import comparison_text
+from decision.not_applicable import comparison_heading, comparison_text
 from decision.model_comparison import collect_models
 from pipeline import build, render as r
 
@@ -202,7 +202,7 @@ def comparison_page(template: dict, decision: dict, comparison: dict, as_of: dat
                  + _missing(model, entries.get(model["model"])))
         shown = _not_applicable(model, entries.get(model["model"]))
         if shown:
-            body += f'<h3>Facts that do not apply to {r.esc(names[model["model"]])}</h3>' + shown
+            body += f'<h3>{r.esc(comparison_heading(names[model["model"]]))}</h3>' + shown
     body += (f'<h2>What this template teaches</h2><p>{r.esc(template["teaches"])}</p>'
              f'<p>Decision <code>{r.esc(decision["decision_id"])}</code> on public snapshot '
              f'<code>{r.esc(decision["snapshot"])}</code>.</p>'

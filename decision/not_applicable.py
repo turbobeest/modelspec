@@ -66,6 +66,11 @@ def comparison_text(sentence: str) -> str:
     return f"Not applicable: {sentence}."
 
 
+def comparison_heading(model: str) -> str:
+    """The comparison page heading over the facts that do not apply to ``model``."""
+    return f"Facts that do not apply to {model}"
+
+
 def why_not_text(label: str, model: str, sentence: str, class_id: str | None,
                  condition: str) -> str:
     """Why ``model`` left a decision on a condition whose fact does not apply to it.
