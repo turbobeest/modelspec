@@ -886,3 +886,53 @@ def test_the_html_report_says_a_fact_does_not_apply_and_never_unknown(na_index):
     assert f"<p>{OUTPUT}: {not_applicable}; normalised value 0 dimensionless;" in html
     assert f"<p>{OUTPUT}: {not_applicable}</p>" in html
     assert f"{OUTPUT}: unknown" not in html
+
+
+def test_an_offering_is_eliminated_with_the_same_words_as_its_models_other_offering(
+        na_built, monkeypatch, tmp_path):
+    """Review Focus 1, on a model sold through two offerings."""
+    from tests.snapshot_records import offering
+
+    registry, _ = na_built
+    inputs = not_applicable_inputs()
+    inputs.offerings.append(offering(EMBED, "fireworks-ai", price=1.5))
+    index = loaded_inputs(inputs, registry=registry)
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    decision = na_decide(index, where=["feature.tool_calling = true"],
+                         optimize={"max": "model.context_window"})
+    (group,) = [group for group in decision.eliminated.model_groups if group.model == EMBED]
+    assert sorted(row.offering.provider for row in group.offerings) == ["fireworks-ai", "sambanova"]
+    assert {row.condition for row in group.offerings} == {
+        "feature.tool_calling = true" + TOOLS_SUFFIX}
+    assert [row.not_applicable for row in group.offerings] == [[TOOLS], [TOOLS]]
+
+
+def test_an_objective_with_no_ranking_fact_refuses_a_removed_row():
+    from types import SimpleNamespace
+
+    from decision.contract import Objective
+    from decision.explain import objective_eliminations
+
+    ordered = SimpleNamespace(not_applicable=((EMBED, OUTPUT),))
+    with pytest.raises(ValueError, match="ranks on no single fact"):
+        objective_eliminations(Objective(weights={OUTPUT: 1.0}), ordered)
+
+
+def test_the_objective_step_is_told_from_a_gates_step(na_index):
+    from decision.explain import is_objective_condition
+
+    decision = na_decide(na_index, "summary", where=["offering.price.input <= 2"],
+                         optimize={"max": OUTPUT})
+    gate, objective = decision.eliminated.funnel
+    assert not is_objective_condition(gate.condition)
+    assert is_objective_condition(objective.condition)
+    assert not is_objective_condition("max_output(x) = 1")
+
+
+def test_a_relaxation_admits_no_row_the_objective_cannot_rank(na_index):
+    decision = na_decide(na_index, optimize={"max": OUTPUT},
+                         where=["offering.price.input <= 1", "model.context_window >= 999999"])
+    costs = {cost.condition: cost.admits for cost in decision.constraint_costs}
+    assert costs == {"offering.price.input <= 1": 0, "model.context_window >= 999999": 0}
+    rerun = na_decide(na_index, where=["offering.price.input <= 1"], optimize={"max": OUTPUT})
+    assert rerun.results == []

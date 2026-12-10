@@ -198,3 +198,23 @@ def test_why_not_cannot_be_combined_with_compare_to(tmp_path, snapshot_bytes):
     assert result.exit_code == 1
     error = json.loads(result.stderr)["error"]
     assert error["code"] == "decision_failed" and "--compare-to" in error["message"]
+
+
+def test_why_not_names_the_class_to_scope_a_condition_that_does_not_apply(tmp_path, monkeypatch):
+    from decision import registry as registry_module
+    from tests.snapshot_records import (
+        NA_SENTENCE,
+        not_applicable_inputs,
+        not_applicable_registry,
+    )
+
+    registry = not_applicable_registry(tmp_path / "registry")
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    snapshot = build_snapshot(not_applicable_inputs(), registry=registry).to_bytes(key=KEY)
+    spec = {"spec_version": 1, "where": ["feature.tool_calling = true"],
+            "optimize": {"min": "offering.price.input"}}
+    result = run(tmp_path, snapshot, "--why-not", "lab/embed", "--json", spec=spec)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["why_not"]["summary"] == (
+        f"Tool calling does not apply to lab/embed: {NA_SENTENCE}. Drop the condition, or scope "
+        "it with any(model.class = vectoriser; feature.tool_calling = true).")

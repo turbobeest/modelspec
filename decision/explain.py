@@ -16,7 +16,12 @@ from decision.contract import (
 )
 from decision.credit import credit_text, is_epoch_url
 from decision.fact_state import does_not_apply, has_value
-from decision.not_applicable import comparison_text, elimination_suffix, reason_for
+from decision.not_applicable import (
+    comparison_text,
+    elimination_suffix,
+    objective_cannot_rank,
+    reason_for,
+)
 from decision.refinements import is_refinement_key, split_dimension
 from decision.regions import guarantees_countries, no_guarantee_reason
 from decision.filter import Elimination, UNVERIFIED_MAY_QUALIFY, governance_unverified_suffix
@@ -134,6 +139,17 @@ def not_applicable_facets(snapshot, cid, facets):
     return found
 
 
+#: The directions an objective's elimination and funnel step open with.
+_OBJECTIVE_DIRECTIONS = ("max", "min")
+
+
+def is_objective_condition(text):
+    """True when ``text`` is an objective's, as ``objective_eliminations`` writes it,
+    not a gate's."""
+    direction, _, facet_id = text.partition(" ")
+    return direction in _OBJECTIVE_DIRECTIONS and bool(facet_id) and " " not in facet_id
+
+
 def objective_eliminations(objective, ordered):
     """The rows ``max``, ``min`` or the first lexicographic step removed because its fact
     does not apply, as eliminations whose condition is that objective."""
@@ -143,6 +159,8 @@ def objective_eliminations(objective, ordered):
         direction = "max" if objective.max else "min"
     elif objective.lexicographic:
         direction = "max" if objective.lexicographic[0].max else "min"
+    else:
+        raise ValueError("an objective that ranks on no single fact removed a row")
     return tuple(
         Elimination(candidate=cid, _condition=f"{direction} {facet_id}", value=None,
                     threshold=None, facet=facet_id, not_applicable=True)
@@ -745,6 +763,7 @@ def _alternatives(decision, resolved, snapshot, filtered, ordered, selectors, do
         return min(values) if dimension.startswith("-") else max(values)
 
     candidate_near_misses = {}
+    unrankable = objective_cannot_rank(snapshot, resolved.spec.optimize)
     for i, condition in enumerate(resolved.conditions):
         if condition.soft is not None:
             continue
@@ -771,7 +790,7 @@ def _alternatives(decision, resolved, snapshot, filtered, ordered, selectors, do
         decision.constraint_costs.append(
             ConstraintCost(
                 condition=text,
-                admits=len(set(relaxed.feasible) - set(filtered.feasible)),
+                admits=len(set(relaxed.feasible) - set(filtered.feasible) - unrankable),
                 gain={d: g for d, g in gains.items() if not is_refinement_key(d)},
                 refinement_gains=[
                     RefinementGain(dimension=parent, refinement=refinement, gain=g)

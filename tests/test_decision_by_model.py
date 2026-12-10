@@ -418,3 +418,42 @@ def test_an_eliminated_row_lists_the_fact_its_condition_names(na_index):
     (embed,) = next(row for row in decision.by_model if row.model == EMBED).offerings
     assert embed.status == "eliminated"
     assert embed.not_applicable_facets == [NotApplicableFacet(facet=TOOLS, reason=NA_SENTENCE)]
+
+
+# ── why_not for a fact that does not apply (MODEL-639) ──────────────────────
+
+WHY_NOT_TOOLS = (f"Tool calling does not apply to lab/embed: {NA_SENTENCE}. Drop the condition")
+NA_ADVICE = ("verif", "unknown(", "research", "wait")
+
+
+def test_why_not_a_condition_that_does_not_apply_offers_to_drop_or_scope_it(na_index):
+    decision = na_decide(na_index, "full", where=["feature.tool_calling = true"],
+                         optimize={"min": "offering.price.input"})
+    answer = why_not(decision, EMBED, snapshot=na_index)
+    assert answer.verdict == "eliminated"
+    assert answer.summary == (
+        f"{WHY_NOT_TOOLS}, or scope it with any(model.class = vectoriser; "
+        "feature.tool_calling = true).")
+    (failed,) = answer.failed
+    assert failed.condition.startswith("feature.tool_calling = true; Tool calling does not apply")
+    assert not any(word in answer.summary for word in NA_ADVICE)
+    assert why_not(decision, EMBED).summary == f"{WHY_NOT_TOOLS}."
+
+
+def test_why_not_a_model_the_objective_removed_names_the_objective(na_index):
+    decision = na_decide(na_index, "full", optimize={"max": OUTPUT})
+    expected = (f"Maximum output tokens does not apply to lab/embed: {NA_SENTENCE}. "
+                "The objective max model.max_output_tokens cannot rank it.")
+    for answer in (why_not(decision, EMBED, snapshot=na_index), why_not(decision, EMBED)):
+        assert answer.verdict == "eliminated"
+        assert answer.summary == expected
+        assert "failed" not in answer.summary
+        assert answer.constraint_costs == []
+
+
+def test_why_not_a_plain_failure_is_worded_as_before(na_index):
+    decision = na_decide(na_index, "full", where=["feature.tool_calling = true"],
+                         optimize={"min": "offering.price.input"})
+    answer = why_not(decision, "lab/beta", snapshot=na_index)
+    assert answer.summary.startswith(
+        "lab/beta was eliminated: it failed feature.tool_calling = true")

@@ -2088,3 +2088,67 @@ def test_unchecked_needs_say_whether_any_requirement_was_applied() -> None:
     bare_text, bare_mentions = summarize(answered, None)
     assert bare_text == "ModelSpec's answer is lab/a."
     assert bare_mentions == []
+
+
+# ── an objective that applies to none of the remaining models (MODEL-639) ───
+
+NO_APPLICABLE = "The objective applies to none of the remaining models"
+
+
+def _objective_removed_every_row(**overrides) -> Decision:
+    return _decision(**{
+        "status": "no_feasible", "results": [], "answer": None,
+        "relax": ["the objective applies to none of the remaining models"],
+        "eliminated": {"funnel": [
+            {"condition": "offering.price.input <= 1", "before": 3, "after": 1},
+            {"condition": "max model.max_output_tokens", "before": 1, "after": 0},
+        ]},
+        **overrides,
+    })
+
+
+def test_the_objective_step_is_not_read_as_the_gates_excluding_everyone() -> None:
+    """The funnel's last step is the objective's; the gates left one candidate."""
+    text, _mentions = summarize(_objective_removed_every_row(), None)
+    assert f"{NO_APPLICABLE}, so ModelSpec cannot order them." in text
+    assert "exclude every model" not in text
+
+
+def test_an_objective_that_applies_to_none_is_named_and_never_called_missing() -> None:
+    spec = _spec(where=["offering.price.input <= 1"], optimize={"max": "model.max_output_tokens"})
+    expected = f"{NO_APPLICABLE} (model.max_output_tokens), so ModelSpec cannot order them."
+    for decision, feasible in ((_objective_removed_every_row(), None),
+                               (_objective_removed_every_row(explain="none",
+                                                             eliminated={"funnel": []}), None),
+                               (_objective_removed_every_row(explain="none",
+                                                             eliminated={"funnel": []}), 1)):
+        text, mentions = summarize(decision, spec, feasible=feasible)
+        assert f"{NO_FEASIBLE} {expected} " in text
+        assert "complete values" not in text
+        assert "exclude every model" not in text
+        assert not any(word in text for word in ("verif", "unknown(", "lacks"))
+        assert "the objective applies to none" not in " ".join(mentions)
+
+
+@pytest.mark.parametrize("level", ["none", "summary", "full"])
+def test_the_engines_decision_says_the_objective_applies_to_none(tmp_path, monkeypatch, level):
+    from decision import registry as registry_module
+    from decision.engine import decide
+    from decision.registry import facet as facets
+    from tests.snapshot_records import (
+        loaded_inputs,
+        not_applicable_inputs,
+        not_applicable_registry,
+    )
+
+    registry = not_applicable_registry(tmp_path)
+    index = loaded_inputs(not_applicable_inputs(), registry=registry)
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    spec = parse_spec({"spec_version": 1, "where": ["offering.price.input <= 1"],
+                       "optimize": {"max": "model.max_output_tokens"}, "explain": level},
+                      facets=facets)
+    decision = decide(spec, index, facets=facets)
+    for given in (spec, None):
+        text, _mentions = summarize(decision, given)
+        assert NO_APPLICABLE in text
+        assert "exclude every model" not in text

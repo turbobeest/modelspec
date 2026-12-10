@@ -623,7 +623,7 @@ def decide(
     if why_not is not None:
         from decision.why_not import why_not as answer_why_not
 
-        answer = answer_why_not(result, why_not)
+        answer = answer_why_not(result, why_not, snapshot=index)
         if as_json:
             typer.echo(json.dumps(
                 {"contract_version": contract.CONTRACT_VERSION, "command": "decide",

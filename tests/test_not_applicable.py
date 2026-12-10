@@ -12,17 +12,24 @@ from decision.not_applicable import (
     NO_REASON_RECORDED,
     comparison_text,
     elimination_suffix,
+    objective_cannot_rank,
     preference_text,
     reason_for,
     rule_class,
+    rule_class_of,
     signals_disagree,
+    why_not_objective_text,
+    why_not_text,
 )
 from decision.snapshot import FactValue, SnapshotInputs, build_snapshot, load_snapshot_bytes
 from tests.snapshot_records import (
     SOURCES,
     embedding_model,
     fact,
+    loaded_inputs,
     model,
+    not_applicable_inputs,
+    not_applicable_registry,
     offering,
     registry_with_not_applicable,
 )
@@ -154,3 +161,78 @@ def test_the_fixed_sentence_when_the_models_class_is_not_known(fixture_registry,
     assert reason_for(index, EMBED, TOOLS) == NO_REASON_RECORDED
     assert reason_for(index, EMBED_OFFERING, TOOLS) == NO_REASON_RECORDED
     assert reason_for(index, EMBED, "model.context_window") is None
+
+
+# ── advice (MODEL-639) ──────────────────────────────────────────────────────
+
+
+def test_the_why_not_text_scopes_the_condition_only_with_a_class():
+    condition = "feature.tool_calling = true"
+    assert why_not_text(LABEL, EMBED, SENTENCE, "vectoriser", condition) == (
+        "Tool calling does not apply to lab/embed: this kind of model returns vectors or "
+        "scores, not generated text. Drop the condition, or scope it with "
+        "any(model.class = vectoriser; feature.tool_calling = true).")
+    assert why_not_text(LABEL, EMBED, SENTENCE, None, condition) == (
+        "Tool calling does not apply to lab/embed: this kind of model returns vectors or "
+        "scores, not generated text. Drop the condition.")
+
+
+def test_the_why_not_text_for_an_objective_names_it_and_advises_no_research():
+    text = why_not_objective_text("Maximum output tokens", EMBED, SENTENCE,
+                                  "max model.max_output_tokens")
+    assert text == (
+        "Maximum output tokens does not apply to lab/embed: this kind of model returns vectors "
+        "or scores, not generated text. The objective max model.max_output_tokens cannot rank it.")
+    assert not any(word in text for word in ("verif", "unknown(", "wait", "research"))
+
+
+def test_the_rule_class_is_the_one_the_build_used(fixture_registry):
+    assert rule_class_of(fixture_registry, EMBED) == "vectoriser"
+    assert rule_class_of(fixture_registry, EMBED_OFFERING) == "vectoriser"
+    assert rule_class_of(fixture_registry, "lab/alpha") is None
+    assert rule_class_of(_ClasslessIndex(fixture_registry, FactValue(state="unknown")),
+                         EMBED) is None
+
+
+@pytest.fixture(scope="module")
+def lineup(tmp_path_factory):
+    """Two text models and the embedding model, with and without the fixture rules."""
+    registry = not_applicable_registry(tmp_path_factory.mktemp("lineup"))
+    return (loaded_inputs(not_applicable_inputs(), registry=registry),
+            loaded_inputs(not_applicable_inputs()))
+
+
+@pytest.mark.parametrize(("objective", "removes"), [
+    ({"max": "model.max_output_tokens"}, True),
+    ({"min": "model.max_output_tokens"}, True),
+    ({"lexicographic": [{"min": "model.max_output_tokens"}, {"max": "model.context_window"}]},
+     True),
+    ({"lexicographic": [{"max": "model.context_window"}, {"max": "model.max_output_tokens"}]},
+     False),
+    ({"max": "model.context_window"}, False),
+    ({"weights": {"model.max_output_tokens": 0.5, "-offering.price.input": 0.5}}, False),
+    ({"pareto": ["model.max_output_tokens", "-offering.price.input"]}, False),
+], ids=["max", "min", "lexicographic-first", "lexicographic-later", "applies", "weights",
+        "pareto"])
+def test_the_rows_the_objective_cannot_rank_are_the_ones_the_optimiser_removes(
+        lineup, objective, removes):
+    from decision.contract import Objective
+    from decision.optimise import optimise
+
+    index, _ = lineup
+    parsed = Objective.model_validate(objective)
+    removed = {cid for cid, _ in optimise(index, index.candidates(), parsed).not_applicable}
+    assert removed == ({EMBED, EMBED_OFFERING} if removes else set())
+    assert objective_cannot_rank(index, parsed) == removed
+
+
+def test_with_no_fact_in_the_state_no_row_is_read(lineup, monkeypatch):
+    from decision.contract import Objective
+
+    _, shipped = lineup
+
+    def refuse(cid, facet_id):
+        raise AssertionError("a row was read")
+
+    monkeypatch.setattr(shipped, "fact", refuse)
+    assert objective_cannot_rank(shipped, Objective(max="model.max_output_tokens")) == frozenset()
