@@ -1,0 +1,183 @@
+"""The fill loop's vocabulary: ``registry/fill-loop.yaml``, read and checked (MODEL-645).
+
+The file names the rungs of pages to look for, each fact's ladder of rungs and its two
+switches, the (class, facet) pairs the loop skips, and the hosts that several labs share.
+``parse`` collects every problem and raises one ``ConfigError``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from decision.registry import Registry, UnknownIdError
+
+PATH = "registry/fill-loop.yaml"
+_TOP = frozenset({"schema_version", "rungs", "discovery", "facts", "not_applicable_skip",
+                  "shared_hosts", "never_paths"})
+_RUNG = frozenset({"id", "source_kind", "query"})
+_FACT = frozenset({"facet", "searched", "read", "ladder"})
+_SKIP = frozenset({"classes", "facets"})
+_HOST = frozenset({"host", "lab_segments"})
+
+
+class ConfigError(ValueError):
+    """``registry/fill-loop.yaml`` breaks one of its rules."""
+
+
+@dataclass(frozen=True)
+class Rung:
+    id: str
+    source_kind: str
+    query: str  # holds {name}
+
+
+@dataclass(frozen=True)
+class FactScope:
+    facet: str
+    searched: bool
+    read: bool
+    ladder: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Config:
+    rungs: Mapping[str, Rung]
+    discovery: str  # holds {name} and {lab}
+    facts: Mapping[str, FactScope]
+    skip: frozenset[tuple[str, str]]  # (class id, facet id)
+    shared_hosts: Mapping[str, int]  # host -> path segments a lab owns; 0 = none
+    never_paths: tuple[str, ...]
+
+
+def _rows(errors: list[str], raw: Mapping, key: str, keys: frozenset[str]) -> list[Mapping]:
+    value = raw.get(key)
+    if not isinstance(value, list):
+        errors.append(f"{key} is a list")
+        return []
+    rows: list[Mapping] = []
+    for n, row in enumerate(value, 1):
+        if not isinstance(row, Mapping):
+            errors.append(f"{key} {n}: not a mapping")
+        elif row.keys() - keys:
+            errors.append(f"{key} {n}: unknown keys {sorted(map(str, row.keys() - keys))}")
+        elif keys - row.keys():
+            errors.append(f"{key} {n}: missing keys {sorted(keys - row.keys())}")
+        else:
+            rows.append(row)
+    return rows
+
+
+def _strings(errors: list[str], where: str, value: Any) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        errors.append(f"{where} is a list of strings")
+        return ()
+    return tuple(value)
+
+
+def parse(raw: object, registry: Registry) -> Config:
+    """Validate the file's parsed content against ``registry`` and return its config."""
+    if not isinstance(raw, Mapping):
+        raise ConfigError("the file is a mapping")
+    errors: list[str] = []
+    if raw.keys() - _TOP:
+        errors.append(f"unknown keys {sorted(map(str, raw.keys() - _TOP))}")
+    for key in sorted(_TOP - raw.keys()):
+        errors.append(f"missing key {key}")
+    if "schema_version" in raw and raw["schema_version"] != 1:
+        errors.append("schema_version must be 1")
+    if errors and not (_TOP <= raw.keys()):
+        raise ConfigError("invalid " + PATH + ":\n  " + "\n  ".join(errors))
+
+    rungs: dict[str, Rung] = {}
+    for row in _rows(errors, raw, "rungs", _RUNG):
+        rid, kind, query = row["id"], row["source_kind"], row["query"]
+        if rid in rungs:
+            errors.append(f"rung {rid}: repeated")
+            continue
+        if not isinstance(query, str) or "{name}" not in query:
+            errors.append(f"rung {rid}: query holds {{name}}")
+            query = str(query)
+        rungs[str(rid)] = Rung(str(rid), str(kind), query)
+
+    discovery = raw["discovery"]
+    if not isinstance(discovery, str) or "{name}" not in discovery or "{lab}" not in discovery:
+        errors.append("discovery holds {name} and {lab}")
+
+    from api.classes import CLASS_BY_ID
+
+    facts: dict[str, FactScope] = {}
+    for row in _rows(errors, raw, "facts", _FACT):
+        fid = str(row["facet"])
+        searched, read = row["searched"], row["read"]
+        if fid in facts:
+            errors.append(f"fact {fid}: repeated")
+            continue
+        if not isinstance(searched, bool) or not isinstance(read, bool):
+            errors.append(f"fact {fid}: searched and read are true or false")
+            continue
+        ladder = _strings(errors, f"fact {fid}: ladder", row["ladder"])
+        if read and not searched:
+            errors.append(f"fact {fid}: read is true while searched is false")
+        if searched and not ladder:
+            errors.append(f"fact {fid}: a searched fact has a ladder")
+        try:
+            facet = registry.facet(fid)
+        except UnknownIdError:
+            errors.append(f"fact {fid}: the registry does not know the facet")
+            facet = None
+        if facet is not None and facet.computed_by is not None:
+            errors.append(f"fact {fid}: a computed facet has nothing to find")
+        for rung_id in ladder:
+            if rung_id not in rungs:
+                errors.append(f"fact {fid}: ladder names undefined rung {rung_id}")
+            elif facet is not None and rungs[rung_id].source_kind not in facet.permitted_source_kinds:
+                errors.append(f"fact {fid}: rung {rung_id} has a source_kind the facet does not permit")
+        facts[fid] = FactScope(fid, searched, read, ladder)
+
+    skip: set[tuple[str, str]] = set()
+    skip_raw = raw["not_applicable_skip"]
+    if not isinstance(skip_raw, Mapping) or skip_raw.keys() - _SKIP or _SKIP - skip_raw.keys():
+        errors.append(f"not_applicable_skip holds exactly the keys {sorted(_SKIP)}")
+    else:
+        classes = _strings(errors, "not_applicable_skip classes", skip_raw["classes"])
+        skip_facets = _strings(errors, "not_applicable_skip facets", skip_raw["facets"])
+        for class_id in classes:
+            if class_id not in CLASS_BY_ID:
+                errors.append(f"not_applicable_skip names {class_id!r}, which is not a model class")
+        for facet_id in skip_facets:
+            try:
+                registry.facet(facet_id)
+            except UnknownIdError:
+                errors.append(f"not_applicable_skip names {facet_id!r}, which the registry does not know")
+        skip = {(c, f) for c in classes if c in CLASS_BY_ID for f in skip_facets}
+
+    hosts: dict[str, int] = {}
+    for row in _rows(errors, raw, "shared_hosts", _HOST):
+        host, segments = str(row["host"]), row["lab_segments"]
+        if host in hosts:
+            errors.append(f"host {host}: repeated")
+        elif isinstance(segments, bool) or segments not in (0, 1, 2):
+            errors.append(f"host {host}: lab_segments is 0, 1 or 2")
+        else:
+            hosts[host] = segments
+
+    never_paths = _strings(errors, "never_paths", raw["never_paths"])
+
+    if errors:
+        raise ConfigError("invalid " + PATH + ":\n  " + "\n  ".join(errors))
+    return Config(rungs=rungs, discovery=discovery, facts=facts, skip=frozenset(skip),
+                  shared_hosts=hosts, never_paths=never_paths)
+
+
+def load(root: Path, registry: Registry) -> Config:
+    """The repository's config."""
+    from schema.yaml_loader import DuplicateKeyError, load_yaml_unique
+
+    try:
+        raw = load_yaml_unique((Path(root) / PATH).read_text(encoding="utf-8"))
+    except DuplicateKeyError:
+        raise ConfigError(f"{PATH} repeats a key") from None
+    return parse(raw, registry)
