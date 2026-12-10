@@ -30,7 +30,7 @@ CLASSED = frozenset({"docs.acme.example"})
 def config(ladder=("model_page",), searched=True):
     facts = {FACET: FactScope(FACET, searched, False, tuple(ladder))}
     return Config(rungs={r.id: r for r in (PAGE, BLOG)}, discovery='"{name}" {lab}',
-                  facts=facts, skip=frozenset(), shared_hosts=MappingProxyType({}),
+                  facts=facts, shared_hosts=MappingProxyType({}),
                   never_paths=())
 
 

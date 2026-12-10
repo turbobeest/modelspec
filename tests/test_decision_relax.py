@@ -986,3 +986,36 @@ def test_without_the_state_the_same_request_is_relaxed_as_before(na_built):
         ("model.context_window >= 999999", 1)]
     assert {cost.condition: cost.admits for cost in decision.constraint_costs} == {
         "offering.price.input <= 1": 0, "model.context_window >= 999999": 1}
+
+
+def test_binding_constraint_names_the_emptying_condition_only_when_admits_allows_it(na_index):
+    from decision.filter import FunnelCount, apply
+    from decision.not_applicable import objective_cannot_rank
+    from decision.relax import admits_rankable, binding_constraint
+    from decision.resolve import resolve
+
+    floor = "model.context_window >= 999999"
+    (cond,) = _resolved([floor]).conditions
+    funnel = (FunnelCount(cond, 3, 0, 0, 3, 0, 3, 0, 0, 0),)
+    assert binding_constraint(funnel, frozenset()) == floor
+    asked = []
+    assert binding_constraint(funnel, frozenset(),
+                              admits=lambda c: asked.append(c) or True) == floor
+    assert asked == [cond] and asked[0] is cond
+    assert binding_constraint(funnel, frozenset(), admits=lambda c: False) is None
+
+    def named(where):
+        spec = parse_spec({"spec_version": 1, "where": where,
+                           "optimize": {"max": NA_OUTPUT}}, facets=facets)
+        resolved = resolve(spec)
+        unrankable = objective_cannot_rank(na_index, spec.optimize)
+        assert unrankable
+        return binding_constraint(
+            apply(resolved, na_index).funnel, frozenset(),
+            admits=lambda c: admits_rankable(resolved, na_index, None, unrankable, c))
+
+    # Removing the condition admits only the embedding model: it is refused.
+    assert named(["offering.price.input <= 1", "model.context_window >= 999999"]) is None
+    # Removing the condition admits nothing: the condition is named.
+    assert named(["model.context_window >= 999999", "model.context_window >= 9999999"]) == (
+        "model.context_window >= 999999")

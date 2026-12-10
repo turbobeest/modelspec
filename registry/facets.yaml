@@ -43,7 +43,8 @@
 #                           computed_by facet): a map of model class id to the
 #                           sentence saying why the fact cannot exist for that
 #                           class. The sentence is 1 to 120 characters, one line,
-#                           starts in lower case and has no final full stop.
+#                           no leading or trailing whitespace, starts in lower
+#                           case and has no final full stop.
 #                           Absent (the default): the fact can exist for every
 #                           class (MODEL-638).
 #   proof                   optional, model facets only (not an identity facet,
@@ -383,6 +384,9 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation, lab_announcement]
+    not_applicable_to:
+      vectoriser: this kind of model returns vectors or scores, not generated text
+      orderer: this kind of model returns vectors or scores, not generated text
     proof:
       opens: 2
       rule: tokens@1
@@ -686,6 +690,9 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation]
+    not_applicable_to:
+      vectoriser: this kind of model returns vectors or scores, not generated text
+      orderer: this kind of model returns vectors or scores, not generated text
     proof:
       opens: 2
       rule: yes_no@1
@@ -702,6 +709,9 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation]
+    not_applicable_to:
+      vectoriser: this kind of model returns vectors or scores, not generated text
+      orderer: this kind of model returns vectors or scores, not generated text
     proof:
       opens: 2
       rule: yes_no@1
@@ -717,6 +727,9 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation]
+    not_applicable_to:
+      vectoriser: this kind of model returns vectors or scores, not generated text
+      orderer: this kind of model returns vectors or scores, not generated text
     proof:
       opens: 2
       rule: yes_no@1
@@ -748,6 +761,9 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation, provider_documentation]
+    not_applicable_to:
+      vectoriser: this kind of model returns vectors or scores, not generated text
+      orderer: this kind of model returns vectors or scores, not generated text
     proof:
       opens: 2
       rule: yes_no@1

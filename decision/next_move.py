@@ -27,7 +27,7 @@ from decision.contract import (
     parse_spec,
     render_condition,
 )
-from decision.optimise import NO_APPLICABLE_OBJECTIVE
+from decision.optimise import NO_APPLICABLE_OBJECTIVE, gap_facts
 from decision.reading import HARDWARE_FIT
 from decision.resolve import resolve
 from decision.wording import join_names
@@ -310,8 +310,9 @@ def _input_from_fields(
         gates=gates,
         feasible_models=tuple(sorted(set(feasible_models))),
         # An objective that applies to none of the models lacks no value: name none as missing.
+        # One fact of it that applies to none of them is left out of relax's entry, and here.
         objective_dimensions=() if spec is None or NO_APPLICABLE_OBJECTIVE in relax
-        else _unknown_dimension_names(objective_names(spec), spec),
+        else _unknown_dimension_names(gap_facts(relax, objective_names(spec)), spec),
         cost_only=objective_is_cost_only(spec) if spec is not None else bool(
             reading and "Do not claim a quality rank from this objective." in reading.do_not_claim
         ),

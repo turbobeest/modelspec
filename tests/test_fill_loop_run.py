@@ -536,7 +536,7 @@ def _config():
     facts = {"f.one": FactScope("f.one", True, False, ("release_post", "model_page")),
              "f.two": FactScope("f.two", True, False, ("api_reference", "model_page"))}
     return Config(rungs={r.id: r for r in (RUNG_A, RUNG_B, RUNG_C)}, discovery='"{name}" {lab}',
-                  facts=facts, skip=frozenset(), shared_hosts={}, never_paths=())
+                  facts=facts, shared_hosts={}, never_paths=())
 
 
 def _placed(model, *missing, facet="f.one", state_="to_search"):

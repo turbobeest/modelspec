@@ -83,14 +83,16 @@ def embedding_model(mid, *rows, model_type="embedding-text", class_state="known"
 
 
 def registry_with_not_applicable(root: Path, rules: Mapping[str, Mapping[str, str]]):
-    """A copy of the shipped registry, under ``root``, whose facets carry ``rules`` (facet id
-    to class id to sentence) as ``not_applicable_to``, loaded the way the build loads one."""
+    """A copy of the shipped registry, under ``root``, whose table is exactly ``rules`` (facet
+    id to class id to sentence): the shipped ``not_applicable_to`` entries are dropped first,
+    so ``{}`` names no pair. Loaded the way the build loads one."""
     repo = Path(__file__).resolve().parents[1]
     copy = root / "registry"
     shutil.copytree(repo / "registry", copy)
     path = copy / "facets.yaml"
     data = yaml.safe_load(path.read_text())
     for entry in data["facets"]:
+        entry.pop("not_applicable_to", None)
         if entry["id"] in rules:
             entry["not_applicable_to"] = dict(rules[entry["id"]])
     path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))

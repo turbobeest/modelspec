@@ -1287,6 +1287,43 @@ def test_an_estimated_position_is_not_leaderboard_data() -> None:
     ]
 
 
+def test_the_missing_objective_sentence_names_the_facts_the_gap_entry_names() -> None:
+    spec = _spec(where=["model.class = vectoriser"], optimize={"weights": {
+        "model.max_output_tokens": 0.5, "-offering.cost_per_task": 0.5}})
+
+    def named(entry):
+        decision = _decision(status="no_feasible", results=[], answer=None, relax=[entry])
+        text = summarize(decision, spec)[0]
+        return text.split("complete values for the objective (", 1)[1].split("), so", 1)[0]
+
+    gap = "no model that meets the requirements has a value for "
+    assert named(gap + "offering.cost_per_task") == "offering.cost_per_task"
+    both = "model.max_output_tokens, offering.cost_per_task"
+    assert named(gap + both) == both
+    # An entry that names anything but the objective's own facts leaves none out.
+    assert named(gap + "offering.cost_per_task, coding_quality") == both
+    assert named(gap + "the objective") == both
+    assert named("no complete objective values") == both
+
+
+def test_a_fact_that_does_not_apply_is_not_an_unmeasured_position() -> None:
+    def mentions(**contribution):
+        decision = _decision(
+            answer=_separated("lab/a"),
+            results=[_row("lab/a", contributions=[
+                {"dimension": "model.max_output_tokens", "weight": 1.0} | contribution])],
+        )
+        spec = _spec(where=["model.class = vectoriser"],
+                     optimize={"max": "model.max_output_tokens"})
+        return summarize(decision, spec)[1]
+
+    board = ("lab/a has no leaderboard data for model.max_output_tokens; "
+             "its position is estimated, not measured.")
+    assert mentions() == [board, CHECKED_ONLY]
+    assert mentions(not_applicable_reason="A model of this class emits no tokens.") == [
+        CHECKED_ONLY]
+
+
 def _record(record_id: str, directness: str, benchmark: str) -> dict:
     item = _evidence(directness=directness, benchmark=benchmark)
     item["record_id"] = record_id

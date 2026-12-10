@@ -1,8 +1,8 @@
 """The fill loop's vocabulary: ``registry/fill-loop.yaml``, read and checked (MODEL-645).
 
 The file names the rungs of pages to look for, each fact's ladder of rungs and its two
-switches, the (class, facet) pairs the loop skips, and the hosts that several labs share,
-with the first path segments on each that are never a lab's own.
+switches, and the hosts that several labs share, with the first path segments on each that
+are never a lab's own.
 ``parse`` collects every problem and raises one ``ConfigError``.
 """
 
@@ -21,11 +21,10 @@ import yaml
 from decision.registry import Registry, UnknownIdError
 
 PATH = "registry/fill-loop.yaml"
-_TOP = frozenset({"schema_version", "rungs", "discovery", "facts", "not_applicable_skip",
-                  "shared_hosts", "never_paths"})
+_TOP = frozenset({"schema_version", "rungs", "discovery", "facts", "shared_hosts",
+                  "never_paths"})
 _RUNG = frozenset({"id", "source_kind", "query"})
 _FACT = frozenset({"facet", "searched", "read", "ladder"})
-_SKIP = frozenset({"classes", "facets"})
 _HOST = frozenset({"host", "lab_segments"})
 _HOST_OPTIONAL = frozenset({"not_lab_segments"})
 # The rung ids that ``record.covered`` and the run give their own meaning.
@@ -58,7 +57,6 @@ class Config:
     rungs: Mapping[str, Rung]
     discovery: str  # holds {name} and {lab}
     facts: Mapping[str, FactScope]
-    skip: frozenset[tuple[str, str]]  # (class id, facet id)
     shared_hosts: Mapping[str, int]  # host -> path segments a lab owns; 0 = none
     never_paths: tuple[str, ...]
     # shared host -> lower-cased first path segments that are never a lab's own; a host
@@ -156,8 +154,6 @@ def parse(raw: object, registry: Registry) -> Config:
     else:
         _template(errors, "discovery", discovery, frozenset({"name", "lab"}))
 
-    from api.classes import CLASS_BY_ID
-
     facts: dict[str, FactScope] = {}
     for row in _rows(errors, raw, "facts", _FACT):
         fid = str(row["facet"])
@@ -191,23 +187,6 @@ def parse(raw: object, registry: Registry) -> Config:
                 errors.append(f"fact {fid}: rung {rung_id} has a source_kind the facet does not permit")
         facts[fid] = FactScope(fid, searched, read, ladder)
 
-    skip: set[tuple[str, str]] = set()
-    skip_raw = raw["not_applicable_skip"]
-    if not isinstance(skip_raw, Mapping) or skip_raw.keys() - _SKIP or _SKIP - skip_raw.keys():
-        errors.append(f"not_applicable_skip holds exactly the keys {sorted(_SKIP)}")
-    else:
-        classes = _strings(errors, "not_applicable_skip classes", skip_raw["classes"])
-        skip_facets = _strings(errors, "not_applicable_skip facets", skip_raw["facets"])
-        for class_id in classes:
-            if class_id not in CLASS_BY_ID:
-                errors.append(f"not_applicable_skip names {class_id!r}, which is not a model class")
-        for facet_id in skip_facets:
-            try:
-                registry.facet(facet_id)
-            except UnknownIdError:
-                errors.append(f"not_applicable_skip names {facet_id!r}, which the registry does not know")
-        skip = {(c, f) for c in classes for f in skip_facets}
-
     hosts: dict[str, int] = {}
     not_lab: dict[str, frozenset[str]] = {}
     for row in _rows(errors, raw, "shared_hosts", _HOST, _HOST_OPTIONAL):
@@ -232,7 +211,7 @@ def parse(raw: object, registry: Registry) -> Config:
     if errors:
         raise ConfigError("invalid " + PATH + ":\n  " + "\n  ".join(errors))
     return Config(rungs=MappingProxyType(rungs), discovery=discovery,
-                  facts=MappingProxyType(facts), skip=frozenset(skip),
+                  facts=MappingProxyType(facts),
                   shared_hosts=MappingProxyType(hosts), never_paths=never_paths,
                   not_lab_segments=MappingProxyType(not_lab))
 

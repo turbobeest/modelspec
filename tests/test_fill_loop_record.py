@@ -275,7 +275,7 @@ def test_every_plain_address_has_a_host_the_record_accepts(tmp_path):
     from scripts.fill_loop.config import Config
     from scripts.fill_loop.hosts import judge
 
-    config = Config(rungs={}, discovery="", facts={}, skip=frozenset(), shared_hosts={},
+    config = Config(rungs={}, discovery="", facts={}, shared_hosts={},
                     never_paths=())
     accepted = []
     for host in REFUSED_HOSTS + ACCEPTED_HOSTS:

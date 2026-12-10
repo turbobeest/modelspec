@@ -16,9 +16,6 @@ facts:
   - {facet: model.release_date,        searched: true, read: false, ladder: [release_post, model_page, model_list]}
   - {facet: model.input_modalities,    searched: true, read: false, ladder: [model_page, api_reference, release_post, model_list]}
   - {facet: model.output_modalities,   searched: true, read: false, ladder: [model_page, api_reference, release_post, model_list]}
-not_applicable_skip:
-  classes: [vectoriser, orderer]
-  facets: [model.max_output_tokens, feature.streaming, feature.structured_output, feature.tool_calling, feature.effort_controls]
 shared_hosts:
   - host: huggingface.co
     lab_segments: 1

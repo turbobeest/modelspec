@@ -26,6 +26,7 @@ MODEL-639) is never counted as admitted: dropping a condition for it gives no an
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
 from itertools import combinations
@@ -98,16 +99,37 @@ def _relaxable(resolved, domains: frozenset[str]) -> list[int]:
     ]
 
 
-def binding_constraint(funnel, domains: frozenset[str]) -> str | None:
+def binding_constraint(funnel, domains: frozenset[str],
+                       admits: Callable[[Any], bool] | None = None) -> str | None:
     """The condition that first emptied the lineup, when dropping it would not
     change the question. ``None`` when that condition is the class or a
-    requested capability domain, or when nothing with candidates went to zero."""
+    requested capability domain, when nothing with candidates went to zero, or
+    when ``admits`` refuses that condition."""
     for step in funnel:
         if step.before > 0 and step.after == 0 and not _changes_the_question(
             step._condition, domains,
         ):
+            if admits is not None and not admits(step._condition):
+                return None
             return step.condition
     return None
+
+
+def admits_rankable(resolved, snapshot, reach, unrankable: frozenset[str], condition) -> bool:
+    """False only when dropping ``condition``, with the same ``reach``, admits rows
+    and the objective can rank none of them.
+
+    True when the drop admits a row the objective can rank, and true when it
+    admits no row: another condition still empties the lineup, and the objective
+    plays no part. A step that is not one of the spec's conditions is not dropped
+    here, so it is not refused."""
+    index = next(
+        (i for i, cond in enumerate(resolved.conditions) if cond is condition), None,
+    )
+    if index is None:
+        return True
+    feasible = apply(without(resolved, (index,)), snapshot, reach).feasible
+    return not feasible or _answers(feasible, unrankable)
 
 
 def _distinct_models(snapshot, candidate_ids, unrankable=frozenset()) -> int:

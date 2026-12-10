@@ -858,7 +858,7 @@ best-band tie (`answer.members`). A `do_not_claim` line also names a tied
 | `truncated` | Qualifying candidates omitted only because of `limit`. `offerings` counts omitted offering rows. `models` counts models with no row in `results`; a model with one returned offering and another omitted offering is not counted as an omitted model. Both counts are always present and are zero when the complete qualifying result set was returned. |
 | `constraint_costs` | For each condition: the `condition`, how many models relaxing it `admits`, and the `gain` on each objective dimension. Gains on refinement dimensions are in `refinement_gains`, each a `dimension`, `refinement` and `gain`; absent when there are none (2.4). |
 | `tipping_points` | The objective changes that would change the top result: a `description`, and where they apply, the `dimension`, the `threshold` and the `new_top` model. A refinement weight's point also names its `refinement` (2.4). |
-| `relax` | For `no_feasible` only: the fewest conditions whose removal gives a feasible answer. Never the model class or a condition on a requested capability domain, which would change the question; among equally few, numeric caps and floors first. When a reach is already in force (`access`, or an estate), this is the condition that emptied that lineup, not a relaxation computed as if the reach were absent. When models passed every hard condition and none has an objective value, it names that objective. The text does not name an internal ticket. |
+| `relax` | For `no_feasible` only: the fewest conditions whose removal gives a feasible answer. Never the model class or a condition on a requested capability domain, which would change the question; among equally few, numeric caps and floors first. When a reach is already in force (`access`, or an estate), this is the condition that emptied that lineup, not a relaxation computed as if the reach were absent. When models passed every hard condition and none has an objective value, it names that objective, leaving out a fact of it that applies to none of those models. The text does not name an internal ticket. |
 | `relax_to` | For `no_feasible` only (1.5): for each numeric cap or floor, the smallest change that admits a model. Each names the spec's `condition`, the `relaxed` condition (same facet and direction, at the nearest value an excluded candidate has), the `facet`, that `value`, its `unit`, and how many models it `admits`. |
 | `relax_task_tokens` | For `no_feasible` only, and absent otherwise (2.14): the spec gave no `task_tokens`, `relax` is a single `offering.cost_per_task` cap, and that cap fails only at the default task size. Names the cap as `condition`, the `default` task size cost was priced at (40,000 input, 4,000 output tokens), `admits_at` (the largest task at the default's input-to-output ratio that a model meets the cap at, strictly under a strict cap) and a `message`. Set `task_tokens` to the real task's size rather than copying `admits_at`. Kept in bounded answers. |
 | `relax_single` | For `no_feasible` only, and absent otherwise (2.15). Present when no candidate passed the hard conditions. Absent when models passed every hard condition and the objective has no values, and absent from an answered decision, including the example above. `status` is `found` when `gates` is non-empty and `none` when no relaxable hard condition, removed alone, admits a model. `none` lists only relaxable gates. Each gate names the rendered `condition` and `admits`, the number of distinct models that then qualify (at least 1). Every other condition and the same reach stay in force. Gates are ordered by `admits` descending, then spec order. The model class and a condition on a requested capability domain are never gates. `together_admits` counts the distinct models that qualify when every relaxable gate is removed at once, with the same reach kept. It is `0` when there is no relaxable gate. `none` with `together_admits` `0` means the stated gates are not the blocker: the model class, a requested capability domain, or the access reach is. `question_admits` reports whether the class or a requested-domain condition alone would admit a model. Kept in bounded answers. |
@@ -1255,7 +1255,12 @@ is `no_feasible`, `relax` is the one entry
 testing without naming a missing dimension. The same holds when the hard
 conditions keep no row and the objective removes every row they had set
 aside, unless removing hard conditions admits a row the objective can rank:
-`relax` then names those conditions.
+`relax` then names those conditions. With a reach in force (`access`, or an
+estate), `relax` is the condition that emptied the lineup instead, and it
+gives way to the one entry only when all of these hold: removing that
+condition admits rows and the objective can rank none of them; no row the
+objective can rank is left in `may_qualify`; and no other removal admits one,
+of one condition alone or of all of them together.
 
 Later `lexicographic` steps place such a model last on that step, and `pareto`
 places it worst on that dimension. A `weights` term on such a fact contributes
@@ -2292,6 +2297,26 @@ that used to be accepted is a major change; accepting more is not.
 
 ## Change log
 
+- **MODEL-640, under 3.0 without a version change:** the registry names its
+  first ten pairs: `model.max_output_tokens`, `feature.streaming`,
+  `feature.structured_output`, `feature.tool_calling` and
+  `feature.effort_controls` do not apply to the classes `vectoriser` and
+  `orderer`, each with one sentence. No field, enum value or range changes;
+  answers about the models of those two classes now carry what 3.0 defined
+  for a fact that does not apply. In the vocabulary, those five facets carry
+  `not_applicable_to`, and their `of` leaves those models out;
+  `vocabulary_version` stays 1. Bounded stays 2.0 and the named comparison 2.0.
+  On the reach path, `relax` is the one entry
+  `the objective applies to none of the remaining models`, in place of the
+  condition that emptied the lineup, only when all of these hold: removing that
+  condition admits rows and the objective can rank none of them; no row the
+  objective can rank is left in `may_qualify`; and no other removal admits one,
+  of one condition alone or of all of them together. In every other case the
+  condition is named as before, one whose removal admits no row included.
+  When models passed every hard condition and none has an objective value,
+  the `relax` entry that names the objective, the bounded `next_move` and
+  `summary_for_user` leave out a fact of the objective that applies to none
+  of those models; every other fact of it is named as before.
 - **MODEL-649, under 3.0 without a version change:** `max`, `min` and a first
   `lexicographic` step now remove a row their fact does not apply to wherever
   the hard conditions left it: a row a hard condition or the reach had set

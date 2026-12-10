@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from math import inf, isfinite, sqrt
 
@@ -40,7 +40,11 @@ from decision.contract import (
 )
 from decision.fact_state import has_value
 from decision.filter import FilterResult, apply
-from decision.not_applicable import set_aside_unrankable
+from decision.not_applicable import (
+    applies_to_none,
+    objective_cannot_rank,
+    set_aside_unrankable,
+)
 from decision.optimise import (
     NO_APPLICABLE_OBJECTIVE,
     NO_COMPLETE_OBJECTIVE_VALUES,
@@ -54,6 +58,7 @@ from decision.refinements import RANKABLE, is_refinement_key, split_dimension
 from decision.refinements import evidence_state as refinement_evidence_state
 from decision.refinements import lineup as refinement_lineup
 from decision.relax import (
+    admits_rankable,
     binding_constraint,
     fewest,
     single_gates,
@@ -64,8 +69,15 @@ from decision.resolve import Resolved, resolve
 from decision.snapshot import ExplanationIndex
 
 
-def _objective_gap(spec: Spec) -> str:
+def _objective_gap(spec: Spec, snapshot, rows: Iterable[str]) -> str:
+    """``relax`` for ``rows``, which passed every hard condition and lack an objective value.
+
+    A fact of the objective that applies to none of them is not a value they lack, so it
+    is not named; ``gap_facts`` gives a reader the facts that are.
+    """
+    rows = frozenset(rows)
     names = [name.removeprefix("-") for name in _objective_names(spec)]
+    names = [name for name in names if not applies_to_none(snapshot, name, rows)]
     named = ", ".join(names) if names else "the objective"
     return OBJECTIVE_GAP_PREFIX + named
 
@@ -798,9 +810,9 @@ def _decide(
         snapshot, spec.optimize, (row.candidate for row in filtered.may_qualify),
     ) if filtered.may_qualify else ()
     if unrankable:
-        gone = {cid for cid, _ in unrankable}
+        removed_aside = {cid for cid, _ in unrankable}
         filtered = replace(filtered, may_qualify=tuple(
-            row for row in filtered.may_qualify if row.candidate not in gone))
+            row for row in filtered.may_qualify if row.candidate not in removed_aside))
     ordered, objective_unknown = split_missing(
         run_optimise(citation_use, filtered, spec, selectors, domains)
     )
@@ -972,14 +984,29 @@ def _decide(
         # fewest() drops conditions and reruns without the reach, so it cannot
         # see the reach condition that emptied this lineup. Name that condition
         # only then. On the no-reach path, a condition whose removal does not
-        # make an answer feasible is not relax.
+        # make an answer feasible is not relax. On the reach path it is named
+        # unless all of these hold: its removal admits rows, none of which the
+        # objective can rank; no row the objective can rank is left listed; and
+        # no other removal admits one, of one relaxable condition or of all of
+        # them. One whose removal admits no row is named.
+        single = None
         if not relax and not filtered.feasible and _reach is not None:
             binding = binding_constraint(filtered.funnel, requested)
-            if binding:
+            cannot_rank = (objective_cannot_rank(snapshot, spec.optimize)
+                           if binding and not filtered.may_qualify else frozenset())
+            if cannot_rank and not binding_constraint(
+                filtered.funnel, requested,
+                admits=lambda condition: admits_rankable(
+                    resolved, snapshot, _reach, cannot_rank, condition),
+            ):
+                single = single_gates(resolved, snapshot, requested, _reach)
+                if not single.gates and not single.together_admits:
+                    relax = [NO_APPLICABLE_OBJECTIVE]
+            if not relax and binding:
                 relax = [binding]
         # Only a missing value is a gap to name; NO_APPLICABLE_OBJECTIVE says itself.
         if not relax and filtered.feasible and ordered.reason == NO_COMPLETE_OBJECTIVE_VALUES:
-            relax = [_objective_gap(spec)]
+            relax = [_objective_gap(spec, snapshot, ordered.missing)]
         # The hard conditions kept nothing and the objective removed every row they had
         # set aside, none left listed: no condition names a change that admits a row it
         # can rank.
@@ -989,7 +1016,8 @@ def _decide(
             relax = [ordered.reason or "no candidates in the snapshot"]
         # with_estate's probes read only status and answer: skip the extra passes.
         if not filtered.feasible and _relax_single:
-            relax_single = single_gates(resolved, snapshot, requested, _reach)
+            relax_single = (single if single is not None
+                            else single_gates(resolved, snapshot, requested, _reach))
     decision = Decision(
         decision_id="dec_"
         + hashlib.sha256((identity + snapshot.snapshot_id).encode()).hexdigest()[:24],

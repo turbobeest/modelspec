@@ -146,6 +146,21 @@ def _cannot_rank(snapshot: SnapshotIndex, facet_id: str) -> frozenset[str]:
                      if does_not_apply(snapshot.fact(cid, facet_id).state))
 
 
+def applies_to_none(snapshot: SnapshotIndex, facet_id: str, rows: Iterable[str]) -> bool:
+    """True when ``facet_id`` does not apply to any of ``rows``, and there is a row.
+
+    False without reading the index for a computed fact, which no rule can name
+    (``decision.registry``), and without reading a row when no candidate holds the fact in
+    the state.
+    """
+    from decision.computed import COMPUTED_FACETS
+
+    rows = frozenset(rows)
+    if not rows or facet_id in COMPUTED_FACETS:
+        return False
+    return rows <= _cannot_rank(snapshot, facet_id)
+
+
 def set_aside_unrankable(snapshot: SnapshotIndex, objective: Objective,
                          set_aside: Iterable[str]) -> tuple[tuple[str, str], ...]:
     """The set-aside candidates ``objective`` cannot rank, each with its ranking fact, in

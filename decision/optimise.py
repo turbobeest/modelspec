@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from math import frexp, isclose, isfinite, log2
@@ -37,6 +37,22 @@ OBJECTIVE_GAP_PREFIX = "no model that meets the requirements has a value for "
 
 if TYPE_CHECKING:
     from decision.snapshot import CapabilityEstimateValue, EvidenceValue, SnapshotIndex
+
+
+def gap_facts(relax: Iterable[str], names: Sequence[str]) -> list[str]:
+    """Those of an objective's ``names`` the ``OBJECTIVE_GAP_PREFIX`` entry in ``relax`` names.
+
+    The engine leaves out of that entry a fact that applies to none of the rows, so a reader
+    that names what is missing names what the entry does. All of ``names`` when ``relax``
+    holds no such entry, or one that names anything but them.
+    """
+    for item in relax:
+        if item.startswith(OBJECTIVE_GAP_PREFIX):
+            named = set(item.removeprefix(OBJECTIVE_GAP_PREFIX).split(", "))
+            if named <= set(names):
+                return [name for name in names if name in named]
+            break
+    return list(names)
 
 
 @dataclass(frozen=True)

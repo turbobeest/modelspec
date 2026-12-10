@@ -43,7 +43,7 @@ CONFIG = Config(
     rungs={r.id: r for r in (PAGE, BLOG)}, discovery='"{name}" {lab}',
     facts={TOOLS: FactScope(TOOLS, True, False, ("model_page",)),
            STREAMING: FactScope(STREAMING, True, False, ("model_page", "blog_post"))},
-    skip=frozenset(), shared_hosts=MappingProxyType({"hub.example": 1}), never_paths=())
+    shared_hosts=MappingProxyType({"hub.example": 1}), never_paths=())
 
 W1, W2 = "acme/widget-1b", "acme/widget-2b"
 GIZMO, DOOHICKEY = "beta/gizmo-1b", "gamma/doohickey-1b"

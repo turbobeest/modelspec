@@ -35,7 +35,12 @@ from decision.contract import (
     render_condition,
 )
 from decision.explain import is_objective_condition
-from decision.optimise import NO_APPLICABLE_OBJECTIVE, OBJECTIVE_GAP_PREFIX, OPTIMISER_DIAGNOSTICS
+from decision.optimise import (
+    NO_APPLICABLE_OBJECTIVE,
+    OBJECTIVE_GAP_PREFIX,
+    OPTIMISER_DIAGNOSTICS,
+    gap_facts,
+)
 from decision.next_move import (
     applied_conditions as _applied_conditions,
     objective_is_cost_only,
@@ -446,10 +451,11 @@ def uncollected_facets(decision: Decision) -> tuple[str, ...]:
     rows = [set(row.unknown) for row in decision.may_qualify]
     for item in decision.relax:
         if item.startswith(OBJECTIVE_GAP_PREFIX):
-            # relax names every objective dimension, known or not. A row a
-            # gate set aside lacks a gate's facet; only the rows that passed
-            # every gate show what stopped the ranking. Keep those, and only
-            # the objective dimensions they lack.
+            # relax names every objective dimension that applies to a row
+            # past every gate, known or not. A row a gate set aside lacks a
+            # gate's facet; only the rows that passed every gate show what
+            # stopped the ranking. Keep those, and only the objective
+            # dimensions they lack.
             named = set(item.removeprefix(OBJECTIVE_GAP_PREFIX).split(", "))
             gated = {step.condition.split(" ", 1)[0]
                      for step in decision.eliminated.funnel if step.may_qualify}
@@ -517,7 +523,7 @@ def _objective_name(decision: Decision, spec: Spec | None) -> str | None:
     ``may_qualify``.
     """
     if spec is not None:
-        return _objective_phrase(spec) or None
+        return _objective_phrase(spec, decision.relax) or None
     names = _unknown_names(
         (facet for row in decision.may_qualify for facet in row.unknown), None,
     )
@@ -706,8 +712,8 @@ def _plain_openness_either(condition: object) -> bool:
     )
 
 
-def _objective_phrase(spec: Spec) -> str:
-    bases = _objective_bases(spec)
+def _objective_phrase(spec: Spec, relax: Iterable[str] = ()) -> str:
+    bases = _objective_bases(spec, relax)
     if len(bases) == 1:
         return bases[0]
     return ", ".join(bases)
@@ -1160,6 +1166,9 @@ def _contribution_matches(contribution: Contribution, dimension: str, base: str)
 
 
 def _contribution_measured(contribution: Contribution) -> bool:
+    # A fact that cannot exist for the candidate's class is no position left to measure.
+    if contribution.not_applicable_reason:
+        return True
     formula = (contribution.formula or "").lower()
     if contribution.unit == _LATENT_UNIT or "estimate" in formula:
         return False
@@ -1317,7 +1326,8 @@ def _cost_only(decision: Decision, spec: Spec | None) -> bool:
     return objective_is_cost_only(spec)
 
 
-def _objective_bases(spec: Spec) -> list[str]:
+def _objective_bases(spec: Spec, relax: Iterable[str] = ()) -> list[str]:
+    """The objective's facts by display name. With ``relax``, those its gap entry names."""
     objective = spec.optimize
     if objective.max:
         names = [objective.max]
@@ -1328,8 +1338,8 @@ def _objective_bases(spec: Spec) -> list[str]:
     else:
         names = list(objective.weights or objective.pareto or [])
     bases: list[str] = []
-    for name in names:
-        display = _dimension_name(name.removeprefix("-"))
+    for name in gap_facts(relax, [name.removeprefix("-") for name in names]):
+        display = _dimension_name(name)
         if display:
             bases.append(split_dimension(display)[0])
     return bases

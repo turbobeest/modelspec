@@ -78,10 +78,10 @@ A missing fact today is worked once, by hand, and then left.
 
 - **A work item** is one fact on one model.
 - **It is computed, never stored.** The command builds the private data with the engine's own calls (`scripts/fill_loop/build.py`) and lists every fact in scope that is served with no value (`scripts/fill_loop/worklist.py`). The item's `row` says what the build holds: `not_disclosed` or `unknown` for a stored row of that state; `unknown` when the build rejected the fact because the card states unknown; `rejected`, with the build's reason, for any other rejection; `none` when there is no row.
-- **Left out**: a fact with a value; a fact that does not apply to the model's class (design 1); a (class, fact) pair on the skip list; a fact the build holds as listed (the held list); a row in the state `requires_contract`; offering rows; models that are not in the lineup, retired models included. Computed facts cannot be in scope: the vocabulary refuses one.
+- **Left out**: a fact with a value; a fact the build holds as not applicable to the model's class (design 1); a fact the build holds as listed (the held list); a row in the state `requires_contract`; offering rows; models that are not in the lineup, retired models included. Computed facts cannot be in scope: the vocabulary refuses one.
 - **Scope is a list in `registry/fill-loop.yaml` with two switches for each fact.** `searched`: the fact has a source ladder (8.3). `read`: the fact's entry path is ready (design 2 has opened its epoch). Step 1 turns on only `searched`, and a test fails if any fact has `read` on.
 - **Version 1** is the ten facts of design 2 on the lineup models. When the design was approved they held 159 "not disclosed" rows, 40 of them on facts that do not apply, which left 119. When step 1 was planned the work list held 117 facts on 28 lineup models; 44 facts on the held list and the 40 that do not apply were left out.
-- **Until design 1's table holds its pairs**, the loop carries the same ten pairs in a skip list (`not_applicable_skip`: two classes by five facts). A test fails as soon as the registry names a pair the skip list also names, so the skip list cannot outlive its purpose.
+- **The pairs come from design 1's table** in the registry. The loop keeps no list of its own: a fact the build holds as not applicable is left out of the work list, whichever pairs the table names.
 - **Order** (as built): searches are made model by model. Labs take turns, in id order, so a run does not lean on one host. Inside a lab, the models with a rung to search that was never started come first, by id; then the rest, the model whose rungs to search were last started longest ago first (the earliest of their latest `search_started` lines), then by id.
 
 ### 8.2 The states of a work item
@@ -267,7 +267,7 @@ This is step 4 and is not built yet.
 
 ## 10. Order of work
 
-1. **Find only.** Built in MODEL-645: the work list, the states, the ladders, the search record, the finder, the limits and the weekly page. No read and no fill. It needs nothing from design 2, and design 1's ten pairs only as the skip list of 8.1. It gives the list of hosts found for a lab and not registered for it, the labs with no first-party page, and the candidate pages for every fact.
+1. **Find only.** Built in MODEL-645: the work list, the states, the ladders, the search record, the finder, the limits and the weekly page. No read and no fill. It needs nothing from design 2, and design 1's table only as the state the work list of 8.1 reads. It gives the list of hosts found for a lab and not registered for it, the labs with no first-party page, and the candidate pages for every fact.
 2. **Read and file**, one fact type at a time, as design 2 opens each fact's epoch. The reader timeouts, the page-version limit and the withdrawal line. The weekly pull request. Not built yet.
 3. **"Not disclosed" and coming back**: the gate's new action and its two changes (8.6), the page-hash store, dates and triggers. Not built yet.
 4. **Candidates**: "not applicable" and conventions. Not built yet.

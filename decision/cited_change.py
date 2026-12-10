@@ -1203,7 +1203,9 @@ def _class_served(found: Lookup, subject: str) -> bool:
     parts of the build's test (``_Compiler._add_facts``, ``_Compiler._admit``) that need only the
     card and the data files, through the build's own functions: the row is not cited, names no
     excluded source, names at least one source and each is registered, and its winning verdict
-    binds its value and is ``verified`` (``snapshot.bound_verdict``).
+    binds its value and is ``verified`` (``snapshot.bound_verdict``) under both data settings,
+    retirement off and on (``SnapshotInputs.retire_rsp``), whatever the caller states: a row one
+    build serves and the other does not is not served.
 
     The rest needs the build's own state (its day, its standing held list, an owner's ruling, a
     clearing or a cited row's hold), so a row any of it could decide reads as not served: one a
@@ -1242,14 +1244,17 @@ def _class_served(found: Lookup, subject: str) -> bool:
         if not source_ids or len(urls) != len(source_ids) \
                 or any(excluded_sources().url(url) for url in [*urls, *extra]):
             return False
-        log = _Compiler._verification_log(read_json_log(root / VERIFICATION_LOG),
-                                          retire=_PRIVATE.get())
-        record, unsure = bound_verdict(
-            log, "fact", row.get("id"), row.get("verification"), fact_verification_value(row),
-            unordered=unordered_facet(default().facet("model.class")), facet="model.class")
+        logged = read_json_log(root / VERIFICATION_LOG)
+        unordered = unordered_facet(default().facet("model.class"))
+        verdicts = [bound_verdict(_Compiler._verification_log(logged, retire=retire), "fact",
+                                  row.get("id"), row.get("verification"),
+                                  fact_verification_value(row), unordered=unordered,
+                                  facet="model.class")
+                    for retire in (False, True)]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-    return not unsure and record is not None and record.get("outcome") == "verified"
+    return all(not unsure and record is not None and record.get("outcome") == "verified"
+               for record, unsure in verdicts)
 
 
 def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader],
