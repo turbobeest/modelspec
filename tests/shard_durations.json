@@ -190,6 +190,7 @@
   "tests/test_fill_loop_hosts.py": 0.53,
   "tests/test_fill_loop_record.py": 1.5,
   "tests/test_fill_loop_search.py": 1.8,
+  "tests/test_fill_loop_states.py": 0.8,
   "tests/test_fill_loop_worklist.py": 0.9,
   "tests/test_fresh_cited_read.py": 1.9,
   "tests/test_friends_access.py": 0.046,
