@@ -303,8 +303,11 @@ def test_a_fact_that_does_not_apply_shows_its_reason_and_is_not_missing(example)
     assert "feature.tool_calling: not_applicable" not in visible
     # the unknown fact is still missing, the other is not
     assert "model.release_date" in visible
-    missing = visible.split("Missing facts for")[1:]
-    assert all("feature.tool_calling</code>: " not in part for part in missing)
+    # Each "Missing facts" block of the raw page, up to the next heading.
+    missing = [part.split("<h", 1)[0] for part in raw.split("<h3>Missing facts for")[1:]]
+    assert len(missing) == len(comparison["models"])
+    assert any("<code>model.release_date</code>" in part for part in missing)
+    assert all("<code>feature.tool_calling</code>" not in part for part in missing)
 
 
 def test_a_model_with_only_facts_that_do_not_apply_has_no_missing_facts(example):

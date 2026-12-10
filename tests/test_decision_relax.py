@@ -949,6 +949,9 @@ def test_a_cap_on_a_fact_that_does_not_apply_is_offered_only_as_a_drop(na_index)
         ("offering.price.input <= 1", "offering.price.input <= 3", 1)]
     assert [(gate.condition, gate.admits) for gate in decision.relax_single.gates] == [
         ("offering.price.input <= 1", 1), (cap, 1)]
+    costs = {cost.condition: cost.admits for cost in decision.constraint_costs}
+    assert costs == {gate.condition: gate.admits for gate in decision.relax_single.gates}
+    assert costs == {"offering.price.input <= 1": 1, cap: 1}
     texts = [*decision.relax, *(item.relaxed for item in decision.relax_to),
              *(gate.condition for gate in decision.relax_single.gates)]
     assert not any(word in text for text in texts for word in NA_WORDS)

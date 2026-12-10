@@ -934,6 +934,11 @@ def test_an_offering_is_eliminated_with_the_same_words_as_its_models_other_offer
     assert {row.condition for row in group.offerings} == {
         "feature.tool_calling = true" + TOOLS_SUFFIX}
     assert [row.not_applicable for row in group.offerings] == [[TOOLS], [TOOLS]]
+    (viewed,) = [row for row in decision.by_model if row.model == EMBED]
+    assert sorted(item.offering.provider for item in viewed.offerings) == [
+        "fireworks-ai", "sambanova"]
+    assert [item.not_applicable_facets for item in viewed.offerings] == [
+        [NotApplicableFacet(facet=TOOLS, reason=NA_SENTENCE)]] * 2
 
 
 def test_an_objective_with_no_ranking_fact_refuses_a_removed_row():
