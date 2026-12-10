@@ -117,6 +117,8 @@ def _repeat(key):
     (_set(["rungs", 0], "source_kind", 3), "rung model_page: source_kind is a string"),
     (_set(["shared_hosts", 0], "host", ["huggingface.co"]), "a shared host's host is a string"),
     (_set(["shared_hosts", 0], "host", 7), "a shared host's host is a string"),
+    (lambda raw: _fact(raw, "model.context_window").update(facet="offering.price.input"),
+     "fact offering.price.input: a searched fact's subject is model"),
 ])
 def test_parse_refuses(edit, message):
     with pytest.raises(cfg.ConfigError, match=message.replace("{", r"\{").replace("}", r"\}")):

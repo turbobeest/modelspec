@@ -140,6 +140,8 @@ def parse(raw: object, registry: Registry) -> Config:
             facet = None
         if facet is not None and facet.computed_by is not None:
             errors.append(f"fact {fid}: a computed facet has nothing to find")
+        if facet is not None and searched and facet.subject != "model":
+            errors.append(f"fact {fid}: a searched fact's subject is model")
         for rung_id in ladder:
             if rung_id not in rungs:
                 errors.append(f"fact {fid}: ladder names undefined rung {rung_id}")

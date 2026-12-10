@@ -102,9 +102,15 @@ def test_each_rule_places_its_model(registry):
     assert items == (
         Item(HIDDEN, "acme", TOOLS, "not_disclosed", None),
         Item(MISSING, "acme", TOOLS, "none", None),
-        Item(STATED_UNKNOWN, "acme", TOOLS, "rejected", "unknown"),
+        Item(STATED_UNKNOWN, "acme", TOOLS, "unknown", None),
     )
     assert {item.row for item in items} <= set(ROWS)
+
+
+def test_any_other_rejection_keeps_the_builds_reason(registry):
+    b = built(registry, [card(MISSING)], rejected={(MISSING, TOOLS): "invalid_citation"})
+    assert work_items(b, config(TOOLS)) == (
+        Item(MISSING, "acme", TOOLS, "rejected", "invalid_citation"),)
 
 
 def test_the_build_stores_what_each_rule_reads(registry):
@@ -127,6 +133,16 @@ def test_a_stored_unknown_row_is_an_item(registry):
     snapshot = dataclasses.replace(b.audit.snapshot, content=content)
     b = dataclasses.replace(b, audit=dataclasses.replace(b.audit, snapshot=snapshot))
     assert work_items(b, config(TOOLS)) == (Item(HIDDEN, "acme", TOOLS, "unknown", None),)
+
+
+def test_a_stored_state_no_rule_covers_raises(registry):
+    b = built(registry, [card(HIDDEN, tools(HIDDEN, "not_disclosed"))])
+    content = copy.deepcopy(b.audit.snapshot.content)
+    content["lineup"]["facets"][TOOLS]["state"] = ["no_such_state"]
+    snapshot = dataclasses.replace(b.audit.snapshot, content=content)
+    b = dataclasses.replace(b, audit=dataclasses.replace(b.audit, snapshot=snapshot))
+    with pytest.raises(ValueError, match="a stored state the work list has no rule for"):
+        work_items(b, config(TOOLS))
 
 
 def test_a_held_fact_is_not_an_item(registry):

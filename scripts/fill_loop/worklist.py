@@ -8,8 +8,9 @@ For each lineup model and each fact the config marks ``searched``, in this order
 4. the build holds it as listed (``HELD_LISTED``): no item;
 5. its stored state is ``not_disclosed`` or ``unknown``: an item with that row;
 6. its stored state is ``requires_contract``: no item;
-7. no row is stored: a ``rejected`` item with the build's reason when it has one, else
-   a ``none`` item.
+7. no row is stored: an ``unknown`` item when the build rejected it because the card
+   states ``unknown``; a ``rejected`` item with the build's reason when it has any other;
+   else a ``none`` item.
 
 States are read through ``decision.fact_state`` only.
 """
@@ -81,7 +82,13 @@ def work_items(built: Built, config: Config) -> tuple[Item, ...]:
                     raise ValueError(f"{facet}: a stored state the work list has no rule for")
                 continue
             reason = rejected.get((mid, facet))
-            items.append(Item(mid, lab, facet, "none" if reason is None else "rejected", reason))
+            if reason is None:
+                items.append(Item(mid, lab, facet, "none", None))
+            elif is_state(reason, "unknown"):
+                # The build names an authored unknown by the state itself (decision/snapshot.py).
+                items.append(Item(mid, lab, facet, "unknown", None))
+            else:
+                items.append(Item(mid, lab, facet, "rejected", reason))
     return tuple(sorted(items, key=lambda item: (item.model, item.facet)))
 
 
