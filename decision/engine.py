@@ -974,7 +974,8 @@ def _decide(
         # see the reach condition that emptied this lineup. Name that condition
         # only then. On the no-reach path, a condition whose removal does not
         # make an answer feasible is not relax; on the reach path, one whose
-        # removal admits only rows the objective cannot rank is not either.
+        # removal admits rows, none of which the objective can rank, is not
+        # either. One whose removal admits no row is named.
         if not relax and not filtered.feasible and _reach is not None:
             binding = binding_constraint(filtered.funnel, requested)
             cannot_rank = (objective_cannot_rank(snapshot, spec.optimize) if binding

@@ -116,15 +116,20 @@ def binding_constraint(funnel, domains: frozenset[str],
 
 
 def admits_rankable(resolved, snapshot, reach, unrankable: frozenset[str], condition) -> bool:
-    """True when dropping ``condition``, with the same ``reach``, admits a row the
-    objective can rank. A step that is not one of the spec's conditions is not
-    dropped here, so it is not refused."""
+    """False only when dropping ``condition``, with the same ``reach``, admits rows
+    and the objective can rank none of them.
+
+    True when the drop admits a row the objective can rank, and true when it
+    admits no row: another condition still empties the lineup, and the objective
+    plays no part. A step that is not one of the spec's conditions is not dropped
+    here, so it is not refused."""
     index = next(
         (i for i, cond in enumerate(resolved.conditions) if cond is condition), None,
     )
     if index is None:
         return True
-    return _answers(apply(without(resolved, (index,)), snapshot, reach).feasible, unrankable)
+    feasible = apply(without(resolved, (index,)), snapshot, reach).feasible
+    return not feasible or _answers(feasible, unrankable)
 
 
 def _distinct_models(snapshot, candidate_ids, unrankable=frozenset()) -> int:

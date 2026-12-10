@@ -171,6 +171,15 @@ def test_with_an_empty_table_the_reach_path_is_unchanged(empty_image, tmp_path, 
     assert decision.relax == ["model.context_window >= 100000000"]
 
 
+def test_the_reach_path_names_a_condition_whose_removal_admits_nothing(image, empty_image):
+    floors = ["model.context_window >= 100000000", "model.context_window >= 200000000"]
+    for _, snap in (image, empty_image):
+        decision = _decide(snap, access="own_hardware", where=floors,
+                           optimize={"max": "model.max_output_tokens"})
+        assert decision.status == "no_feasible"
+        assert decision.relax == floors[:1]
+
+
 def test_the_vocabulary_leaves_them_out_of_of(image):
     facets = {r["id"]: r for r in build_vocabulary(image[1])["facets"]}
     assert {f: facets[f]["of"] for f in FACTS} == {f: 36 for f in FACTS}
