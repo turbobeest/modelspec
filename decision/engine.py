@@ -792,8 +792,10 @@ def _decide(
     if _filter_trace is not None:
         _filter_trace(filtered)
     # A row a hard condition or the reach set aside goes too when the objective cannot rank it.
-    unrankable = set_aside_unrankable(snapshot, spec.optimize,
-                                      (row.candidate for row in filtered.may_qualify))
+    # With no row set aside there is nothing to remove, and the seam is not run.
+    unrankable = set_aside_unrankable(
+        snapshot, spec.optimize, (row.candidate for row in filtered.may_qualify),
+    ) if filtered.may_qualify else ()
     if unrankable:
         gone = {cid for cid, _ in unrankable}
         filtered = replace(filtered, may_qualify=tuple(

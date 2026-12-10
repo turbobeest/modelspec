@@ -135,7 +135,12 @@ def objective_cannot_rank(snapshot: SnapshotIndex, objective: Objective) -> froz
     row, when no candidate holds that fact in the state.
     """
     facet_id = ranking_fact(objective)
-    if facet_id is None or not snapshot.ids_where(facet_id, "known", None).not_applicable:
+    return frozenset() if facet_id is None else _cannot_rank(snapshot, facet_id)
+
+
+def _cannot_rank(snapshot: SnapshotIndex, facet_id: str) -> frozenset[str]:
+    """The candidates ``facet_id`` does not apply to; empty, without reading a row, when none."""
+    if not snapshot.ids_where(facet_id, "known", None).not_applicable:
         return frozenset()
     return frozenset(cid for cid in snapshot.candidates()
                      if does_not_apply(snapshot.fact(cid, facet_id).state))
@@ -144,9 +149,18 @@ def objective_cannot_rank(snapshot: SnapshotIndex, objective: Objective) -> froz
 def set_aside_unrankable(snapshot: SnapshotIndex, objective: Objective,
                          set_aside: Iterable[str]) -> tuple[tuple[str, str], ...]:
     """The set-aside candidates ``objective`` cannot rank, each with its ranking fact, in
-    the order given. Empty, without reading a row, when ``objective_cannot_rank`` is."""
-    cannot = objective_cannot_rank(snapshot, objective)
+    the order given.
+
+    Empty, without reading the index, when no row is set aside, when the objective ranks on
+    no single fact, or when its ranking fact is computed: a rule cannot name a computed fact
+    (``decision.registry``), so no candidate holds one in the state. Otherwise empty, without
+    reading a row, when no candidate holds the ranking fact in the state.
+    """
+    from decision.computed import COMPUTED_FACETS
+
+    set_aside = tuple(set_aside)
     facet_id = ranking_fact(objective)
-    if not cannot or facet_id is None:
+    if not set_aside or facet_id is None or facet_id in COMPUTED_FACETS:
         return ()
+    cannot = _cannot_rank(snapshot, facet_id)
     return tuple((cid, facet_id) for cid in set_aside if cid in cannot)

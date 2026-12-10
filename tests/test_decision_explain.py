@@ -871,9 +871,36 @@ def test_the_objective_removes_a_row_the_reach_left_unknown(na_index):
                        "optimize": {"max": OUTPUT}}, facets=facets)
     decision = _decide(spec, na_index, facets=facets, _reach=reach)
     assert (decision.status, decision.may_qualify) == ("answered", [])
+    assert decision.warnings == [] and decision._uncollected == ()
     assert _steps(decision) == [(OBJECTIVE, 2, 2, 0)]
     assert [(r.model, r.condition) for r in decision.eliminated.models] == [
         (EMBED, OBJECTIVE + OUTPUT_SUFFIX)]
+
+
+class _Unread:
+    """An index that fails when read."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"the index was read: {name}")
+
+
+def test_the_seam_reads_nothing_without_a_set_aside_row_or_for_a_computed_fact(
+        na_index, monkeypatch):
+    from decision import engine as engine_module
+    from decision.not_applicable import set_aside_unrankable
+
+    output = parse_spec({"spec_version": 1, "optimize": {"max": OUTPUT}}, facets=facets).optimize
+    cost = parse_spec({"spec_version": 1, "optimize": {"min": "offering.cost_per_task"}},
+                      facets=facets).optimize
+    assert set_aside_unrankable(_Unread(), output, ()) == ()
+    assert set_aside_unrankable(_Unread(), cost, ["lab/alpha"]) == ()
+
+    def unread(*_args, **_kwargs):
+        raise AssertionError("the seam ran with no set-aside row")
+
+    monkeypatch.setattr(engine_module, "set_aside_unrankable", unread)
+    decision = na_decide(na_index, optimize={"max": OUTPUT})
+    assert _models(decision.results) == ["lab/alpha", "lab/beta"]
 
 
 def test_a_model_with_one_offering_kept_and_one_set_aside_is_removed_whole(na_built, monkeypatch):
