@@ -369,7 +369,7 @@ server already returned this representation when a request set `fields`.
 
 ### 1.2.0
 
-A minor release: `modelspec compare` prints `not applicable (<reason>)`, or `not applicable` when no reason is given, for a comparison fact in the `not_applicable` state. The snapshot form (`--to`) prints a compared value that carries `not_applicable_reason` the same way, never as unknown. The service does not send that state yet, so no output changes today. The CLI error contract stays at 2.0.
+A minor release: `modelspec compare` prints `not applicable (<reason>)`, or `not applicable` when no reason is given, for a comparison fact in the `not_applicable` state. The snapshot form (`--to`) prints a compared value that carries `not_applicable_reason` the same way, never as unknown. The service does not send that state yet, so no output changes today. Older versions, the published 1.1.0 included, print plain `unknown` for a side of a decision comparison that carries only `not_applicable_reason`; they print `unknown (not_applicable)` for the named model comparison only. The CLI error contract stays at 2.0.
 
 ### 1.1.0
 

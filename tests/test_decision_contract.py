@@ -1407,7 +1407,13 @@ def test_the_doc_states_how_groups_combine_a_fact_that_does_not_apply() -> None:
             "`unknown(list)` lists it under `may_qualify`, and `unknown(fail)` eliminates it as "
             "unverified, never as not applicable.") in section
     assert ("A soft part takes no part in its group's result; it costs its own penalty when it "
-            "fails, is unknown or comes out not applicable.") in section
+            "fails, is unknown or comes out not applicable. A group with no hard part "
+            "passes.") in section
+    # tests/test_decision_filter.py pins both: the all-soft group and the class scope.
+    assert ("unverified, never as not applicable. For example, `any(model.class = vectoriser; "
+            "feature.tool_calling = true)` keeps an embedding model: its first branch "
+            "passes.") in section
+    assert "So `any(model.class = vectoriser" not in section
     assert "that passes or is unknown keeps it" not in section
     design = " ".join((REPO_ROOT / "docs" / "design" / "not-applicable-state.md").read_text().split())
     assert ("A test on a fact that does not apply to a model cannot be met by that model, "
@@ -1456,6 +1462,29 @@ def test_the_doc_scopes_the_objectives_removal_to_the_rows_the_hard_conditions_k
             "kept.") in design
     assert ("A row a hard condition left unknown is not examined; whether the objective should "
             "remove it too is open (MODEL-649) and is settled before the table holds a rule.") in design
+
+
+def test_the_change_log_names_what_3_0_adds_beyond_the_fields() -> None:
+    from decision.explain import normalisation_text
+    from decision.optimise import NO_APPLICABLE_OBJECTIVE, Normalisation
+
+    entry = " ".join(_doc_section("## Change log").split()).split("- **3.0, MODEL-639:**", 1)[1]
+    entry = entry.split("- **Comparison 2.0, MODEL-639:**", 1)[0]
+    assert ("Bounded moves 1.5 to 2.0 and projects 3.0: its contributions' `preference_status` "
+            "gains the same value, and `model_evidence` adds `not_applicable_facets`.") in entry
+    assert (f"When the objective removes every remaining row, the decision is `no_feasible` and "
+            f"`relax` is the single entry `{NO_APPLICABLE_OBJECTIVE}`, a new cause of "
+            f"`no_feasible`.") in entry
+    no_range = normalisation_text(Normalisation(None, None, "{direction}"), None)
+    assert (f"When no feasible row has a value for a `weights` term, its `normalisation` reads "
+            f"`{no_range}`.") in entry
+
+
+def test_the_vocabulary_bullet_names_the_mcp_vocab_result() -> None:
+    """mcp/test/vocabulary.test.ts pins that the compact rows keep ``not_applicable_to``."""
+    text = " ".join(DOC.read_text().split())
+    assert ("The Worker's display vocabulary and its compact and full lookups keep the key. The "
+            "MCP `vocab` result keeps it too.") in text
 
 
 def test_doc_examples_are_valid() -> None:

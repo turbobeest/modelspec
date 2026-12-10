@@ -189,7 +189,7 @@ Each place below shows the fact's label and the rule's sentence:
 ### 8.7 Clients
 
 - **Site**: the decide page and comparison pages show "Not applicable" with the sentence.
-- **CLI**: prints "not applicable" and the sentence. Today it prints "unknown (state)" for every state that is not `known`; older versions keep working and show "unknown (not_applicable)".
+- **CLI**: prints "not applicable" and the sentence. Today it prints "unknown (state)" for every state that is not `known`; older versions keep working and show "unknown (not_applicable)" for the named model comparison, and plain "unknown" for a side of the decision comparison.
 - **MCP server**: types and tool descriptions.
 
 ## 9. Data entry

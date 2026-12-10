@@ -1198,6 +1198,7 @@ test relative to a model whose own fact does not apply is unknown for the
 other models, as when that model's value is unknown. Groups combine their
 parts in a fixed order. A soft part takes no part in its group's result; it
 costs its own penalty when it fails, is unknown or comes out not applicable.
+A group with no hard part passes.
 
 - `not(...)` of not applicable is not applicable.
 - `all(...)` fails if any part fails; otherwise it is not applicable if any
@@ -1212,10 +1213,10 @@ So naming such a fact is not enough to remove a model. A branch of an
 whole `any(...)` unknown, and the condition's `unknown` policy then decides as
 for any unknown condition: `unknown(pass)` keeps the model, `unknown(list)`
 lists it under `may_qualify`, and `unknown(fail)` eliminates it as
-unverified, never as not applicable. So
+unverified, never as not applicable. For example,
 `any(model.class = vectoriser; feature.tool_calling = true)` keeps an
-embedding model. An `unknown(...)` policy, on a test or on a group, never
-changes not applicable. The two negated forms can differ: with fact A not
+embedding model: its first branch passes. An `unknown(...)` policy, on a test
+or on a group, never changes not applicable. The two negated forms can differ: with fact A not
 applicable to a model and fact B unknown for it, `not(all(A; B))` eliminates
 the model, while `any(not(A); not(B))` lists it under `may_qualify` with
 `unknown(list)` (the design note, section 8.3, gives the reason).
@@ -2134,8 +2135,9 @@ it instead of carrying its own list of facets or benchmarks. Built by
   `not_applicable_to` (MODEL-639): one entry per such class, in class ID
   order, each with the class ID as `class`, its `label` and the rule's
   `reason`. Any other facet has no `not_applicable_to` key. The Worker's
-  display vocabulary and its compact and full lookups keep the key. Adding it
-  is compatible, so `vocabulary_version` remains `1`.
+  display vocabulary and its compact and full lookups keep the key. The MCP
+  `vocab` result keeps it too. Adding it is compatible, so
+  `vocabulary_version` remains `1`.
 - `benchmarks`: every benchmark with admitted evidence in the snapshot, with
   `id`, `name`, `unit`, `higher_is_better`, `models` (lineup models with a
   admitted row), `independent_models` (those with a row that `@independent`
@@ -2282,20 +2284,27 @@ that used to be accepted is a major change; accepting more is not.
   `top[]` rows and on `by_model` offerings; `not_applicable` (the facet IDs) on
   model and offering eliminations; `not_applicable_reason` on a contribution.
   With no class rule in the registry, no response carries any of them.
-  Bounded moves 1.5 to 2.0 and projects 3.0. Named comparison moves 1.3 to 2.0.
+  Bounded moves 1.5 to 2.0 and projects 3.0: its contributions'
+  `preference_status` gains the same value, and `model_evidence` adds
+  `not_applicable_facets`. Named comparison moves 1.3 to 2.0.
   What a decision does with such a fact, and every text it uses, is in
   [Facts that do not apply](#facts-that-do-not-apply-model-639). In short: an
   elimination's `condition` ends with the rule's sentence; `max`, `min` and a
   first `lexicographic` step remove a row their fact does not apply to, from
   the rows the hard conditions kept, as an elimination whose condition is the
-  objective, with a last funnel step of its
-  own only when they removed a row; advice (`relax`, `relax_to`,
-  `relax_single`, `constraint_costs`, `next_move`) never offers to verify such
-  a fact and never counts a row the objective would then remove; a value in
-  the decision comparison (`POST /v1/compare`) may be
-  `{"not_applicable_reason": ...}`; and the library's `why_not` takes an
-  optional `snapshot`. The vocabulary adds `not_applicable_to` to a facet and
-  keeps `vocabulary_version` 1.
+  objective, with a last funnel step of its own only when they removed a row;
+  advice (`relax`, `relax_to`, `relax_single`, `constraint_costs`,
+  `next_move`) never offers to verify such a fact and never counts a row the
+  objective would then remove; a value in the decision comparison
+  (`POST /v1/compare`) may be `{"not_applicable_reason": ...}`; and the
+  library's `why_not` takes an optional `snapshot`. When the objective removes
+  every remaining row, the decision is `no_feasible` and `relax` is the single
+  entry `the objective applies to none of the remaining models`, a new cause
+  of `no_feasible`. When no feasible row has a value for a `weights` term, its
+  `normalisation` reads
+  `feasible min-max; {direction}; no feasible candidate has a value, so there is no range`.
+  The vocabulary adds `not_applicable_to` to a facet and keeps
+  `vocabulary_version` 1.
 
 - **Comparison 2.0, MODEL-639:** A major. A `ComparisonFact` `state` gains
   `not_applicable`. Such a fact carries the optional `not_applicable_reason`

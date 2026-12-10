@@ -431,3 +431,12 @@ def test_the_cli_contract_says_both_compare_forms_print_a_fact_that_does_not_app
     for text in (snapshot_form, release):
         assert "`not_applicable_reason`" in text
         assert "`not applicable (<reason>)`" in text
+    # The value path older versions take: a side with no `value` prints "unknown" (see
+    # test_a_compared_decision_value_without_the_reason_prints_as_before).
+    assert ("Older versions, the published 1.1.0 included, print plain `unknown` for a side of "
+            "a decision comparison that carries only `not_applicable_reason`; they print "
+            "`unknown (not_applicable)` for the named model comparison only.") in release
+    design = " ".join((Path(__file__).resolve().parents[1] / "docs" / "design"
+                       / "not-applicable-state.md").read_text(encoding="utf-8").split())
+    assert ('older versions keep working and show "unknown (not_applicable)" for the named '
+            'model comparison, and plain "unknown" for a side of the decision comparison.') in design

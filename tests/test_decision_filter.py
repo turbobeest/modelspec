@@ -1378,6 +1378,20 @@ def test_a_class_scope_keeps_the_model(na_index):
     assert EMBEDDER in out.feasible
 
 
+@pytest.mark.parametrize("text", [
+    f"all({TOOLS} = true soft(0.2); {OUTPUT} >= 5000 soft(0.1))",
+    f"any({TOOLS} = true soft(0.2); {OUTPUT} >= 5000 soft(0.1))",
+    f"not({TOOLS} = true soft(0.2))",
+], ids=["all", "any", "not"])
+def test_a_group_with_no_hard_part_passes(na_index, text):
+    """Its soft parts fail, are unknown or do not apply, and still remove no model."""
+    out = na_run(na_index, text)
+    assert names(out, "feasible") == sorted(["lab/alpha", "lab/beta", "lab/quiet", EMBEDDER])
+    assert names(out, "maybe") == names(out, "eliminated") == []
+    assert out.penalties[0].failing == ("lab/beta",)
+    assert out.penalties[0].not_applicable == (EMBEDDER,)
+
+
 def test_a_soft_condition_charges_the_full_penalty(na_index):
     out = na_run(na_index, "feature.tool_calling = true soft(0.2)")
     assert EMBEDDER in out.feasible and out.penalties[0].not_applicable == (EMBEDDER,)
