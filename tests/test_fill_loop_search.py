@@ -1,5 +1,6 @@
-"""MODEL-645: the fill loop's search client. A fake runner stands in for the CLI; the one test of
-``cli_runner`` uses a stub executable on a PATH built in ``tmp_path``, so the real tool is never found.
+"""MODEL-645: the fill loop's search client. A fake runner stands in for the CLI; the one test
+of ``cli_runner`` uses a stub executable on a PATH built in ``tmp_path``, so the real tool is
+never found.
 
 Every host and address is invented, under ``.example``.
 """
@@ -14,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts.fill_loop import record, search as search_module
+from scripts.fill_loop import record
+from scripts.fill_loop import search as search_module
 from scripts.fill_loop.limits import SEARCH_RESULTS, SEARCH_TIMEOUT_SECONDS
 from scripts.fill_loop.record import FAILURES
 from scripts.fill_loop.search import (
@@ -32,7 +34,8 @@ GOOD = "https://docs.acme.example/widget-7b"
 
 
 def _result(address: object, **more: object) -> dict:
-    return {"url": address, "title": "invented title words", "description": "invented description words",
+    return {"url": address, "title": "invented title words",
+            "description": "invented description words",
             "position": 1, "tools": ["invented tool text"], **more}
 
 
@@ -62,7 +65,8 @@ def test_search_returns_addresses_in_order_and_nothing_else():
     assert found == Found(addresses=(GOOD, other), dropped=0, credits=2)
     assert "title" not in repr(found) and "invented" not in repr(found)
     argv, _, timeout = fake.calls[0]
-    assert argv == ["firecrawl", "search", "acme widget-7b context window", "--limit", str(SEARCH_RESULTS),
+    assert argv == ["firecrawl", "search", "acme widget-7b context window", "--limit",
+                    str(SEARCH_RESULTS),
                     "--json", "--no-domain-tools"]
     assert timeout == SEARCH_TIMEOUT_SECONDS
 
@@ -91,19 +95,21 @@ def test_an_address_field_that_carries_text_is_dropped_and_counted(bad):
 
 
 def test_a_result_that_is_not_a_mapping_or_has_no_address_is_dropped():
-    payload = {"data": {"web": ["https://docs.acme.example/x", 7, None, {"title": "t"}, _result(GOOD)]}}
+    payload = {"data": {"web": ["https://docs.acme.example/x", 7, None, {"title": "t"},
+                                _result(GOOD)]}}
     found = search("acme widget-7b", Fake(stdout=json.dumps(payload).encode()))
     assert found == Found(addresses=(GOOD,), dropped=4, credits=None)
 
 
-@pytest.mark.parametrize("credits, expected", [(2, 2), (0, 0), (True, None), (2.5, None), ("2", None),
-                                               (-1, None), (None, None)])
+@pytest.mark.parametrize("credits, expected", [(2, 2), (0, 0), (True, None), (2.5, None),
+                                               ("2", None), (-1, None), (None, None)])
 def test_credits_are_the_integer_the_cli_reports(credits, expected):
     assert search("acme widget-7b", Fake(stdout=_body(GOOD, credits=credits))).credits == expected
 
 
 def test_the_child_environment_has_no_vendor_key():
-    environ = {"PATH": "/bin", "HOME": "/h", "FIRECRAWL_API_KEY": "fc-invented", "TMUX": "x", "TMUX_PANE": "%1"}
+    environ = {"PATH": "/bin", "HOME": "/h", "FIRECRAWL_API_KEY": "fc-invented", "TMUX": "x",
+               "TMUX_PANE": "%1"}
     env = child_env(environ)
     assert env == {"PATH": "/bin", "HOME": "/h", "FIRECRAWL_NO_ENDPOINT_FEEDBACK": "1"}
     assert "FIRECRAWL_API_KEY" in environ
@@ -133,7 +139,8 @@ def test_the_argv_never_asks_for_a_page():
 
 
 def test_balance_reads_remaining_credits():
-    assert balance(Fake(stdout=b'{"success": true, "data": {"remainingCredits": 1234, "planCredits": 9}}')) == 1234
+    body = b'{"success": true, "data": {"remainingCredits": 1234, "planCredits": 9}}'
+    assert balance(Fake(stdout=body)) == 1234
     assert balance(Fake(stdout=b'{"data": {"remainingCredits": 0}}')) == 0
 
 
@@ -184,7 +191,8 @@ def test_failures_are_named(exit_code, stdout, kind):
 
 
 def test_an_empty_result_list_is_a_search_with_no_addresses():
-    assert search("acme widget-7b", Fake(stdout=_body())) == Found(addresses=(), dropped=0, credits=2)
+    assert search("acme widget-7b", Fake(stdout=_body())) == Found(addresses=(), dropped=0,
+                                                                   credits=2)
 
 
 def test_more_results_than_the_limit_are_not_read():
@@ -210,7 +218,8 @@ def test_search_error_carries_only_its_kind():
 
 
 @pytest.mark.parametrize("query", [
-    "", "x" * 501, "-site:acme.example", "--help", "two\nlines", "tab\there", "nul\x00", "del\x7f", "c1\x85",
+    "", "x" * 501, "-site:acme.example", "--help", "two\nlines", "tab\there", "nul\x00", "del\x7f",
+    "c1\x85",
     "sep x", "sep x", 7, None,
 ])
 def test_a_bad_query_is_refused_before_the_runner_is_called(query):
@@ -262,7 +271,8 @@ def _stub_path(tmp_path: Path, script: str) -> tuple[str, Path]:
 
 def test_cli_runner_runs_in_a_fresh_directory_that_is_removed(tmp_path, monkeypatch):
     marker = tmp_path / "cwd-seen"
-    script = f"#!/bin/sh\npwd > {marker}\necho x > stray-file\necho 'text on stderr' >&2\nprintf '{{\"ok\": 1}}'\nexit 3\n"
+    script = (f"#!/bin/sh\npwd > {marker}\necho x > stray-file\necho 'text on stderr' >&2\n"
+              "printf '{\"ok\": 1}'\nexit 3\n")
     bin_dir, _ = _stub_path(tmp_path, script)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -326,7 +336,8 @@ def _assert_clean(error: SearchError) -> None:
 
 @pytest.mark.parametrize("stdout", [PLANTED.encode(), PLANTED.encode() + b"\xff\xfe"])
 def test_a_malformed_output_leaves_no_trace_of_itself_on_the_error(stdout):
-    for call in (lambda: search("acme widget-7b", Fake(stdout=stdout)), lambda: balance(Fake(stdout=stdout))):
+    for call in (lambda: search("acme widget-7b", Fake(stdout=stdout)),
+                 lambda: balance(Fake(stdout=stdout))):
         with pytest.raises(SearchError) as caught:
             call()
         _assert_clean(caught.value)

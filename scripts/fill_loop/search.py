@@ -21,18 +21,21 @@ from dataclasses import dataclass
 from scripts.fill_loop.limits import SEARCH_RESULTS, SEARCH_TIMEOUT_SECONDS
 from scripts.fill_loop.record import FAILURES, plain_address
 
-__all__ = ["Found", "Runner", "SearchError", "balance", "child_env", "cli_runner", "plain_address", "search",
-           "sendable"]
+__all__ = ["Found", "Runner", "SearchError", "balance", "child_env", "cli_runner", "plain_address",
+           "search", "sendable"]
 
-Runner = Callable[[Sequence[str], Mapping[str, str], int], tuple[int, bytes]]  # argv, env, timeout -> exit, stdout
+# argv, env, timeout -> exit, stdout
+Runner = Callable[[Sequence[str], Mapping[str, str], int], tuple[int, bytes]]
 
-MAX_OUTPUT_BYTES = 4 * 1024 * 1024  # a search of 8 results is a few kilobytes; more than this is not one
+# A search of 8 results is a few kilobytes; more than this is not one.
+MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 _QUERY = re.compile(r"[^\x00-\x1f\x7f-\x9f  ]{1,500}")
 _DROPPED_FROM_ENV = ("FIRECRAWL_API_KEY", "TMUX", "TMUX_PANE")
 
 
 class SearchError(Exception):
-    """A search or balance read that failed. ``kind`` is one of ``record.FAILURES``; the message is the kind."""
+    """A search or balance read that failed. ``kind`` is one of ``record.FAILURES``; the
+    message is the kind."""
 
     def __init__(self, kind: str) -> None:
         if kind not in FAILURES:
@@ -49,26 +52,28 @@ class Found:
 
 
 def child_env(environ: Mapping[str, str]) -> dict[str, str]:
-    """The child's environment: no vendor key (the CLI's stored login serves) and no tmux handles."""
+    """The child's environment: no vendor key (the CLI's stored login serves) and no tmux
+    handles."""
     env = {key: value for key, value in environ.items() if key not in _DROPPED_FROM_ENV}
     env["FIRECRAWL_NO_ENDPOINT_FEEDBACK"] = "1"
     return env
 
 
 def cli_runner(argv: Sequence[str], env: Mapping[str, str], timeout: int) -> tuple[int, bytes]:
-    """Run ``argv`` with ``env`` (its PATH finds the tool) in a fresh temporary directory that is removed
-    afterwards, stdout in memory and stderr discarded. A child that outlives ``timeout``, and anything it
-    started, is killed."""
+    """Run ``argv`` with ``env`` (its PATH finds the tool) in a fresh temporary directory that
+    is removed afterwards, stdout in memory and stderr discarded. A child that outlives
+    ``timeout``, and anything it started, is killed."""
     tool = shutil.which(argv[0], path=env.get("PATH", ""))
     if tool is None:
         raise SearchError("missing")
     with tempfile.TemporaryDirectory(prefix="fill-loop-") as workdir:
-        # SearchError is raised outside every except block: inside one, the caught exception would stay
-        # on __context__, and a TimeoutExpired holds the partial stdout.
+        # SearchError is raised outside every except block: inside one, the caught exception
+        # would stay on __context__, and a TimeoutExpired holds the partial stdout.
         child = None
         try:
-            child = subprocess.Popen([tool, *argv[1:]], env=dict(env), cwd=workdir, stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+            child = subprocess.Popen([tool, *argv[1:]], env=dict(env), cwd=workdir,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError:
             pass
         if child is None:
@@ -99,7 +104,8 @@ def _kill_group(child: subprocess.Popen) -> None:
 
 
 def _run(runner: Runner, argv: list[str], timeout: int) -> object:
-    """The parsed JSON the CLI printed. Raises ``SearchError`` for anything else, saying nothing of the output."""
+    """The parsed JSON the CLI printed. Raises ``SearchError`` for anything else, saying
+    nothing of the output."""
     code, stdout = runner(argv, child_env(os.environ), timeout)
     if code != 0:
         raise SearchError("exit")
@@ -138,7 +144,8 @@ def search(query: str, runner: Runner = cli_runner) -> Found:
     (nothing is run and nothing is charged) and ``SearchError`` for a failed search."""
     if not sendable(query):
         raise ValueError("not a plain one-line query of 1 to 500 characters")
-    argv = ["firecrawl", "search", query, "--limit", str(SEARCH_RESULTS), "--json", "--no-domain-tools"]
+    argv = ["firecrawl", "search", query, "--limit", str(SEARCH_RESULTS), "--json",
+            "--no-domain-tools"]
     body = _run(runner, argv, SEARCH_TIMEOUT_SECONDS)
     data = body.get("data") if isinstance(body, dict) else None
     web = data.get("web") if isinstance(data, dict) else None
