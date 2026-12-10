@@ -142,8 +142,8 @@ Each line is one of five shapes, with closed key sets:
 
 An address entry has exactly the keys `address`, `host`, `classed`, `decision` (`candidate`, `known` or `skipped`), `reason` (`excluded_source`, `new_host`, `host_unclassed`, `not_lab_authored`, `over_rung_limit`, or null) and `source_id`. `classed` says whether the host has a terms class, not which class (section 13, call 5). A `failure` is one of `missing`, `timeout`, `exit` and `output`.
 
-- It holds addresses only: no titles, no excerpts, no page text, from any host. `record.append` refuses a key outside a line's shape, a missing key and a value of the wrong kind, and its errors never quote the refused value. An address is written only when it is a plain http(s) address of 1 to 2,000 characters with a dotted host. A result whose address is anything else is counted in `dropped` and not written.
-- `record.read` refuses a line that `append` would have refused, and a last line with no newline, naming the line's number.
+- It holds addresses only: no titles, no excerpts, no page text, from any host. `record.append` refuses a key outside a line's shape, a missing key and a value of the wrong kind, and its errors never quote the refused value. An address is written only when it is a plain http(s) address of 1 to 2,000 characters with a dotted host. A result's address is cut at its first `#` before that check, so a fragment, which can quote the page, is never written. A result whose address is anything else is counted in `dropped` and not written.
+- `record.read` refuses a line that `append` would have refused, a line that gives a key twice, and a last line with no newline, naming the line's number.
 - It is not tied to a fact's epoch, because where a page lives does not change when a fact's definition does. So the searches of step 1 still count after design 2 opens the new epochs.
 - A finished search covers its rung for 90 days (`SEARCH_MAX_AGE_DAYS`). A started or failed search does not cover.
 
@@ -223,7 +223,7 @@ The limits are constants in `scripts/fill_loop/limits.py`. None is read from the
 
 - The monthly credit count is read from the record itself (`record.charged_in_month`). There is no other ledger.
 - The run reads the live balance before its first search and after its last. Its `run` line records the first as `balance_before` and the second as `balance_after`, which is null when the closing read fails or the run ended on an error.
-- The search child gets the caller's environment without `FIRECRAWL_API_KEY`: the CLI uses its stored login. The loop stores no key.
+- The search child gets only the caller's `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME`, each when it is set (`search.CHILD_ENV`), and `FIRECRAWL_NO_ENDPOINT_FEEDBACK=1`. No key or other credential reaches it: the CLI uses its stored login. The loop stores no key.
 - Section 14 says what these limits do and do not hold.
 
 ### 8.10 What comes out: one pull request a week
@@ -297,7 +297,7 @@ Approved, 2026-12-09. Decision 1 is the approval step 1 runs under. Decisions 2,
 - **Version 1 is the ten facts on the lineup** (8.1). Wider scope is step 5.
 - **The loop reads nothing until design 2 opens a fact's epoch** (section 6). Step 1 is still useful alone.
 - **Firecrawl is used for search only.** It returns addresses. The loop never asks it to fetch or map a page, so no third party holds a copy of a page for us. Whether it may do more on some hosts is a terms question.
-- **The loop uses the Firecrawl CLI's stored login**, as it uses the readers' logins. The search child's environment holds no vendor key, and the loop stores none.
+- **The loop uses the Firecrawl CLI's stored login**, as it uses the readers' logins. The search child's environment is an allowlist with no vendor key or other credential in it, and the loop stores none.
 - **From step 2, a page version is to be read at most twice** (8.5), in place of design 2's five-page limit. Not built yet.
 - **Searches are not tied to an epoch** (8.4).
 - **Held facts are not the loop's** (section 4).

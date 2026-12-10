@@ -140,6 +140,8 @@ def _check_entry(entry: object) -> str | None:
         return ".decision is not a decision"
     if entry["reason"] is not None and entry["reason"] not in SKIP_REASONS:
         return ".reason is not a reason"
+    if (entry["decision"] == "skipped") != (entry["reason"] is not None):
+        return ".reason does not suit its decision"
     if entry["source_id"] is not None and not _is_text(entry["source_id"], _SOURCE_ID):
         return ".source_id is not a source id"
     return None
@@ -194,10 +196,19 @@ def append(data: Path, line: Mapping[str, object]) -> None:
             os.close(fd)
 
 
+def _unique(pairs: list[tuple[str, object]]) -> dict:
+    """A JSON object whose keys are each given once: ``json.loads`` would keep the last of a
+    repeated key and drop the first unchecked."""
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise RecordError("a key is repeated")
+    return out
+
+
 def read(data: Path) -> tuple[dict, ...]:
     """Every line of the record under ``data``, in file order; empty when the file is absent.
     Raises ``RecordError`` naming the line for one that is not a record ``append`` would have
-    accepted, and for a file that does not end in a newline."""
+    accepted or that gives a key twice, and for a file that does not end in a newline."""
     path = Path(data) / FILE
     try:
         raw = path.read_bytes()
@@ -210,8 +221,10 @@ def read(data: Path) -> tuple[dict, ...]:
     lines = []
     for number, piece in enumerate(pieces, start=1):
         try:
-            line = json.loads(piece.decode("utf-8"))
-        except ValueError:
+            line = json.loads(piece.decode("utf-8"), object_pairs_hook=_unique)
+        except RecordError as err:
+            raise RecordError(f"line {number}: {err}") from None
+        except (ValueError, RecursionError):
             raise RecordError(f"line {number}: not a JSON line") from None
         try:
             _check(line)

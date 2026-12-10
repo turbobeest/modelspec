@@ -94,6 +94,18 @@ def test_an_address_field_that_carries_text_is_dropped_and_counted(bad):
     assert found.dropped == 1
 
 
+def test_a_fragment_is_cut_from_an_address():
+    text = "https://docs.acme.example/widget-7b#:~:text=invented%20excerpt%20words"
+    found = search("acme widget-7b", Fake(stdout=_body(text)))
+    assert found == Found(addresses=(GOOD,), dropped=0, credits=2)
+    assert "invented" not in repr(found)
+
+
+def test_two_addresses_that_differ_only_by_fragment_are_one():
+    found = search("acme widget-7b", Fake(stdout=_body(GOOD + "#part", GOOD, GOOD + "#")))
+    assert found == Found(addresses=(GOOD,), dropped=0, credits=2)
+
+
 def test_a_result_that_is_not_a_mapping_or_has_no_address_is_dropped():
     payload = {"data": {"web": ["https://docs.acme.example/x", 7, None, {"title": "t"},
                                 _result(GOOD)]}}
@@ -115,15 +127,37 @@ def test_the_child_environment_has_no_vendor_key():
     assert "FIRECRAWL_API_KEY" in environ
 
 
+def test_the_child_environment_is_an_allowlist():
+    assert search_module.CHILD_ENV == ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+                                       "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                                       "XDG_CACHE_HOME")
+
+
+def test_no_credential_or_tmux_variable_reaches_the_child():
+    environ = {"PATH": "/bin", "HOME": "/h", "LANG": "C.UTF-8", "ACME_TOKEN": "invented",
+               "GITHUB_TOKEN": "invented", "FIRECRAWL_API_KEY": "fc-invented", "TMUX": "x",
+               "TMUX_PANE": "%1", "FIRECRAWL_NO_ENDPOINT_FEEDBACK": "0"}
+    assert child_env(environ) == {"PATH": "/bin", "HOME": "/h", "LANG": "C.UTF-8",
+                                  "FIRECRAWL_NO_ENDPOINT_FEEDBACK": "1"}
+
+
+def test_an_unset_allowlisted_name_is_absent_not_empty():
+    assert child_env({"PATH": "/bin"}) == {"PATH": "/bin", "FIRECRAWL_NO_ENDPOINT_FEEDBACK": "1"}
+    assert child_env({}) == {"FIRECRAWL_NO_ENDPOINT_FEEDBACK": "1"}
+
+
 def test_calls_pass_the_cleaned_environment(monkeypatch):
     monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-invented")
     monkeypatch.setenv("TMUX", "x")
+    monkeypatch.setenv("GITHUB_TOKEN", "invented")
     fake = Fake(stdout=_body(GOOD))
     search("acme widget-7b", fake)
     balance_fake = Fake(stdout=b'{"data": {"remainingCredits": 9}}')
     balance(balance_fake)
+    allowed = {*search_module.CHILD_ENV, "FIRECRAWL_NO_ENDPOINT_FEEDBACK"}
     for call in (fake.calls[0], balance_fake.calls[0]):
-        assert "FIRECRAWL_API_KEY" not in call[1] and "TMUX" not in call[1]
+        names = set(call[1])  # names only: a failure must not print the environment's values
+        assert sorted(names - allowed) == []
         assert call[1]["FIRECRAWL_NO_ENDPOINT_FEEDBACK"] == "1"
 
 

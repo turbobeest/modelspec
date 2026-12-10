@@ -21,8 +21,8 @@ from dataclasses import dataclass
 from scripts.fill_loop.limits import SEARCH_RESULTS, SEARCH_TIMEOUT_SECONDS
 from scripts.fill_loop.record import FAILURES, plain_address
 
-__all__ = ["Found", "Runner", "SearchError", "balance", "child_env", "cli_runner", "plain_address",
-           "search", "sendable"]
+__all__ = ["CHILD_ENV", "Found", "Runner", "SearchError", "balance", "child_env", "cli_runner",
+           "plain_address", "search", "sendable"]
 
 # argv, env, timeout -> exit, stdout
 Runner = Callable[[Sequence[str], Mapping[str, str], int], tuple[int, bytes]]
@@ -30,7 +30,10 @@ Runner = Callable[[Sequence[str], Mapping[str, str], int], tuple[int, bytes]]
 # A search of 8 results is a few kilobytes; more than this is not one.
 MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 _QUERY = re.compile(r"[^\x00-\x1f\x7f-\x9f  ]{1,500}")
-_DROPPED_FROM_ENV = ("FIRECRAWL_API_KEY", "TMUX", "TMUX_PANE")
+# The only variables the child gets from the caller. No proxy or certificate variable: a proxy
+# address can hold a password; a host that needs one changes this in a reviewed change.
+CHILD_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "XDG_CONFIG_HOME",
+             "XDG_DATA_HOME", "XDG_CACHE_HOME")
 
 
 class SearchError(Exception):
@@ -54,9 +57,9 @@ class Found:
 
 
 def child_env(environ: Mapping[str, str]) -> dict[str, str]:
-    """The child's environment: no vendor key (the CLI's stored login serves) and no tmux
-    handles."""
-    env = {key: value for key, value in environ.items() if key not in _DROPPED_FROM_ENV}
+    """The child's environment: the caller's values of ``CHILD_ENV`` that are set, and nothing
+    else, so no vendor key (the CLI's stored login serves) and no other credential."""
+    env = {key: environ[key] for key in CHILD_ENV if key in environ}
     env["FIRECRAWL_NO_ENDPOINT_FEEDBACK"] = "1"
     return env
 
@@ -158,6 +161,9 @@ def search(query: str, runner: Runner = cli_runner) -> Found:
     dropped = 0
     for result in web[:SEARCH_RESULTS]:
         address = result.get("url") if isinstance(result, dict) else None
+        if isinstance(address, str):
+            # A fragment never names another page, and a text fragment is page text.
+            address = address.split("#", 1)[0]
         if not plain_address(address):
             dropped += 1
         elif address not in addresses:

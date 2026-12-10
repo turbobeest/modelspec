@@ -173,6 +173,9 @@ def test_append_checks_every_value_type(tmp_path, line):
     {"source_id": "x\x00y"},
     {"source_id": "s" * 201},
     {"source_id": 5},
+    {"reason": "new_host"},
+    {"decision": "known", "reason": "new_host", "source_id": "acme-docs"},
+    {"decision": "skipped"},
 ])
 def test_append_checks_each_address_entry_field(tmp_path, over):
     with pytest.raises(RecordError):
@@ -455,6 +458,30 @@ def test_read_refuses_a_line_append_would_have_refused(tmp_path):
     assert "Result Text" not in str(err.value)
     wrong_type = {**done(), "credits": "2"}
     (tmp_path / FILE).write_text(json.dumps(wrong_type) + "\n")
+    with pytest.raises(RecordError, match=r"line 1\b"):
+        read(tmp_path)
+
+
+def _repeated_key_lines() -> list[str]:
+    top = json.dumps(started())[:-1] + ', "query": "acme widget"}'
+    nested = json.dumps(done()).replace(
+        '"address": "https://docs.acme.example/widget"',
+        '"address": "Result Text words", "address": "https://docs.acme.example/widget"')
+    return [top, nested]
+
+
+@pytest.mark.parametrize("text", _repeated_key_lines(), ids=["top-level", "address-entry"])
+def test_read_refuses_a_repeated_key(tmp_path, text):
+    (tmp_path / "verification").mkdir()
+    (tmp_path / FILE).write_text(json.dumps(started()) + "\n" + text + "\n")
+    with pytest.raises(RecordError, match=r"line 2: a key is repeated") as err:
+        read(tmp_path)
+    assert "Result Text" not in str(err.value) and "acme widget" not in str(err.value)
+
+
+def test_read_refuses_a_deeply_nested_line(tmp_path):
+    (tmp_path / "verification").mkdir()
+    (tmp_path / FILE).write_bytes(b'{"step": ' + b"[" * 100000 + b"\n")
     with pytest.raises(RecordError, match=r"line 1\b"):
         read(tmp_path)
 
