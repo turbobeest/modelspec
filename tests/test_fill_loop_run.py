@@ -351,6 +351,37 @@ def test_the_runs_charge_follows_the_months_rule(tree, state):
     assert MAX_CREDITS_PER_RUN - SEARCH_CHARGE < summary.charged <= MAX_CREDITS_PER_RUN
 
 
+REPORTED_HIGH = SEARCH_CHARGE + 5  # a charge the tool reports above the one assumed
+
+
+def test_a_search_reported_above_the_charge_counts_in_full(tree, state):
+    data = tree(acme(MAX_CREDITS_PER_RUN // SEARCH_CHARGE // PER_MODEL + 2))
+    fake = Fake(credits=REPORTED_HIGH)
+    summary = go(data, state, fake)
+    got = lines(data)
+    n = len(fake.searches)
+    assert summary.searches == n == sum(x["step"] == "search_started" for x in got)
+    assert all(x["credits"] == REPORTED_HIGH for x in got if x["step"] == "search_done")
+    assert summary.charged == n * REPORTED_HIGH == got[-1]["charged"]
+    assert summary.stopped == "credits_run"
+    assert MAX_CREDITS_PER_RUN - summary.charged < SEARCH_CHARGE
+    # The last search started while at least one charge was left, and none after the stop.
+    assert MAX_CREDITS_PER_RUN - (summary.charged - REPORTED_HIGH) >= SEARCH_CHARGE
+    assert summary.charged <= MAX_CREDITS_PER_RUN + (REPORTED_HIGH - SEARCH_CHARGE)
+    assert [x["step"] for x in got[-2:]] == ["search_done", "run"]
+
+
+def test_a_search_reported_at_nothing_still_counts_the_charge(tree, state):
+    data = tree(acme(MAX_CREDITS_PER_RUN // SEARCH_CHARGE // PER_MODEL + 2))
+    fake = Fake(credits=0)
+    summary = go(data, state, fake)
+    got = lines(data)
+    assert all(x["credits"] == 0 for x in got if x["step"] == "search_done")
+    assert len(fake.searches) == summary.searches == MAX_CREDITS_PER_RUN // SEARCH_CHARGE
+    assert summary.charged == summary.searches * SEARCH_CHARGE
+    assert summary.stopped == "credits_run"
+
+
 def test_a_killed_run_is_charged_and_its_rung_searched_again(tree, state):
     data = tree()
     killed = started(at="2026-12-09T09:00:00Z", search="dead-1", run="dead")
@@ -528,14 +559,33 @@ def test_a_result_on_the_labs_unclassed_host_is_judged_against_every_location(tr
     assert verdicts == [("skipped", "host_unclassed")]
 
 
-def test_an_address_the_record_refuses_ends_the_search_as_failed(tree, state):
+def test_an_address_whose_host_the_record_refuses_is_dropped(tree, state):
     data = tree()
-    fake = Fake(addresses=("https://a_b.example/widget-7b",))
+    fake = Fake(addresses=("https://a_b.example/widget-7b", PAGE))
+    summary = go(data, state, fake)
+    done = [x for x in lines(data) if x["step"] == "search_done"]
+    assert len(done) == PER_MODEL and summary.stopped is None
+    assert all(x["dropped"] == 1 and [e["address"] for e in x["addresses"]] == [PAGE]
+               for x in done)
+
+
+def test_a_verdict_the_record_refuses_ends_the_search_as_failed(tree, state, monkeypatch):
+    """The record refuses the search_done line after the charge (here a verdict with a
+    decision outside the record's set, made by the test): the search ends as failed."""
+    data = tree()
+    real = run_module.judge
+
+    def refused(*args, **kwargs):
+        return tuple(dataclasses.replace(v, decision="invented") for v in real(*args, **kwargs))
+
+    monkeypatch.setattr(run_module, "judge", refused)
+    fake = Fake()
     summary = go(data, state, fake)
     got = lines(data)
     assert [x["step"] for x in got] == ["registered", "search_started", "search_failed", "run"]
     assert got[2]["failure"] == "output" and summary.stopped == "search_failed"
-    assert summary.charged == SEARCH_CHARGE
+    assert summary.charged == SEARCH_CHARGE and len(fake.searches) == 1
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
 
 
 def test_nothing_written_holds_a_title_or_an_excerpt(tree, state, capfd):
@@ -667,6 +717,15 @@ def test_a_name_that_cannot_be_made_safe_skips_the_model_and_needs_a_person(tree
     assert models == {"acme/widget-2b"} and steps(data)[-1] == "run"
     err = capfd.readouterr().err
     assert "widget" not in err and "acme" not in err
+
+
+def test_a_query_search_would_refuse_skips_the_model_before_any_search(tree, state, monkeypatch):
+    data = tree()
+    monkeypatch.setattr(run_module, "sendable", lambda query: False)
+    fake = Fake()
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
+    assert fake.searches == [] and "search_started" not in steps(data)
+    assert run_module.sendable is not None and not hasattr(run_module, "_probe")
 
 
 def test_a_template_that_cannot_be_filled_stops_before_any_search(tree, state, monkeypatch):

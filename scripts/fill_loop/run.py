@@ -40,7 +40,7 @@ from scripts.fill_loop.limits import (
     MIN_BALANCE,
     SEARCH_CHARGE,
 )
-from scripts.fill_loop.search import Runner, SearchError, balance, cli_runner, search
+from scripts.fill_loop.search import Runner, SearchError, balance, cli_runner, search, sendable
 from scripts.fill_loop.states import DISCOVERY, STATES, Placed, place
 from scripts.fill_loop.worklist import Item, cited_sources, work_items
 
@@ -195,25 +195,6 @@ def _counts(placed: Sequence[Placed]) -> dict[str, int]:
     return {name: sum(p.state == name for p in placed) for name in STATES}
 
 
-class _Sendable(Exception):  # noqa: N818  (the probe's answer, not an error)
-    pass
-
-
-def _probe(argv: Sequence[str], env: Mapping[str, str], timeout: int) -> tuple[int, bytes]:
-    raise _Sendable
-
-
-def _sendable(words: str) -> bool:
-    """Whether ``search`` would send ``words``: its own check, with a runner that sends nothing."""
-    try:
-        search(words, _probe)
-    except _Sendable:
-        return True
-    except ValueError:
-        return False
-    return False
-
-
 def _words(config: Config, rung: str, *, name: str, lab: str, locs: Sequence[Location]) -> str:
     if rung == DISCOVERY:
         return query(config.discovery, name=name, lab=lab, locs=None)
@@ -242,7 +223,7 @@ def _plan(prepared: _Data, placed: Sequence[Placed], lines: Sequence[dict],
         except ValueError:
             skipped += 1
             continue
-        if not all(_sendable(w) for w in words):
+        if not all(sendable(w) for w in words):
             skipped += 1
             continue
         models.append(_Model(model, locs, tuple(zip(rungs, words, strict=True)),

@@ -25,6 +25,7 @@ from scripts.fill_loop.search import (
     cli_runner,
     plain_address,
     search,
+    sendable,
 )
 
 GOOD = "https://docs.acme.example/widget-7b"
@@ -216,6 +217,27 @@ def test_a_bad_query_is_refused_before_the_runner_is_called(query):
     fake = Fake(stdout=_body(GOOD))
     with pytest.raises(ValueError):
         search(query, fake)
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("query", [
+    "", "x" * 501, "-site:acme.example", "--help", "two\nlines", "tab\there", "nul\x00", "del\x7f",
+    "c1\x85", "sep\u2028x", "sep\u2029x", 7, None,
+])
+def test_sendable_refuses_what_search_refuses(query):
+    assert sendable(query) is False
+
+
+@pytest.mark.parametrize("query", ["x" * 500, '"Widget 7B" site:docs.acme.example', "a-b"])
+def test_sendable_accepts_a_plain_one_line_query(query):
+    assert sendable(query) is True
+
+
+def test_search_refuses_by_sendable(monkeypatch):
+    fake = Fake(stdout=_body(GOOD))
+    monkeypatch.setattr(search_module, "sendable", lambda query: False)
+    with pytest.raises(ValueError):
+        search("acme widget-7b", fake)
     assert fake.calls == []
 
 

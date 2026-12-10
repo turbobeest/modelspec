@@ -60,7 +60,8 @@ class RecordError(ValueError):
 
 def plain_address(value: object) -> bool:
     """Whether ``value`` is a plain http(s) address: 1 to 2,000 URL characters (no space, no
-    control character, no quote, nothing outside ASCII) with a dotted host."""
+    control character, no quote, nothing outside ASCII) with a dotted host that the record's
+    host rule accepts, so the host a verdict reports for it can always be written."""
     try:
         if not isinstance(value, str) or not 1 <= len(value) <= 2000:
             return False
@@ -71,8 +72,9 @@ def plain_address(value: object) -> bool:
             return False
         if split.port is not None and not 1 <= split.port <= 65535:
             return False
-        labels = (split.hostname or "").removesuffix(".").split(".")
-        return len(labels) >= 2 and all(labels)
+        host = (split.hostname or "").removesuffix(".")
+        labels = host.split(".")
+        return len(labels) >= 2 and all(labels) and _is_text(host, _HOST)
     except ValueError:
         return False
 

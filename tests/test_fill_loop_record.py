@@ -205,8 +205,10 @@ def test_plain_address_rule():
     assert plain_address("https://docs.acme.example.:8443/x")
     assert plain_address("https://docs.acme.example:65535/")
     assert plain_address("https://docs.acme.example/a@b")
-    assert plain_address("https://" + "a" * 1980 + ".example/")
-    for bad in ["", "https://docs.acme.example/" + "a" * 2000, "https://docs.acme.example/a b",
+    assert plain_address("https://" + "a" * (253 - len(".example")) + ".example/")
+    for bad in ["", "https://docs.acme.example/" + "a" * 2000,
+                "https://" + "a" * (254 - len(".example")) + ".example/",
+                "https://" + "a" * 1980 + ".example/", "https://docs.acme.example/a b",
                 "https://docs.acme.example/\x00", "https://docs.acme.example/\\x",
                 "https://docs.acme.example/é", 'https://docs.acme.example/"', "ftp://a.example/",
                 "https://localhost/", "https://user@docs.acme.example/",
@@ -216,6 +218,45 @@ def test_plain_address_rule():
                 "https://docs.acme.example:abc/", "javascript:alert(1)", "//docs.acme.example/",
                 None, 5, b"https://docs.acme.example/", ["https://docs.acme.example/"]]:
         assert plain_address(bad) is False
+
+
+# Hosts a search result may carry: the record's host rule refuses the first group.
+REFUSED_HOSTS = ["a_b.example", "a~b.example", "a%41.example", "a!b.example", "a(b.example",
+                 "a$b.example", "a'b.example", "a*b.example", "a+b.example", "a,b.example",
+                 "a;b.example", "a=b.example", "a&b.example", "[2001:db8::192.0.2.7]",
+                 "[2001:db8::1]"]
+ACCEPTED_HOSTS = ["Docs.Acme.EXAMPLE", "docs.acme.example.", "docs.acme.example:8443",
+                  "192.0.2.7", "xn--bcher-kva.example", "a-b.example"]
+
+
+@pytest.mark.parametrize("host", REFUSED_HOSTS)
+def test_plain_address_refuses_a_host_the_record_would_refuse(host):
+    assert plain_address(f"https://{host}/widget-7b") is False
+
+
+def test_every_plain_address_has_a_host_the_record_accepts(tmp_path):
+    """The invariant: for each address ``plain_address`` accepts, the host ``hosts.judge``
+    reports for it passes the record's host check, so a ``search_done`` can be written."""
+    from decision.excluded import excluded_sources
+    from scripts.fill_loop.config import Config
+    from scripts.fill_loop.hosts import judge
+
+    config = Config(rungs={}, discovery="", facts={}, skip=frozenset(), shared_hosts={},
+                    never_paths=())
+    accepted = []
+    for host in REFUSED_HOSTS + ACCEPTED_HOSTS:
+        for address in (f"https://{host}/widget-7b", f"http://{host}", f"https://{host}/a?b#c"):
+            if not plain_address(address):
+                continue
+            accepted.append(host)
+            (verdict,) = judge([address], locs=(), sources={}, classified=frozenset(),
+                               config=config, guard=excluded_sources())
+            append(tmp_path, done(addrs=[{"address": verdict.address, "host": verdict.host,
+                                          "classed": verdict.classed,
+                                          "decision": verdict.decision,
+                                          "reason": verdict.reason,
+                                          "source_id": verdict.source_id}]))
+    assert set(accepted) == set(ACCEPTED_HOSTS)
 
 
 def test_the_file_and_its_parent_are_created_on_the_first_append(tmp_path):

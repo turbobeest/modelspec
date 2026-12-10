@@ -21,7 +21,8 @@ from dataclasses import dataclass
 from scripts.fill_loop.limits import SEARCH_RESULTS, SEARCH_TIMEOUT_SECONDS
 from scripts.fill_loop.record import FAILURES, plain_address
 
-__all__ = ["Found", "Runner", "SearchError", "balance", "child_env", "cli_runner", "plain_address", "search"]
+__all__ = ["Found", "Runner", "SearchError", "balance", "child_env", "cli_runner", "plain_address", "search",
+           "sendable"]
 
 Runner = Callable[[Sequence[str], Mapping[str, str], int], tuple[int, bytes]]  # argv, env, timeout -> exit, stdout
 
@@ -125,10 +126,17 @@ def balance(runner: Runner = cli_runner) -> int:
     return remaining
 
 
+def sendable(query: object) -> bool:
+    """Whether ``search`` sends ``query``: a plain one-line query of 1 to 500 characters
+    that the CLI cannot read as an option."""
+    return (isinstance(query, str) and _QUERY.fullmatch(query) is not None
+            and not query.startswith("-"))
+
+
 def search(query: str, runner: Runner = cli_runner) -> Found:
-    """Search the web for ``query``. Raises ``ValueError`` for a query the CLI could misread (nothing is run
-    and nothing is charged) and ``SearchError`` for a failed search."""
-    if not isinstance(query, str) or _QUERY.fullmatch(query) is None or query.startswith("-"):
+    """Search the web for ``query``. Raises ``ValueError`` for a query ``sendable`` refuses
+    (nothing is run and nothing is charged) and ``SearchError`` for a failed search."""
+    if not sendable(query):
         raise ValueError("not a plain one-line query of 1 to 500 characters")
     argv = ["firecrawl", "search", query, "--limit", str(SEARCH_RESULTS), "--json", "--no-domain-tools"]
     body = _run(runner, argv, SEARCH_TIMEOUT_SECONDS)
