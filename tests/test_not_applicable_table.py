@@ -4,13 +4,19 @@ repository's frozen public image."""
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import sys
 from collections import Counter
 from datetime import date
 from pathlib import Path
 
 import pytest
+import yaml
 
 from decision import registry as registry_module
+from decision import retention
 from decision.bounded import project
 from decision.contract import ResponseOptions, parse_spec
 from decision.engine import decide
@@ -19,6 +25,8 @@ from decision.not_applicable import elimination_suffix, ranking_fact, rule_class
 from decision.optimise import NO_APPLICABLE_OBJECTIVE
 from decision.registry import default
 from decision.snapshot import (
+    CompletenessError,
+    Gap,
     SnapshotBuildError,
     audit_build,
     collect_repo,
@@ -28,10 +36,11 @@ from decision.snapshot import (
 from decision.templates import load_catalogue
 from decision.vocabulary import build_vocabulary
 from pipeline.build import use_case_image_date
+from pipeline.load import FROZEN_DUPLICATE_PAGES, LoadError
+from scripts import not_applicable_ratchet as ratchet
 from scripts.fill_loop.build import Built
 from scripts.fill_loop.config import load as load_fill_loop_config
 from scripts.fill_loop.worklist import work_items
-from scripts import not_applicable_ratchet as ratchet
 from tests.snapshot_records import (
     loaded_inputs,
     not_applicable_inputs,
@@ -328,12 +337,113 @@ def test_main_prints_one_line_and_exits_on_the_verdict(tmp_path, monkeypatch, ca
     assert seen == [(tmp_path, date(2026, 12, 10), False)]
 
 
-def test_a_refused_build_exits_2_and_names_no_model(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("error", [
+    SnapshotBuildError("lab/x: feature.tool_calling holds a verified value"),
+    CompletenessError([Gap("lab/x", "lab/x", "model.class", "unknown")]),
+    LoadError("/data/models/lab/x.md: duplicate_yaml_key: line 3, column 1"),
+    PermissionError(13, "Permission denied", "/data/models/lab/x.md"),
+], ids=lambda error: type(error).__name__)
+def test_a_refused_build_exits_2_and_names_no_model(tmp_path, monkeypatch, capsys, error):
     def refuse(*args, **kwargs):
-        raise SnapshotBuildError("lab/x: feature.tool_calling holds a verified value")
+        raise error
 
+    assert "lab/x" in str(error)
     monkeypatch.setattr(ratchet, "count", refuse)
     assert ratchet.main(["--data-dir", str(tmp_path)]) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err == "build refused: SnapshotBuildError\n"
+    assert captured.err == f"build refused: {type(error).__name__}\n"
+    assert "lab/x" not in captured.err
+
+
+DAY = use_case_image_date(ROOT).isoformat()
+
+
+@pytest.fixture
+def two_cards(image, tmp_path):
+    """A data directory cut from the public image: its two rerankers, the sources, the log
+    rows that name them, and one of the pages the loader warns about by path."""
+    _, snap = image
+    data = tmp_path / "data"
+    keep = sorted(c for c in _eight(snap) if rule_class_of(snap, c) == "orderer")
+    for mid in keep:
+        card = data / "models" / f"{mid}.md"
+        card.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / "models" / f"{mid}.md", card)
+    for name in ("registry", "verification", "premier", "benchmarks"):
+        (data / name).mkdir()
+    shutil.copy(ROOT / "registry/sources.yaml", data / "registry/sources.yaml")
+    with (ROOT / "verification/log.jsonl").open(encoding="utf-8") as log:
+        rows = [line for line in log if any(f'"{mid}' in line for mid in keep)]
+    (data / "verification/log.jsonl").write_text("".join(rows), encoding="utf-8")
+    (data / "premier/slice-1.yaml").write_text(yaml.safe_dump({"models": keep}))
+    page = sorted(FROZEN_DUPLICATE_PAGES)[0]
+    shutil.copy(ROOT / "benchmarks" / page, data / "benchmarks" / page)
+    return data
+
+
+def test_the_script_prints_the_count_and_nothing_of_the_build_log(two_cards):
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/not_applicable_ratchet.py"),
+         "--data-dir", str(two_cards), "--date", DAY],
+        capture_output=True, text=True, check=False)
+    assert done.returncode == 0
+    assert json.loads(done.stdout)["by_facet"] == {f: 2 for f in sorted(FACTS)}
+    # The loader warns about the page by its path, and about a card by its model id.
+    assert done.stderr == ""
+
+
+def test_a_card_that_repeats_a_key_is_a_refused_build(two_cards, capsys):
+    card = two_cards / "models/lab/repeats.md"
+    card.parent.mkdir()
+    card.write_text("---\nmodel_id: lab/repeats\nmodel_id: lab/repeats\n---\n")
+    assert ratchet.main(["--data-dir", str(two_cards), "--date", DAY]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "build refused: LoadError\n"
+
+
+def test_the_count_reads_the_data_directory_whatever_the_environment_names(
+        two_cards, tmp_path, monkeypatch, capsys):
+    def register(root, host):
+        (root / "registry").mkdir(exist_ok=True)
+        (root / "registry/source-terms.json").write_text(json.dumps({host: "forbids"}))
+
+    other = tmp_path / "other"
+    other.mkdir()
+    register(two_cards, "own.example")
+    register(other, "other.example")
+    build, read = ratchet.count, []
+
+    def count(data_dir, *, as_of, private):
+        read.append(retention.forbidding_hosts())
+        return build(data_dir, as_of=as_of, private=private)
+
+    monkeypatch.setattr(ratchet, "count", count)
+    lines = []
+    for named in (None, two_cards, other):
+        if named is None:
+            monkeypatch.delenv(retention.DATA_DIR_ENV, raising=False)
+        else:
+            monkeypatch.setenv(retention.DATA_DIR_ENV, str(named))
+        assert ratchet.main(["--data-dir", str(two_cards), "--date", DAY]) == 0
+        assert os.environ.get(retention.DATA_DIR_ENV) == (None if named is None else str(named))
+        lines.append(capsys.readouterr().out)
+    assert read == [("own.example",)] * 3
+    assert len(set(lines)) == 1
+    assert json.loads(lines[0])["overridden_rows"] == 10
+
+
+def test_an_unusable_limits_file_is_said_on_stderr_and_read_once(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ratchet, "count",
+                        lambda *args, **kwargs: ratchet.Counts({f: 8 for f in FACTS}, 0))
+    maximum, read = ratchet._maximum, []
+    monkeypatch.setattr(ratchet, "_maximum", lambda path: read.append(path) or maximum(path))
+    limits = tmp_path / "held" / "limits.json"
+    limits.parent.mkdir()
+    limits.write_text("not json")
+    assert ratchet.main(["--data-dir", str(tmp_path), "--limits", str(limits)]) == 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["max_overridden_rows"] is None
+    assert captured.err == "limits file unusable: limits.json\n"
+    assert read == [limits]
