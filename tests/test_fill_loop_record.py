@@ -11,6 +11,7 @@ import subprocess
 import sys
 from datetime import date
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -28,6 +29,7 @@ from scripts.fill_loop.record import (
     plain_address,
     read,
 )
+from scripts.fill_loop.states import STATES
 
 ROOT = Path(__file__).resolve().parents[1]
 AT = "2026-12-01T10:00:00Z"
@@ -150,6 +152,9 @@ def test_append_refuses_a_missing_key(tmp_path):
     {**run_line(), "items": [1]},
     {**run_line(), "items": {"two words": 1}},
     {**run_line(), "searches": 1.5},
+    {**run_line(), "items": {"invented_state": 1}},
+    {**run_line(), "items": MappingProxyType({"to_read": 1})},
+    done(addrs=[MappingProxyType(entry())]),
 ])
 def test_append_checks_every_value_type(tmp_path, line):
     with pytest.raises(RecordError):
@@ -219,7 +224,9 @@ def test_plain_address_rule():
                 "https://user:pw@docs.acme.example/", "https://docs.acme.example@evil.example/",
                 "https://./", "https://a..b/", "https://.a.example/", "https://example/",
                 "https://docs.acme.example:0/", "https://docs.acme.example:65536/",
-                "https://docs.acme.example:abc/", "javascript:alert(1)", "//docs.acme.example/",
+                "https://docs.acme.example:abc/", "https://docs.acme.example:/",
+                "https://docs.acme.example:", "http://docs.acme.example.:/x",
+                "javascript:alert(1)", "//docs.acme.example/",
                 None, 5, b"https://docs.acme.example/", ["https://docs.acme.example/"]]:
         assert plain_address(bad) is False
 
@@ -644,3 +651,47 @@ def test_an_end_belongs_to_the_start_of_its_own_run():
     lines = (jan, jan_end, dec)
     assert charged_in_month(lines, "2026-01") == 9
     assert charged_in_month(lines, "2026-12") == 2
+
+
+def test_a_line_given_as_a_mapping_that_is_not_a_dict_is_written(tmp_path):
+    append(tmp_path, MappingProxyType(started()))
+    assert read(tmp_path) == (started(),)
+
+
+@pytest.mark.parametrize("wrap", [b"%s\r", b" %s", b"%s ", b"\t%s"],
+                         ids=["crlf", "leading-space", "trailing-space", "leading-tab"])
+def test_read_refuses_a_line_with_anything_around_its_object(tmp_path, wrap):
+    good = json.dumps(started(), sort_keys=True).encode()
+    (tmp_path / "verification").mkdir()
+    (tmp_path / FILE).write_bytes(good + b"\n" + wrap % good + b"\n")
+    with pytest.raises(RecordError, match=r"line 2\b"):
+        read(tmp_path)
+
+
+def test_a_short_write_leaves_its_bytes_and_the_record_refusing(tmp_path, monkeypatch):
+    append(tmp_path, started())
+    before = (tmp_path / FILE).read_bytes()
+    real = os.write
+    monkeypatch.setattr(record.os, "write", lambda fd, payload: real(fd, payload[:10]))
+    with pytest.raises(OSError):
+        append(tmp_path, done())
+    monkeypatch.undo()
+    raw = (tmp_path / FILE).read_bytes()
+    assert raw.startswith(before) and len(raw) == len(before) + 10
+    with pytest.raises(RecordError):
+        append(tmp_path, done())
+    with pytest.raises(RecordError, match=r"line 2\b"):
+        read(tmp_path)
+
+
+def test_every_line_written_before_these_checks_still_reads(tmp_path):
+    old = [registered(), started(),
+           done(addrs=[entry(address="https://docs.acme.example:8443/a?b=c")]), failed(),
+           run_line(items={name: 0 for name in STATES}, balance_after=None, stopped="error")]
+    (tmp_path / "verification").mkdir()
+    # the bytes `append` writes today: json.dumps(dict(line), sort_keys=True) and one newline
+    (tmp_path / FILE).write_bytes(
+        b"".join(json.dumps(row, sort_keys=True).encode() + b"\n" for row in old))
+    assert read(tmp_path) == tuple(old)
+    append(tmp_path, started(search="s2"))
+    assert len(read(tmp_path)) == len(old) + 1
