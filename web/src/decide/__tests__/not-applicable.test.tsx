@@ -5,6 +5,7 @@ import { mapDecisionToViewModel } from "../adapter/view-model";
 import { DecisionTable } from "../components/DecisionTable";
 import { Why } from "../components/Why";
 import { baseSpec } from "../state/spec";
+import compactJson from "../__fixtures__/compact-full.json";
 import summaryJson from "../__fixtures__/compact-summary.json";
 import { REASON, SUFFIX, notApplicableSample } from "./not-applicable-sample";
 
@@ -88,4 +89,65 @@ it("a summary that carries the state only through by_model still says the fact d
   expect(within(panel).getAllByText(
     "Tool calling does not apply to this model: this kind of model returns vectors or scores, not generated text.",
   )).toHaveLength(1);
+});
+
+const TOOLS_LINE =
+  "Tool calling does not apply to this model: this kind of model returns vectors or scores, not generated text.";
+
+/** A summary in which `lab/beta` may qualify; the state is only on its `by_model` offering. */
+function mayQualifySample() {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a wire sample, edited in place
+  const raw = structuredClone(summaryJson) as any;
+  const result = raw.results.find((row: { offering: { model: string } }) =>
+    row.offering.model === "lab/beta");
+  raw.results = raw.results.filter((row: unknown) => row !== result);
+  raw.status = "partial";
+  raw.may_qualify = [{ model: "lab/beta", offering: result.offering, unknown: ["model.release_date"] }];
+  const entry = raw.by_model.find((row: { model: string }) => row.model === "lab/beta");
+  Object.assign(entry, { status: "may_qualify", rank: null, cost_per_task: null });
+  Object.assign(entry.offerings[0], {
+    status: "may_qualify", rank: null, unknown: ["model.release_date"],
+    not_applicable_facets: [{ facet: "feature.tool_calling", reason: REASON }],
+  });
+  return raw;
+}
+
+/** The full sample with no `top`; the state is only on the eliminated `by_model` offering. */
+function eliminatedSample() {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a wire sample, edited in place
+  const raw = structuredClone(compactJson) as any;
+  raw.top = [];
+  const entry = raw.by_model.find((row: { status: string }) => row.status === "eliminated");
+  entry.offerings[0].not_applicable_facets = [{ facet: "feature.tool_calling", reason: REASON }];
+  return { raw, model: entry.model as string };
+}
+
+function unrankedPanel(raw: unknown, model: string, kind: "may" | "excluded") {
+  const decision = view(raw);
+  const row = decision.explanation[kind].find((r) => `${r.m.lab}/${r.m.id}` === model);
+  expect(row?.notApplicableFacets).toEqual([{ facet: "feature.tool_calling", reason: REASON }]);
+  render(<Why decision={decision} spec={spec} row={row ?? null} onRelax={vi.fn()}
+    onProvenance={vi.fn()} boardRanked />);
+  return screen.getByRole("region", { name: "Why this model" });
+}
+
+it("a may-qualify row says a fact does not apply from by_model alone, never that it is unknown", () => {
+  const panel = unrankedPanel(mayQualifySample(), "lab/beta", "may");
+  expect(within(panel).getAllByText(TOOLS_LINE)).toHaveLength(1);
+  expect(within(panel).getAllByText(/Tool calling/)).toHaveLength(1);
+  expect(panel).not.toHaveTextContent("Tool calling not known");
+});
+
+it("an eliminated row says a fact does not apply from by_model alone, never that it is unknown", () => {
+  const { raw, model } = eliminatedSample();
+  const panel = unrankedPanel(raw, model, "excluded");
+  expect(within(panel).getAllByText(TOOLS_LINE)).toHaveLength(1);
+  expect(within(panel).getAllByText(/Tool calling/)).toHaveLength(1);
+  expect(panel).not.toHaveTextContent("Tool calling not known");
+});
+
+it("an unranked row without the field carries no notApplicableFacets", () => {
+  const decision = view(structuredClone(compactJson));
+  expect(decision.explanation.excluded.length).toBeGreaterThan(0);
+  for (const row of decision.explanation.excluded) expect(row).not.toHaveProperty("notApplicableFacets");
 });

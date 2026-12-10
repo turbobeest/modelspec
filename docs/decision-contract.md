@@ -1240,8 +1240,9 @@ with the same ending and `not_applicable`. From `summary`, the funnel gains
 one last step for the objective, present only when it removed a row. Its
 `condition` is that objective text, `before` is the count the hard conditions
 left, `after` is that count less the removed rows, and `may_qualify` is 0.
-A model listed under `may_qualify` is not examined by the objective: it stays
-listed whether or not the objective could rank it. Rows with no value for the objective stay counted in `after`. A removed row is
+A row a hard condition left under `may_qualify` is not examined by the
+objective: it stays listed whether or not the objective could rank it. Rows
+with no value for the objective stay counted in `after`. A removed row is
 never in `results` or `may_qualify`; at `full` it is listed in `eliminated`
 and `by_model`. When the objective removes every remaining row, the decision
 is `no_feasible`, `relax` is the one entry

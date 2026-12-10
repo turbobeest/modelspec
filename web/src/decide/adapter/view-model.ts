@@ -585,14 +585,7 @@ function rankedRow(
   const noCredit = [...(top?.contributions ?? []), ...result.contributions].filter(
     (item) => item.preference_status === "not_applicable",
   );
-  // A summary has no `top`: its `by_model` offering carries the same facts.
-  const viewed = decision.by_model
-    .flatMap((entry) => entry.offerings)
-    .find((item) => sameOffering(item.offering, result.offering));
-  const notApplicable = [
-    ...(top?.not_applicable_facets ?? []),
-    ...(viewed?.not_applicable_facets ?? []),
-  ].filter((item, index, all) => all.findIndex((other) => other.facet === item.facet) === index);
+  const notApplicable = notApplicableFacets(decision, result.offering);
   return {
     m: model,
     offs: [
@@ -635,6 +628,24 @@ function rankedRow(
   };
 }
 
+/**
+ * The facts that do not apply to an offering's model, once each: from `top[]` (`full`) and
+ * from its `by_model` offering, which carries them at every level.
+ */
+function notApplicableFacets(
+  decision: Decision,
+  ref: OfferingRef,
+): { facet: string; reason: string }[] {
+  const shown = decision.top.find((candidate) => sameOffering(candidate.offering, ref));
+  const viewed = decision.by_model
+    .flatMap((entry) => entry.offerings)
+    .find((item) => sameOffering(item.offering, ref));
+  return [
+    ...(shown?.not_applicable_facets ?? []),
+    ...(viewed?.not_applicable_facets ?? []),
+  ].filter((item, index, all) => all.findIndex((other) => other.facet === item.facet) === index);
+}
+
 function unrankedRow(
   decision: Decision,
   offeringRef: OfferingRef,
@@ -655,6 +666,7 @@ function unrankedRow(
     ? evidence.find((item) => item.b === spec.bench) ?? null
     : null;
   const tests = testsFor(spec, state, unknown, why);
+  const notApplicable = notApplicableFacets(decision, offeringRef);
   const failed = tests.flatMap((test, index) => (test.s === -1 ? [index] : []));
   const unresolved = tests.flatMap((test, index) => (test.s === 0 ? [index] : []));
   const off = {
@@ -678,6 +690,7 @@ function unrankedRow(
     tps: offering.tps,
     labOnly: selected?.by === "lab",
     unrankedWhy: state === -1 ? renderContractCondition(why) : why,
+    ...(notApplicable.length ? { notApplicableFacets: notApplicable } : {}),
   };
 }
 

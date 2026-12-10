@@ -1452,8 +1452,10 @@ def test_the_doc_scopes_the_objectives_removal_to_the_rows_the_hard_conditions_k
     assert objective.startswith(
         " `max`, `min` and the first step of `lexicographic` remove a model whose ranking fact "
         "does not apply to it, from the rows the hard conditions kept.")
-    assert ("and `may_qualify` is 0. A model listed under `may_qualify` is not examined by the "
-            "objective: it stays listed whether or not the objective could rank it.") in objective
+    assert ("and `may_qualify` is 0. A row a hard condition left under `may_qualify` is not "
+            "examined by the objective: it stays listed whether or not the objective could rank "
+            "it.") in objective
+    assert "A model listed under `may_qualify` is not examined" not in objective
     log = " ".join(_doc_section("## Change log").split())
     assert ("`max`, `min` and a first `lexicographic` step remove a row their fact does not apply "
             "to, from the rows the hard conditions kept, as an elimination") in log
