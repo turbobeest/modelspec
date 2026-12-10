@@ -187,6 +187,7 @@
   "tests/test_fetch_pricing.py": 32.411,
   "tests/test_fetch_ranking_leaderboards.py": 0.005,
   "tests/test_fetch_total_parameters.py": 0.031,
+  "tests/test_fill_loop_digest.py": 1.9,
   "tests/test_fill_loop_hosts.py": 0.53,
   "tests/test_fill_loop_record.py": 1.5,
   "tests/test_fill_loop_run.py": 18.3,
