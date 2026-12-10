@@ -236,3 +236,13 @@ def test_with_no_fact_in_the_state_no_row_is_read(lineup, monkeypatch):
 
     monkeypatch.setattr(shipped, "fact", refuse)
     assert objective_cannot_rank(shipped, Objective(max="model.max_output_tokens")) == frozenset()
+
+
+def test_a_condition_carries_the_suffix_only_when_its_fact_does_not_apply():
+    from decision.not_applicable import has_elimination_suffix
+
+    bare = "feature.tool_calling = true"
+    assert has_elimination_suffix(bare + elimination_suffix(LABEL, SENTENCE))
+    assert not has_elimination_suffix(bare)
+    unverified = ": eliminated: Lab jurisdiction not verified; unknown(list)"
+    assert not has_elimination_suffix(bare + unverified)

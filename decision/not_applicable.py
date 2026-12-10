@@ -51,6 +51,11 @@ def elimination_suffix(label: str, sentence: str) -> str:
     return f"; {label}{ELIMINATION_MARK}{sentence}."
 
 
+def has_elimination_suffix(condition: str) -> bool:
+    """True when ``condition`` ends with ``elimination_suffix``: its fact does not apply."""
+    return ELIMINATION_MARK in condition
+
+
 def preference_text(label: str) -> str:
     """Why a preference on a fact that does not apply earned no credit."""
     return f"{label} does not apply to this model, so it earned no credit for that preference."

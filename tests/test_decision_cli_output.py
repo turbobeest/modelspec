@@ -218,3 +218,33 @@ def test_why_not_names_the_class_to_scope_a_condition_that_does_not_apply(tmp_pa
     assert json.loads(result.stdout)["why_not"]["summary"] == (
         f"Tool calling does not apply to lab/embed: {NA_SENTENCE}. Drop the condition, or scope "
         "it with any(model.class = vectoriser; feature.tool_calling = true).")
+
+
+@pytest.mark.parametrize(("where", "optimize", "model_id", "line"), [
+    (["feature.tool_calling = true"], {"min": "offering.price.input"}, "lab/embed",
+     "  removed by feature.tool_calling = true; Tool calling does not apply to this model: {s}."),
+    ([], {"max": "model.max_output_tokens"}, "lab/embed",
+     "  removed by max model.max_output_tokens; Maximum output tokens does not apply to this "
+     "model: {s}."),
+    (["feature.tool_calling = true"], {"min": "offering.price.input"}, "lab/beta",
+     "  failed feature.tool_calling = true: False"),
+], ids=["gate", "objective", "plain"])
+def test_why_not_says_removed_by_for_a_fact_that_does_not_apply(
+        tmp_path, monkeypatch, where, optimize, model_id, line):
+    from decision import registry as registry_module
+    from tests.snapshot_records import (
+        NA_SENTENCE,
+        not_applicable_inputs,
+        not_applicable_registry,
+    )
+
+    registry = not_applicable_registry(tmp_path / "rules")
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    snapshot = build_snapshot(not_applicable_inputs(), registry=registry).to_bytes(key=KEY)
+    spec = {"spec_version": 1, "where": where, "optimize": optimize}
+    result = run(tmp_path, snapshot, "--why-not", model_id, spec=spec)
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert line.format(s=NA_SENTENCE) in lines
+    assert [text for text in lines if text.startswith(("  failed ", "  removed by "))] == [
+        line.format(s=NA_SENTENCE)]
