@@ -1,0 +1,31 @@
+schema_version: 1
+rungs:
+  - {id: model_page,    source_kind: lab_documentation, query: '"{name}"'}
+  - {id: api_reference, source_kind: lab_documentation, query: '"{name}" API reference parameters'}
+  - {id: release_post,  source_kind: lab_announcement,  query: '"{name}" release announcement'}
+  - {id: model_list,    source_kind: lab_documentation, query: '"{name}" models overview'}
+discovery: '"{name}" {lab} official documentation'
+facts:
+  - {facet: model.context_window,      searched: true, read: false, ladder: [model_page, api_reference, release_post, model_list]}
+  - {facet: model.max_output_tokens,   searched: true, read: false, ladder: [model_page, api_reference, release_post, model_list]}
+  - {facet: feature.tool_calling,      searched: true, read: false, ladder: [model_page, api_reference, model_list]}
+  - {facet: feature.structured_output, searched: true, read: false, ladder: [model_page, api_reference, model_list]}
+  - {facet: feature.streaming,         searched: true, read: false, ladder: [model_page, api_reference, model_list]}
+  - {facet: feature.batch,             searched: true, read: false, ladder: [model_page, api_reference, model_list]}
+  - {facet: feature.effort_controls,   searched: true, read: false, ladder: [model_page, api_reference, model_list]}
+  - {facet: model.release_date,        searched: true, read: false, ladder: [release_post, model_page, model_list]}
+  - {facet: model.input_modalities,    searched: true, read: false, ladder: [model_page, api_reference, release_post, model_list]}
+  - {facet: model.output_modalities,   searched: true, read: false, ladder: [model_page, api_reference, release_post, model_list]}
+not_applicable_skip:
+  classes: [vectoriser, orderer]
+  facets: [model.max_output_tokens, feature.streaming, feature.structured_output, feature.tool_calling, feature.effort_controls]
+shared_hosts:
+  - host: huggingface.co
+    lab_segments: 1
+    not_lab_segments: [datasets, spaces, blog, docs, papers, collections, posts, learn, tasks, models, organizations, enterprise, pricing, api, join, login, new, settings, search, chat]
+  - host: github.com
+    lab_segments: 1
+    not_lab_segments: [orgs, topics, features, marketplace, sponsors, collections, explore, about, pricing, search, settings, login, apps, enterprise]
+  - {host: raw.githubusercontent.com, lab_segments: 1}
+  - {host: arxiv.org, lab_segments: 0}
+never_paths: ["/discussions", "/commit/", "/commits/", "/blob/", "/tree/", "/resolve/"]
