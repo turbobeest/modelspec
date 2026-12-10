@@ -70,7 +70,7 @@ evidence against release charts**, **Data freeze**.
 
 - Contracts: [`docs/decision-contract.md`](docs/decision-contract.md), [`docs/cli-contract.md`](docs/cli-contract.md), [`docs/api.md`](docs/api.md), [`docs/rank-api.md`](docs/rank-api.md), [`docs/policy-check-api.md`](docs/policy-check-api.md).
 - Legal: [`docs/legal/`](docs/legal/). Billing and access: [`docs/billing.md`](docs/billing.md), [`docs/api-access.md`](docs/api-access.md).
-- Data split: [`docs/design/data-split.md`](docs/design/data-split.md). Design (class selection, decision engine, feedback privacy): [`docs/design/`](docs/design/).
+- Data split: [`docs/design/data-split.md`](docs/design/data-split.md). Design (class selection, decision engine, feedback privacy): [`docs/design/`](docs/design/). The fill loop (MODEL-645): [`docs/design/fill-loop.md`](docs/design/fill-loop.md).
 - Before writing a card, benchmark page or evidence: [`docs/handoff/README.md`](docs/handoff/README.md) (standing rules, pytest shards).
 - QA harness: [`qa/README.md`](qa/README.md).
 - Worktrees and CodeGraph: [`docs/handoff/worktrees.md`](docs/handoff/worktrees.md). Architecture map: [`docs/handoff/architecture-map.md`](docs/handoff/architecture-map.md).
