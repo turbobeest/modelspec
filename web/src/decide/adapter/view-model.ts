@@ -365,9 +365,12 @@ function testsFor(
   unknown: string[],
   reason: string,
   notApplicable: { facet: string; reason: string }[],
+  passedEveryMust = false,
 ): Test[] {
-  // The objective removes only rows that passed every hard condition (MODEL-639).
-  const byObjective = state === -1 && isObjectiveCondition(conditionWithoutSentence(reason));
+  // The objective removes a row a hard condition set aside as unknown as well as a row that passed
+  // every condition (MODEL-649). Only counts that show it removed kept rows prove the Musts passed.
+  const byObjective = passedEveryMust && state === -1 &&
+    isObjectiveCondition(conditionWithoutSentence(reason));
   return spec.conds.map((condition) => {
     const rendered = contractCondition(condition);
     const facet = rendered.split(" ", 1)[0];
@@ -655,6 +658,16 @@ function notApplicableFacets(
   ].filter((item, index, all) => all.findIndex((other) => other.facet === item.facet) === index);
 }
 
+/** True when the objective's funnel step removed only rows that passed every hard condition. */
+export function objectiveRemovedOnlyKeptRows(decision: Decision): boolean {
+  const step = decision.eliminated.funnel.find((item) => isObjectiveCondition(item.condition ?? ""));
+  if (!step) return false;
+  const rows = decision.eliminated.models.filter(
+    (row) => conditionWithoutSentence(row.condition) === step.condition,
+  ).length;
+  return step.before - step.after === rows;
+}
+
 function unrankedRow(
   decision: Decision,
   offeringRef: OfferingRef,
@@ -664,6 +677,7 @@ function unrankedRow(
   unknown: string[],
   why: string,
   names: Names,
+  passedEveryMust = false,
 ): Row {
   const { model, offering, evidence } = modelAndOffering(
     decision,
@@ -675,7 +689,7 @@ function unrankedRow(
     ? evidence.find((item) => item.b === spec.bench) ?? null
     : null;
   const notApplicable = notApplicableFacets(decision, offeringRef);
-  const tests = testsFor(spec, state, unknown, why, notApplicable);
+  const tests = testsFor(spec, state, unknown, why, notApplicable, passedEveryMust);
   const failed = tests.flatMap((test, index) => (test.s === -1 ? [index] : []));
   const unresolved = tests.flatMap((test, index) => (test.s === 0 ? [index] : []));
   const off = {
@@ -888,6 +902,7 @@ export function mapDecisionToViewModel(
   },
 ): AdapterDecision {
   const sources = sourceRecords(decision);
+  const objectiveKeptOnly = objectiveRemovedOnlyKeptRows(decision);
   const names: Names = { models: options.models ?? {}, providers: options.providers ?? {} };
   // Funnels and eliminations are counted per model from 1.6. Name the versions
   // before it, so each new minor is model-grained without an edit here.
@@ -948,6 +963,7 @@ export function mapDecisionToViewModel(
         [],
         eliminated.condition,
         names,
+        objectiveKeptOnly,
       ),
       ref,
       hasOffering: ref.provider !== null,

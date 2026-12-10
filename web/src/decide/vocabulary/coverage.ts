@@ -99,6 +99,16 @@ export function uncollectedFacets(decision: Decision): string[] {
   return (shared.length ? shared : [...new Set(rows.flatMap((row) => [...row]))]).sort();
 }
 
+/** A step's `may_qualify` count names it only while some listed model is unknown on its fact: a later step can remove those rows. */
+function setAsideAndListed(
+  decision: Decision,
+  step: Decision["eliminated"]["funnel"][number],
+): boolean {
+  if (step.may_qualify <= 0) return false;
+  const facet = COMPARISON.exec(step.condition)?.[1];
+  return !facet || decision.may_qualify.some((m) => m.unknown.includes(facet));
+}
+
 function neededLine(
   decision: Decision,
   step: Decision["eliminated"]["funnel"][number],
@@ -147,7 +157,7 @@ export function lineupCoverage(
 
   const funnel = decision.eliminated.funnel;
   const needed = funnel
-    .filter((step) => (step.before > 0 && step.after === 0) || step.may_qualify > 0)
+    .filter((step) => (step.before > 0 && step.after === 0) || setAsideAndListed(decision, step))
     .map((step) => neededLine(decision, step, v));
   const left = funnel.at(-1)?.after ?? 0;
   // The objective gap stopped the ranking even when a condition also left models unknown.

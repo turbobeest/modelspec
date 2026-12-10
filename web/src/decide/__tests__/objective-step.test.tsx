@@ -100,16 +100,22 @@ it("counts the rows the objective removed when it leaves nothing to rank", () =>
   ]);
 });
 
-it("shows every Must condition passed for a row the objective removed, and the objective as the cause", () => {
-  const raw = objectiveSample(1);
+/** Makes the sample's last objective row an elimination in `by_model` and `model_groups`; returns its model. */
+function excludedByObjective(raw: ReturnType<typeof objectiveSample>): string {
   const removed = raw.eliminated.models.at(-1);
   raw.eliminated.model_groups.push({ model: removed.model, model_elimination: null, offerings: [removed] });
   const entry = raw.by_model.find((row: { model: string }) => row.model === removed.model);
   Object.assign(entry, { status: "eliminated", rank: null, cost_per_task: null });
   Object.assign(entry.offerings[0], { status: "eliminated", rank: null, reason: removed.condition });
+  return removed.model;
+}
+
+it("shows every Must condition passed for a row the objective removed, and the objective as the cause", () => {
+  const raw = objectiveSample(1);
+  const model = excludedByObjective(raw);
   const spec: Spec = { ...baseSpec, bench: "quality" };
   const decision = view(raw, spec);
-  const row = decision.explanation.excluded.find((r) => `${r.m.lab}/${r.m.id}` === removed.model);
+  const row = decision.explanation.excluded.find((r) => `${r.m.lab}/${r.m.id}` === model);
   expect(row).toBeDefined();
   render(<Why decision={decision} spec={spec} row={row ?? null} onRelax={vi.fn()}
     onProvenance={vi.fn()} boardRanked />);
@@ -123,6 +129,35 @@ it("shows every Must condition passed for a row the objective removed, and the o
   }
   expect(panel).toHaveTextContent("Excluded");
   expect(panel).toHaveTextContent(`${renderContractCondition(OBJECTIVE)}; ${SENTENCE}`);
+});
+
+it("does not claim a Must passed for a row the objective removed after a condition set it aside (MODEL-649)", () => {
+  const raw = objectiveSample(1);
+  const [gate, step] = raw.eliminated.funnel.slice(-2);
+  // The engine's shape when the condition before had set the row aside: that step counts it
+  // under may_qualify, and the objective's step removed no kept row.
+  for (const grain of ["", "models_", "offerings_"]) {
+    gate[`${grain}after`] -= 1;
+    gate[`${grain}may_qualify`] = 1;
+    step[`${grain}before`] = step[`${grain}after`] = gate[`${grain}after`];
+  }
+  const model = excludedByObjective(raw);
+  const spec: Spec = { ...baseSpec, bench: "quality" };
+  const decision = view(raw, spec);
+  const row = decision.explanation.excluded.find((r) => `${r.m.lab}/${r.m.id}` === model)!;
+  expect([row.best.fails, row.dropAt]).toEqual([[], -1]);
+  render(<Why decision={decision} spec={spec} row={row} onRelax={vi.fn()} onProvenance={vi.fn()} boardRanked />);
+  const panel = screen.getByRole("region", { name: "Why this model" });
+  const checks = within(panel).getAllByRole("listitem").filter((item) => item.closest("ul.checks"));
+  expect(checks).toHaveLength(spec.conds.length);
+  for (const check of checks) {
+    expect(check.getAttribute("aria-label")).toMatch(/: unknown$/);
+    expect(check).toHaveTextContent("?");
+  }
+  expect(panel).toHaveTextContent(`${renderContractCondition(OBJECTIVE)}; ${SENTENCE}`);
+  const funnel = decision.explanation.funnel;
+  expect(funnel.at(-1)?.label).toBe("Maximum output tokens applies (ranked highest first)");
+  expect(funnel.slice(-2).map((entry) => [entry.n, entry.may])).toEqual([[2, 1], [2, 0]]);
 });
 
 it("gives an unreturned condition the count of the step before it, and never calls it engine-added", () => {

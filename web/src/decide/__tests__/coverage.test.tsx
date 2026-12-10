@@ -162,3 +162,14 @@ it("says a fact applies to no model, never 'any of the 0 models' (MODEL-649)", (
     "Fits hardware: nvidia rtx 4090 — does not apply to any model in the lineup",
   ]);
 });
+
+it("gives no line for a condition whose set-aside models a later step removed (MODEL-649)", () => {
+  const raw = structuredClone(EMPTY_DECISIONS.q10);
+  const first = raw.eliminated.funnel[0];
+  expect(first.after).toBeGreaterThan(0);
+  first.may_qualify = 1;
+  const facet = first.condition.split(" ", 1)[0];
+  expect(raw.may_qualify.some((m) => m.unknown.includes(facet))).toBe(false);
+  expect(lineupCoverage(raw, EMPTY_SPECS.q10, realVocabulary)!.needed).toEqual(
+    lineupCoverage(EMPTY_DECISIONS.q10, EMPTY_SPECS.q10, realVocabulary)!.needed);
+});
