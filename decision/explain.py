@@ -10,14 +10,16 @@ from decision.contract import (
     Estimate,
     EvidenceItem,
     FactCitation,
+    NotApplicableFacet,
     CITE_ONLY_NOTICE,
     CITE_ONLY_WARNING,
 )
 from decision.credit import credit_text, is_epoch_url
-from decision.fact_state import has_value
+from decision.fact_state import does_not_apply, has_value
+from decision.not_applicable import elimination_suffix, reason_for
 from decision.refinements import is_refinement_key, split_dimension
 from decision.regions import guarantees_countries, no_guarantee_reason
-from decision.filter import UNVERIFIED_MAY_QUALIFY, governance_unverified_suffix
+from decision.filter import Elimination, UNVERIFIED_MAY_QUALIFY, governance_unverified_suffix
 from decision.optimise import Normalisation
 from decision.registry import UNREGISTERED
 from decision.registry import facet as registry_facet
@@ -89,11 +91,11 @@ def _unverified_suffix(facet_id):
     return ": " + UNVERIFIED_MAY_QUALIFY
 
 
-def named_facets(resolved):
-    """Every facet the spec's conditions (profile rules included) and objective name."""
+def condition_facets(cond):
+    """The facets a condition's leaves test, in the condition's order, each once."""
     from decision.contract import AllOf, AnyOf, Known, NotOf
 
-    names = set()
+    names = []
 
     def walk(cond):
         if isinstance(cond, AnyOf | AllOf):
@@ -102,15 +104,89 @@ def named_facets(resolved):
         elif isinstance(cond, NotOf):
             walk(cond.not_)
         else:
-            names.add(cond.known if isinstance(cond, Known) else cond.facet)
+            name = cond.known if isinstance(cond, Known) else cond.facet
+            if name not in names:
+                names.append(name)
 
+    walk(cond)
+    return names
+
+
+def named_facets(resolved):
+    """Every facet the spec's conditions (profile rules included) and objective name."""
+    names = set()
     for cond in resolved.conditions:
-        walk(cond)
+        names.update(condition_facets(cond))
     objective = resolved.spec.optimize
     terms = [objective.max, objective.min, *(step.facet for step in objective.lexicographic or ()),
              *(objective.weights or ()), *(objective.pareto or ())]
     names.update(term.removeprefix("-") for term in terms if term)
     return names
+
+
+def not_applicable_facets(snapshot, cid, facets):
+    """Each of ``facets`` that does not apply to ``cid``, with its sentence, in that order."""
+    found = []
+    for facet_id in facets:
+        reason = reason_for(snapshot, cid, facet_id)
+        if reason is not None:
+            found.append(NotApplicableFacet(facet=facet_id, reason=reason))
+    return found
+
+
+def objective_eliminations(objective, ordered):
+    """The rows ``max``, ``min`` or the first lexicographic step removed because its fact
+    does not apply, as eliminations whose condition is that objective."""
+    if not ordered.not_applicable:
+        return ()
+    if objective.max or objective.min:
+        direction = "max" if objective.max else "min"
+    elif objective.lexicographic:
+        direction = "max" if objective.lexicographic[0].max else "min"
+    return tuple(
+        Elimination(candidate=cid, _condition=f"{direction} {facet_id}", value=None,
+                    threshold=None, facet=facet_id, not_applicable=True)
+        for cid, facet_id in ordered.not_applicable
+    )
+
+
+def eliminated_condition(snapshot, reason, text):
+    """``text`` for this elimination, and the facts in its condition that do not apply.
+
+    An elimination for a fact that does not apply ends with that fact's sentence, after
+    any other note: the decide page and ``strip_unverified_condition`` cut from there.
+    """
+    if not reason.not_applicable:
+        return text, []
+    named = [reason.facet] if reason.facet else []
+    if not isinstance(reason._condition, str):
+        named += condition_facets(reason._condition)
+    facts = not_applicable_facets(snapshot, reason.candidate, dict.fromkeys(named))
+    if not facts:
+        return text, []
+    first = facts[0]
+    label = registry_facet(first.facet).label or first.facet
+    return text + elimination_suffix(label, first.reason), [fact.facet for fact in facts]
+
+
+def _objective_step(snapshot, feasible, removed):
+    """The funnel's last step: the rows the objective removed from those the gates kept."""
+    from decision.contract import FunnelStep
+
+    gone = {reason.candidate for reason in removed}
+    kept = [cid for cid in feasible if cid not in gone]
+
+    def grains(ids):
+        return len({snapshot.model_of(cid) for cid in ids}), sum(
+            snapshot.kind(cid) == "offering" for cid in ids)
+
+    (models_before, offerings_before), (models_after, offerings_after) = (
+        grains(feasible), grains(kept))
+    return FunnelStep(
+        condition=removed[0].condition, before=len(feasible), after=len(kept),
+        models_before=models_before, models_after=models_after,
+        offerings_before=offerings_before, offerings_after=offerings_after,
+    )
 
 
 def benchmark_domains(snapshot, benchmark):
@@ -363,6 +439,10 @@ def _items(groups, ids):
 
 def normalisation_text(norm: Normalisation, unit: str | None) -> str:
     """How this dimension was scaled. A zero span stays dimensionless."""
+    if norm.minimum is None or norm.maximum is None:
+        # Every feasible row's fact does not apply, so none has a value to scale.
+        return (f"feasible min-max; {norm.direction}; "
+                "no feasible candidate has a value, so there is no range")
     unit_text = unit or "unit not recorded"
     span = (
         f"zero span maps to {norm.constant():g} dimensionless; "
@@ -410,6 +490,9 @@ def contributions(snapshot, cid, parts, evidence):
                 formula=formula,
                 preferred_value=part.preferred_value,
                 preference_status=part.preference_status,
+                not_applicable_reason=(
+                    reason_for(snapshot, cid, part.dimension.removeprefix("-"))
+                    if part.not_applicable else None),
             )
         )
     return out
@@ -578,8 +661,12 @@ def explain(
         result_rows,
         requested | (named_facets(resolved) & set(domains)),
     )
+    removed = objective_eliminations(resolved.spec.optimize, ordered)
     decision.eliminated.funnel = [step.as_contract() for step in filtered.funnel]
-    _alternatives(decision, resolved, snapshot, filtered, ordered, selectors, domains, reach)
+    if removed:
+        decision.eliminated.funnel.append(_objective_step(snapshot, filtered.feasible, removed))
+    _alternatives(decision, resolved, snapshot, filtered, ordered, selectors, domains, reach,
+                  removed)
     from decision.contract import TippingPoint
 
     decision.tipping_points = [
@@ -622,7 +709,8 @@ def _distance(reason, condition):
     return None
 
 
-def _alternatives(decision, resolved, snapshot, filtered, ordered, selectors, domains, reach):
+def _alternatives(decision, resolved, snapshot, filtered, ordered, selectors, domains, reach,
+                  removed=()):
     from dataclasses import replace
 
     from decision.contract import (
@@ -720,22 +808,27 @@ def _alternatives(decision, resolved, snapshot, filtered, ordered, selectors, do
                             records.append(row.record_id)
                             unit = row.unit
             if decision.explain == "full":
+                shown, inapplicable = eliminated_condition(
+                    snapshot, reason,
+                    text + (_unverified_suffix(reason.facet) if reason.unverified else ""))
                 decision.eliminated.models.append(
                     ModelElimination(
                         model=ref.model,
                         offering=ref,
-                        condition=text + (_unverified_suffix(reason.facet) if reason.unverified else ""),
+                        condition=shown,
                         value=value,
                         values=values,
                         unit=unit,
                         records=records,
                         formula=formula,
                         warnings=_citation_warnings(snapshot, reason.candidate),
+                        not_applicable=inapplicable,
                     )
                 )
             if (
                 reason.candidate in relaxed.feasible
                 and not reason.unverified
+                and not reason.not_applicable
                 and reason.candidate not in filtered.feasible
             ):
                 if not (ref.provider is None and (reason.facet or "").startswith("offering.")):
@@ -752,7 +845,7 @@ def _alternatives(decision, resolved, snapshot, filtered, ordered, selectors, do
                     )
     if decision.explain == "full":
         already = {m.offering.model_dump_json() for m in decision.eliminated.models}
-        for reason in filtered.eliminated:
+        for reason in (*filtered.eliminated, *removed):
             ref = offering_ref(snapshot, reason.candidate)
             if ref.model_dump_json() not in already:
                 is_collection = isinstance(reason.value, (tuple, list))
@@ -761,6 +854,7 @@ def _alternatives(decision, resolved, snapshot, filtered, ordered, selectors, do
                 condition = reason.condition
                 if reason.unverified and not isinstance(reason._condition, str):
                     condition += _unverified_suffix(reason.facet)
+                condition, inapplicable = eliminated_condition(snapshot, reason, condition)
                 decision.eliminated.models.append(
                     ModelElimination(
                         model=ref.model,
@@ -769,6 +863,7 @@ def _alternatives(decision, resolved, snapshot, filtered, ordered, selectors, do
                         value=None if is_collection else reason.value,
                         values=list(reason.value) if is_collection else [],
                         warnings=_citation_warnings(snapshot, reason.candidate),
+                        not_applicable=inapplicable,
                     )
                 )
         for cid, dominators in ordered.dominance.items():
@@ -846,6 +941,7 @@ def _full(decision, snapshot, ordered, requested, named, *, comparison=False):
         cid = row.candidate_id
         facts = []
         unknown_facets = []
+        inapplicable = []
         model_architecture = snapshot.fact(cid, "model.architecture")
         for facet in stored:
             if (facet in {"model.experts_per_token", "model.experts_total"}
@@ -854,7 +950,9 @@ def _full(decision, snapshot, ordered, requested, named, *, comparison=False):
                 continue
             fact = snapshot.fact(cid, facet)
             if not has_value(fact.state):
-                if facet in architecture:
+                if does_not_apply(fact.state):
+                    inapplicable.append(facet)
+                elif facet in architecture:
                     unknown_facets.append(facet)
                 continue
             unit = None
@@ -902,6 +1000,7 @@ def _full(decision, snapshot, ordered, requested, named, *, comparison=False):
                 offering=offering_ref(snapshot, cid),
                 facts=facts,
                 unknown_facets=sorted(unknown_facets),
+                not_applicable_facets=not_applicable_facets(snapshot, cid, sorted(inapplicable)),
                 hardware_estimates=hardware_estimates,
                 evidence=evidence,
                 # A ranked candidate's contributions are in ``results``, not repeated.

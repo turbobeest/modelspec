@@ -21,7 +21,17 @@ from decision.summary import SUMMARY_BYTES
 from decision.engine import decide as run_decision
 from decision.snapshot import SnapshotInputs, build_snapshot, load_built_snapshot, load_snapshot_bytes
 from decision.templates import template_by_id
-from tests.snapshot_records import SOURCES, evidence, fact, model, offering
+from tests.snapshot_records import (
+    NA_SENTENCE,
+    SOURCES,
+    evidence,
+    fact,
+    loaded_inputs,
+    model,
+    not_applicable_inputs,
+    not_applicable_registry,
+    offering,
+)
 from tests.test_decide_worker import KEY, _load_service, _payload, snapshot, snapshot_bytes  # noqa: F401
 from tests.test_decision_relax import q10_snapshot
 
@@ -1280,3 +1290,82 @@ def test_drill_down_exact_byte_budget_retains_evidence(monkeypatch):
     ]
     assert records == ["lab/a#1"]
     assert "model_evidence.evidence.items" not in result["explanation"]["omitted"]
+
+
+# ── a fact that does not apply (MODEL-639) ──────────────────────────────────
+
+NA_TOOLS = {"facet": "feature.tool_calling", "reason": NA_SENTENCE}
+
+
+@pytest.fixture(scope="module")
+def na_built(tmp_path_factory):
+    registry = not_applicable_registry(tmp_path_factory.mktemp("na"))
+    return registry, loaded_inputs(not_applicable_inputs(), registry=registry)
+
+
+@pytest.fixture
+def na_snapshot(na_built, monkeypatch):
+    from decision import registry as registry_module
+
+    registry, index = na_built
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    return index
+
+
+@pytest.mark.parametrize("explain", ["none", "summary", "full"])
+def test_a_drill_down_on_a_model_a_condition_does_not_apply_to(service, na_snapshot, explain):
+    status, body = service.decide({
+        "spec_version": 1, "where": ["feature.tool_calling = true"],
+        "optimize": {"min": "offering.price.input"}, "explain": explain,
+        "evidence_for": "lab/embed",
+    }, na_snapshot)
+    assert status == 200, body
+    detail = body["model_evidence"]
+    assert detail["status"] == "eliminated"
+    assert detail["reasons"] == [
+        f"feature.tool_calling = true; Tool calling does not apply to this model: {NA_SENTENCE}."]
+    assert detail["not_applicable_facets"] == [NA_TOOLS]
+    assert detail["unknown"] == []
+    contract.BoundedDecision.model_validate(body)
+
+
+def test_a_drill_down_on_a_model_the_objective_removed(service, na_snapshot):
+    status, body = service.decide({
+        "spec_version": 1, "optimize": {"max": "model.max_output_tokens"}, "explain": "none",
+        "evidence_for": "lab/embed",
+    }, na_snapshot)
+    assert status == 200, body
+    detail = body["model_evidence"]
+    assert detail["status"] == "eliminated"
+    assert detail["reasons"] == [
+        "max model.max_output_tokens; Maximum output tokens does not apply to this model: "
+        f"{NA_SENTENCE}."]
+    assert detail["not_applicable_facets"] == [
+        {"facet": "model.max_output_tokens", "reason": NA_SENTENCE}]
+
+
+def test_the_bounded_answer_carries_the_preference_status_and_the_list(service, na_snapshot):
+    status, body = service.decide({
+        "spec_version": 1, "explain": "summary", "fields": ["contributions"],
+        "optimize": {"weights": {"-offering.price.input": 0.9,
+                                 "feature.tool_calling": {"prefer": True, "weight": 0.1}}},
+    }, na_snapshot)
+    assert status == 200, body
+    top = body["results"][0]
+    assert top["model"] == "lab/embed"
+    (part,) = [part for part in top["contributions"] if part["dimension"] == "feature.tool_calling"]
+    assert (part["preference_status"], part["not_applicable_reason"]) == (
+        "not_applicable", NA_SENTENCE)
+    assert "unknown_preference_value" not in top["warnings"]
+    status, body = service.decide({
+        "spec_version": 1, "explain": "summary", "evidence_for": "lab/embed",
+        "optimize": {"weights": {"-offering.price.input": 0.9,
+                                 "feature.tool_calling": {"prefer": True, "weight": 0.1}}},
+    }, na_snapshot)
+    assert status == 200, body
+    detail = body["model_evidence"]
+    assert detail["status"] == "ranked"
+    assert detail["not_applicable_facets"] == [NA_TOOLS]
+    (part,) = [part for part in detail["contributions"]
+               if part["dimension"] == "feature.tool_calling"]
+    assert part["preference_status"] == "not_applicable"

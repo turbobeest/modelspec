@@ -1014,10 +1014,18 @@ def _decide(
     if uncollected:
         decision.warnings.append(NOT_COLLECTED_WARNING)
     decision._uncollected = tuple(uncollected)
+    from decision.explain import (
+        eliminated_condition,
+        named_facets,
+        not_applicable_facets,
+        objective_eliminations,
+    )
+
+    removed = objective_eliminations(spec.optimize, ordered)
+    gone = {reason.candidate for reason in removed}
     decision._feasible_models = tuple(sorted({
-        snapshot.model_of(cid) for cid in filtered.feasible
+        snapshot.model_of(cid) for cid in filtered.feasible if cid not in gone
     }))
-    from decision.explain import named_facets
 
     quality_dimensions = domains | set(snapshot.benchmark_ids()) | {"any"}
     quality_objective = all(split_dimension(name.removeprefix("-"))[0]
@@ -1035,8 +1043,13 @@ def _decide(
         _capture["reading_inputs"] = reading_inputs
     decision.reading = reading_module.for_decision(decision, **reading_inputs)
     cost_of = _offering_costs(snapshot)
+    named = named_facets(resolved)
+
+    def not_applicable_of(ref: OfferingRef, also=()):
+        return not_applicable_facets(snapshot, ref.model, sorted(named | set(also)))
+
     if spec.explain != "full":
-        decision.by_model = build_by_model(decision, cost_of)
+        decision.by_model = build_by_model(decision, cost_of, not_applicable_of)
     if spec.explain != "none":
         from decision.explain import explain
 
@@ -1045,7 +1058,7 @@ def _decide(
             comparison=comparison, reach=_reach,
         )
         if spec.explain == "full":
-            decision.by_model = build_by_model(decision, cost_of)
+            decision.by_model = build_by_model(decision, cost_of, not_applicable_of)
     decision._cited_record_kinds = citation_use.shown(decision, ordered)
     if decision._cited_record_kinds:
         decision.warnings.append(CITE_ONLY_WARNING)
@@ -1061,6 +1074,10 @@ def _decide(
         cid = row.candidate_id if row is not None else candidates[0]
         unknown = sorted({facet for item in decision.may_qualify if item.model == model_id
                           for facet in item.unknown})
+        reasons = [eliminated_condition(snapshot, item, item.condition)
+                   for item in (*filtered.eliminated, *removed)
+                   if snapshot.model_of(item.candidate) == model_id]
+        inapplicable = named | {facet for _, facets in reasons for facet in facets}
         groups = domain_evidence(snapshot, cid, requested | set(objective_domains))
         sink(ModelEvidence(
             model=model_id, status="ranked" if ranked else "may_qualify" if unknown else "eliminated",
@@ -1070,8 +1087,8 @@ def _decide(
                 row_warnings(row, model_id) if row is not None else
                 [CITE_ONLY_WARNING] if _has_cited_records(snapshot, cid, _reach) else []
             ),
-            reasons=sorted({item.condition for item in filtered.eliminated
-                            if snapshot.model_of(item.candidate) == model_id}),
+            reasons=sorted({condition for condition, _ in reasons}),
+            not_applicable_facets=not_applicable_facets(snapshot, cid, sorted(inapplicable)),
         ))
     # Counts feed the estimate caveat on every bounded summary, including
     # explain none. A snapshot that did not retain records cannot be counted;

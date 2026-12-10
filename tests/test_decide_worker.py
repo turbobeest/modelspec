@@ -37,7 +37,10 @@ from tests.snapshot_records import (  # noqa: E402
     SOURCES,
     evidence,
     fact,
+    loaded_inputs,
     model,
+    not_applicable_inputs,
+    not_applicable_registry,
     offering,
     thirty_models,
 )
@@ -1033,3 +1036,42 @@ def test_timed_bytes_are_never_served_for_a_rewritten_body(entry, service, monke
     assert json.loads(response.body)["credits"] == {"exhausted": True}
     same = entry._decision_response(service.HTTP_OK, original, None, transport)
     assert json.loads(same.body) == original
+
+
+# ── a fact that does not apply changes nothing it is not named in (MODEL-639) ──
+
+
+_NAMES_NONE = {
+    "spec_version": 1,
+    "capabilities": {"software_engineering": "required"},
+    "where": ["model.context_window >= 1000", "licence.user_cap = unbounded soft(0.1)"],
+    "optimize": {"weights": {"swe_bench_pro": 0.6, "-offering.price.input": 0.4}},
+    "limit": 10,
+}
+
+
+@pytest.mark.parametrize("controls", [
+    {"explain": "none"}, {"explain": "summary"}, {"explain": "full"},
+    {"explain": "summary", "fields": ["model", "contributions", "evidence"]},
+    {"explain": "full", "evidence_for": "lab/embed"},
+], ids=["none", "summary", "full", "bounded", "drill-down"])
+def test_a_request_that_names_none_of_the_facts_is_unchanged_by_their_state(
+        service, tmp_path, monkeypatch, controls) -> None:
+    from decision import registry as registry_module
+
+    registry = not_applicable_registry(tmp_path)
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    inapplicable = loaded_inputs(not_applicable_inputs(), registry=registry)
+    plain = loaded_inputs(not_applicable_inputs())
+    assert inapplicable.fact("lab/embed", "feature.tool_calling").state == "not_applicable"
+    assert plain.fact("lab/embed", "feature.tool_calling").state == "unknown"
+
+    bodies = []
+    for snapshot in (inapplicable, plain):
+        status, body = service.decide({**_NAMES_NONE, **controls}, snapshot)
+        assert status == 200, body
+        text = service.serialise(body).decode("utf-8")
+        bodies.append(text.replace(snapshot.snapshot_id, "SNAPSHOT").replace(
+            body["decision_id"], "DECISION"))
+    assert bodies[0] == bodies[1]
+    assert "not_applicable" not in bodies[0]
