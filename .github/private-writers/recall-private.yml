@@ -114,7 +114,7 @@ jobs:
             --mirrors "$mirrors/.github/private-writers" --workflows data/.github/workflows
       - name: Run broader data tests
         run: |
-          python -m pytest -q .github/scripts/tests \
+          python -m pytest -q -n 2 --dist loadfile .github/scripts/tests \
             tests/test_decision_sources.py tests/test_decision_verify.py \
             tests/test_decision_model.py tests/test_decision_snapshot.py \
             tests/test_decision_vendors.py \
