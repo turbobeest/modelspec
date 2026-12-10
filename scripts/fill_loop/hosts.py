@@ -1,0 +1,203 @@
+"""Where a lab publishes, the words of a search limited to it, and the verdict on each address
+a search returns (MODEL-645). Pure functions: nothing here touches the network.
+
+A lab's locations come from the registered sources it publishes: a whole host that no other
+publisher uses, or on a shared host the path prefix the lab owns there. ``judge`` reads each
+address with the engine's own URL parser (``decision.retention.canonical_host``) and keeps as
+a candidate only an address inside one of the lab's locations.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from pydantic import HttpUrl, ValidationError
+
+from decision.excluded import ExcludedSources
+from decision.model import Source
+from decision.retention import canonical_host, is_classified
+from scripts.fill_loop.config import Config
+from scripts.fill_loop.limits import MAX_PAGES_PER_RUNG
+
+LAB_KINDS = ("lab_documentation", "lab_announcement")
+DECISIONS = ("candidate", "known", "skipped")
+SKIP_REASONS = ("excluded_source", "new_host", "host_unclassed", "not_lab_authored",
+                "over_rung_limit")
+
+_DEFAULT_PORT = {"http": 80, "https": 443}
+# Every character a search engine may read as a double quote, ASCII or typographic.
+_QUOTES = re.compile('["“”„‟″‶＂]')
+_LAB = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+@dataclass(frozen=True)
+class Location:
+    host: str
+    prefix: str  # "/" is the whole host; else "/<segment>/" ending in "/"
+
+
+@dataclass(frozen=True)
+class Verdict:
+    address: str
+    host: str
+    classed: bool
+    decision: str  # one of DECISIONS
+    reason: str | None  # one of SKIP_REASONS, on "skipped" only
+    source_id: str | None  # on "known" only
+
+
+@dataclass(frozen=True)
+class _Address:
+    host: str
+    path: str
+    default_port: bool
+    key: str  # the page, whatever the spelling of its scheme, host, fragment or last slash
+
+
+def _read(address: object) -> _Address | None:
+    """``address`` as the engine reads it; None for one that is not a plain HTTP(S) URL
+    with a host and no user information."""
+    try:
+        host = canonical_host(address)
+    except ValueError:
+        return None
+    if host is None:
+        return None
+    try:
+        url = HttpUrl(str(address))
+    except ValidationError:
+        return None
+    path = url.path or "/"
+    default = url.port == _DEFAULT_PORT[url.scheme]
+    page = path[:-1] if path.endswith("/") else path
+    key = (f"{url.scheme}://{host}{'' if default else f':{url.port}'}{page}"
+           f"{'' if url.query is None else '?' + url.query}")
+    return _Address(host, path, default, key)
+
+
+def _loose_host(address: str) -> str:
+    """The host to show for an address ``_read`` refuses."""
+    try:
+        return (urlsplit(address).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+
+
+def _publishers(sources: Mapping[str, Source]) -> dict[str, set[str | None]]:
+    """Host -> the publishers of its registered rows; a row with none counts as its own."""
+    out: dict[str, set[str | None]] = {}
+    for row in sources.values():
+        read = _read(str(row.url))
+        if read is not None:
+            out.setdefault(read.host, set()).add(row.publisher)
+    return out
+
+
+def locations(sources: Mapping[str, Source], lab: str, config: Config) -> tuple[Location, ...]:
+    """The places ``lab`` publishes, from its registered rows of a kind in ``LAB_KINDS``,
+    sorted. A host with no terms class is kept; ``classed`` leaves it out."""
+    publishers = _publishers(sources)
+    found: set[Location] = set()
+    for row in sources.values():
+        if row.publisher != lab or row.kind not in LAB_KINDS:
+            continue
+        read = _read(str(row.url))
+        if read is None:
+            continue
+        if read.host in config.shared_hosts:
+            n = config.shared_hosts[read.host]
+            segments = read.path.split("/")[1:1 + n]
+            if n and len(segments) == n and all(segments):
+                found.add(Location(read.host, "/" + "/".join(segments) + "/"))
+        elif len(publishers[read.host]) == 1:
+            found.add(Location(read.host, "/"))
+    return tuple(sorted(found, key=lambda loc: (loc.host, loc.prefix)))
+
+
+def unruled_hosts(sources: Mapping[str, Source], config: Config) -> tuple[str, ...]:
+    """Hosts that rows of more than one publisher use and no shared-host rule names, sorted."""
+    return tuple(sorted(host for host, publishers in _publishers(sources).items()
+                        if len(publishers) > 1 and host not in config.shared_hosts))
+
+
+def classed(locs: Sequence[Location], classified: frozenset[str]) -> tuple[Location, ...]:
+    """The locations whose host carries a terms class: the ones a search may be limited to."""
+    return tuple(loc for loc in locs if is_classified(loc.host, classified))
+
+
+def site_terms(locs: Sequence[Location]) -> str:
+    """``site:a`` for one location, ``(site:a OR site:b/org)`` for several."""
+    if not locs:
+        raise ValueError("a site-limited search needs a location")
+    terms = [f"site:{loc.host}{loc.prefix.rstrip('/')}" for loc in locs]
+    return terms[0] if len(terms) == 1 else "(" + " OR ".join(terms) + ")"
+
+
+def query(template: str, *, name: str, lab: str, locs: Sequence[Location] | None) -> str:
+    """The search words: ``template`` with the name as a quoted phrase, then the site terms
+    when ``locs`` is given (``None`` is the discovery search).
+
+    The name is data: its quotes are removed, so it cannot close its phrase, and its
+    whitespace and control characters are folded to single spaces. The template must quote
+    every ``{name}``, and a lab id is a plain slug, so neither can add search syntax."""
+    if "{name}" not in template or template.count("{name}") != template.count('"{name}"'):
+        raise ValueError("the template quotes every {name}")
+    if not _LAB.fullmatch(lab):
+        raise ValueError("a lab id is letters, digits, '.', '_' and '-'")
+    phrase = " ".join("".join(ch if ch.isprintable() else " "
+                              for ch in _QUOTES.sub(" ", name)).split())
+    if not phrase:
+        raise ValueError("the name has no words")
+    text = template.format(name=phrase, lab=lab)
+    return text if locs is None else f"{text} {site_terms(locs)}"
+
+
+def _inside(read: _Address, loc: Location) -> bool:
+    if read.host != loc.host or not read.default_port:
+        return False
+    return loc.prefix == "/" or read.path.startswith(loc.prefix) or read.path == loc.prefix[:-1]
+
+
+def judge(addresses: Sequence[str], *, locs: Sequence[Location], sources: Mapping[str, Source],
+          classified: frozenset[str], config: Config,
+          guard: ExcludedSources) -> tuple[Verdict, ...]:
+    """The verdict on each address, in order: excluded, outside every location, on an
+    unclassed location, on a path never lab-authored, a registered page, else a candidate;
+    past ``MAX_PAGES_PER_RUNG`` registered pages and candidates, the rest of those are over
+    the rung limit."""
+    registered: dict[str, str] = {}
+    for sid in sorted(sources, reverse=True):
+        read = _read(str(sources[sid].url))
+        if read is not None:
+            registered[read.key] = sid
+    out: list[Verdict] = []
+    allowed = 0
+    for address in addresses:
+        read = _read(address)
+        host = read.host if read is not None else _loose_host(address)
+        try:
+            excluded = guard.url(address)
+        except ValueError:
+            excluded = True  # an address the guard cannot read is not cleared
+        decision, reason, source_id = "skipped", None, None
+        inside = None if read is None else next((loc for loc in locs if _inside(read, loc)), None)
+        if excluded:
+            reason = "excluded_source"
+        elif read is None or inside is None:
+            reason = "new_host"
+        elif not is_classified(inside.host, classified):
+            reason = "host_unclassed"
+        elif any(never in read.path for never in config.never_paths):
+            reason = "not_lab_authored"
+        elif allowed >= MAX_PAGES_PER_RUNG:
+            reason = "over_rung_limit"
+        else:
+            allowed += 1
+            source_id = registered.get(read.key)
+            decision = "known" if source_id is not None else "candidate"
+        out.append(Verdict(address, host, is_classified(host, classified), decision, reason,
+                           source_id))
+    return tuple(out)
