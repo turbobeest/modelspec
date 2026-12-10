@@ -321,6 +321,7 @@
   "tests/test_pricing_v2.py": 0.303,
   "tests/test_private_data_errors.py": 0.447,
   "tests/test_private_serving.py": 615.384,
+  "tests/test_proof_registry.py": 10.48,
   "tests/test_public_diagnostic_counts.py": 48.384,
   "tests/test_purge_cite_only_copies.py": 0.346,
   "tests/test_pypi_packaging.py": 0.068,

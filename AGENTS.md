@@ -72,6 +72,7 @@ evidence against release charts**, **Data freeze**.
 - Legal: [`docs/legal/`](docs/legal/). Billing and access: [`docs/billing.md`](docs/billing.md), [`docs/api-access.md`](docs/api-access.md).
 - Data split: [`docs/design/data-split.md`](docs/design/data-split.md). Design (class selection, decision engine, feedback privacy): [`docs/design/`](docs/design/). The fill loop (MODEL-645): [`docs/design/fill-loop.md`](docs/design/fill-loop.md).
 - Before writing a card, benchmark page or evidence: [`docs/handoff/README.md`](docs/handoff/README.md) (standing rules, pytest shards).
+- Proof of a value (conventions R1 to R4, proof blocks in `registry/facets.yaml`): [`docs/design/proof-of-a-value.md`](docs/design/proof-of-a-value.md).
 - QA harness: [`qa/README.md`](qa/README.md).
 - Worktrees and CodeGraph: [`docs/handoff/worktrees.md`](docs/handoff/worktrees.md). Architecture map: [`docs/handoff/architecture-map.md`](docs/handoff/architecture-map.md).
 - Orchestration playbook, operator machine only: `~/.config/ai-budget/ORCHESTRATION-PLAYBOOK.md`.

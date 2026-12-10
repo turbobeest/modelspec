@@ -46,12 +46,48 @@
 #                           starts in lower case and has no final full stop.
 #                           Absent (the default): the fact can exist for every
 #                           class (MODEL-638).
+#   proof                   optional, model facets only (not an identity facet,
+#                           a computed_by facet or a licence.* facet): how a cited
+#                           reader proves the value (MODEL-646). Keys:
+#     opens                 the definition version whose epoch turns the block
+#                           on, 2 or more. Above `definition_version` the block
+#                           is pending; equal to it, `epoch_versions` must hold
+#                           that version and the block is open; below it is an
+#                           error. After a block opens, every later definition
+#                           version moves `opens` with it and opens an epoch.
+#     rule                  tokens@1 (number facets with unit tokens),
+#                           yes_no@1 (boolean), date@1 (date) or set@1 (set).
+#     conventions           ids from `conventions` below; may be empty.
+#     labels                the words a page uses for the fact; not empty.
+#     minimum, maximum      tokens@1 only, optional: whole numbers of 1 or
+#                           more, minimum below maximum.
+#     not_before            date@1 only, optional: an ISO day.
+#     io                    set@1 only, required: the words that say input or
+#                           output; not empty.
+#     values                set@1 only, required: each of the facet's allowed
+#                           values, no more and no fewer, with its words.
+#     kind_labels           set@1 only, optional: model-type phrases that alone
+#                           tell nothing.
+#
+# Top-level lists beside `facets` (MODEL-646); each may be absent:
+#   conventions             ruled sentences a proof block may name, each
+#                           {id, rule, ruling: {by, on, ref}, sentence}. `rule`
+#                           is decimal_abbreviation@1, no_needs_denial@1,
+#                           thinking_switch@1 or lab_release_date@1; `by` is an
+#                           owner (decision/owner_ruling.py OWNERS); `on` is the
+#                           ISO day of the ruling; `ref` names where it is
+#                           recorded. Never exported by /v1/vocabulary.
+#                           Write the day's key quoted, "on":, as YAML reads a
+#                           bare on: (and yes:, true:) as a boolean.
+#   relations               {left, op, right}: two facets of one model whose
+#                           values must stand in `op` (`<=` only). Both facets
+#                           carry a tokens@1 proof.
 #
 # A fact's state (known, unknown, not_disclosed, requires_contract,
 # not_applicable) is separate from its value. Only not_applicable is declared
 # here, through not_applicable_to; the others are not declared here.
 
-schema_version: 4
+schema_version: 5
 
 units:
   - id: gigabytes
@@ -133,6 +169,19 @@ units:
     definition: >-
       The latent scale of the capability model. Values are
       comparable within one domain and one snapshot only.
+
+conventions:
+  - {id: R1, rule: decimal_abbreviation@1, ruling: {by: jamie, "on": 2026-12-09, ref: MODEL-646 R1},
+     sentence: "An abbreviated size is decimal, so 32K means 32,000 tokens and 1M means 1,000,000 tokens."}
+  - {id: R2, rule: no_needs_denial@1, ruling: {by: jamie, "on": 2026-12-09, ref: MODEL-646 R2},
+     sentence: "A \"no\" needs the page to say the model lacks the feature; a page that does not mention the feature states nothing."}
+  - {id: R3, rule: thinking_switch@1, ruling: {by: jamie, "on": 2026-12-09, ref: MODEL-646 R3},
+     sentence: "A request parameter that turns thinking or reasoning on and off is an effort control."}
+  - {id: R4, rule: lab_release_date@1, ruling: {by: jamie, "on": 2026-12-09, ref: MODEL-646 R4},
+     sentence: "The release date is the date the lab itself gives for the model's release, never a cloud provider's or reseller's date."}
+
+relations:
+  - {left: model.max_output_tokens, op: "<=", right: model.context_window}
 
 source_kinds:
   - id: lab_documentation
@@ -234,6 +283,22 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation, lab_announcement, weights_repository]
+    proof:
+      opens: 2
+      rule: set@1
+      conventions: []
+      labels: [input, inputs, accepts, accept]
+      io: [input, inputs, accepts, accept]
+      values:
+        text: [text]
+        image: [image, images, vision]
+        audio: [audio, speech]
+        video: [video]
+        document: [pdf, pdfs, document, documents]
+        structured: [structured data, tabular data]
+      kind_labels: [embedding model, embeddings model, reranker, reranking model, rerank model,
+                    vision model, multimodal model, speech model, image model, chat model,
+                    text model]
   - id: model.output_modalities
     label: Output modalities
     subject: model
@@ -254,6 +319,24 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation, lab_announcement, weights_repository]
+    proof:
+      opens: 2
+      rule: set@1
+      conventions: []
+      labels: [output, outputs, generates, returns, produces]
+      io: [output, outputs, generates, returns, produces]
+      values:
+        text: [text]
+        image: [image, images]
+        audio: [audio, speech]
+        video: [video]
+        embedding: [embedding, embeddings, vector, vectors]
+        score: [score, scores, relevance score]
+        label: [label, labels, class label]
+        action: [action, actions, computer use]
+      kind_labels: [embedding model, embeddings model, reranker, reranking model, rerank model,
+                    vision model, multimodal model, speech model, image model, chat model,
+                    text model]
   - id: model.context_window
     label: Context window
     subject: model
@@ -279,6 +362,14 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation, lab_announcement, weights_repository]
+    proof:
+      opens: 3
+      rule: tokens@1
+      conventions: [R1]
+      labels: [context window, context length, context size, token context, input token limit,
+               max input tokens, maximum input tokens, input context]
+      minimum: 1000
+      maximum: 100000000
   - id: model.max_output_tokens
     label: Maximum output tokens
     subject: model
@@ -292,6 +383,14 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation, lab_announcement]
+    proof:
+      opens: 2
+      rule: tokens@1
+      conventions: [R1]
+      labels: [max output tokens, maximum output tokens, output token limit, max output,
+               maximum output, output tokens, max completion tokens]
+      minimum: 100
+      maximum: 10000000
 
   # ── Model: weights, parameters, architecture ──────────────────────────────
   - id: model.weights_openness
@@ -532,6 +631,13 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_announcement, lab_documentation]
+    proof:
+      opens: 2
+      rule: date@1
+      conventions: [R4]
+      labels: [released, release date, launched, now available, generally available,
+               available today]
+      not_before: 2015-01-01
   - id: model.lifecycle
     label: Lifecycle
     subject: model
@@ -580,6 +686,11 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation]
+    proof:
+      opens: 2
+      rule: yes_no@1
+      conventions: [R2]
+      labels: [tool calling, tool use, tool calls, function calling, function calls]
   - id: feature.structured_output
     label: Structured output
     subject: model
@@ -591,6 +702,11 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation]
+    proof:
+      opens: 2
+      rule: yes_no@1
+      conventions: [R2]
+      labels: [structured output, structured outputs, json schema, response schema]
   - id: feature.effort_controls
     label: Effort controls
     subject: model
@@ -601,6 +717,12 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation]
+    proof:
+      opens: 2
+      rule: yes_no@1
+      conventions: [R2, R3]
+      labels: [reasoning effort, thinking budget, budget tokens, effort level, effort parameter,
+               thinking level, reasoning level]
   - id: feature.batch
     label: Batch interface
     subject: model
@@ -611,6 +733,11 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation, provider_documentation]
+    proof:
+      opens: 2
+      rule: yes_no@1
+      conventions: [R2]
+      labels: [batch api, batch processing, batch mode, batch requests, batches api]
   - id: feature.streaming
     label: Streaming
     subject: model
@@ -621,6 +748,11 @@ facets:
     tier: guaranteed
     risk: capability
     permitted_source_kinds: [lab_documentation, provider_documentation]
+    proof:
+      opens: 2
+      rule: yes_no@1
+      conventions: [R2]
+      labels: [streaming, stream, server sent events]
 
   # ── Model: best-effort extras ─────────────────────────────────────────────
   - id: model.languages
