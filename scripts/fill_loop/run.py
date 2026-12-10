@@ -7,8 +7,8 @@ credit limits; the search's ``search_started`` line, charged ``SEARCH_CHARGE``, 
 record before the search tool runs, so a run killed during a search is still charged and the
 rung is searched again. The run ends with one ``run`` line.
 
-What a person reads on stderr holds counts and limit names only: no model, lab, address or
-query.
+What a person reads on stderr holds counts, limit names, type names, field names and line
+numbers only: no model, lab, address or query.
 """
 
 from __future__ import annotations

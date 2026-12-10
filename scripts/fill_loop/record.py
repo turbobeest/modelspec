@@ -8,6 +8,10 @@ address. An error names the step and key, never the value, because a refused val
 such text. The file may be merged by git with the ``union`` rule, so the readers rely on the
 lines alone: a line present twice is charged twice, and the newest line is chosen by its
 ``at`` and then its position.
+
+The file is a log under the append-only guard (``scripts/append_only_guard.py``) and has one
+writer, the run. The guard passes a union merge only while main's copy is a prefix of the
+branch's: once a second branch has appended and reached main first, it refuses the merge.
 """
 
 from __future__ import annotations

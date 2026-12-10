@@ -124,7 +124,7 @@ A "not disclosed" row with no search record is `to_search`. Nothing reads in ste
 - **A new page on a host that a merged registry row already ties to the lab** may be registered and read in the same run (decision 3 of section 11). That is step 2 and is not built yet.
 - **A page on a host with no terms class** is not requested. A lab whose locations are all on such hosts has its items blocked (`host_unclassed`) before any search of their ladders. A page a search finds on such a host is recorded `skipped` with `host_unclassed`, and the item is blocked for it unless a `known` or `candidate` address was also found (8.2, rules 5 and 6). The weekly page lists such hosts as having no terms class.
 - **Excluded sources are dropped first** (`decision/excluded.py`).
-- **A model's name is data.** Quotes are removed from it and it is searched as one quoted phrase, so a name cannot widen a search; code still checks every result against the lab's locations.
+- **A model's name is data.** Quotes in it become spaces and it is searched as one quoted phrase, so a name cannot widen a search; code still checks every result against the lab's locations.
 
 ### 8.4 The search record
 
@@ -144,6 +144,7 @@ An address entry has exactly the keys `address`, `host`, `classed`, `decision` (
 
 - It holds addresses only: no titles, no excerpts, no page text, from any host. `record.append` refuses a key outside a line's shape, a missing key and a value of the wrong kind, and its errors never quote the refused value. An address is written only when it is a plain http(s) address of 1 to 2,000 characters with a dotted host. A result's address is cut at its first `#` before that check, so a fragment, which can quote the page, is never written. A result whose address is anything else is counted in `dropped` and not written.
 - `record.read` refuses a line that `append` would have refused, a line that gives a key twice, and a last line with no newline, naming the line's number.
+- It is a log under the append-only guard (`scripts/append_only_guard.py`), and it has one writer: the run. The readers rely on the lines alone, so a merge by git's `union` rule leaves them right. The guard passes such a merge only while main's copy of the record is a prefix of the branch's: once a second branch has appended to it and reached main first, the guard refuses the merge.
 - It is not tied to a fact's epoch, because where a page lives does not change when a fact's definition does. So the searches of step 1 still count after design 2 opens the new epochs.
 - A finished search covers its rung for 90 days (`SEARCH_MAX_AGE_DAYS`). A started or failed search does not cover.
 
@@ -343,7 +344,7 @@ The first of the three credit limits that fails names the stop. A balance that c
 
 ### How a search is counted
 
-A search counts once its `search_started` line is written. That line is written before the tool runs and carries `charged: 2`. The search then counts at the larger of that charge and the credits the tool reported, on its `search_done` or `search_failed` line. A reported figure is rounded up to a whole number; one that is not a finite number of zero or more is no figure. A search whose started line could not be written was not made and is not counted.
+A search counts once its `search_started` line is written. That line is written before the tool runs and carries `charged: 2`. The search then counts at the larger of that charge and the credits the tool reported, on its `search_done` or `search_failed` line. A reported figure is rounded up to a whole number; one that is not a finite number of zero or more is no figure. A search whose started line could not be written was not made and is not counted. When that line's write lands and its `fsync` fails, the record counts the search and the run's summary does not.
 
 So every search counts at least 2, and a run makes at most `MAX_CREDITS_PER_RUN // SEARCH_CHARGE` searches: 20.
 
@@ -356,6 +357,7 @@ So every search counts at least 2, and a run makes at most `MAX_CREDITS_PER_RUN 
 - **A run that crosses the end of a UTC month** checks its limits against the month it started in, and each line is counted in the month of its own `at`. So the charges it makes after midnight are counted in the new month without being checked against it. The new month's limit still holds unless the new month already held charges when the run crossed into it, which needs lines dated ahead by a wrong clock or a second run at the same time (next points).
 - **The balance is read once before the first search.** Credits spent on the same account by anything else during the run are not seen by the floor.
 - **An absent record reads as nothing charged.** A data checkout on a branch that does not hold `verification/fill-searches.jsonl` starts the month at 0 and searches every rung again; only the balance floor still holds. The run says so in one line on stderr.
+- **A lab with many locations.** A lab whose site terms make a query longer than 500 characters cannot be searched: its models are skipped every run, and the run exits 2.
 - **The lock holds one state directory.** Two runs given different state directories are not kept apart, and each checks the month against the record as it read it at its start.
 - **An interrupt during a search.** Ctrl-C, or any signal that a handler turns into a Python exception (the command installs none), ends the run with exit 2 and one line on stderr. It prints no JSON line on stdout and writes no `run` line to the record. The record holds that search's `search_started` line at its fixed charge of 2; the next run counts that charge and searches the rung again. Anything the tool charged above 2 is in no record line and no printed line, and the next run does not see it. That is so also when the interrupt comes after the tool returned and before the `search_done` line was written. The search child runs in its own session and is not stopped by the interrupt: it may keep running, and may still spend. An interrupt while the arguments are being parsed is not handled.
 - **A run killed outright** (a signal with no handler, or the machine going down) writes no `run` line. Each search it started is in the record at its fixed charge of 2 at least; the next run counts those charges and searches again the rungs that have no `search_done` line. For a search in flight only the `search_started` line is written, so anything the tool charged above 2 for it is in no record line, and the next run does not see it. A search child already started runs in its own session and may keep running after the run is killed, and may still spend. The weekly page shows such a run (section 15).
@@ -376,7 +378,7 @@ The `run` line's `stopped` is null when no stop held: the run went through every
 
 ### Standard output and standard error
 
-While the run works, everything it would print to stdout, including anything a child process writes to descriptor 1, goes to stderr. Stdout holds only the one JSON line, with the keys `run`, `searches`, `charged`, `stopped` and `items`. The lines the command writes to stderr hold counts and limit names only, but the engine's own build may write model names there. So a caller keeps the error stream in a file only its own user can read, and never copies it anywhere else.
+While the run works, everything it would print to stdout, including anything a child process writes to descriptor 1, goes to stderr. Stdout holds only the one JSON line, with the keys `run`, `searches`, `charged`, `stopped` and `items`. The lines the command writes to stderr hold counts, limit names, type names, field names and line numbers only, but the engine's own build may write model names there. So a caller keeps the error stream in a file only its own user can read, and never copies it anywhere else.
 
 ## 15. The weekly page
 
@@ -392,11 +394,11 @@ Its sections, in order:
 2. **Blocked items by reason**: the count for each of the six reasons.
 3. **Lineup ids with no card.**
 4. **Labs with no first-party page registered**, each with its count of items.
-5. **Hosts found for a lab and not registered for it**: hosts that searches judged `new_host` for a lab's model, less those that are now one of the lab's locations; hosts with no terms class first, then by the number of models, then by name. Then the count of addresses whose host is not shown.
+5. **Hosts found for a lab and not registered for it**: hosts that searches judged `new_host` for a lab's model, less those that are now the host of one of the lab's locations; hosts with no terms class first, then by the number of models, then by name. Then the count of addresses whose host is not shown.
 6. **Where each lab publishes**: each lab's locations, each marked classed or not; then the shared hosts that need a rule, and the shared-host prefixes that more than one lab gives.
 7. **Candidates by fact**: for each searched fact, the items with a new candidate, the count of new addresses and the count of known addresses, each address counted once.
 8. **The first pass**: search steps done of the total, in all and by lab.
 9. **Credits charged in the month**, of 400: the last balance read, marked when it is the one read before the run; the searches whose reported credits differ from their charge, and the difference; the searches cut off before their end, and the credits they are counted at.
 10. **Runs in the 7 days to the day**: the count by how each ended (finished, stopped by each value of `record.STOPS`, or ended without a `run` line); the runs that ended on an error and those with no `run` line, by run id and start; and the last run.
 
-A host from the record is printed only when `https://<host>/` passes the record's plain-address rule; the others are only counted. The page prints no query and no address from the record. A run is dated by its first line in the record. A run with no `run` line, killed or still going, is counted under "ended without a run line", and it can be the last run.
+A host from the record is printed only when `https://<host>/` passes the record's plain-address rule; the others are only counted. The page prints no query and no address from the record. A run is dated by its first line in the record. A run with no `run` line, killed or still going, is counted under "ended without a run line", and it can be the last run. A run that ended before it wrote any line (at the balance read, on a record it could not read, on data that did not build, on a refused state directory or on a held lock) is not on the page at all, so "Runs in the 7 days" can undercount the nights that failed.
