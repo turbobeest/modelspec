@@ -1,0 +1,139 @@
+"""The fill loop's one contact with the outside world (MODEL-645): the Firecrawl CLI, run as a child
+process for a web search and for the credit balance, and nothing else.
+
+What leaves this module is a plain address, a count or a credit figure. A result's title,
+description, excerpt and tools are never kept, and the child's stderr and any output that does
+not parse are never read into a message: ``SearchError`` carries its kind and no other text.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+
+from scripts.fill_loop.limits import SEARCH_RESULTS, SEARCH_TIMEOUT_SECONDS
+from scripts.fill_loop.record import FAILURES, plain_address
+
+__all__ = ["Found", "Runner", "SearchError", "balance", "child_env", "cli_runner", "plain_address", "search"]
+
+Runner = Callable[[Sequence[str], Mapping[str, str], int], tuple[int, bytes]]  # argv, env, timeout -> exit, stdout
+
+MAX_OUTPUT_BYTES = 4 * 1024 * 1024  # a search of 8 results is a few kilobytes; more than this is not one
+_QUERY = re.compile(r"[^\x00-\x1f\x7f-\x9f  ]{1,500}")
+_DROPPED_FROM_ENV = ("FIRECRAWL_API_KEY", "TMUX", "TMUX_PANE")
+
+
+class SearchError(Exception):
+    """A search or balance read that failed. ``kind`` is one of ``record.FAILURES``; the message is the kind."""
+
+    def __init__(self, kind: str) -> None:
+        if kind not in FAILURES:
+            raise ValueError("not a failure kind")
+        super().__init__(kind)
+        self.kind = kind
+
+
+@dataclass(frozen=True)
+class Found:
+    addresses: tuple[str, ...]
+    dropped: int  # results whose address field was not a plain address, or was no field at all
+    credits: int | None  # the CLI's own count of credits this search used, when it gave one
+
+
+def child_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """The child's environment: no vendor key (the CLI's stored login serves) and no tmux handles."""
+    env = {key: value for key, value in environ.items() if key not in _DROPPED_FROM_ENV}
+    env["FIRECRAWL_NO_ENDPOINT_FEEDBACK"] = "1"
+    return env
+
+
+def cli_runner(argv: Sequence[str], env: Mapping[str, str], timeout: int) -> tuple[int, bytes]:
+    """Run ``argv`` with ``env`` (its PATH finds the tool) in a fresh temporary directory that is removed
+    afterwards, stdout in memory and stderr discarded. A child that outlives ``timeout``, and anything it
+    started, is killed."""
+    tool = shutil.which(argv[0], path=env.get("PATH", ""))
+    if tool is None:
+        raise SearchError("missing")
+    with tempfile.TemporaryDirectory(prefix="fill-loop-") as workdir:
+        try:
+            child = subprocess.Popen([tool, *argv[1:]], env=dict(env), cwd=workdir, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            raise SearchError("missing") from None
+        try:
+            stdout, _ = child.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_group(child)
+            raise SearchError("timeout") from None
+        _kill_group(child)
+    if len(stdout) > MAX_OUTPUT_BYTES:
+        raise SearchError("output")
+    return child.returncode, stdout
+
+
+def _kill_group(child: subprocess.Popen) -> None:
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    child.kill()
+    child.wait()
+    if child.stdout is not None:
+        child.stdout.close()
+
+
+def _run(runner: Runner, argv: list[str], timeout: int) -> object:
+    """The parsed JSON the CLI printed. Raises ``SearchError`` for anything else, saying nothing of the output."""
+    code, stdout = runner(argv, child_env(os.environ), timeout)
+    if code != 0:
+        raise SearchError("exit")
+    if not isinstance(stdout, bytes) or len(stdout) > MAX_OUTPUT_BYTES:
+        raise SearchError("output")
+    try:
+        return json.loads(stdout.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise SearchError("output") from None
+
+
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def balance(runner: Runner = cli_runner) -> int:
+    """The credits the account has left."""
+    body = _run(runner, ["firecrawl", "credit-usage", "--json"], SEARCH_TIMEOUT_SECONDS)
+    data = body.get("data") if isinstance(body, dict) else None
+    remaining = data.get("remainingCredits") if isinstance(data, dict) else None
+    if not _is_count(remaining):
+        raise SearchError("output")
+    return remaining
+
+
+def search(query: str, runner: Runner = cli_runner) -> Found:
+    """Search the web for ``query``. Raises ``ValueError`` for a query the CLI could misread (nothing is run
+    and nothing is charged) and ``SearchError`` for a failed search."""
+    if not isinstance(query, str) or _QUERY.fullmatch(query) is None or query.startswith("-"):
+        raise ValueError("not a plain one-line query of 1 to 500 characters")
+    argv = ["firecrawl", "search", query, "--limit", str(SEARCH_RESULTS), "--json", "--no-domain-tools"]
+    body = _run(runner, argv, SEARCH_TIMEOUT_SECONDS)
+    data = body.get("data") if isinstance(body, dict) else None
+    web = data.get("web") if isinstance(data, dict) else None
+    if not isinstance(web, list):
+        raise SearchError("output")
+    addresses: list[str] = []
+    dropped = 0
+    for result in web[:SEARCH_RESULTS]:
+        address = result.get("url") if isinstance(result, dict) else None
+        if not plain_address(address):
+            dropped += 1
+        elif address not in addresses:
+            addresses.append(address)
+    credits = body.get("creditsUsed")
+    return Found(tuple(addresses), dropped, credits if _is_count(credits) else None)
