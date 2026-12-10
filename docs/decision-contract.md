@@ -2301,6 +2301,9 @@ that used to be accepted is a major change; accepting more is not.
   for a fact that does not apply. In the vocabulary, those five facets carry
   `not_applicable_to`, and their `of` leaves those models out;
   `vocabulary_version` stays 1. Bounded stays 2.0 and the named comparison 2.0.
+  On the reach path too, `relax` names a hard condition only when removing it
+  admits a row the objective can rank; otherwise `relax` is the one entry
+  `the objective applies to none of the remaining models`.
 - **MODEL-649, under 3.0 without a version change:** `max`, `min` and a first
   `lexicographic` step now remove a row their fact does not apply to wherever
   the hard conditions left it: a row a hard condition or the reach had set

@@ -40,7 +40,7 @@ from decision.contract import (
 )
 from decision.fact_state import has_value
 from decision.filter import FilterResult, apply
-from decision.not_applicable import set_aside_unrankable
+from decision.not_applicable import objective_cannot_rank, set_aside_unrankable
 from decision.optimise import (
     NO_APPLICABLE_OBJECTIVE,
     NO_COMPLETE_OBJECTIVE_VALUES,
@@ -54,6 +54,7 @@ from decision.refinements import RANKABLE, is_refinement_key, split_dimension
 from decision.refinements import evidence_state as refinement_evidence_state
 from decision.refinements import lineup as refinement_lineup
 from decision.relax import (
+    admits_rankable,
     binding_constraint,
     fewest,
     single_gates,
@@ -798,9 +799,9 @@ def _decide(
         snapshot, spec.optimize, (row.candidate for row in filtered.may_qualify),
     ) if filtered.may_qualify else ()
     if unrankable:
-        gone = {cid for cid, _ in unrankable}
+        removed_aside = {cid for cid, _ in unrankable}
         filtered = replace(filtered, may_qualify=tuple(
-            row for row in filtered.may_qualify if row.candidate not in gone))
+            row for row in filtered.may_qualify if row.candidate not in removed_aside))
     ordered, objective_unknown = split_missing(
         run_optimise(citation_use, filtered, spec, selectors, domains)
     )
@@ -972,10 +973,19 @@ def _decide(
         # fewest() drops conditions and reruns without the reach, so it cannot
         # see the reach condition that emptied this lineup. Name that condition
         # only then. On the no-reach path, a condition whose removal does not
-        # make an answer feasible is not relax.
+        # make an answer feasible is not relax; on the reach path, one whose
+        # removal admits only rows the objective cannot rank is not either.
         if not relax and not filtered.feasible and _reach is not None:
             binding = binding_constraint(filtered.funnel, requested)
-            if binding:
+            cannot_rank = (objective_cannot_rank(snapshot, spec.optimize) if binding
+                           else frozenset())
+            if cannot_rank and not binding_constraint(
+                filtered.funnel, requested,
+                admits=lambda condition: admits_rankable(
+                    resolved, snapshot, _reach, cannot_rank, condition),
+            ):
+                relax = [NO_APPLICABLE_OBJECTIVE]
+            elif binding:
                 relax = [binding]
         # Only a missing value is a gap to name; NO_APPLICABLE_OBJECTIVE says itself.
         if not relax and filtered.feasible and ordered.reason == NO_COMPLETE_OBJECTIVE_VALUES:

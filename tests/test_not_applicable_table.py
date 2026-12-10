@@ -149,6 +149,28 @@ def test_an_objective_on_such_a_fact_removes_the_rows(image):
     assert "data_not_collected" not in scoped.warnings
 
 
+REACH_SPEC = {"access": "own_hardware",
+              "where": ["model.class = vectoriser", "model.context_window >= 100000000"],
+              "optimize": {"max": "model.max_output_tokens"}}
+
+
+def test_the_reach_path_does_not_name_a_condition_that_admits_only_unrankable_rows(image):
+    _, snap = image
+    decision = _decide(snap, **REACH_SPEC)
+    assert decision.status == "no_feasible"
+    assert decision.relax == ["the objective applies to none of the remaining models"]
+
+
+def test_with_an_empty_table_the_reach_path_is_unchanged(empty_image, tmp_path, monkeypatch):
+    _, snap = empty_image
+    registry = registry_with_not_applicable(tmp_path, {})
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    request = {"spec_version": 1, "explain": "full", "limit": 100} | REACH_SPEC
+    decision = decide(parse_spec(request, facets=registry.facet), snap, facets=registry.facet)
+    assert decision.status == "no_feasible"
+    assert decision.relax == ["model.context_window >= 100000000"]
+
+
 def test_the_vocabulary_leaves_them_out_of_of(image):
     facets = {r["id"]: r for r in build_vocabulary(image[1])["facets"]}
     assert {f: facets[f]["of"] for f in FACTS} == {f: 36 for f in FACTS}
