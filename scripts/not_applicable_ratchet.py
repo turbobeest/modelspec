@@ -123,7 +123,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="count the private data under MODEL-491's rules")
     args = parser.parse_args(argv)
     try:
-        data_dir = args.data_dir.resolve()
+        data_dir = args.data_dir.resolve(strict=True)
         with _build_log_withheld(), retention.using_data_dir(data_dir):
             counts = count(data_dir, as_of=args.date, private=args.private_data)
     except Exception as exc:
