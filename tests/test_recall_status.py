@@ -25,7 +25,7 @@ FINAL = "status-final"
 STATUS_JOBS = (PENDING, FINAL)
 DISPATCH_ONLY = "github.event_name == 'workflow_dispatch'"
 
-# The recall job's step names, in order, as they were before this change.
+# The recall job's step names, in order.
 RECALL_STEPS = [
     "Check out private data",
     "Verify the engine pin is on modelspec main",
@@ -36,6 +36,7 @@ RECALL_STEPS = [
     "Refuse code and symlinks in linked data paths",
     "Compose engine code with private data",
     "Install engine dependencies",
+    "Hold the count of card rows the not-applicable table overrides",
     "Check public writer mirrors",
     "Run broader data tests",
     "Load the private merge-base baseline",

@@ -56,13 +56,32 @@ def count(data_dir: Path, *, as_of: date, private: bool) -> Counts:
     return Counts(dict(audit.not_applicable_overrode), audit.class_signals_disagree)
 
 
+def _under_a_dead_link(path: Path) -> bool:
+    """Whether the nearest visible ancestor of a missing path is a link that leads nowhere."""
+    for parent in path.parents:
+        try:
+            parent.lstat()
+        except FileNotFoundError:
+            continue
+        try:
+            parent.stat()
+        except FileNotFoundError:
+            return True
+        return False
+    return False
+
+
 def _maximum(limits: Path) -> int | None:
     """The stored maximum, None when there is no file; ValueError when it cannot be used."""
     try:
-        if not limits.exists():
+        try:
+            limits.lstat()
+        except FileNotFoundError:
+            if _under_a_dead_link(limits):
+                raise ValueError("unreadable") from None
             return None
         data = json.loads(limits.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ValueError("unreadable") from exc
     value = data.get(KEY) if isinstance(data, dict) else None
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -103,15 +122,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--private-data", action="store_true",
                         help="count the private data under MODEL-491's rules")
     args = parser.parse_args(argv)
-    limits = args.limits or args.data_dir / LIMITS
     try:
-        with _build_log_withheld(), retention.using_data_dir(args.data_dir):
-            counts = count(args.data_dir, as_of=args.date, private=args.private_data)
+        data_dir = args.data_dir.resolve(strict=True)
+        with _build_log_withheld(), retention.using_data_dir(data_dir):
+            counts = count(data_dir, as_of=args.date, private=args.private_data)
     except Exception as exc:
         # A loader error's message holds a card's path, and a traceback would exit 1, the
         # code that means only "over the stored maximum".
         print(f"build refused: {type(exc).__name__}", file=sys.stderr)
         return 2
+    limits = args.limits or data_dir / LIMITS
     try:
         maximum = _maximum(limits)
         code = _over(counts, maximum)

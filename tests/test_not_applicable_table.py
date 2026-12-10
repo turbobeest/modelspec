@@ -523,3 +523,99 @@ def test_an_unusable_limits_file_is_said_on_stderr_and_read_once(tmp_path, monke
     assert json.loads(captured.out)["max_overridden_rows"] is None
     assert captured.err == "limits file unusable: limits.json\n"
     assert read == [limits]
+
+
+def test_the_count_script_resolves_a_relative_data_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    before = os.environ.get(retention.DATA_DIR_ENV)
+    seen = []
+
+    def record(data_dir, *, as_of, private):
+        seen.append((data_dir, os.environ.get(retention.DATA_DIR_ENV)))
+        return ratchet.Counts({}, 0)
+
+    monkeypatch.setattr(ratchet, "count", record)
+    assert ratchet.main(["--data-dir", "."]) == 0
+    assert seen == [(tmp_path.resolve(), str(tmp_path.resolve()))]
+    assert seen[0][0].is_absolute()
+    assert os.environ.get(retention.DATA_DIR_ENV) == before
+
+
+def test_a_limits_file_nested_too_deeply_is_unusable(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ratchet, "count",
+                        lambda *args, **kwargs: ratchet.Counts({f: 8 for f in FACTS}, 0))
+    limits = tmp_path / "limits.json"
+    limits.write_text("[" * 200_000 + "]" * 200_000)
+    assert ratchet.main(["--data-dir", str(tmp_path), "--limits", str(limits)]) == 2
+    err = capsys.readouterr().err
+    assert "limits file unusable: limits.json" in err
+    assert "Traceback" not in err
+    assert ratchet.verdict(ratchet.Counts({f: 8 for f in FACTS}, 0), limits) == 2
+
+
+@pytest.mark.parametrize("kind", ["self-link", "absent"])
+def test_a_data_directory_that_cannot_be_resolved_is_a_refused_build(
+        tmp_path, monkeypatch, capsys, kind):
+    def never(*args, **kwargs):
+        pytest.fail("the build ran")
+
+    monkeypatch.setattr(ratchet, "count", never)
+    bad = tmp_path / ("loop" if kind == "self-link" else "absent")
+    if kind == "self-link":
+        os.symlink(bad, bad)
+    before = os.environ.get(retention.DATA_DIR_ENV)
+    assert ratchet.main(["--data-dir", str(bad)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1
+    assert captured.err.startswith("build refused: ")
+    assert "Traceback" not in captured.err
+    assert str(tmp_path) not in captured.err
+    assert os.environ.get(retention.DATA_DIR_ENV) == before
+
+
+@pytest.mark.parametrize("case", ["self-link", "dangling-link", "under-self-link", "nothing"])
+def test_a_limits_path_that_cannot_be_looked_at_is_unusable_not_absent(
+        tmp_path, monkeypatch, capsys, case):
+    if case == "self-link":
+        path = tmp_path / "limits.json"
+        os.symlink(path, path)
+    elif case == "dangling-link":
+        path = tmp_path / "limits.json"
+        os.symlink(tmp_path / "missing.json", path)
+    elif case == "under-self-link":
+        loop = tmp_path / "loop"
+        os.symlink(loop, loop)
+        path = loop / "limits.json"
+    else:
+        path = tmp_path / "limits.json"
+    counts = ratchet.Counts({f: 8 for f in FACTS}, 0)
+    if case == "nothing":
+        assert ratchet._maximum(path) is None
+        return
+    with pytest.raises(ValueError):
+        ratchet._maximum(path)
+    assert ratchet.verdict(counts, path) == 2
+    if case == "self-link":
+        monkeypatch.setattr(ratchet, "count", lambda *args, **kwargs: counts)
+        assert ratchet.main(["--data-dir", str(tmp_path), "--limits", str(path)]) == 2
+        assert "limits file unusable: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("case", ["leads-nowhere", "leads-to-a-directory", "plain-missing"])
+def test_a_limits_path_under_a_link_that_leads_nowhere_is_unusable(tmp_path, case):
+    counts = ratchet.Counts({f: 8 for f in FACTS}, 0)
+    if case == "plain-missing":
+        path = tmp_path / "no-such-dir" / "limits.json"
+    else:
+        target = tmp_path / "target"
+        if case == "leads-to-a-directory":
+            target.mkdir()
+        os.symlink(target, tmp_path / "parent")
+        path = tmp_path / "parent" / "limits.json"
+    if case == "leads-nowhere":
+        with pytest.raises(ValueError):
+            ratchet._maximum(path)
+        assert ratchet.verdict(counts, path) == 2
+    else:
+        assert ratchet._maximum(path) is None
