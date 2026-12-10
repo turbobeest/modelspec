@@ -1,0 +1,205 @@
+"""MODEL-646: a fetched page as lines (headings, table rows with cells, plain text)."""
+
+import time
+
+from decision import cited_reader
+from decision import page_lines as pl
+from decision.page_lines import Line, fold, page_lines, render
+from scripts import fresh_cited_read
+
+
+def _page(body: str, head: str = "<title>Acme Widget</title>") -> bytes:
+    return f"<html><head>{head}</head><body>{body}</body></html>".encode()
+
+
+def test_max_page_chars_equals_the_cited_reader_cut() -> None:
+    assert pl.MAX_PAGE_CHARS == cited_reader.MAX_PAGE_CHARS == 90000
+
+
+def test_headings_keep_their_level() -> None:
+    got = page_lines(_page("<h1>Widget 7B</h1><p>Intro text.</p><h3>Limits</h3>"))
+    assert got.lines == (
+        Line("Widget 7B", "heading", level=1),
+        Line("Intro text.", "text"),
+        Line("Limits", "heading", level=3),
+    )
+
+
+def test_thead_table_keeps_cells_in_order() -> None:
+    got = page_lines(_page(
+        "<table><thead><tr><td>Plan</td><td>Price</td></tr></thead>"
+        "<tbody><tr><td>Basic</td><td>$1</td></tr><tr><td>Pro</td><td>$2</td></tr></tbody></table>"))
+    assert got.lines == (
+        Line("Plan | Price", "header", table=0, cells=("Plan", "Price")),
+        Line("Basic | $1", "row", table=0, cells=("Basic", "$1")),
+        Line("Pro | $2", "row", table=0, cells=("Pro", "$2")),
+    )
+
+
+def test_all_th_first_row_is_a_header_and_tables_are_numbered() -> None:
+    got = page_lines(_page(
+        "<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>"
+        "<table><tr><th>C</th></tr><tr><td>3</td></tr></table>"))
+    assert [(x.kind, x.table) for x in got.lines] == [
+        ("header", 0), ("row", 0), ("header", 1), ("row", 1)]
+
+
+def test_th_in_a_data_row_is_a_cell_of_a_row() -> None:
+    got = page_lines(_page("<table><tr><th>Context</th><td>128k</td></tr></table>"))
+    assert got.lines == (Line("Context | 128k", "row", table=0, cells=("Context", "128k")),)
+
+
+def test_tr_outside_a_table_is_a_row_without_a_table() -> None:
+    got = page_lines(_page("<tr><td>x</td><td>y</td></tr><p>after</p>"))
+    assert got.lines == (Line("x | y", "row", table=None, cells=("x", "y")),
+                         Line("after", "text"))
+
+
+def test_nested_table_gets_its_own_index_and_the_outer_row_survives() -> None:
+    got = page_lines(_page(
+        "<table><tr><td>outer</td><td><table><tr><td>in1</td><td>in2</td></tr></table>tail</td>"
+        "</tr></table>"))
+    assert got.lines == (
+        Line("in1 | in2", "row", table=1, cells=("in1", "in2")),
+        Line("outer | tail", "row", table=0, cells=("outer", "tail")),
+    )
+
+
+def test_hidden_and_script_text_is_absent() -> None:
+    got = page_lines(_page(
+        "<p>shown</p><script>var secret = 1;</script><style>.x{}</style>"
+        "<div hidden>h1</div><div aria-hidden='true'>h2</div>"
+        "<div style='display: none'>h3</div><span style='visibility:hidden'>h4</span>"
+        "<noscript>h5</noscript><template>h6</template>"))
+    assert [x.text for x in got.lines] == ["shown"]
+
+
+def test_inline_tags_stay_in_their_line() -> None:
+    got = page_lines(_page("<p>The user<em>name</em> is <b>required</b>.</p><p>Next</p>"))
+    assert [x.text for x in got.lines] == ["The username is required.", "Next"]
+
+
+def test_whitespace_folds_and_empty_lines_drop() -> None:
+    got = page_lines(_page("<p>  a \n\t b </p><p>   </p><div></div><br><p>c</p>"))
+    assert [x.text for x in got.lines] == ["a b", "c"]
+
+
+def test_title_is_kept_apart() -> None:
+    got = page_lines(_page("<p>body</p>", head="<title> Acme  Widget\n 7B </title>"))
+    assert got.title == "Acme Widget 7B"
+    assert [x.text for x in got.lines] == ["body"]
+    assert render(got) == "Title: Acme Widget 7B\nbody"
+
+
+def test_missing_title_is_empty() -> None:
+    got = page_lines(b"<p>only</p>")
+    assert got.title == "" and render(got) == "Title: \nonly"
+
+
+def test_a_page_over_the_cut_is_truncated_and_render_is_cut() -> None:
+    big = "".join(f"<p>{'word ' * 20}{i}</p>" for i in range(1500))
+    got = page_lines(_page(big))
+    assert got.truncated is True
+    assert len(render(got)) == pl.MAX_PAGE_CHARS
+    small = page_lines(_page("<p>short</p>"))
+    assert small.truncated is False
+
+
+def test_bytes_that_are_not_utf8_do_not_raise() -> None:
+    got = page_lines(b"<p>caf\xe9 ok</p>")
+    assert got.lines[0].kind == "text" and "ok" in got.lines[0].text
+
+
+def test_unclosed_cells_and_rows_do_not_raise() -> None:
+    got = page_lines(_page("<table><tr><td>a<td>b<tr><td>c<td>d</table>"))
+    assert [x.cells for x in got.lines] == [("a", "b"), ("c", "d")]
+
+
+def test_fold_is_the_one_copy_the_script_uses() -> None:
+    assert fresh_cited_read.fold is fold
+    assert fold("  Don’t —  STOP now ") == "don't - stop now"
+
+
+def test_a_caption_comes_before_the_first_row() -> None:
+    got = page_lines(_page("<table><caption>Cap</caption><tr><td>a</td></tr></table>"))
+    assert got.lines == (Line("Cap", "text"), Line("a", "row", table=0, cells=("a",)))
+
+
+def test_text_between_rows_keeps_its_place() -> None:
+    got = page_lines(_page(
+        "<table><tr><td>a</td></tr>mid<tr><td>b</td></tr>tail</table><p>after</p>"))
+    assert [x.text for x in got.lines] == ["a", "mid", "b", "tail", "after"]
+
+
+def test_a_digit_after_a_tag_does_not_join_a_digit_before_it() -> None:
+    # G1: a mark set after a number is its own number, in a line and in a cell
+    for body, text in [
+            ("<p>Context window: 128000<sup>1</sup></p>", "Context window: 128000 1"),
+            ("<p>Max output tokens: 8192<a href='#fn1'>2</a></p>", "Max output tokens: 8192 2"),
+            ("<p>Released March 1<sup>2</sup>, 2026</p>", "Released March 1 2, 2026"),
+            ("<p>Context window: 128000<span hidden>x</span>1</p>", "Context window: 128000 1"),
+            ("<p>Context window: 128000<sup></sup>1</p>", "Context window: 128000 1")]:
+        assert [x.text for x in page_lines(_page(body)).lines] == [text], body
+    row = page_lines(_page("<table><tr><td>Max output tokens</td><td>4096<sup>1</sup></td></tr>"
+                           "</table>"))
+    assert row.lines[0].cells == ("Max output tokens", "4096 1")
+    # text that begins with anything else, and a digit after anything else, run on
+    for body, text in [("<p><b>128,000</b> tokens</p>", "128,000 tokens"),
+                       ("<p>March 1<sup>st</sup>, 2026</p>", "March 1st, 2026"),
+                       ("<p>Context window: 128<b>K</b></p>", "Context window: 128K"),
+                       ("<p>Context window: <b>128</b>,000</p>", "Context window: 128,000"),
+                       ("<p>Released 2026-03-<b>05</b></p>", "Released 2026-03-05"),
+                       ("<p>Widget <b>7</b>B</p>", "Widget 7B"),
+                       ("<p>H<sub>2</sub>O</p>", "H2O")]:
+        assert [x.text for x in page_lines(_page(body)).lines] == [text], body
+
+
+def test_an_end_tag_that_closes_nothing_costs_no_walk_through_the_open_elements() -> None:
+    # 20,000 open elements, then 20,000 end tags that close none of them
+    began = time.monotonic()
+    got = page_lines(_page("<div>" * 20000 + "</span>" * 20000 + "<p>Context window: 128K</p>"))
+    assert time.monotonic() - began < 3
+    assert got.lines == (Line("Context window: 128K", "text"),)
+    # 20,000 open elements, each with a tag that opens and closes at once
+    began = time.monotonic()
+    got = page_lines(_page("<div>x<br/>" * 20000))
+    assert time.monotonic() - began < 3
+    assert got.lines == (Line("x", "text"),) * 20000
+
+
+def test_an_end_tag_closes_the_nearest_open_element_of_its_name() -> None:
+    # what is hidden ends with the element that hides it, however the tags are nested
+    for body, lines in [
+            ("<div hidden><p>one</div><p>two</p>", ["two"]),
+            ("<div hidden><span>one</div>two</span><p>three</p>", ["two", "three"]),
+            ("<div><span hidden>one</span></span>two</div>", ["two"]),
+            ("<p hidden>one<p>two</p></p></p>three", ["three"]),
+            ("<div hidden><div><div>one</div>two</div>three</div>four", ["four"]),
+            ("<span hidden>one<b>two</span>three</b>four", ["threefour"]),
+            ("<script>one</style>two</script>three", ["three"]),
+            ("</div></p><p>one</p></section>", ["one"])]:
+        assert [x.text for x in page_lines(_page(body)).lines] == lines, body
+
+
+def test_the_title_is_never_taken_from_inside_a_drawing() -> None:
+    # G6: a drawing's <title> names the drawing, and a reader does not see it
+    for doc in ("<html><body><svg><title>Widget 7B</title></svg><p>x</p></body></html>",
+                "<html><body><svg><g><title>Widget 7B</title></g></svg><p>x</p></body></html>",
+                "<html><body><SVG><TITLE>Widget 7B</TITLE></SVG><p>x</p></body></html>",
+                "<html><body><svg><title>Widget 7B</title><p>x</p></body></html>",
+                "<html><head><svg><title>Widget 7B</title></svg></head><body><p>x</p></body>"):
+        got = page_lines(doc.encode())
+        assert got.title == "" and [line.text for line in got.lines] == ["x"], doc
+    # the page's own title is taken wherever it stands outside a drawing: with no head
+    # element, in the body, before a drawing and after one
+    for doc in ("<title>Acme Widget</title><p>x</p>",
+                "<html><body><title>Acme Widget</title><p>x</p></body></html>",
+                "<html><head><title>Acme Widget</title></head><body><svg><title>Chart</title>"
+                "</svg><p>x</p></body></html>",
+                "<svg><title>Chart</title></svg><title>Acme Widget</title><p>x</p>",
+                "<html><body><svg></svg><title>Acme Widget</title><p>x</p></body></html>",
+                "<html><body><svg/><title>Acme Widget</title><p>x</p></body></html>",
+                "<svg><title>Chart</title><g></g></svg><svg><title>Map</title></svg>"
+                "<title>Acme Widget</title><title>Second</title><p>x</p>"):
+        got = page_lines(doc.encode())
+        assert got.title == "Acme Widget" and [line.text for line in got.lines] == ["x"], doc
