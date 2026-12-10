@@ -488,7 +488,7 @@ def _facet(**over):
 
 def test_registry_schema_versions_are_independent_compatibility_gates():
     expected = {
-        "facets": 4,
+        "facets": 5,
         "providers": 1,
         "harnesses": 1,
         "domains": 1,
@@ -503,8 +503,9 @@ def test_registry_schema_versions_are_independent_compatibility_gates():
 
 
 @pytest.mark.parametrize(("name", "version", "expected"), [
-    ("facets", 3, 4),
-    ("facets", 2, 4),
+    ("facets", 4, 5),
+    ("facets", 3, 5),
+    ("facets", 2, 5),
     ("providers", 2, 1),
 ])
 def test_registry_loader_rejects_an_incompatible_file_version(

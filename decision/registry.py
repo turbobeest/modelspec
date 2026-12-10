@@ -65,15 +65,33 @@ CODING_TOOL_OPEN = "coding_tool:*"
 #: Each registry document has its own compatibility gate. Facets moved to v2
 #: when MODEL-173 added ``string`` to the closed ``value_type.kind`` range, and
 #: to v3 when MODEL-416 made every set facet declare ``value_type.unordered``,
-#: and to v4 when MODEL-638 added the optional ``not_applicable_to``; the other registry
-#: document contracts remain at v1.
+#: and to v4 when MODEL-638 added the optional ``not_applicable_to``, and to v5 when MODEL-646
+#: added a facet's optional ``proof`` and the top-level ``conventions`` and ``relations``; the
+#: other registry document contracts remain at v1.
 REGISTRY_SCHEMA_VERSIONS = {
-    "facets": 4,
+    "facets": 5,
     "providers": 1,
     "harnesses": 1,
     "domains": 1,
     "refinements": 1,
     "families": 1,
+}
+
+#: The rules a facet's ``proof`` block may name, each with the value kind it reads (MODEL-646).
+PROOF_TYPE_RULES = {"tokens@1": "number", "yes_no@1": "boolean", "date@1": "date", "set@1": "set"}
+#: The rules a registered convention may carry.
+PROOF_CONVENTION_RULES = ("decimal_abbreviation@1", "no_needs_denial@1",
+                          "thinking_switch@1", "lab_release_date@1")
+#: Who may rule a convention: the value of ``decision.owner_ruling.OWNERS``, held here because
+#: the Worker vendors this module without that one (a test keeps the two equal).
+CONVENTION_OWNERS = frozenset({"jamie"})
+#: The operators a relation between two facts may use.
+RELATION_OPS = ("<=",)
+#: The proof keys each rule adds to ``opens``, ``rule``, ``conventions`` and ``labels``.
+_PROOF_RULE_KEYS = {
+    "tokens@1": frozenset({"minimum", "maximum"}),
+    "date@1": frozenset({"not_before"}),
+    "set@1": frozenset({"io", "values", "kind_labels"}),
 }
 
 #: A facet definition shorter than this is a label, not a definition.
@@ -149,6 +167,49 @@ class Parameter:
 
 
 @dataclass(frozen=True)
+class Convention:
+    """A ruled sentence that a proof block may name, as the owner worded it (MODEL-646)."""
+    id: str
+    sentence: str
+    rule: str
+    ruled_by: str
+    ruled_on: date
+    ref: str
+
+
+@dataclass(frozen=True)
+class Relation:
+    """Two token facts of one model that must stand in ``op`` to each other."""
+    left: str
+    op: str
+    right: str
+
+
+@dataclass(frozen=True)
+class ProofSpec:
+    """How a cited reader proves a facet's value (MODEL-646). Read through
+    ``Registry.proof_open``: a block whose ``opens`` is above the definition version is pending."""
+    #: The definition version whose epoch turns the block on.
+    opens: int
+    #: A key of ``PROOF_TYPE_RULES``.
+    rule: str
+    conventions: tuple[str, ...]
+    #: The words a page uses for the fact.
+    labels: tuple[str, ...]
+    #: Set facts: each allowed value with the words that name it, in registry order.
+    values: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: Set facts: the words that say input or output.
+    io: tuple[str, ...] = ()
+    #: Set facts: model-type phrases that alone tell nothing.
+    kind_labels: tuple[str, ...] = ()
+    #: Token facts: the bounds of a sane value.
+    minimum: int | None = None
+    maximum: int | None = None
+    #: Date facts: the earliest sane day.
+    not_before: date | None = None
+
+
+@dataclass(frozen=True)
 class Facet:
     id: str
     subject: Subject
@@ -194,6 +255,9 @@ class Facet:
     #: ``Registry.not_applicable_facts``. Not hashed: a mapping proxy is not hashable.
     not_applicable_to: Mapping[str, str] = field(
         default_factory=lambda: MappingProxyType({}), hash=False)
+    #: How a cited reader proves the value (MODEL-646); ``None`` when the facet has no proof
+    #: block. Whether it is in force is ``Registry.proof_open``.
+    proof: ProofSpec | None = field(default=None, hash=False)
 
     @property
     def epoch_version(self) -> int:
@@ -322,8 +386,10 @@ class Registry:
 
     def __init__(self, *, units, source_kinds, facets, providers, harnesses, domains,
                  named_lists: Mapping[str, Callable[[], frozenset[str]] | None],
-                 refinements=None, families=None, vendors=None):
+                 refinements=None, families=None, vendors=None, conventions=None, relations=()):
         self._units: Mapping[str, Unit] = MappingProxyType(units)
+        self._conventions: Mapping[str, Convention] = MappingProxyType(dict(conventions or {}))
+        self._relations: tuple[Relation, ...] = tuple(relations)
         self._source_kinds: Mapping[str, SourceKind] = MappingProxyType(source_kinds)
         self._facets: Mapping[str, Facet] = MappingProxyType(facets)
         self._providers: Mapping[str, Provider] = MappingProxyType(providers)
@@ -426,6 +492,31 @@ class Registry:
             facet.id: facet.not_applicable_to[class_id]
             for facet in self._facets.values() if class_id in facet.not_applicable_to
         })
+
+    def conventions(self) -> Mapping[str, Convention]:
+        """Every registered convention by id, in registry order."""
+        return self._conventions
+
+    def relations(self) -> tuple[Relation, ...]:
+        return self._relations
+
+    def proof_open(self, facet_id: str) -> bool:
+        """True when the facet's proof block has its epoch: it opens at the current definition
+        version and ``epoch_versions`` holds that version. A block that opens above the
+        definition version is pending. The loader refuses every other combination.
+
+        It says nothing of any record. A record is read under the block only when its own
+        epoch root is ``def<opens>``; an epoch entered with a later ``since`` day makes this
+        true before any record falls in it."""
+        facet = self.facet(facet_id)
+        proof = facet.proof
+        if proof is None or proof.opens > facet.definition_version:
+            return False
+        if proof.opens == facet.definition_version \
+                and any(version == proof.opens for version, _ in facet.epoch_versions):
+            return True
+        raise RegistryError(f"facet {facet_id!r}: proof opens {proof.opens} with definition_version "
+                            f"{facet.definition_version} and no epoch for it")
 
     def units(self) -> tuple[Unit, ...]:
         return tuple(self._units.values())
@@ -535,18 +626,44 @@ class _Errors:
             raise error
 
 
-def _read(root: Path, name: str, key: str) -> list[dict]:
+#: The registry documents parsed during a ``load``, by path and the text they were parsed from,
+#: so that a load no other load overlaps parses each file once. ``None`` outside a load, where
+#: ``_parse`` parses the file every time. Every load leaves ``None`` when it ends, by return or
+#: by error, so a load that overlaps another (two threads; the Worker has one) may parse a file
+#: again but never leaves a memo behind. A document is found only under the very text it was
+#: parsed from, so whichever load installed the memo, no load reads a document of other file
+#: content. Nothing that reads the parsed entries changes them.
+_PARSED: dict[tuple[Path, str], Any] | None = None
+
+
+def _parse(path: Path) -> Any:
+    """The document in the file at ``path``; parsed once per load and text (``_PARSED``), and
+    again when a load that overlapped this one has ended."""
+    text = path.read_text(encoding="utf-8")
+    memo = _PARSED
+    data = memo.get((path, text)) if memo is not None else None
+    if data is None:
+        try:
+            data = yaml.safe_load(text) or {}
+        except yaml.YAMLError as exc:
+            raise RegistryError(f"{path}: not valid YAML: {exc}") from exc
+        if memo is not None:
+            memo[(path, text)] = data
+    return data
+
+
+def _read(root: Path, name: str, key: str, *, optional: bool = False) -> list[dict]:
+    """The list of mappings under ``key``; with ``optional``, an absent key is an empty list."""
     path = root / f"{name}.yaml"
     if not path.is_file():
         raise RegistryError(f"missing registry file {path}")
     with private_errors(path, error_type=RegistryError):
-        try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        except yaml.YAMLError as exc:
-            raise RegistryError(f"{path}: not valid YAML: {exc}") from exc
+        data = _parse(path)
         expected_version = REGISTRY_SCHEMA_VERSIONS[name]
         if data.get("schema_version") != expected_version:
             raise RegistryError(f"{path}: schema_version must be {expected_version}")
+        if optional and key not in data:
+            return []
         entries = data.get(key)
         if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
             raise RegistryError(f"{path}: `{key}` must be a list of mappings")
@@ -554,9 +671,10 @@ def _read(root: Path, name: str, key: str) -> list[dict]:
 
 
 def _keys(err: _Errors, where: str, entry: dict, required: set[str], optional: set[str]) -> None:
-    for k in sorted(required - entry.keys()):
+    # YAML keys need not be strings (a bare `on:` is True), so sort by their written form.
+    for k in sorted(required - entry.keys(), key=repr):
         err.add(where, f"missing required field {k!r}")
-    for k in sorted(entry.keys() - required - optional):
+    for k in sorted(entry.keys() - required - optional, key=repr):
         err.add(where, f"unknown field {k!r}")
 
 
@@ -731,14 +849,237 @@ def _not_applicable_to(err: _Errors, where: str, e: Mapping) -> dict[str, str]:
     return out
 
 
-def _load_facets(err: _Errors, root: Path, units: Mapping, kinds: Mapping, lists: Mapping) -> dict[str, Facet]:
+def _iso_day(value: Any) -> _calendar.date | None:
+    """A day, as YAML gives it (a day or its ISO text); ``None`` for anything else, a time included.
+
+    The calendar type itself, as ``epoch_versions`` uses: nothing here is compared with today.
+    """
+    if isinstance(value, str):
+        try:
+            value = _calendar.date.fromisoformat(value)
+        except ValueError:
+            return None
+    if isinstance(value, _calendar.datetime) or not isinstance(value, _calendar.date):
+        return None
+    return value
+
+
+def _whole(value: Any, least: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= least
+
+
+def _words(value: Any) -> tuple[str, ...] | None:
+    """A non-empty list of non-empty strings, else ``None``."""
+    if not isinstance(value, list) or not value \
+            or not all(isinstance(word, str) and word.strip() for word in value):
+        return None
+    return tuple(value)
+
+
+def _load_conventions(err: _Errors, root: Path) -> dict[str, Convention]:
+    """``conventions`` in facets.yaml (MODEL-646): ruled sentences a proof block may name."""
+    out: dict[str, Convention] = {}
+    seen: set[str] = set()
+    for e in _read(root, "facets", "conventions", optional=True):
+        id_ = e.get("id")
+        where = f"facets.yaml conventions {id_!r}"
+        before = len(err.items)
+        _keys(err, where, e, {"id", "rule", "ruling", "sentence"}, set())
+        if not isinstance(id_, str) or not id_.strip():
+            err.add(where, "id must be a non-empty string")
+        elif id_ in seen:
+            err.add(where, "duplicate id")
+        seen.add(str(id_))
+        if e.get("rule") not in PROOF_CONVENTION_RULES:
+            err.add(where, f"rule {e.get('rule')!r} is not one of {', '.join(PROOF_CONVENTION_RULES)}")
+        sentence = e.get("sentence")
+        if not isinstance(sentence, str) or not sentence.strip():
+            err.add(where, "sentence must be a non-empty string")
+        ruling = e.get("ruling")
+        rwhere = f"{where} ruling"
+        if not isinstance(ruling, dict):
+            err.add(rwhere, "must be a mapping of by, on and ref")
+            ruling = {}
+        for k in sorted((k for k in ruling if isinstance(k, bool)), key=repr):
+            err.add(rwhere, f'key {k!r} is refused: YAML reads a bare on: as a boolean; write it "on":')
+        ruling = {k: v for k, v in ruling.items() if not isinstance(k, bool)}
+        _keys(err, rwhere, ruling, {"by", "on", "ref"}, set())
+        if "by" in ruling and (not isinstance(ruling["by"], str)
+                               or ruling["by"] not in CONVENTION_OWNERS):
+            err.add(rwhere, f"by {ruling['by']!r} is not an owner ({', '.join(sorted(CONVENTION_OWNERS))})")
+        ruled_on = _iso_day(ruling.get("on"))
+        if "on" in ruling and ruled_on is None:
+            err.add(rwhere, "on must be an ISO day YYYY-MM-DD")
+        ref = ruling.get("ref")
+        if "ref" in ruling and (not isinstance(ref, str) or not ref.strip()):
+            err.add(rwhere, "ref must be a non-empty string")
+        if len(err.items) == before:
+            out[id_] = Convention(id=id_, sentence=sentence, rule=e["rule"],
+                                  ruled_by=ruling["by"], ruled_on=ruled_on, ref=ref)
+    return out
+
+
+def _proof(err: _Errors, where: str, e: Mapping, vt: ValueType | None, definition_version: int,
+           epoch_versions: list[tuple[int, date]], conventions: Mapping[str, Convention],
+           lists: Mapping) -> ProofSpec | None:
+    """A facet's ``proof`` block (MODEL-646), or ``None`` when it has none or it is refused."""
+    if "proof" not in e:
+        return None
+    raw = e["proof"]
+    before = len(err.items)
+    facet_id = str(e.get("id"))
+    if e.get("subject") != "model":
+        err.add(where, "proof applies only to a facet whose subject is model")
+    if e.get("identity") is True:
+        err.add(where, "proof cannot be set on an identity facet")
+    if e.get("computed_by") is not None:
+        err.add(where, "proof cannot be set on a facet with computed_by")
+    if facet_id.startswith("licence."):
+        err.add(where, "proof cannot be set on a licence facet")
+    pwhere = f"{where} proof"
+    if not isinstance(raw, dict):
+        err.add(pwhere, "must be a mapping")
+        return None
+    _keys(err, pwhere, raw, {"opens", "rule", "conventions", "labels"},
+          set().union(*_PROOF_RULE_KEYS.values()))
+    rule = raw.get("rule")
+    if "rule" in raw:
+        if not isinstance(rule, str) or rule not in PROOF_TYPE_RULES:
+            err.add(pwhere, f"rule {rule!r} is not one of {', '.join(PROOF_TYPE_RULES)}")
+        elif vt is not None and PROOF_TYPE_RULES[rule] != vt.kind:
+            err.add(pwhere, f"rule {rule!r} reads {PROOF_TYPE_RULES[rule]} facts; this facet is {vt.kind}")
+    if rule == "tokens@1" and e.get("unit") != "tokens":
+        err.add(pwhere, f"tokens@1 needs a facet whose unit is tokens, not {e.get('unit')!r}")
+
+    opens = raw.get("opens")
+    if "opens" in raw:
+        if not _whole(opens, 2):
+            err.add(pwhere, "opens must be a whole number of 2 or more")
+        elif opens < definition_version:
+            err.add(pwhere, f"opens {opens} is below definition_version {definition_version}")
+        elif opens == definition_version and all(v != opens for v, _ in epoch_versions):
+            err.add(pwhere, f"opens {opens} is the definition version, but epoch_versions holds "
+                            "no entry for it")
+
+    named = raw.get("conventions")
+    if "conventions" in raw:
+        if not isinstance(named, list) or not all(isinstance(c, str) for c in named):
+            err.add(pwhere, "conventions must be a list of convention ids")
+            named = []
+        for n, id_ in enumerate(named):
+            if id_ in named[:n]:
+                err.add(pwhere, f"convention {id_!r} is named twice")
+            elif id_ not in conventions:
+                err.add(pwhere, f"convention {id_!r} is not registered")
+    labels = _words(raw.get("labels"))
+    if "labels" in raw and labels is None:
+        err.add(pwhere, "labels must be a non-empty list of words")
+
+    if rule != "tokens@1" and raw.keys() & _PROOF_RULE_KEYS["tokens@1"]:
+        err.add(pwhere, "minimum and maximum apply only to tokens@1")
+    if rule != "date@1" and raw.keys() & _PROOF_RULE_KEYS["date@1"]:
+        err.add(pwhere, "not_before applies only to date@1")
+    if rule != "set@1" and raw.keys() & _PROOF_RULE_KEYS["set@1"]:
+        err.add(pwhere, "io, values and kind_labels apply only to set@1")
+
+    bounds = {}
+    for key in ("minimum", "maximum"):
+        if key in raw and not _whole(raw[key], 1):
+            err.add(pwhere, f"{key} must be a whole number of 1 or more")
+        elif key in raw:
+            bounds[key] = raw[key]
+    if len(bounds) == 2 and bounds["minimum"] >= bounds["maximum"]:
+        err.add(pwhere, "minimum must be below maximum")
+    not_before = _iso_day(raw.get("not_before"))
+    if "not_before" in raw and not_before is None:
+        err.add(pwhere, "not_before must be an ISO day YYYY-MM-DD")
+
+    io, values, kind_labels = (), (), ()
+    if rule == "set@1":
+        for key in ("io", "values"):
+            if key not in raw:
+                err.add(pwhere, f"missing required field {key!r}")
+        if "io" in raw:
+            io = _words(raw["io"])
+            if io is None:
+                err.add(pwhere, "io must be a non-empty list of words")
+        if "kind_labels" in raw:
+            kind_labels = raw["kind_labels"]
+            if not isinstance(kind_labels, list) \
+                    or not all(isinstance(w, str) and w.strip() for w in kind_labels):
+                err.add(pwhere, "kind_labels must be a list of words")
+            kind_labels = tuple(kind_labels) if isinstance(kind_labels, list) else ()
+        if "values" in raw:
+            values = _proof_values(err, pwhere, raw["values"], vt, lists)
+
+    if len(err.items) > before:
+        return None
+    return ProofSpec(opens=opens, rule=rule, conventions=tuple(named), labels=labels,
+                     values=values, io=io, kind_labels=kind_labels,
+                     minimum=bounds.get("minimum"), maximum=bounds.get("maximum"),
+                     not_before=not_before)
+
+
+def _proof_values(err: _Errors, pwhere: str, raw: Any, vt: ValueType | None,
+                  lists: Mapping) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """A set proof's ``values``: every allowed value of the facet, each with its words."""
+    allowed = None
+    if vt is not None and vt.values is not None:
+        allowed = set(vt.values)
+    elif vt is not None and lists.get(vt.values_from) is not None:
+        allowed = set(lists[vt.values_from]())
+    if allowed is None:
+        err.add(pwhere, "set@1 needs a facet with a closed list of values")
+        return ()
+    if not isinstance(raw, dict):
+        err.add(pwhere, "values must map each allowed value to its words")
+        return ()
+    if set(map(str, raw)) != allowed or len(raw) != len(allowed):
+        err.add(pwhere, "values must name exactly the facet's allowed values")
+    out = []
+    for value, words in raw.items():
+        if _words(words) is None:
+            err.add(pwhere, f"values {value!r} needs at least one word")
+        else:
+            out.append((str(value), tuple(words)))
+    return tuple(out)
+
+
+def _load_relations(err: _Errors, root: Path, facets: Mapping[str, Facet]) -> tuple[Relation, ...]:
+    """``relations`` in facets.yaml (MODEL-646): two token facts of one model and their order."""
+    out: list[Relation] = []
+    seen: dict[tuple, int] = {}
+    for n, e in enumerate(_read(root, "facets", "relations", optional=True), 1):
+        where = f"facets.yaml relations {n}"
+        before = len(err.items)
+        _keys(err, where, e, {"left", "op", "right"}, set())
+        if isinstance(e.get("left"), str) and e.get("left") == e.get("right"):
+            err.add(where, "relates a fact to itself")
+        written = tuple(repr(e.get(side)) for side in ("left", "op", "right"))
+        if written in seen:
+            err.add(where, f"repeats relations {seen[written]}")
+        seen.setdefault(written, n)
+        if "op" in e and e["op"] not in RELATION_OPS:
+            err.add(where, f"op {e['op']!r} must be {' or '.join(RELATION_OPS)}")
+        sides = [facets.get(e.get(side)) if isinstance(e.get(side), str) else None
+                 for side in ("left", "right")]
+        if not all(f is not None and f.proof is not None and f.proof.rule == "tokens@1"
+                   for f in sides):
+            err.add(where, "both facets need a tokens@1 proof")
+        if len(err.items) == before:
+            out.append(Relation(left=e["left"], op=e["op"], right=e["right"]))
+    return tuple(out)
+
+
+def _load_facets(err: _Errors, root: Path, units: Mapping, kinds: Mapping, lists: Mapping,
+                 conventions: Mapping[str, Convention]) -> dict[str, Facet]:
     entries = _read(root, "facets", "facets")
     _unique(err, "facets.yaml", entries, FACET_ID, "dotted snake_case, such as model.context_window")
     required = {"id", "subject", "value_type", "definition", "tier", "risk", "permitted_source_kinds"}
     optional = {
         "unit", "parameter", "required_qualifiers", "computed_by", "addressable",
         "label", "value_labels", "better", "identity", "definition_version",
-        "epoch_versions", "not_applicable_to",
+        "epoch_versions", "not_applicable_to", "proof",
     }
     out: dict[str, Facet] = {}
     for e in entries:
@@ -818,6 +1159,7 @@ def _load_facets(err: _Errors, root: Path, units: Mapping, kinds: Mapping, lists
                 break
             epoch_versions.append((version, since))
         not_applicable_to = _not_applicable_to(err, where, e)
+        proof = _proof(err, where, e, vt, definition_version, epoch_versions, conventions, lists)
         if vt is None or not isinstance(e.get("id"), str):
             continue
         out.setdefault(e["id"], Facet(
@@ -828,7 +1170,7 @@ def _load_facets(err: _Errors, root: Path, units: Mapping, kinds: Mapping, lists
             computed_by=e.get("computed_by"), addressable=addressable,
             label=label, value_labels=value_labels, better=better, identity=identity,
             definition_version=definition_version, epoch_versions=tuple(epoch_versions),
-            not_applicable_to=MappingProxyType(not_applicable_to),
+            not_applicable_to=MappingProxyType(not_applicable_to), proof=proof,
             preference_values=(
                 tuple(sorted(lists[vt.values_from]()))
                 if (
@@ -961,9 +1303,7 @@ def _load_providers(err: _Errors, root: Path) -> dict[str, Provider]:
 
 def _load_vendors(err: _Errors, root: Path, providers: Mapping[str, Provider]) -> dict[str, Vendor]:
     """`subscription_vendors` in providers.yaml (MODEL-205). Absent means none."""
-    path = root / "providers.yaml"
-    entries = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get(
-        "subscription_vendors", [])
+    entries = _parse(root / "providers.yaml").get("subscription_vendors", [])
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         err.add("providers.yaml", "`subscription_vendors` must be a list of mappings")
         return {}
@@ -1134,8 +1474,17 @@ def load(root: Path | None = None, *, repo_root: Path | None = None) -> Registry
     `repo_root` is where file-backed lists (benchmark pages, hardware SKUs) are
     read from; it defaults to this repository.
     """
+    global _PARSED
     root = Path(root) if root is not None else REGISTRY_DIR
     repo_root = Path(repo_root) if repo_root is not None else REPO_ROOT
+    _PARSED = {}
+    try:
+        return _load_registry(root, repo_root)
+    finally:
+        _PARSED = None
+
+
+def _load_registry(root: Path, repo_root: Path) -> Registry:
     with private_errors(root, error_type=RegistryError):
         err = _Errors(root)
         raw = {
@@ -1147,7 +1496,9 @@ def load(root: Path | None = None, *, repo_root: Path | None = None) -> Registry
         }
         lists = _named_lists(repo_root, raw)
         units, kinds = _load_units_and_kinds(err, root)
-        facets = _load_facets(err, root, units, kinds, lists)
+        conventions = _load_conventions(err, root)
+        facets = _load_facets(err, root, units, kinds, lists, conventions)
+        relations = _load_relations(err, root, facets)
         providers = _load_providers(err, root)
         vendors = _load_vendors(err, root, providers)
         harnesses = _load_harnesses(err, root)
@@ -1158,7 +1509,8 @@ def load(root: Path | None = None, *, repo_root: Path | None = None) -> Registry
         err.raise_if_any()
         return Registry(units=units, source_kinds=kinds, facets=facets, providers=providers,
                         harnesses=harnesses, domains=domains, refinements=refinements,
-                        named_lists=lists, families=families, vendors=vendors)
+                        named_lists=lists, families=families, vendors=vendors,
+                        conventions=conventions, relations=relations)
 
 
 def use_root(root: Path) -> None:
