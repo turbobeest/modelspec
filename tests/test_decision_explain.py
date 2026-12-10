@@ -936,3 +936,16 @@ def test_a_relaxation_admits_no_row_the_objective_cannot_rank(na_index):
     assert costs == {"offering.price.input <= 1": 0, "model.context_window >= 999999": 0}
     rerun = na_decide(na_index, where=["offering.price.input <= 1"], optimize={"max": OUTPUT})
     assert rerun.results == []
+
+
+@pytest.mark.parametrize(("optimize", "listed"), [
+    ({"max": OUTPUT}, []),
+    ({"lexicographic": [{"max": OUTPUT}, {"min": "offering.price.input"}]}, []),
+    ({"weights": {OUTPUT: 0.5, "-offering.price.input": 0.5}}, [EMBED]),
+    ({"pareto": [OUTPUT, "-offering.price.input"]}, [EMBED]),
+], ids=["max", "lexicographic", "weights", "pareto"])
+def test_a_near_miss_the_objective_cannot_rank_is_never_listed(na_index, optimize, listed):
+    decision = na_decide(na_index, where=["offering.price.input <= 0.5"], optimize=optimize)
+    assert [miss.offering.model for miss in decision.near_misses
+            if miss.offering.model == EMBED] == listed
+    assert {"lab/alpha", "lab/beta"} <= set(_models(decision.near_misses))

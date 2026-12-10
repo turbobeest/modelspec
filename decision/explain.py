@@ -849,6 +849,7 @@ def _alternatives(decision, resolved, snapshot, filtered, ordered, selectors, do
                 and not reason.unverified
                 and not reason.not_applicable
                 and reason.candidate not in filtered.feasible
+                and reason.candidate not in unrankable
             ):
                 if not (ref.provider is None and (reason.facet or "").startswith("offering.")):
                     candidate_near_misses[reason.candidate] = NearMiss(
