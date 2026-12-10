@@ -188,7 +188,7 @@ Each place below shows the fact's label and the rule's sentence:
 
 ### 8.7 Clients
 
-- **Site**: the decide page and comparison pages show "Not applicable" with the sentence. In the decide page's check list a condition on such a fact carries its own mark, "does not apply" (MODEL-649).
+- **Site**: the decide page and comparison pages show "Not applicable" with the sentence. In the decide page's check list a condition on such a fact carries its own mark, "does not apply" (MODEL-649). The facet board and the coverage panel can tell that a fact applies to no model only from a vocabulary that carries counts (`of`); the display vocabulary the public page reads carries none, so there such a fact reads as not yet tracked.
 - **CLI**: prints "not applicable" and the sentence. Today it prints "unknown (state)" for every state that is not `known`; older versions keep working and show "unknown (not_applicable)" for the named model comparison, and plain "unknown" for a side of the decision comparison.
 - **MCP server**: types and tool descriptions.
 
