@@ -929,11 +929,22 @@ def test_the_conditions_keep_nothing_and_the_objective_removes_the_rest(na_built
     decision = na_decide(index, where=[RELEASED], optimize={"max": OUTPUT})
     assert (decision.status, decision.may_qualify) == ("no_feasible", [])
     assert decision.warnings == [] and decision._uncollected == ()
-    assert decision.relax == [NO_COMPLETE_OBJECTIVE_VALUES]
+    # Dropping the condition leaves only a model the objective cannot rank.
+    assert decision.relax == [NO_APPLICABLE_OBJECTIVE]
     assert decision.relax_single.status == "none"
     assert _steps(decision) == [(RELEASED, 1, 0, 1), (OBJECTIVE, 0, 0, 0)]
     assert [(r.model, r.condition) for r in decision.eliminated.models] == [
         (EMBED, OBJECTIVE + OUTPUT_SUFFIX)]
+
+
+def test_a_condition_whose_removal_admits_a_rankable_model_is_still_relax(na_built, monkeypatch):
+    index = na_lineup(na_built, monkeypatch, released=("lab/alpha",), models=("lab/alpha", EMBED))
+    cheap = "offering.price.input <= 1"
+    decision = na_decide(index, where=[RELEASED, cheap], optimize={"max": OUTPUT})
+    assert (decision.status, decision.may_qualify) == ("no_feasible", [])
+    assert decision.relax == [cheap]
+    assert {row.model: row.condition for row in decision.eliminated.models} == {
+        "lab/alpha": cheap, EMBED: OBJECTIVE + OUTPUT_SUFFIX}
 
 
 def test_rows_the_objective_can_rank_stay_set_aside_when_it_removes_every_kept_row(

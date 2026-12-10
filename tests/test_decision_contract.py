@@ -1459,6 +1459,9 @@ def test_the_doc_says_the_objective_removes_a_row_wherever_the_hard_conditions_l
             "`data_not_collected`") in objective
     assert ("When the hard conditions kept rows and the objective removes every one of them, the "
             "decision is `no_feasible`") in objective
+    assert ("The same holds when the hard conditions keep no row and the objective removes every "
+            "row they had set aside, unless removing hard conditions admits a row the objective "
+            "can rank: `relax` then names those conditions.") in objective
     for gone in ("from the rows the hard conditions kept", "is not examined"):
         assert gone not in objective
     log = " ".join(_doc_section("## Change log").split())
@@ -1466,12 +1469,20 @@ def test_the_doc_says_the_objective_removes_a_row_wherever_the_hard_conditions_l
     entry = entry.split("- **3.0, MODEL-639:**", 1)[0]
     assert "wherever the hard conditions left it" in entry
     assert "can read `before` equal to `after`" in entry
+    assert ("When the hard conditions keep no row and the objective removes every row they had "
+            "set aside, `relax` is `the objective applies to none of the remaining models`, not "
+            "`no complete objective values`") in entry
     # The 3.0 entry is history and keeps its wording.
     assert "to, from the rows the hard conditions kept, as an elimination" in log
     design = " ".join((REPO_ROOT / "docs" / "design" / "not-applicable-state.md").read_text().split())
     assert ("a model the fact does not apply to is removed, whether the hard conditions kept its "
             "row or left it unknown (MODEL-649).") in design
     assert "is open (MODEL-649)" not in design
+    assert ("If the hard conditions kept rows and that removes every one of them, or they kept "
+            "none and that removes every row they had set aside, the decision is `no_feasible` "
+            "and says the objective applies to none of them, unless removing a hard condition "
+            "admits a row the objective can rank; `relax` then names that condition.") in design
+    assert "If that removes every row the hard conditions kept" not in design
 
 
 def test_the_change_log_names_what_3_0_adds_beyond_the_fields() -> None:

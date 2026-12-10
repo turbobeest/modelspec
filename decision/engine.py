@@ -42,6 +42,7 @@ from decision.fact_state import has_value
 from decision.filter import FilterResult, apply
 from decision.not_applicable import set_aside_unrankable
 from decision.optimise import (
+    NO_APPLICABLE_OBJECTIVE,
     NO_COMPLETE_OBJECTIVE_VALUES,
     OBJECTIVE_GAP_PREFIX,
     SPAN_EPSILON,
@@ -979,6 +980,10 @@ def _decide(
         # Only a missing value is a gap to name; NO_APPLICABLE_OBJECTIVE says itself.
         if not relax and filtered.feasible and ordered.reason == NO_COMPLETE_OBJECTIVE_VALUES:
             relax = [_objective_gap(spec)]
+        # The hard conditions kept nothing and the objective removed rows they had set
+        # aside: no condition names a change that admits a row it can rank.
+        if not relax and not filtered.feasible and unrankable:
+            relax = [NO_APPLICABLE_OBJECTIVE]
         if not relax:
             relax = [ordered.reason or "no candidates in the snapshot"]
         # with_estate's probes read only status and answer: skip the extra passes.

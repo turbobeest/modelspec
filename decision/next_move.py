@@ -269,6 +269,11 @@ def _input_from_fields(
     profiles: Mapping[str, InventoryProfile] | None = None,
     relax: Iterable[str] = (),
 ) -> NextMoveInput:
+    relax = tuple(relax)
+    # An objective that applies to none of the models leaves no condition whose change
+    # admits a row it can rank, so there is no condition to ask about.
+    if NO_APPLICABLE_OBJECTIVE in relax:
+        relax_single = None
     conditions = tuple(conditions) if conditions is not None else applied_conditions(spec, profiles)
     gates = tuple(render_condition(condition) for condition in conditions if condition.soft is None)
     single = {gate.condition: gate.admits for gate in relax_single.gates} if relax_single else {}

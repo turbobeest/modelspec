@@ -1252,7 +1252,10 @@ objective removes every one of them, the decision
 is `no_feasible`, `relax` is the one entry
 `the objective applies to none of the remaining models`, no
 `data_not_collected` warning is added, and the bounded `next_move` calls for
-testing without naming a missing dimension.
+testing without naming a missing dimension. The same holds when the hard
+conditions keep no row and the objective removes every row they had set
+aside, unless removing hard conditions admits a row the objective can rank:
+`relax` then names those conditions.
 
 Later `lexicographic` steps place such a model last on that step, and `pareto`
 places it worst on that dimension. A `weights` term on such a fact contributes
@@ -1329,7 +1332,9 @@ sentence and `{model}` the model ID.
   `{label} does not apply to {model}: {sentence}. Drop the condition.`
 - `why_not`, for a model the objective removed:
   `{label} does not apply to {model}: {sentence}. The objective {objective} cannot rank it.`
-- `relax` when the objective applies to no remaining row:
+- `relax` when the objective applies to no remaining row, or removes every row
+  the hard conditions set aside when they kept none and no condition's removal
+  admits a row it can rank:
   `the objective applies to none of the remaining models`
 - The bounded `summary_for_user` in that case:
   `The objective applies to none of the remaining models ({objective}), so ModelSpec cannot order them.`
@@ -1634,7 +1639,9 @@ three current explanation levels. Regenerate the MCP public fixture with
   `reason`), absent when empty. Contributions add the optional
   `not_applicable_reason`. `projects_contract` is `"3.0"`. When an objective
   applies to none of the remaining models, `summary_for_user` says so and
-  `next_move` calls for testing without naming a missing dimension.
+  `next_move` calls for testing without naming a missing dimension. Since
+  MODEL-649 they say the same when `relax` holds that entry because the hard
+  conditions kept no row and the objective removed the rows they had set aside.
 
 - **bounded 1.5, MODEL-384:** Adds optional `excluded_plans` records to the
   bounded answer and its `with_estate` block, and optional holding
@@ -2293,7 +2300,13 @@ that used to be accepted is a major change; accepting more is not.
   longer a reason for `data_not_collected`. It changes no funnel count: the
   step that set it aside still counts it under `may_qualify`, and the
   objective's step, present whenever the objective removed a row, can read
-  `before` equal to `after`. No field, enum value or range changes, and with
+  `before` equal to `after`. When the hard conditions keep no row and the
+  objective removes every row they had set aside, `relax` is
+  `the objective applies to none of the remaining models`, not
+  `no complete objective values`, unless removing hard conditions admits a row
+  the objective can rank; `summary_for_user` and `next_move` then say what
+  they say when the objective removes every row the hard conditions kept.
+  No field, enum value or range changes, and with
   no class rule in the registry no response changes. In the vocabulary, a
   facet's `of` leaves out the models the fact does not apply to;
   `vocabulary_version` stays 1. Bounded stays 2.0 and the named comparison 2.0.

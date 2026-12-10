@@ -377,14 +377,16 @@ def _why(
 ) -> list[str]:
     if decision.status == "no_feasible":
         uncollected = _not_collected(decision, spec, limits)
-        # A diagnostic from optimise([]) is an objective failure only when the
-        # gates left candidates. Otherwise it is the engine's placeholder for
+        # NO_APPLICABLE_OBJECTIVE is the objective's failure wherever the gates left
+        # the rows it removed: kept, or set aside when they kept none.
+        if NO_APPLICABLE_OBJECTIVE in decision.relax:
+            objective = _objective_phrase(spec) if spec is not None else ""
+            return [_NO_APPLICABLE_OBJECTIVE.format(
+                objective=f" ({objective})" if objective else ""), *uncollected]
+        # Any other diagnostic from optimise([]) is an objective failure only when
+        # the gates left candidates. Otherwise it is the engine's placeholder for
         # a lineup the gates already emptied.
         if _optimiser_diagnostic(decision) and _gates_left_candidates(decision, feasible):
-            if NO_APPLICABLE_OBJECTIVE in decision.relax:
-                objective = _objective_phrase(spec) if spec is not None else ""
-                return [_NO_APPLICABLE_OBJECTIVE.format(
-                    objective=f" ({objective})" if objective else ""), *uncollected]
             objective = _objective_name(decision, spec)
             if objective:
                 return [_MISSING_OBJECTIVE.format(objective=objective), *uncollected]
