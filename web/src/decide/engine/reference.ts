@@ -58,6 +58,8 @@ export const daysAgo = (d: string, ref: string) =>
 export interface Test {
   s: 1 | 0 | -1;
   why?: string;
+  /** The sentence, when the condition's fact does not apply to the row's model. */
+  na?: string;
 }
 const P: Test = { s: 1 };
 const un = (why: string): Test => ({ s: 0, why });

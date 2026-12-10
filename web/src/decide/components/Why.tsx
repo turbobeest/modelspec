@@ -13,7 +13,13 @@ import {
   reason,
 } from "../adapter";
 import { facetName } from "../adapter/condition-label";
-import { noCreditLine, noWeightLine, notApplicableLine } from "../adapter/not-applicable";
+import {
+  NOT_APPLICABLE_GLYPH,
+  NOT_APPLICABLE_STATE,
+  noCreditLine,
+  noWeightLine,
+  notApplicableLine,
+} from "../adapter/not-applicable";
 import { priceStaleLabel } from "../adapter/staleness";
 import { useVocab } from "../vocabulary/context";
 import type { AdapterDecision, Evidence, Row, Spec } from "../adapter";
@@ -394,7 +400,9 @@ export function Why({
             {spec.conds.map((c, i) => {
               const t = row.best.t[i],
                 state =
-                  t.s === 1
+                  t.na !== undefined
+                    ? NOT_APPLICABLE_STATE
+                    : t.s === 1
                     ? "pass"
                     : t.s === 0
                       ? "unknown"
@@ -405,14 +413,28 @@ export function Why({
                 <li key={i} aria-label={label(c) + ": " + state}>
                   <span
                     className={
-                      t.s === 1 ? "good" : state === "fail" ? "bad" : "warn"
+                      t.na !== undefined
+                        ? "muted"
+                        : t.s === 1
+                          ? "good"
+                          : state === "fail"
+                            ? "bad"
+                            : "warn"
                     }
                   >
-                    {t.s === 1 ? "✓" : t.s === 0 ? "?" : c.soft ? "~" : "✕"}
+                    {t.na !== undefined
+                      ? NOT_APPLICABLE_GLYPH
+                      : t.s === 1
+                        ? "✓"
+                        : t.s === 0
+                          ? "?"
+                          : c.soft
+                            ? "~"
+                            : "✕"}
                   </span>
                   <div>
                     {label(c)}
-                    {t.why && <small>{t.why}</small>}
+                    {(t.why ?? t.na) && <small>{t.why ?? t.na}</small>}
                   </div>
                 </li>
               );

@@ -1,25 +1,29 @@
 import { render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { decisionSchema } from "../adapter/contract";
+import { renderContractCondition } from "../adapter/condition-label";
+import { clauseResult } from "../adapter/not-applicable";
 import { mapDecisionToViewModel } from "../adapter/view-model";
 import { DecisionTable } from "../components/DecisionTable";
 import { Why } from "../components/Why";
+import type { Test } from "../engine/reference";
 import { baseSpec } from "../state/spec";
+import type { Spec } from "../state/spec";
 import compactJson from "../__fixtures__/compact-full.json";
 import summaryJson from "../__fixtures__/compact-summary.json";
-import { REASON, SUFFIX, notApplicableSample } from "./not-applicable-sample";
+import { ELIMINATION_CONDITION, REASON, SUFFIX, notApplicableSample } from "./not-applicable-sample";
 
 const spec = { ...baseSpec, bench: "quality" };
-const view = (raw: unknown) =>
-  mapDecisionToViewModel(decisionSchema.parse(raw), spec, { axis: "task$", dismissed: [] });
+const view = (raw: unknown, using: Spec = spec) =>
+  mapDecisionToViewModel(decisionSchema.parse(raw), using, { axis: "task$", dismissed: [] });
 
-function whyPanel(raw: unknown) {
-  const decision = view(raw);
+function whyPanel(raw: unknown, using: Spec = spec) {
+  const decision = view(raw, using);
   const parsed = decisionSchema.parse(raw);
   const model = (parsed.top[0] ?? parsed.results[0]).offering.model;
   const row = decision.explanation.feasible.find((r) => `${r.m.lab}/${r.m.id}` === model);
   expect(row).toBeDefined();
-  render(<Why decision={decision} spec={spec} row={row ?? null} onRelax={vi.fn()}
+  render(<Why decision={decision} spec={using} row={row ?? null} onRelax={vi.fn()}
     onProvenance={vi.fn()} boardRanked />);
   return screen.getByRole("region", { name: "Why this model" });
 }
@@ -122,11 +126,11 @@ function eliminatedSample() {
   return { raw, model: entry.model as string };
 }
 
-function unrankedPanel(raw: unknown, model: string, kind: "may" | "excluded") {
-  const decision = view(raw);
+function unrankedPanel(raw: unknown, model: string, kind: "may" | "excluded", using: Spec = spec) {
+  const decision = view(raw, using);
   const row = decision.explanation[kind].find((r) => `${r.m.lab}/${r.m.id}` === model);
   expect(row?.notApplicableFacets).toEqual([{ facet: "feature.tool_calling", reason: REASON }]);
-  render(<Why decision={decision} spec={spec} row={row ?? null} onRelax={vi.fn()}
+  render(<Why decision={decision} spec={using} row={row ?? null} onRelax={vi.fn()}
     onProvenance={vi.fn()} boardRanked />);
   return screen.getByRole("region", { name: "Why this model" });
 }
@@ -150,4 +154,71 @@ it("an unranked row without the field carries no notApplicableFacets", () => {
   const decision = view(structuredClone(compactJson));
   expect(decision.explanation.excluded.length).toBeGreaterThan(0);
   for (const row of decision.explanation.excluded) expect(row).not.toHaveProperty("notApplicableFacets");
+});
+
+const TOOLS_COND = { f: "facet" as const, facet: "feature.tool_calling", op: "=" as const, value: true };
+const withTools = (soft: boolean): Spec => ({ ...spec, conds: [...spec.conds, { ...TOOLS_COND, soft }] });
+const AT = spec.conds.length;   // the tool-calling condition's index
+const checksOf = (panel: HTMLElement) =>
+  within(panel).getAllByRole("listitem").filter((item) => item.closest("ul.checks"));
+function expectMark(check: HTMLElement) {
+  expect(check.getAttribute("aria-label")).toMatch(/: does not apply$/);
+  expect(check.querySelector("span")).toHaveTextContent("–");
+  expect(check.querySelector("span")).toHaveClass("muted");
+}
+const excluded = (raw: unknown, model: string, using: Spec) =>
+  view(raw, using).explanation.excluded.find((r) => `${r.m.lab}/${r.m.id}` === model)!;
+
+it("marks a soft condition on a fact that does not apply on a ranked row, not as passed", () => {
+  const checks = checksOf(whyPanel(notApplicableSample(), withTools(true)));
+  expect(checks).toHaveLength(AT + 1);
+  expectMark(checks[AT]);
+  expect(checks[AT]).toHaveTextContent(TOOLS_LINE);
+  for (const check of checks.slice(0, AT)) expect(check.getAttribute("aria-label")).toMatch(/: pass$/);
+});
+
+it("marks it on a may-qualify row and never counts it as unknown", () => {
+  const using = withTools(true);
+  const row = view(mayQualifySample(), using).explanation.may
+    .find((r) => `${r.m.lab}/${r.m.id}` === "lab/beta")!;
+  expect(row.best.t[AT]).toEqual({ s: 1, na: TOOLS_LINE });
+  expect(row.best.unks).toEqual([0, 1]);
+  expectMark(checksOf(unrankedPanel(mayQualifySample(), "lab/beta", "may", using))[AT]);
+});
+
+it("marks the condition that removed the row when its fact does not apply, and keeps it as the cause", () => {
+  const { raw, model } = eliminatedSample();
+  // Point this model's elimination at the tool-calling condition, on every list that carries it.
+  for (const row of [...raw.eliminated.models,
+    ...raw.eliminated.model_groups.flatMap((g: any) => g.offerings)])
+    if ((row.model ?? row.offering.model) === model)
+      Object.assign(row, { condition: ELIMINATION_CONDITION, not_applicable: ["feature.tool_calling"] });
+  raw.by_model.find((e: any) => e.model === model).offerings[0].reason = ELIMINATION_CONDITION;
+  const using = withTools(false);
+  const row = excluded(raw, model, using);
+  expect(row.best.t[AT]).toEqual({
+    s: -1, why: renderContractCondition(ELIMINATION_CONDITION), na: TOOLS_LINE });
+  expect([row.best.fails, row.dropAt]).toEqual([[AT], AT]);
+  const check = checksOf(unrankedPanel(raw, model, "excluded", using))[AT];
+  expectMark(check);
+  expect(check).not.toHaveTextContent("✕");
+});
+
+it("marks such a condition on a row another condition removed, without making it the cause", () => {
+  const { raw, model } = eliminatedSample();
+  const plain = excluded(raw, model, spec);
+  const row = excluded(raw, model, withTools(false));
+  expect(row.best.t[AT]).toEqual({ s: 1, na: TOOLS_LINE });
+  expect([row.best.fails, row.dropAt]).toEqual([plain.best.fails, plain.dropAt]);
+});
+
+it("gives no mark when the row does not list the fact", () => {
+  const e = view(structuredClone(compactJson), withTools(true)).explanation;
+  for (const row of [...e.feasible, ...e.may, ...e.excluded])
+    for (const test of row.best.t) expect(test.na).toBeUndefined();
+});
+
+it("exports the clause as 'Does not apply'", () => {
+  expect([{ s: 1 }, { s: 0 }, { s: -1 }, { s: 1, na: "x" }, { s: -1, na: "x" }]
+    .map((t) => clauseResult(t as Test))).toEqual(["Yes", "Unknown", "No", "Does not apply", "Does not apply"]);
 });

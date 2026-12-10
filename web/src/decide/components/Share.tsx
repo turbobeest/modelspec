@@ -6,6 +6,7 @@ import type { Row, Spec } from "../adapter";
 import { encodeSpec } from "../state/spec";
 import type { Axis } from "../state/spec";
 import { toDecisionSpec } from "../adapter/view-model";
+import { clauseResult } from "../adapter/not-applicable";
 import { boardHasPreference, encodeBoardSpec, toBoardDecisionSpec } from "../facet-board/model";
 import type { BoardUrlState } from "../facet-board/model";
 
@@ -154,10 +155,11 @@ export function Share({
               : null;
         return {
           clause: label(c),
-          result: t.s === 1 ? "Yes" : t.s === 0 ? "Unknown" : "No",
+          result: clauseResult(t),
           evidence: b
             ? `${fmtB(b.b, b.v)} · ${b.who} · ${b.date} · ${b.src}`
             : t.why ||
+              t.na ||
               (demo
                 ? `Fictional ${row.best.o.provider} catalogue entry · read 2026-09-24 · ${snapshot}`
                 : "No sourced value returned for this clause."),

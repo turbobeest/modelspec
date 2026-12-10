@@ -19,8 +19,10 @@ import type {
   EvidenceItem,
   OfferingRef,
 } from "./contract";
+import { notApplicableLine } from "./not-applicable";
 import {
   conditionWithoutSentence,
+  facetName,
   isObjectiveCondition,
   renderContractCondition,
   renderUnknownFacets,
@@ -362,15 +364,22 @@ function testsFor(
   state: 1 | 0 | -1,
   unknown: string[],
   reason: string,
+  notApplicable: { facet: string; reason: string }[],
 ): Test[] {
   // The objective removes only rows that passed every hard condition (MODEL-639).
-  if (state === -1 && isObjectiveCondition(conditionWithoutSentence(reason)))
-    return spec.conds.map(() => ({ s: 1 }));
+  const byObjective = state === -1 && isObjectiveCondition(conditionWithoutSentence(reason));
   return spec.conds.map((condition) => {
     const rendered = contractCondition(condition);
     const facet = rendered.split(" ", 1)[0];
+    const inapplicable = notApplicable.find((item) => item.facet === facet);
+    const na = inapplicable
+      ? { na: notApplicableLine(facetName(facet), inapplicable.reason) }
+      : {};
+    if (byObjective) return { s: 1, ...na };
     if (state === -1 && reason.includes(rendered))
-      return { s: -1, why: renderContractCondition(reason) };
+      return { s: -1, why: renderContractCondition(reason), ...na };
+    // A condition on a fact that does not apply never counts as unknown.
+    if (inapplicable) return { s: 1, ...na };
     if (state === 0 && unknown.some((item) => item === facet || rendered.includes(item)))
       return { s: 0, why: `${renderUnknownFacets(unknown)} not known` };
     return {
@@ -579,13 +588,13 @@ function rankedRow(
     cost: norm.cost * spec.w.cost,
     speed: norm.speed * spec.w.speed,
   };
-  const test = testsFor(spec, 1, [], "");
+  const notApplicable = notApplicableFacets(decision, result.offering);
+  const test = testsFor(spec, 1, [], "", notApplicable);
   const top = decision.top.find((candidate) => sameOffering(candidate.offering, result.offering));
   // A ranked candidate's contributions arrive on `results[].contributions` (decision/explain.py); `top[].contributions` is kept for responses that carry them there.
   const noCredit = [...(top?.contributions ?? []), ...result.contributions].filter(
     (item) => item.preference_status === "not_applicable",
   );
-  const notApplicable = notApplicableFacets(decision, result.offering);
   return {
     m: model,
     offs: [
@@ -665,8 +674,8 @@ function unrankedRow(
   const selected = spec.boardWeights === undefined
     ? evidence.find((item) => item.b === spec.bench) ?? null
     : null;
-  const tests = testsFor(spec, state, unknown, why);
   const notApplicable = notApplicableFacets(decision, offeringRef);
+  const tests = testsFor(spec, state, unknown, why, notApplicable);
   const failed = tests.flatMap((test, index) => (test.s === -1 ? [index] : []));
   const unresolved = tests.flatMap((test, index) => (test.s === 0 ? [index] : []));
   const off = {
