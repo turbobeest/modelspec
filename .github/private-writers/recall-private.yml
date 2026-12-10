@@ -102,6 +102,10 @@ jobs:
         run: python ../engine/scripts/prepare_data_writer.py --engine ../engine --data .
       - name: Install engine dependencies
         run: python -m pip install -e '.[dev]'
+      - name: Hold the count of card rows the not-applicable table overrides
+        run: |
+          python scripts/not_applicable_ratchet.py --data-dir . --private-data \
+            --limits verification/not-applicable-overrides.json
       - name: Check public writer mirrors
         working-directory: .
         run: |
