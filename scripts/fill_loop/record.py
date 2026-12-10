@@ -79,6 +79,12 @@ def plain_address(value: object) -> bool:
         return False
 
 
+def one_line_query(value: object) -> bool:
+    """Whether ``value`` is a query the record writes: 1 to 500 characters on one line, with
+    no control character and no line or paragraph separator."""
+    return _is_text(value, _QUERY)
+
+
 def plain_id(value: object) -> bool:
     """Whether ``value`` is an id the record writes: 1 to 200 characters, no space and no
     control character."""
@@ -115,7 +121,7 @@ def _check_value(kind: str, value: object) -> str | None:
     if kind == "token":
         return None if _is_text(value, _TOKEN) else "is not a plain id"
     if kind == "query":
-        return None if _is_text(value, _QUERY) else "is not a one-line query"
+        return None if one_line_query(value) else "is not a one-line query"
     if kind == "count":
         return None if _is_count(value) else "is not a count"
     if kind == "count_or_null":
@@ -242,19 +248,26 @@ def read(data: Path) -> tuple[dict, ...]:
     return tuple(lines)
 
 
-def charged_in_month(lines: Sequence[dict], month: str) -> int:
-    """Credits charged in ``month`` (``YYYY-MM``, UTC): for each ``search_started`` of the
-    month, the largest of its ``charged`` and the ``credits`` of the ``search_done`` and
-    ``search_failed`` lines of the same search in the same run (a null ``credits`` counts as
-    nothing). A search that never ended still counts. Raises ``ValueError`` for a ``month``
-    that is not one: a wrong argument must never read as nothing charged."""
-    if not _is_text(month, _MONTH):
-        raise ValueError("month is not YYYY-MM")
-    credits: dict[tuple[str, str], int] = {}
+def reported(lines: Sequence[dict]) -> dict[tuple[str, str], int]:
+    """(run, search) -> the largest ``credits`` of the search's ``search_done`` and
+    ``search_failed`` lines. A null ``credits`` counts as nothing; a search with no figure is
+    absent."""
+    out: dict[tuple[str, str], int] = {}
     for line in lines:
         if line["step"] in ("search_done", "search_failed") and line["credits"] is not None:
             key = (line["run"], line["search"])
-            credits[key] = max(credits.get(key, 0), line["credits"])
+            out[key] = max(out.get(key, 0), line["credits"])
+    return out
+
+
+def charged_in_month(lines: Sequence[dict], month: str) -> int:
+    """Credits charged in ``month`` (``YYYY-MM``, UTC): for each ``search_started`` of the
+    month, the larger of its ``charged`` and what ``reported`` gives for the same search in
+    the same run. A search that never ended still counts. Raises ``ValueError`` for a
+    ``month`` that is not one: a wrong argument must never read as nothing charged."""
+    if not _is_text(month, _MONTH):
+        raise ValueError("month is not YYYY-MM")
+    credits = reported(lines)
     return sum(max(line["charged"], credits.get((line["run"], line["search"]), 0))
                for line in lines
                if line["step"] == "search_started" and line["at"].startswith(f"{month}-"))

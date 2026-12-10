@@ -299,6 +299,33 @@ def test_candidates_are_counted_by_fact(the_build):
     ]
 
 
+def test_candidates_count_each_address_once(the_build):
+    again = done("r6", 1, W2, "model_page", "2026-12-09T08:00:00Z",
+                 [candidate("https://docs.acme.example/widget-1b", "docs.acme.example"),
+                  known("https://docs.acme.example/models", "docs.acme.example",
+                        "src-acme-docs")])
+    rows = section(page(the_build, [*lines(), again]), "Candidates by fact")
+    assert [r for r in rows if r.startswith("- ")] == [
+        f"- {TOOLS}: 2 items with a new candidate, 1 new address, 1 known address",
+        f"- {STREAMING}: 2 items with a new candidate, 1 new address, 2 known addresses",
+    ]
+
+
+def test_the_page_reads_a_searchs_credits_by_the_records_rule(the_build, monkeypatch):
+    from scripts.fill_loop import digest as digest_module
+
+    calls = []
+    real = record.reported
+
+    def spy(record_lines):
+        calls.append(1)
+        return real(record_lines)
+
+    monkeypatch.setattr(record, "reported", spy)
+    digest_module._credits(lines(), TODAY)
+    assert calls
+
+
 def test_the_first_pass_counts_search_steps_done_of_the_total(the_build):
     rows = section(page(the_build), "The first pass")
     assert rows[0] == "## The first pass: 5 of 8 search steps done"
@@ -310,7 +337,7 @@ def test_the_months_credits_the_last_balance_differences_and_cut_off_searches(th
     rows = section(page(the_build), "Credits charged in")
     assert rows[0] == f"## Credits charged in 2026-12: 17 of {MAX_CREDITS_PER_MONTH}"
     assert record.charged_in_month(lines(), "2026-12") == 17
-    assert "- last balance: 988" in rows
+    assert "- last balance: 988 (read before the run)" in rows
     assert "- searches whose reported credits differ from their charge: 1, difference +3" in rows
     assert f"- searches cut off before their end: 1, counted at {SEARCH_CHARGE} credits" in rows
 

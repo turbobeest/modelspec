@@ -28,7 +28,7 @@ from scripts.fill_loop import record
 from scripts.fill_loop.build import private_build
 from scripts.fill_loop.config import load
 from scripts.fill_loop.digest import digest, placed_items
-from scripts.fill_loop.run import Busy, NeedsPerson, run_once, say
+from scripts.fill_loop.run import Busy, NeedsPerson, Summary, run_once, say
 from scripts.fill_loop.search import cli_runner
 from scripts.fill_loop.states import STATES
 from scripts.fill_loop.worklist import ROWS, work_items
@@ -80,11 +80,6 @@ def _emit(line: dict, code: int) -> int:
     return code
 
 
-def _nothing_run() -> dict:
-    return {"run": None, "searches": 0, "charged": 0, "stopped": None,
-            "items": {name: 0 for name in STATES}}
-
-
 def _worklist(args) -> int:
     day = args.date or datetime.now(UTC).date()
     try:
@@ -105,13 +100,13 @@ def _run(args) -> int:
                                dry_run=args.dry_run)
     except Busy:
         say("another run holds the lock")
-        return _emit(_nothing_run(), BUSY)
+        return _emit(Summary.empty().line(), BUSY)
     except NeedsPerson as exc:
         say(f"needs a person: {exc}")
-        return _emit(exc.summary.line() if exc.summary else _nothing_run(), NEEDS_PERSON)
+        return _emit((exc.summary or Summary.empty()).line(), NEEDS_PERSON)
     except Exception as exc:  # the message may hold private text: the type only
         say(f"needs a person: unexpected {type(exc).__name__}")
-        return _emit(_nothing_run(), NEEDS_PERSON)
+        return _emit(Summary.empty().line(), NEEDS_PERSON)
     return _emit(summary.line(), NEEDS_PERSON if summary.stopped == "search_failed"
                  or summary.skipped else DONE)
 

@@ -29,7 +29,7 @@ from scripts.fill_loop.worklist import work_items
 
 # The facet ``decision/snapshot.py`` gives the gap of a lineup id that has no card.
 NO_CARD = "(model)"
-RUN_DAYS = 7  # the runs the page counts: those whose run line falls in the week to ``today``
+RUN_DAYS = 7  # the runs the page counts: those whose first line falls in the week to ``today``
 ERROR = "error"  # the one value of ``record.STOPS`` the page names runs by
 NO_RUN_LINE = "no run line (the run was killed, or was still going when this page was written)"
 _LISTED = ("resting", "blocked")
@@ -155,10 +155,10 @@ def _candidates(placed: Sequence[Placed], config: Config, lines: Sequence[dict],
                 continue
             entries = record.addresses(lines, p.item.model, (*scope.ladder, DISCOVERY),
                                        today=today)
-            ours = {(p.item.model, e["address"]) for e in entries if e["decision"] == "candidate"}
+            ours = {e["address"] for e in entries if e["decision"] == "candidate"}
             with_candidate += bool(ours)
             new |= ours
-            known |= {(p.item.model, e["address"]) for e in entries if e["decision"] == "known"}
+            known |= {e["address"] for e in entries if e["decision"] == "known"}
         rows.append(f"- {_one_line(scope.facet)}: "
                     f"{_plural(with_candidate, 'item')} with a new candidate, "
                     f"{_plural(len(new), 'new address', 'new addresses')}, "
@@ -201,17 +201,11 @@ def _newest_run(lines: Sequence[dict]) -> dict | None:
 
 def _credits(lines: Sequence[dict], today: date) -> list[str]:
     """The month's charge by ``record.charged_in_month``; the searches of the month whose
-    reported credits (the largest of their ``search_done`` and ``search_failed`` lines) differ
-    from their charge; and those with no closing line, counted at their charge."""
+    reported credits (``record.reported``) differ from their charge; and those with no closing
+    line, counted at their charge."""
     month = today.strftime("%Y-%m")
-    reported: dict[tuple[str, str], int] = {}
-    closed: set[tuple[str, str]] = set()
-    for line in lines:
-        if line["step"] in _ENDS:
-            key = (line["run"], line["search"])
-            closed.add(key)
-            if line["credits"] is not None:
-                reported[key] = max(reported.get(key, 0), line["credits"])
+    reported = record.reported(lines)
+    closed = {(line["run"], line["search"]) for line in lines if line["step"] in _ENDS}
     differ, difference, cut_off, cut_off_charged = 0, 0, 0, 0
     for line in lines:
         if line["step"] != "search_started" or not line["at"].startswith(f"{month}-"):
@@ -226,9 +220,10 @@ def _credits(lines: Sequence[dict], today: date) -> list[str]:
     last = _newest_run(lines)
     if last is None:
         balance = "none read yet"
+    elif last["balance_after"] is None:
+        balance = f"{last['balance_before']} (read before the run)"
     else:
-        balance = str(last["balance_before"] if last["balance_after"] is None
-                      else last["balance_after"])
+        balance = str(last["balance_after"])
     return [f"## Credits charged in {month}: {record.charged_in_month(lines, month)} "
             f"of {MAX_CREDITS_PER_MONTH}", "",
             f"- last balance: {balance}",

@@ -63,12 +63,17 @@ class NeedsPerson(Exception):  # noqa: N818  (a state the command reports)
 
 @dataclass(frozen=True)
 class Summary:
-    run: str
+    run: str | None  # None when no run was made
     searches: int
     charged: int
     stopped: str | None  # one of record.STOPS
     items: Mapping[str, int]  # every name in STATES -> its count
     skipped: int = 0  # models whose search words could not be made; not a key of the line
+
+    @classmethod
+    def empty(cls) -> Summary:
+        """No run was made: what the command prints when it searched nothing and wrote nothing."""
+        return cls(None, 0, 0, None, {name: 0 for name in STATES})
 
     def line(self) -> dict:
         """The command's one JSON line."""

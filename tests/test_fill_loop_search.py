@@ -113,9 +113,11 @@ def test_a_result_that_is_not_a_mapping_or_has_no_address_is_dropped():
     assert found == Found(addresses=(GOOD,), dropped=4, credits=None)
 
 
-@pytest.mark.parametrize("credits, expected", [(2, 2), (0, 0), (True, None), (2.5, None),
-                                               ("2", None), (-1, None), (None, None)])
-def test_credits_are_the_integer_the_cli_reports(credits, expected):
+@pytest.mark.parametrize("credits, expected", [
+    (2, 2), (0, 0), (2.5, 3), (3.0, 3), (0.1, 1), (0.0, 0), (True, None), (False, None),
+    ("2", None), (-1, None), (-0.5, None), (float("nan"), None), (float("inf"), None),
+    (None, None)])
+def test_credits_are_the_cli_figure_rounded_up(credits, expected):
     assert search("acme widget-7b", Fake(stdout=_body(GOOD, credits=credits))).credits == expected
 
 
@@ -253,8 +255,7 @@ def test_search_error_carries_only_its_kind():
 
 @pytest.mark.parametrize("query", [
     "", "x" * 501, "-site:acme.example", "--help", "two\nlines", "tab\there", "nul\x00", "del\x7f",
-    "c1\x85",
-    "sep x", "sep x", 7, None,
+    "c1\x85", "sep\u2028x", "sep\u2029x", 7, None,
 ])
 def test_a_bad_query_is_refused_before_the_runner_is_called(query):
     fake = Fake(stdout=_body(GOOD))
@@ -284,8 +285,9 @@ def test_search_refuses_by_sendable(monkeypatch):
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("credits, expected", [(100, 100), (0, 0), (None, None), (True, None),
-                                               ("7", None), (-1, None)])
+@pytest.mark.parametrize("credits, expected", [(100, 100), (0, 0), (4.5, 5), (None, None),
+                                               (True, None), ("7", None), (-1, None),
+                                               (float("nan"), None)])
 def test_an_unusable_body_carries_the_count_it_reported(credits, expected):
     payload = {"success": True, "data": [], "creditsUsed": credits}
     with pytest.raises(SearchError) as caught:
@@ -309,6 +311,13 @@ def test_a_query_at_the_limit_runs():
 
 def test_plain_address_is_the_records_rule():
     assert plain_address is record.plain_address
+
+
+def test_the_query_rule_is_the_records_and_no_separator_is_written_as_itself():
+    assert search_module.one_line_query is record.one_line_query
+    for path in (Path(search_module.__file__), Path(record.__file__), Path(__file__)):
+        text = path.read_text(encoding="utf-8")
+        assert "\u2028" not in text and "\u2029" not in text, path.name
 
 
 def _stub_path(tmp_path: Path, script: str) -> tuple[str, Path]:

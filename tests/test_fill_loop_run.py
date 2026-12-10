@@ -827,6 +827,25 @@ def test_a_failed_search_writes_the_run_line_and_exits_2(tree, state, capfd):
     assert json.loads(capfd.readouterr().out)["stopped"] == "search_failed"
 
 
+def test_a_command_that_ran_nothing_prints_the_summarys_line(tree, state, capfd):
+    empty = run_module.Summary.empty()
+    assert empty.line() == {"run": None, "searches": 0, "charged": 0, "stopped": None,
+                            "items": {name: 0 for name in STATES}}
+    assert not hasattr(fill_main, "_nothing_run")
+    data = tree()
+    (data / record.FILE).write_bytes(b"torn")
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], Fake()) == 2
+    assert json.loads(capfd.readouterr().out) == empty.line()
+
+
+def test_a_search_reported_at_a_fraction_counts_it_rounded_up(tree, state):
+    data = tree()
+    summary = go(data, state, Fake(credits=SEARCH_CHARGE + 0.5))
+    done = [x for x in lines(data) if x["step"] == "search_done"]
+    assert {x["credits"] for x in done} == {SEARCH_CHARGE + 1}
+    assert summary.charged == PER_MODEL * (SEARCH_CHARGE + 1)
+
+
 def test_a_second_balance_read_that_fails_is_null_and_does_not_change_the_exit(tree, state):
     data = tree()
     fake = Fake(balances=[100_000, None])

@@ -328,6 +328,17 @@ def test_a_run_line_may_say_it_ended_in_an_error(tmp_path):
     assert read(tmp_path)[0]["stopped"] == "error"
 
 
+def test_reported_is_the_largest_closing_credits_of_each_search():
+    lines = (started(), done(credits=5), failed(credits=7), failed(search="s2", credits=None),
+             {**done(credits=3), "run": "r-other"}, done(search="s3", credits=0))
+    assert record.reported(lines) == {("r1", "s1"): 7, ("r-other", "s1"): 3, ("r1", "s3"): 0}
+
+
+def test_the_month_counts_by_reported(monkeypatch):
+    monkeypatch.setattr(record, "reported", lambda lines: {("r1", "s1"): 11})
+    assert charged_in_month((started(),), "2026-12") == 11
+
+
 def test_a_line_that_appears_twice_counts_twice():
     assert charged_in_month((started(), started()), "2026-12") == 4
 

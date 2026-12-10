@@ -343,7 +343,7 @@ The first of the three credit limits that fails names the stop. A balance that c
 
 ### How a search is counted
 
-A search counts once its `search_started` line is written. That line is written before the tool runs and carries `charged: 2`. The search then counts at the larger of that charge and the credits the tool reported, on its `search_done` or `search_failed` line. A search whose started line could not be written was not made and is not counted.
+A search counts once its `search_started` line is written. That line is written before the tool runs and carries `charged: 2`. The search then counts at the larger of that charge and the credits the tool reported, on its `search_done` or `search_failed` line. A reported figure is rounded up to a whole number; one that is not a finite number of zero or more is no figure. A search whose started line could not be written was not made and is not counted.
 
 So every search counts at least 2, and a run makes at most `MAX_CREDITS_PER_RUN // SEARCH_CHARGE` searches: 20.
 
@@ -394,9 +394,9 @@ Its sections, in order:
 4. **Labs with no first-party page registered**, each with its count of items.
 5. **Hosts found for a lab and not registered for it**: hosts that searches judged `new_host` for a lab's model, less those that are now one of the lab's locations; hosts with no terms class first, then by the number of models, then by name. Then the count of addresses whose host is not shown.
 6. **Where each lab publishes**: each lab's locations, each marked classed or not; then the shared hosts that need a rule, and the shared-host prefixes that more than one lab gives.
-7. **Candidates by fact**: for each searched fact, the items with a new candidate, the count of new addresses and the count of known addresses.
+7. **Candidates by fact**: for each searched fact, the items with a new candidate, the count of new addresses and the count of known addresses, each address counted once.
 8. **The first pass**: search steps done of the total, in all and by lab.
-9. **Credits charged in the month**, of 400: the last balance read; the searches whose reported credits differ from their charge, and the difference; the searches cut off before their end, and the credits they are counted at.
+9. **Credits charged in the month**, of 400: the last balance read, marked when it is the one read before the run; the searches whose reported credits differ from their charge, and the difference; the searches cut off before their end, and the credits they are counted at.
 10. **Runs in the 7 days to the day**: the count by how each ended (finished, stopped by each value of `record.STOPS`, or ended without a `run` line); the runs that ended on an error and those with no `run` line, by run id and start; and the last run.
 
 A host from the record is printed only when `https://<host>/` passes the record's plain-address rule; the others are only counted. The page prints no query and no address from the record. A run is dated by its first line in the record. A run with no `run` line, killed or still going, is counted under "ended without a run line", and it can be the last run.

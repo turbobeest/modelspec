@@ -9,8 +9,8 @@ not parse are never read into a message: ``SearchError`` carries its kind and no
 from __future__ import annotations
 
 import json
+import math
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from scripts.fill_loop.limits import SEARCH_RESULTS, SEARCH_TIMEOUT_SECONDS
-from scripts.fill_loop.record import FAILURES, plain_address
+from scripts.fill_loop.record import FAILURES, one_line_query, plain_address
 
 __all__ = ["CHILD_ENV", "Found", "Runner", "SearchError", "balance", "child_env", "cli_runner",
            "plain_address", "search", "sendable"]
@@ -29,7 +29,6 @@ Runner = Callable[[Sequence[str], Mapping[str, str], int], tuple[int, bytes]]
 
 # A search of 8 results is a few kilobytes; more than this is not one.
 MAX_OUTPUT_BYTES = 4 * 1024 * 1024
-_QUERY = re.compile(r"[^\x00-\x1f\x7f-\x9f  ]{1,500}")
 # The only variables the child gets from the caller. No proxy or certificate variable: a proxy
 # address can hold a password; a host that needs one changes this in a reviewed change.
 CHILD_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "XDG_CONFIG_HOME",
@@ -46,7 +45,7 @@ class SearchError(Exception):
             raise ValueError("not a failure kind")
         super().__init__(kind)
         self.kind = kind
-        self.credits = credits if _is_count(credits) else None
+        self.credits = _credits(credits)
 
 
 @dataclass(frozen=True)
@@ -127,6 +126,16 @@ def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _credits(value: object) -> int | None:
+    """The CLI's credit figure as a whole count: a finite number of zero or more, rounded up;
+    None for anything else (a boolean, a negative, NaN, infinity, text)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    return math.ceil(value) if math.isfinite(value) and value >= 0 else None
+
+
 def balance(runner: Runner = cli_runner) -> int:
     """The credits the account has left."""
     body = _run(runner, ["firecrawl", "credit-usage", "--json"], SEARCH_TIMEOUT_SECONDS)
@@ -140,8 +149,7 @@ def balance(runner: Runner = cli_runner) -> int:
 def sendable(query: object) -> bool:
     """Whether ``search`` sends ``query``: a plain one-line query of 1 to 500 characters
     that the CLI cannot read as an option."""
-    return (isinstance(query, str) and _QUERY.fullmatch(query) is not None
-            and not query.startswith("-"))
+    return one_line_query(query) and not query.startswith("-")
 
 
 def search(query: str, runner: Runner = cli_runner) -> Found:
@@ -168,5 +176,4 @@ def search(query: str, runner: Runner = cli_runner) -> Found:
             dropped += 1
         elif address not in addresses:
             addresses.append(address)
-    credits = body.get("creditsUsed")
-    return Found(tuple(addresses), dropped, credits if _is_count(credits) else None)
+    return Found(tuple(addresses), dropped, _credits(body.get("creditsUsed")))
