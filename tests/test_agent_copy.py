@@ -104,11 +104,14 @@ def test_only_decide_has_the_exact_next_move_worked_example() -> None:
 def test_the_copy_says_how_a_fact_that_does_not_apply_reads() -> None:
     fact = ("A fact that does not apply to a model's class has state not_applicable and a reason, "
             "never a value.")
-    elimination = ("A model is eliminated as not applicable when a condition names a fact that "
-                   "does not apply to its class; it never appears under may_qualify for that reason.")
+    elimination = ("A test on a fact that does not apply to a model's class is never met and never "
+                   "unknown, and `not(...)` does not turn it into a pass. When that decides the "
+                   "condition, the model is eliminated as not applicable; another branch of an "
+                   "`any(...)` can still keep it. It never appears under may_qualify for that reason.")
     assert COMMITTED["tools"]["compare_models"].count(fact) == 1
     assert COMMITTED["context_guide"].count(elimination) == 1
     assert agent_copy.GUIDE_OUT.read_text(encoding="utf-8").count(elimination) == 1
+    assert "when a condition names a fact" not in json.dumps(COMMITTED)
 
 
 def test_the_instructions_open_with_the_entity_sentence_and_the_disambiguation() -> None:

@@ -1323,7 +1323,10 @@ def test_doc_names_every_closed_value() -> None:
 
 
 def _doc_section(heading: str) -> str:
-    return DOC.read_text().split(f"\n{heading}\n", 1)[1].split("\n## ", 1)[0]
+    """The text under ``heading``, up to the next heading of the same or a higher level."""
+    level = heading.split(" ", 1)[0]
+    body = DOC.read_text().split(f"\n{heading}\n", 1)[1]
+    return re.split(rf"\n#{{1,{len(level)}}} ", body, maxsplit=1)[0]
 
 
 def test_the_versioning_rule_names_preference_status_and_the_comparison_state_as_closed() -> None:
@@ -1364,6 +1367,45 @@ def test_the_doc_quotes_every_text_for_a_fact_that_does_not_apply() -> None:
     ]
     missing = [quoted for quoted in texts if f"`{quoted}`" not in text]
     assert not missing, f"texts not quoted in {DOC.name}: {missing}"
+
+
+def test_the_doc_states_how_groups_combine_a_fact_that_does_not_apply() -> None:
+    from decision.filter import tri_and, tri_not, tri_or
+
+    section = " ".join(_doc_section("### Facts that do not apply (MODEL-639)").split())
+    rules = (
+        "`not(...)` of not applicable is not applicable.",
+        "`all(...)` fails if any part fails; otherwise it is not applicable if any part is; "
+        "otherwise it is unknown if any part is unknown; otherwise it passes.",
+        "`any(...)` passes if any part passes; otherwise it is unknown if any part is unknown; "
+        "otherwise it is not applicable if any part is; otherwise it fails.",
+    )
+    missing = [rule for rule in rules if rule not in section]
+    assert not missing, missing
+    # The order the sentences give is the order the filter keeps.
+    na = "not_applicable"
+    assert tri_not(na) == na
+    assert [tri_and("fail", na), tri_and(na, "unknown"), tri_and("unknown", "pass")] == [
+        "fail", na, "unknown"]
+    assert [tri_or("pass", "unknown"), tri_or("unknown", na), tri_or(na, "fail")] == [
+        "pass", "unknown", na]
+
+
+def test_the_doc_never_says_naming_a_fact_that_does_not_apply_is_enough() -> None:
+    text = " ".join(DOC.read_text().split())
+    for wrong in ("a hard condition on it removes the model",
+                  "A condition whose fact does not apply to a model removes",
+                  "A model whose fact does not apply to a soft condition"):
+        assert wrong not in text
+    unknown_values = " ".join(_doc_section("### Unknown values").split())
+    soft = " ".join(_doc_section("### Soft conditions").split())
+    section = " ".join(_doc_section("### Facts that do not apply (MODEL-639)").split())
+    hard_rule = section.split("**Hard conditions.**", 1)[1].split("**The objective.**", 1)[0]
+    soft_rule = section.split("**Soft conditions.**", 1)[1].split("**Rows.**", 1)[0]
+    for paragraph in (unknown_values, soft, hard_rule, soft_rule):
+        assert "comes out not applicable" in paragraph
+    for paragraph in (unknown_values, soft):
+        assert "(#facts-that-do-not-apply-model-639)" in paragraph
 
 
 def test_doc_examples_are_valid() -> None:

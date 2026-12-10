@@ -334,8 +334,10 @@ Without `unknown`, the facet's risk direction decides: capability facets
 model, and a governance filter never passes one it cannot confirm.
 
 A fact that does not apply to a model's class is not unknown, and no `unknown`
-policy touches it: a hard condition on it removes the model. See
-[Facts that do not apply](#facts-that-do-not-apply-model-639).
+policy touches it. A hard condition that comes out not applicable for a model
+removes the model; see
+[Facts that do not apply](#facts-that-do-not-apply-model-639) for when a
+condition comes out that way.
 
 ### Soft conditions
 
@@ -343,8 +345,9 @@ policy touches it: a hard condition on it removes the model. See
 Violating it does not eliminate the model; it costs the result `penalty` on its
 normalised objective. How the penalty enters each objective form is specified
 with the engine (MODEL-142). A result's total is always reported in
-`soft_penalty`. A model whose fact does not apply to a soft condition pays the
-full penalty, as one that fails it does.
+`soft_penalty`. A soft condition that comes out not applicable for a model
+costs the full penalty, as a failed one does; see
+[Facts that do not apply](#facts-that-do-not-apply-model-639).
 
 ## The objective
 
@@ -1188,17 +1191,39 @@ A fact that does not apply is never unknown. It is never listed in
 `may_qualify` row, it never counts toward `data_not_collected`, and no
 `unknown(...)` policy touches it, `unknown(pass)` included.
 
-**Hard conditions.** A condition whose fact does not apply to a model removes
-that model at every explanation level: it is never ranked and never in
-`may_qualify` for that condition. The design note (section 8.3) gives how
-`not`, `all` and `any` combine the state, and why `not(all(A; B))` and
-`any(not(A); not(B))` can give different answers for it. At `full` the
-elimination, on the model row and on each offering row alike, has a
-`condition` that ends with the elimination ending below, after any unverified
-or governance note, and `not_applicable` lists the condition's facts that do
-not apply to it, the decisive fact first. A condition that failed on another
-fact carries neither, even when one of its facts does not apply. Such a model
-is never listed in `near_misses`.
+**How a condition comes out.** Every test on such a fact comes out not
+applicable for that model: comparisons (`!=` included), windows, `in` and
+`not in`, tests relative to another model or to the best, and `known()`. A
+test relative to a model whose own fact does not apply is unknown for the
+other models, as when that model's value is unknown. Groups combine their
+parts in a fixed order:
+
+- `not(...)` of not applicable is not applicable.
+- `all(...)` fails if any part fails; otherwise it is not applicable if any
+  part is; otherwise it is unknown if any part is unknown; otherwise it
+  passes.
+- `any(...)` passes if any part passes; otherwise it is unknown if any part
+  is unknown; otherwise it is not applicable if any part is; otherwise it
+  fails.
+
+So naming such a fact is not enough to remove a model: another branch of an
+`any(...)` that passes or is unknown keeps it, and
+`any(model.class = vectoriser; feature.tool_calling = true)` keeps an
+embedding model. An `unknown(...)` policy, on a test or on a group, never
+changes not applicable. The two negated forms can differ: with fact A not
+applicable to a model and fact B unknown for it, `not(all(A; B))` eliminates
+the model, while `any(not(A); not(B))` lists it under `may_qualify` with
+`unknown(list)` (the design note, section 8.3, gives the reason).
+
+**Hard conditions.** A hard condition that comes out not applicable for a
+model removes that model at every explanation level: it is never ranked and
+never in `may_qualify` for that reason. At `full` the elimination, on the
+model row and on each offering row alike, has a `condition` that ends with
+the elimination ending below, after any unverified or governance note, and
+`not_applicable` lists the condition's facts that do not apply to it, the
+decisive fact first. A condition that failed on another fact carries neither,
+even when one of its facts does not apply. Such a model is never listed in
+`near_misses`.
 
 **The objective.** `max`, `min` and the first step of `lexicographic` remove a
 model whose ranking fact does not apply to it. At `full` the removal is an
@@ -1229,9 +1254,9 @@ sentence. In `weights` its `value` is 0. A value preference on such a fact
 has `preference_status` `not_applicable`: it earns no credit, as for a model
 that lacks the feature, and adds no `unknown_preference_value` warning.
 
-**Soft conditions.** A model whose fact does not apply to a soft condition
-stays in the ranking and pays the condition's full penalty in `soft_penalty`,
-as a model that fails it does. Its row is labelled through
+**Soft conditions.** A soft condition that comes out not applicable for a
+model keeps the model in the ranking and costs the condition's full penalty
+in `soft_penalty`, as a failed one does. Its row is labelled through
 `not_applicable_facets` (below).
 
 **Rows.** `not_applicable_facets` lists `NotApplicableFacet` entries, each a

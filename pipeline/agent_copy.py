@@ -573,7 +573,7 @@ quality on the user's exact prompt. Replace the example hardware ID with the use
 If `reading.omitted` reports truncation, use the complete answer.members and issues
 lists. These rules also apply when reading is absent: inspect answer, issues, and
 result evidence directly. `may_qualify` means a required fact is unknown, not a pass.
-A model is eliminated as not applicable when a condition names a fact that does not apply to its class; it never appears under may_qualify for that reason.
+A test on a fact that does not apply to a model's class is never met and never unknown, and `not(...)` does not turn it into a pass. When that decides the condition, the model is eliminated as not applicable; another branch of an `any(...)` can still keep it. It never appears under may_qualify for that reason.
 `status=partial` is incomplete evidence. `no_match` is not a winner. No single leader
 is an answer: report the tie. Do not fall back to `rank`. An undetermined policy is
 not permission.

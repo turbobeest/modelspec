@@ -1,7 +1,7 @@
 {
   "_generated": "by pipeline.agent_copy; run python -m pipeline.agent_copy write",
   "cli_version": "1.2.0",
-  "guide_version": "1-bdda537d409cf946",
+  "guide_version": "1-f96f3f41dd7de2b1",
   "entity": "ModelSpec is an analysis of alternatives for AI models: it decides which models fit a job from your requirements, sourced benchmarks, and real costs, and shows its work.",
   "coverage": {
     "as_of": "2026-09-23",
@@ -832,7 +832,7 @@
     "docs/decision-contract.schema.json":
       "95d2b142279e99f0b88a00f67f50b9ef200eb596d34ba591233a99b43a7ccb65",
     "pipeline/agent_copy.py":
-      "4be93a8bba90c75bd5050af264cca3ff6c6bf7e0fc2d53ca0de7c0775978d0e2",
+      "0034e4cff04a000cf962bd7f950f172717d7e91d460c213a66292c82966bb604",
     "pipeline/entity.py":
       "7c0df9ffd75bbd46b2de1e31e6f4128236ec4c4b775ca8a16c4735f2f0a37e61",
     "pipeline/pricing.py":
