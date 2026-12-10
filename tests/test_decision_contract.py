@@ -200,9 +200,14 @@ def test_a_not_applicable_comparison_fact_carries_the_sentence_and_nothing_else(
     ({"value": False}, "carries no value"),
     ({"source_ids": ["src-a"]}, "carries no value"),
     ({"record_id": "rec-a"}, "carries no value"),
+    ({"citation": {"status": "cited", "sources": [{
+        "source_id": "src-a", "url": "https://example.org/a", "snapshot_ref": "sha256:" + "1" * 64,
+    }]}}, "carries no value"),
+    ({"verified_at": "2026-09-20"}, "carries no value"),
     ({"not_applicable_reason": None}, "needs not_applicable_reason"),
     ({"not_applicable_reason": ""}, "needs not_applicable_reason"),
-], ids=["value", "false-value", "sources", "record", "no-reason", "empty-reason"])
+], ids=["value", "false-value", "sources", "record", "citation", "verified-at", "no-reason",
+        "empty-reason"])
 def test_a_not_applicable_comparison_fact_is_refused_with_a_value_or_a_source(
         change, refusal) -> None:
     with pytest.raises(ValueError, match=refusal):

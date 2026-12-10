@@ -8,7 +8,20 @@ import pytest
 
 from decision import contract
 from decision.snapshot import SnapshotInputs, build_snapshot, load_snapshot_bytes
-from tests.snapshot_records import SOURCES, evidence, fact, model, offering
+from decision import registry as registry_module
+from decision.not_applicable import comparison_text
+from tests.snapshot_records import (
+    NA_FACTS,
+    NA_SENTENCE,
+    SOURCES,
+    evidence,
+    fact,
+    loaded_inputs,
+    model,
+    not_applicable_inputs,
+    not_applicable_registry,
+    offering,
+)
 from tests.test_decide_worker import KEY, service, snapshot, snapshot_bytes
 from tests.test_x402 import _Req, _entry_env, entry
 
@@ -241,3 +254,19 @@ def test_named_comparison_keeps_mixed_classes_and_trims_whole_records(service):
         for model_row in body["models"]
         for row in model_row["evidence"]
     )
+
+
+def test_named_comparison_carries_a_fact_that_does_not_apply_with_its_reason(
+        service, tmp_path, monkeypatch):
+    registry = not_applicable_registry(tmp_path)
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    loaded = loaded_inputs(not_applicable_inputs(), registry=registry)
+    status, body = service.compare_models({"models": ["lab/embed", "lab/alpha"]}, loaded)
+    assert status == 200
+    assert body["comparison_version"] == "2.0"
+    parsed = json.loads(service.serialise(body))
+    contract.ModelComparison.model_validate(parsed)
+    row = next(r for r in parsed["models"][0]["facts"] if r["facet"] == NA_FACTS[0])
+    assert row == {"facet": NA_FACTS[0], "state": "not_applicable", "value": None,
+                   "unit": row["unit"], "source_ids": [], "not_applicable_reason": NA_SENTENCE}
+    assert comparison_text(NA_SENTENCE).startswith("Not applicable: ")

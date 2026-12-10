@@ -9,7 +9,8 @@ from decision.contract import MODEL_COMPARISON_VERSION, FacetLookup
 from decision.credit import credit_text, is_epoch_url
 from decision.engine import offering_ref
 from decision.explain import DISPLAY_FACETS, source_ids, verified_at
-from decision.fact_state import has_value
+from decision.fact_state import does_not_apply, has_value
+from decision.not_applicable import reason_for
 from decision.registry import facet as registry_facet
 from decision.snapshot import ExplanationIndex
 
@@ -43,6 +44,11 @@ def collect_models(
                 "value": found.value,
                 "unit": definition.unit,
             }
+            if does_not_apply(found.state):
+                row["source_ids"] = []
+                row["not_applicable_reason"] = reason_for(snapshot, cid, definition.id)
+                rows.append(row)
+                continue
             citation = (snapshot.record(found.record_id).get("citation")
                         if found.record_id is not None else None)
             if has_value(found.state) or citation is not None:

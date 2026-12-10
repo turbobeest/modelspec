@@ -283,3 +283,39 @@ def test_evidence_as_of_is_the_newest_corpus_evidence_date():
     assert build.evidence_as_of(image(date(2026, 9, 28), None, date(2026, 9, 30)), DAY) == date(2026, 9, 30)
     assert build.evidence_as_of(image(date(2026, 9, 1)), DAY) == DAY
     assert build.evidence_as_of(image(), DAY) == DAY
+
+
+def test_a_fact_that_does_not_apply_shows_its_reason_and_is_not_missing(example):
+    from decision.not_applicable import comparison_text
+    from pipeline.comparison_pages import comparison_page
+
+    sentence = "this kind of model returns vectors or scores, not generated text"
+    template, decision, comparison = example
+    for model in comparison["models"]:
+        model["facts"].append({
+            "facet": "feature.tool_calling", "state": "not_applicable", "value": None,
+            "unit": None, "source_ids": [], "not_applicable_reason": sentence,
+        })
+    raw = comparison_page(template, decision, comparison, DAY)
+    visible = Page(raw).visible
+    assert comparison_text(sentence) in visible
+    assert "feature.tool_calling: not_applicable" not in visible
+    # the unknown fact is still missing, the other is not
+    assert "model.release_date" in visible
+    missing = visible.split("Missing facts for")[1:]
+    assert all("feature.tool_calling</code>: " not in part for part in missing)
+
+
+def test_a_model_with_only_facts_that_do_not_apply_has_no_missing_facts(example):
+    from pipeline.comparison_pages import comparison_page
+
+    template, decision, comparison = example
+    for model in comparison["models"]:
+        model["facts"] = [{
+            "facet": "feature.tool_calling", "state": "not_applicable", "value": None,
+            "unit": None, "source_ids": [], "not_applicable_reason": "an invented reason",
+        }]
+        model["offerings"][0]["facts"] = []
+    visible = Page(comparison_page(template, decision, comparison, DAY)).visible
+    assert "No missing facts reported for this model and selected offering." in visible
+    assert "Not applicable: an invented reason." in visible
