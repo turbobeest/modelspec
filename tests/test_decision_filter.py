@@ -1484,6 +1484,11 @@ def test_best_ignores_rows_the_fact_does_not_apply_to(na_index):
      "model.context_window >= 1000000))", "eliminated", True),
     ("not(any(all(feature.tool_calling = true; model.context_window >= 1); "
      "model.context_window >= 1))", "eliminated", False),
+    # The two negated forms differ on purpose (docs/design/not-applicable-state.md, 8.3).
+    ("any(not(feature.tool_calling = true); not(model.release_date >= 2020-01-01))",
+     "maybe", False),
+    ("any(feature.tool_calling = true; model.release_date >= 2020-01-01) unknown(pass)",
+     "feasible", False),
     # unknown(fail) below the top level: a fact that does not apply is not folded into fail.
     ("not(feature.tool_calling = true unknown(fail))", "eliminated", True),
     ("not(all(feature.tool_calling = true unknown(fail); model.context_window >= 1))",

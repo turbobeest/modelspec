@@ -1322,6 +1322,50 @@ def test_doc_names_every_closed_value() -> None:
     assert not missing, f"values not documented in {DOC.name}: {missing}"
 
 
+def _doc_section(heading: str) -> str:
+    return DOC.read_text().split(f"\n{heading}\n", 1)[1].split("\n## ", 1)[0]
+
+
+def test_the_versioning_rule_names_preference_status_and_the_comparison_state_as_closed() -> None:
+    closed = next(item for item in _doc_section("## Versioning (MODEL-59)").split("\n- ")
+                  if "**closed**" in item)
+    assert "`preference_status`" in closed
+    assert "`ComparisonFact` `state`" in closed
+
+
+def test_the_comparison_section_lists_every_fact_state() -> None:
+    from decision.fact_state import FACT_STATES
+
+    section = _doc_section("## Comparing named models (MODEL-364)")
+    listed = re.search(r"`state` is ([^.]*)\.", section)
+    assert listed is not None
+    assert set(re.findall(r"`([a-z_]+)`", listed[1])) == set(FACT_STATES)
+
+
+def test_the_doc_quotes_every_text_for_a_fact_that_does_not_apply() -> None:
+    from decision import not_applicable as na
+    from decision.explain import normalisation_text
+    from decision.optimise import NO_APPLICABLE_OBJECTIVE, Normalisation
+    from decision.summary import _NO_APPLICABLE_OBJECTIVE
+
+    text = " ".join(DOC.read_text().split())
+    texts = [
+        na.elimination_suffix("{label}", "{sentence}"),
+        na.preference_text("{label}"),
+        na.comparison_text("{sentence}"),
+        na.comparison_heading("{model}"),
+        na.why_not_text("{label}", "{model}", "{sentence}", "{class}", "{condition}"),
+        na.why_not_text("{label}", "{model}", "{sentence}", None, "{condition}"),
+        na.why_not_objective_text("{label}", "{model}", "{sentence}", "{objective}"),
+        na.NO_REASON_RECORDED,
+        normalisation_text(Normalisation(None, None, "{direction}"), None),
+        NO_APPLICABLE_OBJECTIVE,
+        _NO_APPLICABLE_OBJECTIVE.format(objective=" ({objective})"),
+    ]
+    missing = [quoted for quoted in texts if f"`{quoted}`" not in text]
+    assert not missing, f"texts not quoted in {DOC.name}: {missing}"
+
+
 def test_doc_examples_are_valid() -> None:
     text = DOC.read_text()
     specs = re.findall(r"```yaml spec\n(.*?)```", text, re.S)

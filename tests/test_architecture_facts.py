@@ -430,7 +430,7 @@ def test_hardware_snapshot_rejects_invalid_memory(field, value):
         build_snapshot(SnapshotInputs(hardware=[device]), gate=False)
 
 
-def test_optional_interval_is_absent_unless_set_and_bounded_version_is_unchanged():
+def test_optional_interval_is_absent_unless_set_and_the_contract_versions_are_pinned():
     bare = ShownFact(facet="model.parameters_total", value=31_000_000_000).model_dump()
     assert "interval" not in bare and "device" not in bare
     with pytest.raises(ValueError, match="at least low"):

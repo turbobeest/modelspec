@@ -132,7 +132,10 @@ The thin keyed CLI wraps this endpoint as
 `modelspec compare --template ID --to SNAP [--json]`.
 
 The response groups changes by model and includes entries, departures, changed
-Must values, capability estimates, and prices with their record IDs. The
+Must values, capability estimates, and prices with their record IDs. From
+contract 3.0, a changed value's `old` or `new` side for a fact that does not
+apply to the model's class is `{"not_applicable_reason": <sentence>}`, with no
+`value`, `unit` or `records`; a missing value keeps `value: null`. The
 Worker resolves `/api/decision/snapshots/<snapshot-id>.json.gz` and verifies
 its signature with the same key as the current Snapshot. A bundled split
 deployment reads only its bundle and never falls back to the public origin.

@@ -196,7 +196,9 @@ locally before reading the Spec or making a request. It sends exactly
 Spec fields. The server compares that Spec across the retained and current
 signed snapshots. Human output lists the old and new snapshot IDs and statuses,
 change counts, and one block per changed model with entered, departed or changed,
-the changed values and their record IDs. JSON output is the server body
+the changed values and their record IDs. A value side that carries
+`not_applicable_reason` (a fact that does not apply to the model's class)
+prints as `not applicable (<reason>)`, never as unknown. JSON output is the server body
 unchanged, without a CLI envelope. Unchanged comparisons exit 0.
 The origin does not host retained snapshots yet; a
 `409 comparison_snapshot_unavailable` adds next steps explaining that and
@@ -367,7 +369,7 @@ server already returned this representation when a request set `fields`.
 
 ### 1.2.0
 
-A minor release: `modelspec compare` prints `not applicable (<reason>)`, or `not applicable` when no reason is given, for a comparison fact in the `not_applicable` state. The service does not send that state yet, so no output changes today. The CLI error contract stays at 2.0.
+A minor release: `modelspec compare` prints `not applicable (<reason>)`, or `not applicable` when no reason is given, for a comparison fact in the `not_applicable` state. The snapshot form (`--to`) prints a compared value that carries `not_applicable_reason` the same way, never as unknown. The service does not send that state yet, so no output changes today. The CLI error contract stays at 2.0.
 
 ### 1.1.0
 

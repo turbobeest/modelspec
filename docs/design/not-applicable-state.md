@@ -154,6 +154,7 @@ A condition that names a fact which does not apply to a model cannot be met by t
 - At the top level, "not applicable" removes the model. The elimination names the fact and carries the rule's sentence. It is distinct from a failed condition and from an unverified one.
 - `unknown(pass)`, `unknown(list)` and `unknown(fail)` do not touch it: nothing is unknown. Such a model never goes to `may_qualify` for this reason.
 - A customer who wants both kinds of model writes `any(model.class = vectoriser; feature.tool_calling = true)`.
+- **Stated property: the two negated forms do not agree** (owner's ruling, 2026-12-09: the truth tables stay as they are). With fact A not applicable to a model and fact B unknown for it, `not(all(A; B))` eliminates the model as not applicable, while `any(not(A); not(B))` lists it under may-qualify (with `unknown(list)`, the default for a capability fact). With the same facts, `any(A; B) unknown(pass)` ranks the model. The reason: a negation never turns "does not apply" into a pass, so `not(all(...))` keeps the state `all` gave it; and `any` keeps a model while one branch is still unknown, so the unknown branch decides. No document or text may promise that `not(all(...))` and `any(not(...))` give the same answer. The filter tests pin all three cases.
 - `relax` and `why_not` never suggest verifying such a fact. They say the condition does not apply to that class, and the only relaxation offered is to drop or scope the condition.
 
 ### 8.4 Soft conditions, preferences and objectives
@@ -181,7 +182,7 @@ Each place below shows the fact's label and the rule's sentence:
 - **Eliminations.** Today "unverified" is text added to the condition. "Not applicable" is added the same way, and the elimination also names the facts in a field of its own, so a program need not parse the text.
 - `PreferenceStatus` gains `not_applicable`. Objective contributions gain the label.
 - **Vocabulary.** Each fact lists the classes it does not apply to, with the sentence, so a client can know before asking.
-- **Versions.** Decision contract 2.21 to 3.0; model comparison 1.3 to 2.0; registry schema 3 to 4. The bounded response (1.5) moves to 2.0 if any of its ranges widens; the builder confirms. The card export schema does not change.
+- **Versions.** Decision contract 2.21 to 3.0; model comparison 1.3 to 2.0; registry schema 3 to 4. The bounded response moves 1.5 to 2.0, because `preference_status` widens there too. The card export schema does not change. The fields and texts as built are in `docs/decision-contract.md`, section "Facts that do not apply".
 - The schema file, the OpenAPI file, the MCP version file and the web fixtures are regenerated with the change, with change-log entries.
 - New guard: a test that fails when an output enum in the generated schema gains a value without a major bump. Today nothing catches a forgotten bump.
 

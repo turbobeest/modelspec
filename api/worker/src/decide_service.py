@@ -429,9 +429,9 @@ def error_response(
 def bounded_unavailable(message: str, *, snapshot_id: str) -> tuple[int, dict[str, Any]]:
     """A refusal only a bounded drill-down can receive.
 
-    It belongs to the bounded representation, not to the 2.x error enum: a
-    caller that never sends ``evidence_for`` never sees it, so it carries the
-    bounded identity instead of a 2.x ``contract_version``.
+    It belongs to the bounded representation, not to the complete contract's
+    error enum: a caller that never sends ``evidence_for`` never sees it, so it
+    carries the bounded identity instead of a ``contract_version``.
     """
     return HTTP_SERVICE_UNAVAILABLE, {
         "representation": "bounded",

@@ -419,3 +419,15 @@ def test_a_compared_decision_value_that_stops_applying_on_one_side_names_both_si
 ])
 def test_a_compared_decision_value_without_the_reason_prints_as_before(value, shown):
     assert cli._comparison_value(value) == shown
+
+
+def test_the_cli_contract_says_both_compare_forms_print_a_fact_that_does_not_apply():
+    from pathlib import Path
+
+    contract = " ".join((Path(__file__).resolve().parents[1] / "docs" / "cli-contract.md")
+                        .read_text(encoding="utf-8").split())
+    snapshot_form = contract.split("The snapshot form of `compare`", 1)[1].split("`vocab` calls", 1)[0]
+    release = contract.split("### 1.2.0", 1)[1].split("### 1.1.0", 1)[0]
+    for text in (snapshot_form, release):
+        assert "`not_applicable_reason`" in text
+        assert "`not applicable (<reason>)`" in text
