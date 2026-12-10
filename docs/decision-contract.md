@@ -334,7 +334,7 @@ Without `unknown`, the facet's risk direction decides: capability facets
 model, and a governance filter never passes one it cannot confirm.
 
 A fact that does not apply to a model's class is not unknown, and no `unknown`
-policy touches it: the condition removes the model. See
+policy touches it: a hard condition on it removes the model. See
 [Facts that do not apply](#facts-that-do-not-apply-model-639).
 
 ### Soft conditions
@@ -381,7 +381,8 @@ does not. An unknown fact also contributes 0, remains in `results`, and adds
 `unknown_preference_value` to the result's `warnings`. Its contribution sets
 `preference_status` to `unknown`; known facts use `satisfied` or
 `not_satisfied`. A fact that does not apply to the model's class also
-contributes 0 and sets `not_applicable`, with no warning (3.0). The contribution's `preferred_value` repeats the requested
+contributes 0, sets `preference_status` to `not_applicable` and adds no
+warning (3.0). The contribution's `preferred_value` repeats the requested
 value. A value preference cannot use a leading minus sign. A plain numeric
 weight on a boolean or enum facet is refused because it does not name the
 preferred value.
@@ -1195,9 +1196,9 @@ that model at every explanation level: it is never ranked and never in
 elimination, on the model row and on each offering row alike, has a
 `condition` that ends with the elimination ending below, after any unverified
 or governance note, and `not_applicable` lists the condition's facts that do
-not apply to it, the decisive fact first.
-A condition that failed on another fact carries neither, even when one of its
-facts does not apply. Such a model is never listed in `near_misses`.
+not apply to it, the decisive fact first. A condition that failed on another
+fact carries neither, even when one of its facts does not apply. Such a model
+is never listed in `near_misses`.
 
 **The objective.** `max`, `min` and the first step of `lexicographic` remove a
 model whose ranking fact does not apply to it. At `full` the removal is an
