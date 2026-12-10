@@ -551,3 +551,17 @@ def test_a_limits_file_nested_too_deeply_is_unusable(tmp_path, monkeypatch, caps
     assert "limits file unusable: limits.json" in err
     assert "Traceback" not in err
     assert ratchet.verdict(ratchet.Counts({f: 8 for f in FACTS}, 0), limits) == 2
+
+
+def test_a_data_directory_that_cannot_be_resolved_is_a_refused_build(tmp_path, capsys):
+    loop = tmp_path / "loop"
+    os.symlink(loop, loop)
+    before = os.environ.get(retention.DATA_DIR_ENV)
+    assert ratchet.main(["--data-dir", str(loop)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1
+    assert captured.err.startswith("build refused: ")
+    assert "Traceback" not in captured.err
+    assert str(tmp_path) not in captured.err
+    assert os.environ.get(retention.DATA_DIR_ENV) == before
