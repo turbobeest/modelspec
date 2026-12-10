@@ -947,6 +947,20 @@ def test_a_condition_whose_removal_admits_a_rankable_model_is_still_relax(na_bui
         "lab/alpha": cheap, EMBED: OBJECTIVE + OUTPUT_SUFFIX}
 
 
+def test_a_rankable_row_still_set_aside_keeps_relax_off_the_objective(na_built, monkeypatch):
+    # lab/alpha's class is unknown: the class condition sets it aside, and fewest() never
+    # drops a class condition. The objective can rank it, so it does not apply to "none".
+    index = na_lineup(na_built, monkeypatch, released=("lab/alpha",), models=("lab/alpha", EMBED))
+    decision = na_decide(index, where=["any(model.class = text-generator; model.class = vectoriser)",
+                                       RELEASED], optimize={"max": OUTPUT})
+    assert decision.status == "no_feasible"
+    assert "lab/alpha" in [row.model for row in decision.may_qualify]
+    assert [(r.model, r.condition) for r in decision.eliminated.models] == [
+        (EMBED, OBJECTIVE + OUTPUT_SUFFIX)]
+    assert decision.relax != [NO_APPLICABLE_OBJECTIVE]
+    assert decision.relax == [NO_COMPLETE_OBJECTIVE_VALUES]
+
+
 def test_rows_the_objective_can_rank_stay_set_aside_when_it_removes_every_kept_row(
         na_built, monkeypatch):
     index = na_lineup(na_built, monkeypatch, released=(EMBED,))

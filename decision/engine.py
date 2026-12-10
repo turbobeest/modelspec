@@ -980,9 +980,10 @@ def _decide(
         # Only a missing value is a gap to name; NO_APPLICABLE_OBJECTIVE says itself.
         if not relax and filtered.feasible and ordered.reason == NO_COMPLETE_OBJECTIVE_VALUES:
             relax = [_objective_gap(spec)]
-        # The hard conditions kept nothing and the objective removed rows they had set
-        # aside: no condition names a change that admits a row it can rank.
-        if not relax and not filtered.feasible and unrankable:
+        # The hard conditions kept nothing and the objective removed every row they had
+        # set aside, none left listed: no condition names a change that admits a row it
+        # can rank.
+        if not relax and not filtered.feasible and unrankable and not filtered.may_qualify:
             relax = [NO_APPLICABLE_OBJECTIVE]
         if not relax:
             relax = [ordered.reason or "no candidates in the snapshot"]
