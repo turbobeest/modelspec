@@ -212,8 +212,9 @@ def test_the_fixture_lines_are_ones_the_record_accepts(tmp_path):
 def test_the_sections_come_in_their_order(the_build):
     headings = [row for row in page(the_build).splitlines() if row.startswith("## ")]
     starts = ["Items by state", "Blocked items by reason", "Lineup ids with no card",
-              "Labs with no first-party page registered", "Where each lab publishes",
-              "Hosts found for a lab and not registered for it", "Candidates by fact",
+              "Labs with no first-party page registered",
+              "Hosts found for a lab and not registered for it", "Where each lab publishes",
+              "Candidates by fact",
               "The first pass", "Credits charged in", "Runs in the 7 days to"]
     assert len(headings) == len(starts)
     for heading, start in zip(headings, starts, strict=True):
@@ -323,6 +324,8 @@ def test_runs_are_counted_by_what_stopped_them_and_errors_are_named(the_build):
     for stop in STOPS:
         assert f"- stopped by {stop}: {counts.get(stop, 0)}" in rows
     assert "Runs that ended on an error: r3 (2026-12-08T13:00:00Z)" in rows
+    assert "- ended without a run line: 0" in rows
+    assert "Runs that ended without a run line: none" in rows
     assert "The last run: r3, started 2026-12-08T13:00:00Z, 1 search, stopped by error" in rows
 
 
@@ -360,11 +363,50 @@ def test_an_empty_record_gives_a_page_that_says_nothing_has_run(the_build):
     assert "Runs that ended on an error: none" in text
 
 
-def test_a_record_with_no_run_line_says_no_run_has_ended(the_build):
+NO_RUN_LINE = "no run line (the run was killed, or was still going when this page was written)"
+
+
+def test_a_record_with_no_run_line_names_its_one_run_as_the_last(the_build):
     killed = [started("r6", 1, W1, "model_page", "2026-12-09T08:00:00Z")]
     text = page(the_build, killed)
-    assert "No run has ended in the record." in text and "Nothing has run yet." not in text
+    assert "Nothing has run yet." not in text
+    assert f"The last run: r6, started 2026-12-09T08:00:00Z, 1 search, {NO_RUN_LINE}" in text
     assert f"- searches cut off before their end: 1, counted at {SEARCH_CHARGE} credits" in text
+
+
+def test_a_run_killed_between_searches_is_the_last_run_and_is_counted(the_build):
+    killed = [*lines(), started("r7", 1, W1, "model_page", "2026-12-09T08:00:00Z"),
+              done("r7", 1, W1, "model_page", "2026-12-09T08:00:01Z")]
+    text = page(the_build, killed)
+    assert f"## Credits charged in 2026-12: 19 of {MAX_CREDITS_PER_MONTH}" in text
+    rows = section(text, "Runs in the 7 days to")
+    assert rows[0] == "## Runs in the 7 days to 2026-12-09: 4"
+    assert "- ended without a run line: 1" in rows
+    assert "- finished with nothing left to do: 1" in rows
+    assert "Runs that ended without a run line: r7 (2026-12-09T08:00:00Z)" in rows
+    assert "Runs that ended on an error: r3 (2026-12-08T13:00:00Z)" in rows
+    assert f"The last run: r7, started 2026-12-09T08:00:00Z, 1 search, {NO_RUN_LINE}" in rows
+
+
+def test_a_killed_run_with_a_search_cut_off_is_counted_as_both(the_build):
+    killed = [*lines(), started("r8", 1, W1, "model_page", "2026-12-09T08:00:00Z"),
+              done("r8", 1, W1, "model_page", "2026-12-09T08:00:01Z"),
+              started("r8", 2, W1, "blog_post", "2026-12-09T08:00:02Z")]
+    text = page(the_build, killed)
+    assert ("- searches cut off before their end: 2, counted at "
+            f"{2 * SEARCH_CHARGE} credits") in text
+    assert f"The last run: r8, started 2026-12-09T08:00:00Z, 2 searches, {NO_RUN_LINE}" in text
+    assert "Runs that ended without a run line: r8 (2026-12-09T08:00:00Z)" in text
+
+
+def test_a_killed_run_before_the_week_is_not_counted_but_is_still_the_last_run(the_build):
+    late = [*lines(), started("r9", 1, W1, "model_page", "2026-11-25T08:00:00Z"),
+            done("r9", 1, W1, "model_page", "2026-11-25T08:00:01Z")]
+    rows = section(page(the_build, late), "Runs in the 7 days to")
+    assert rows[0] == "## Runs in the 7 days to 2026-12-09: 3"
+    assert "- ended without a run line: 0" in rows
+    assert "Runs that ended without a run line: none" in rows
+    assert f"The last run: r9, started 2026-11-25T08:00:00Z, 1 search, {NO_RUN_LINE}" in rows
 
 
 def test_the_page_never_holds_a_query_or_a_record_field_it_does_not_report(the_build):

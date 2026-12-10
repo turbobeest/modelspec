@@ -31,6 +31,7 @@ from scripts.fill_loop.worklist import work_items
 NO_CARD = "(model)"
 RUN_DAYS = 7  # the runs the page counts: those whose run line falls in the week to ``today``
 ERROR = "error"  # the one value of ``record.STOPS`` the page names runs by
+NO_RUN_LINE = "no run line (the run was killed, or was still going when this page was written)"
 _LISTED = ("resting", "blocked")
 _ENDS = ("search_done", "search_failed")
 
@@ -238,25 +239,45 @@ def _credits(lines: Sequence[dict], today: date) -> list[str]:
 
 
 def _runs(lines: Sequence[dict], today: date) -> list[str]:
-    since = today - timedelta(days=RUN_DAYS - 1)
-    week = [line for line in lines if line["step"] == "run"
-            and since <= date.fromisoformat(line["at"][:10]) <= today]
+    """Every run id with a line in the record, in the order of its first line there: a run
+    starts at that line, whatever its ``at``, and the week holds the runs that start in it. A
+    run with no ``run`` line was killed, or was still going when the page was written."""
     first: dict[str, str] = {}
-    for line in lines:  # a run starts at its first line in the record, whatever its ``at``
-        first.setdefault(line["run"], line["at"])
-    errors = [line for line in week if line["stopped"] == ERROR]
-    named = ", ".join(f"{line['run']} ({first[line['run']]})" for line in errors) or "none"
+    ended: dict[str, dict] = {}
+    searches: dict[str, int] = {}
+    for line in lines:
+        run = line["run"]
+        first.setdefault(run, line["at"])
+        if line["step"] == "run":
+            ended[run] = line
+        elif line["step"] == "search_started":
+            searches[run] = searches.get(run, 0) + 1
+    since = today - timedelta(days=RUN_DAYS - 1)
+    week = [run for run, at in first.items() if since <= date.fromisoformat(at[:10]) <= today]
+    stops = [ended[run]["stopped"] for run in week if run in ended]
+    unended = [run for run in week if run not in ended]
+
+    def named(runs: Sequence[str]) -> str:
+        return ", ".join(f"{run} ({first[run]})" for run in runs) or "none"
+
     out = [f"## Runs in the {RUN_DAYS} days to {today.isoformat()}: {len(week)}", "",
-           f"- finished with nothing left to do: {sum(line['stopped'] is None for line in week)}",
-           *(f"- stopped by {stop}: {sum(line['stopped'] == stop for line in week)}"
-             for stop in record.STOPS),
-           "", f"Runs that ended on an error: {named}", ""]
-    last = _newest_run(lines)
-    if last is None:
-        return [*out, "Nothing has run yet." if not lines else "No run has ended in the record."]
-    stopped = "finished" if last["stopped"] is None else f"stopped by {last['stopped']}"
-    return [*out, f"The last run: {last['run']}, started {first[last['run']]}, "
-                  f"{_plural(last['searches'], 'search', 'searches')}, {stopped}"]
+           f"- finished with nothing left to do: {sum(stop is None for stop in stops)}",
+           *(f"- stopped by {stop}: {stops.count(stop)}" for stop in record.STOPS),
+           f"- ended without a run line: {len(unended)}",
+           "", f"Runs that ended on an error: "
+               f"{named([run for run in week if run in ended and ended[run]['stopped'] == ERROR])}",
+           f"Runs that ended without a run line: {named(unended)}", ""]
+    if not first:
+        return [*out, "Nothing has run yet."]
+    last = next(reversed(first))
+    if last in ended:
+        count = ended[last]["searches"]
+        stopped = ("finished" if ended[last]["stopped"] is None
+                   else f"stopped by {ended[last]['stopped']}")
+    else:
+        count, stopped = searches.get(last, 0), NO_RUN_LINE
+    return [*out, f"The last run: {last}, started {first[last]}, "
+                  f"{_plural(count, 'search', 'searches')}, {stopped}"]
 
 
 def digest(built: Built, config: Config, lines: Sequence[dict], *, today: date) -> str:
@@ -270,8 +291,8 @@ def digest(built: Built, config: Config, lines: Sequence[dict], *, today: date) 
         _blocked(placed),
         _no_card(built),
         _no_page(placed, locs),
-        _where(built, config, locs),
         _new_hosts(built, config, lines),
+        _where(built, config, locs),
         _candidates(placed, config, lines, today),
         _first_pass(placed, config, built, locs, lines),
         _credits(lines, today),
