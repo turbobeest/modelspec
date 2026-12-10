@@ -99,7 +99,7 @@ Each item is in exactly one state (`scripts/fill_loop/states.py`, `place`). The 
 | `resting` | The ladder is covered and nothing was found | Returns when a search is older than 90 days; dates and triggers come with step 3 (8.7) |
 | `blocked` | Something outside the loop is needed | Listed for the owner, with the reason |
 
-Reasons for `blocked`: `no_first_party_host` (the lab has no location, 8.3); `host_unclassed` (the lab's locations, or a page found inside one, are on a host with no terms class); `no_ladder` (the fact has no ladder or is not searched); `login` (the page needs a login); `convention_missing` (a ruled convention is missing); `earlier_verdict` (an earlier verdict holds the fact).
+Reasons for `blocked`: `no_first_party_host` (the lab has no location, 8.3); `host_unclassed` (the lab's locations, or a page found or registered inside one, are on a host with no terms class); `no_ladder` (the fact has no ladder or is not searched); `login` (the page needs a login); `convention_missing` (a ruled convention is missing); `earlier_verdict` (an earlier verdict holds the fact).
 
 Step 1 reaches `to_search`, `to_read`, `resting` and `blocked`, and of the reasons only `no_ladder`, `no_first_party_host` and `host_unclassed`. The other names exist so the sets do not change when later steps read pages. The first rule that fits decides:
 
@@ -107,8 +107,8 @@ Step 1 reaches `to_search`, `to_read`, `resting` and `blocked`, and of the reaso
 2. the lab has no location: `blocked`, `no_first_party_host`;
 3. the lab has locations and none is on a classed host: `blocked`, `host_unclassed`;
 4. a rung of the ladder is not covered: `to_search`;
-5. the newest lines for the model hold a `known` or `candidate` address: `to_read`;
-6. they hold an address skipped as `host_unclassed`: `blocked`, `host_unclassed`;
+5. the newest lines for the model hold a `known` or `candidate` address on a classed host: `to_read`;
+6. they hold an address skipped as `host_unclassed`, or a `known` address on a host with no terms class: `blocked`, `host_unclassed`;
 7. else `resting`.
 
 A "not disclosed" row with no search record is `to_search`. Nothing reads in step 1, so a `to_read` item stays there until its searches are older than 90 days and are made again.
@@ -122,7 +122,7 @@ A "not disclosed" row with no search record is `to_search`. Nothing reads in ste
 - **First-party only.** An address is a candidate only when it is inside one of the lab's locations, on a classed host, on a path no rule of `never_paths` marks as not lab-authored. An address on any other site is never a candidate.
 - **One open search per model** (section 13, call 1). Its results outside the lab's locations are recorded as `new_host` and are never candidates.
 - **A new page on a host that a merged registry row already ties to the lab** may be registered and read in the same run (decision 3 of section 11). That is step 2 and is not built yet.
-- **A page on a host with no terms class** is not requested. A lab whose locations are all on such hosts has its items blocked (`host_unclassed`) before any search of their ladders. A page a search finds on such a host is recorded `skipped` with `host_unclassed`, and the item is blocked for it unless a `known` or `candidate` address was also found (8.2, rules 5 and 6). The weekly page lists such hosts as having no terms class.
+- **A page on a host with no terms class** is not requested. A lab whose locations are all on such hosts has its items blocked (`host_unclassed`) before any search of their ladders. A page a search finds on such a host is recorded `skipped` with `host_unclassed`, and a registered page there is recorded `known` with `classed` false; the item is blocked for either unless a `known` or `candidate` address on a classed host was also found (8.2, rules 5 and 6). The weekly page lists such hosts as having no terms class.
 - **Excluded sources are dropped first** (`decision/excluded.py`).
 - **A model's name is data.** Quotes in it become spaces and it is searched as one quoted phrase, so a name cannot widen a search; code still checks every result against the lab's locations.
 

@@ -158,7 +158,7 @@ def _candidates(placed: Sequence[Placed], config: Config, lines: Sequence[dict],
             ours = {e["address"] for e in entries if e["decision"] == "candidate"}
             with_candidate += bool(ours)
             new |= ours
-            known |= {e["address"] for e in entries if e["decision"] == "known"}
+            known |= {e["address"] for e in entries if e["decision"] == "known" and e["classed"]}
         rows.append(f"- {_one_line(scope.facet)}: "
                     f"{_plural(with_candidate, 'item')} with a new candidate, "
                     f"{_plural(len(new), 'new address', 'new addresses')}, "

@@ -210,6 +210,24 @@ def test_a_candidate_beside_an_unclassed_skip_is_to_read():
     assert placed(lines=lines).state == "to_read"
 
 
+UNCLASSED_KNOWN = {"address": "https://blog.acme.example/widget", "host": "blog.acme.example",
+                   "classed": False, "decision": "known", "reason": None,
+                   "source_id": "src-acme-blog"}
+
+
+def test_a_known_address_on_an_unclassed_host_alone_blocks_the_item():
+    for lines in ([registered([UNCLASSED_KNOWN]), done()],
+                  [registered(), done(addrs=[UNCLASSED_KNOWN])]):
+        got = placed(locs=(DOCS, OTHER), lines=lines)
+        assert (got.state, got.reason) == ("blocked", "host_unclassed")
+
+
+def test_a_classed_address_beside_an_unclassed_known_one_is_to_read():
+    for lines in ([registered([UNCLASSED_KNOWN, entry("known")]), done()],
+                  [registered([UNCLASSED_KNOWN]), done(addrs=[entry("candidate")])]):
+        assert placed(locs=(DOCS, OTHER), lines=lines).state == "to_read"
+
+
 def test_other_skips_alone_leave_the_item_resting():
     for reason in ("excluded_source", "new_host", "not_lab_authored", "over_rung_limit"):
         lines = [registered(), done(addrs=[entry("skipped", reason)])]

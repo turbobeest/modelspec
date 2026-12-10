@@ -53,9 +53,11 @@ def place(item: Item, *, config: Config, locs: Sequence[Location],
     if missing:
         return Placed(item, "to_search", None, missing)
     found = record.addresses(lines, item.model, (*scope.ladder, DISCOVERY), today=today)
-    if any(entry["decision"] in _OPEN for entry in found):
+    if any(entry["decision"] in _OPEN and entry["classed"] for entry in found):
         return Placed(item, "to_read", None, ())
-    if any(entry["decision"] == "skipped" and entry["reason"] == "host_unclassed"
-           for entry in found):
+    # A page on a host with no terms class is not requested: such a page found, or registered
+    # as known, blocks the item until the host has a class.
+    if any((entry["decision"] == "skipped" and entry["reason"] == "host_unclassed")
+           or (entry["decision"] == "known" and not entry["classed"]) for entry in found):
         return _blocked(item, "host_unclassed")
     return Placed(item, "resting", None, ())

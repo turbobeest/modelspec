@@ -311,6 +311,17 @@ def test_candidates_count_each_address_once(the_build):
     ]
 
 
+def test_a_known_address_on_an_unclassed_host_is_not_counted(the_build):
+    unclassed = line("registered", "r6", "2026-12-09T08:00:00Z", model=W2,
+                     addresses=[entry("https://gamma-docs.example/w2", "gamma-docs.example",
+                                      "known", None, "src-gamma-docs")])
+    rows = section(page(the_build, [*lines(), unclassed]), "Candidates by fact")
+    assert [r for r in rows if r.startswith("- ")] == [
+        f"- {TOOLS}: 1 item with a new candidate, 1 new address, 1 known address",
+        f"- {STREAMING}: 1 item with a new candidate, 1 new address, 2 known addresses",
+    ]
+
+
 def test_the_page_reads_a_searchs_credits_by_the_records_rule(the_build, monkeypatch):
     from scripts.fill_loop import digest as digest_module
 
