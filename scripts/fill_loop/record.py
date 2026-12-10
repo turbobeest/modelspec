@@ -16,7 +16,7 @@ import json
 import os
 import re
 from collections.abc import Collection, Mapping, Sequence
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -45,11 +45,12 @@ _SHAPES = {
 
 _URL_CHARACTERS = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%")
-_AT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_AT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", re.ASCII)
+_MONTH = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])", re.ASCII)
 _HOST = re.compile(r"[a-z0-9.-]{0,253}")
-_TOKEN = re.compile(r"[^\s\x00-\x1f\x7f]{1,200}")
-_SOURCE_ID = re.compile(r"[^\s\x00-\x1f\x7f]{0,200}")
-_QUERY = re.compile(r"[^\x00-\x1f\x7f\x85  ]{1,500}")
+_TOKEN = re.compile(r"[^\s\x00-\x1f\x7f-\x9f]{1,200}")
+_SOURCE_ID = re.compile(r"[^\s\x00-\x1f\x7f-\x9f]{0,200}")
+_QUERY = re.compile(r"[^\x00-\x1f\x7f-\x9f\u2028\u2029]{1,500}")
 
 
 class RecordError(ValueError):
@@ -66,13 +67,28 @@ def plain_address(value: object) -> bool:
         if not _URL_CHARACTERS.issuperset(value):
             return False
         split = urlsplit(value)
-        return split.scheme in ("http", "https") and "." in (split.hostname or "")
+        if split.scheme not in ("http", "https") or "@" in split.netloc:
+            return False
+        if split.port is not None and not 1 <= split.port <= 65535:
+            return False
+        labels = (split.hostname or "").removesuffix(".").split(".")
+        return len(labels) >= 2 and all(labels)
     except ValueError:
         return False
 
 
 def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_utc_time(value: object) -> bool:
+    if not _is_text(value, _AT):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
 
 
 def _is_text(value: object, pattern: re.Pattern[str]) -> bool:
@@ -87,7 +103,7 @@ def _check_value(kind: str, value: object) -> str | None:
     if kind == "step":
         return None if value in STEPS else "is not a step"
     if kind == "at":
-        return None if _is_text(value, _AT) else "is not a UTC time"
+        return None if _is_utc_time(value) else "is not a UTC time"
     if kind == "token":
         return None if _is_text(value, _TOKEN) else "is not a plain id"
     if kind == "query":
@@ -208,12 +224,16 @@ def read(data: Path) -> tuple[dict, ...]:
 def charged_in_month(lines: Sequence[dict], month: str) -> int:
     """Credits charged in ``month`` (``YYYY-MM``, UTC): for each ``search_started`` of the
     month, the larger of its ``charged`` and the ``credits`` of the ``search_done`` of the same
-    search. A search that never ended still counts."""
-    credits: dict[str, int] = {}
+    search in the same run. A search that never ended still counts. Raises ``ValueError`` for
+    a ``month`` that is not one: a wrong argument must never read as nothing charged."""
+    if not _is_text(month, _MONTH):
+        raise ValueError("month is not YYYY-MM")
+    credits: dict[tuple[str, str], int] = {}
     for line in lines:
         if line["step"] == "search_done":
-            credits[line["search"]] = max(credits.get(line["search"], 0), line["credits"])
-    return sum(max(line["charged"], credits.get(line["search"], 0))
+            key = (line["run"], line["search"])
+            credits[key] = max(credits.get(key, 0), line["credits"])
+    return sum(max(line["charged"], credits.get((line["run"], line["search"]), 0))
                for line in lines
                if line["step"] == "search_started" and line["at"].startswith(f"{month}-"))
 
@@ -243,6 +263,8 @@ def addresses(lines: Sequence[dict], model: str, rungs: Collection[str], *,
               today: date) -> tuple[dict, ...]:
     """The address entries of the model's newest ``registered`` line and, for each of
     ``rungs``, of its newest ``search_done`` line, none older than ``SEARCH_MAX_AGE_DAYS``."""
+    if isinstance(rungs, str):
+        raise TypeError("rungs is a collection of rung ids, not one string")
     picked = [_newest(lines, model, "registered", None, today)]
     picked += [_newest(lines, model, "search_done", rung, today) for rung in sorted(set(rungs))]
     return tuple(entry for line in picked if line for entry in line["addresses"])

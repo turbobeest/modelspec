@@ -119,6 +119,14 @@ def test_append_refuses_a_missing_key(tmp_path):
     {**done(), "step": "found"},
     {**done(), "at": "2026-12-01 10:00:00"},
     {**done(), "at": "2026-12-01T10:00:00+00:00"},
+    {**done(), "at": "2026-13-01T10:00:00Z"},
+    {**done(), "at": "2026-02-30T10:00:00Z"},
+    {**done(), "at": "2026-12-01T24:00:00Z"},
+    {**done(), "at": "２０２６-12-01T10:00:00Z"},
+    {**done(), "run": "r\x85x"},
+    {**done(), "model": "a\x80b"},
+    {**started(), "query": "a\x9fb"},
+    {**done(addrs=[entry(source_id="a\x90b")])},
     {**done(), "run": 7},
     {**done(), "search": ""},
     {**done(), "model": "has space"},
@@ -194,11 +202,18 @@ def test_an_error_never_quotes_the_refused_value(tmp_path):
 def test_plain_address_rule():
     assert plain_address("https://docs.acme.example/a?b=c#d")
     assert plain_address("http://docs.acme.example")
+    assert plain_address("https://docs.acme.example.:8443/x")
+    assert plain_address("https://docs.acme.example:65535/")
+    assert plain_address("https://docs.acme.example/a@b")
     assert plain_address("https://" + "a" * 1980 + ".example/")
     for bad in ["", "https://docs.acme.example/" + "a" * 2000, "https://docs.acme.example/a b",
                 "https://docs.acme.example/\x00", "https://docs.acme.example/\\x",
                 "https://docs.acme.example/é", 'https://docs.acme.example/"', "ftp://a.example/",
-                "https://localhost/", "javascript:alert(1)", "//docs.acme.example/",
+                "https://localhost/", "https://user@docs.acme.example/",
+                "https://user:pw@docs.acme.example/", "https://docs.acme.example@evil.example/",
+                "https://./", "https://a..b/", "https://.a.example/", "https://example/",
+                "https://docs.acme.example:0/", "https://docs.acme.example:65536/",
+                "https://docs.acme.example:abc/", "javascript:alert(1)", "//docs.acme.example/",
                 None, 5, b"https://docs.acme.example/", ["https://docs.acme.example/"]]:
         assert plain_address(bad) is False
 
@@ -398,3 +413,26 @@ def test_the_module_names_no_text_key():
     shapes = record._SHAPES
     keys = {key for shape in shapes.values() for key in shape} | set(record._ADDRESS_KEYS)
     assert not keys & banned
+
+
+@pytest.mark.parametrize("month", ["", "2026", "2026-12-01", "2026-13", "2026-00", "26-12",
+                                   "２０２６-12", "2026-1", None, 202612])
+def test_charged_in_month_refuses_a_month_that_is_not_one(month):
+    with pytest.raises(ValueError):
+        charged_in_month((started(),), month)
+
+
+def test_addresses_refuses_a_rung_name_in_place_of_a_collection():
+    with pytest.raises(TypeError):
+        addresses((done(),), "acme/widget-7b", "context", today=TODAY)
+
+
+def test_an_end_belongs_to_the_start_of_its_own_run():
+    jan = started(search="s1", at="2026-01-05T00:00:00Z")
+    jan["run"] = "r-jan"
+    jan_end = {**done(search="s1", at="2026-01-05T00:01:00Z", credits=9), "run": "r-jan"}
+    dec = started(search="s1", at="2026-12-05T00:00:00Z")
+    dec["run"] = "r-dec"
+    lines = (jan, jan_end, dec)
+    assert charged_in_month(lines, "2026-01") == 9
+    assert charged_in_month(lines, "2026-12") == 2
