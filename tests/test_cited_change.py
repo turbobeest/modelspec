@@ -865,6 +865,11 @@ def test_a_fact_the_card_does_not_hold_is_refused_as_a_failed_lookup_with_no_ref
     assert refusal_lines(data) == [] and data.log() == []
 
 
-def test_with_the_shipped_registry_the_check_never_fires(data):
+def test_with_a_table_that_names_no_pair_the_check_never_fires(data, tmp_path, monkeypatch):
+    from decision import registry
+    from tests.snapshot_records import registry_with_not_applicable
+
+    empty = registry_with_not_applicable(tmp_path / "registry-copy", {})
+    monkeypatch.setattr(registry, "default", lambda: empty)
     na_card(data)
     assert run(facet=NA_FACET).reason != "not_applicable"

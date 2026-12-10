@@ -1,6 +1,6 @@
 # Design: a "not applicable" fact state
 
-Status: adopted by the owner on 2026-12-09. It is being built in six pull requests, MODEL-636 to MODEL-641, and this document arrived with the first. Until the fourth merges, the service does not send the state.
+Status: adopted by the owner on 2026-12-09. It is being built in six pull requests, MODEL-636 to MODEL-641, and this document arrived with the first. Until the fourth merges, the service does not send the state. Since MODEL-640 the registry's table holds the version 1 pairs of section 8.1.
 
 It follows `docs/design/class-and-null-semantics.md` (MODEL-97, MODEL-98), which did the same job for the old card fields and never reached the decision engine.
 
@@ -106,6 +106,8 @@ Version 1, measured on the data of 2026-12-09:
 | `feature.effort_controls` | `vectoriser`, `orderer` | 8 |
 
 `vectoriser` is the class of embedding models (6 in the lineup) and `orderer` the class of rerankers (2). Total: 40 rows, every one "not disclosed" today, none holding a verified value. The sentence for all ten pairs: "this kind of model returns vectors or scores, not generated text".
+
+On the repository's frozen public image (MODEL-640) the table displaces the same: 8 of the 44 lineup models are in the two classes (6 `vectoriser`, 2 `orderer`), and 40 card rows, 8 on each fact, all stored as `not_disclosed`. The build counts 0 class disagreements there.
 
 Left out of version 1, each for a stated reason:
 

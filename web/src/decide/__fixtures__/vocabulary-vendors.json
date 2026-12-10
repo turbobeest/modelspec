@@ -193,7 +193,19 @@
       "known": 0,
       "of": 6,
       "range": null,
-      "better": "higher"
+      "better": "higher",
+      "not_applicable_to": [
+        {
+          "class": "orderer",
+          "label": "Reranker",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        },
+        {
+          "class": "vectoriser",
+          "label": "Embedding model",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        }
+      ]
     },
     {
       "id": "model.weights_openness",
@@ -778,6 +790,18 @@
       "allowed_values": [
         true,
         false
+      ],
+      "not_applicable_to": [
+        {
+          "class": "orderer",
+          "label": "Reranker",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        },
+        {
+          "class": "vectoriser",
+          "label": "Embedding model",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        }
       ]
     },
     {
@@ -809,6 +833,18 @@
       "allowed_values": [
         true,
         false
+      ],
+      "not_applicable_to": [
+        {
+          "class": "orderer",
+          "label": "Reranker",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        },
+        {
+          "class": "vectoriser",
+          "label": "Embedding model",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        }
       ]
     },
     {
@@ -840,6 +876,18 @@
       "allowed_values": [
         true,
         false
+      ],
+      "not_applicable_to": [
+        {
+          "class": "orderer",
+          "label": "Reranker",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        },
+        {
+          "class": "vectoriser",
+          "label": "Embedding model",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        }
       ]
     },
     {
@@ -902,6 +950,18 @@
       "allowed_values": [
         true,
         false
+      ],
+      "not_applicable_to": [
+        {
+          "class": "orderer",
+          "label": "Reranker",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        },
+        {
+          "class": "vectoriser",
+          "label": "Embedding model",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        }
       ]
     },
     {

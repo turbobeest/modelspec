@@ -1624,11 +1624,10 @@ def test_a_model_type_of_another_class_leaves_the_row_and_is_counted(
     assert audit.class_signals_disagree == disagree
 
 
-def test_a_registry_that_names_no_pair_counts_and_logs_nothing(caplog):
-    from decision.registry import default
-
+def test_a_registry_that_names_no_pair_counts_and_logs_nothing(caplog, tmp_path):
+    empty = registry_with_not_applicable(tmp_path, {})
     with caplog.at_level("INFO", logger="decision.snapshot"):
-        audit = _na_audit(default(), _tools("not_disclosed"), model_type="llm-chat")
+        audit = _na_audit(empty, _tools("not_disclosed"), model_type="llm-chat")
     assert audit.class_signals_disagree == 0
     assert audit.not_applicable_overrode == {}
     assert not [r for r in caplog.records if "model_type" in r.getMessage()
@@ -1710,17 +1709,18 @@ def test_a_snapshot_written_before_the_state_loads_and_answers_as_before():
     assert index.fact(ids[0], TOOLS) == UNKNOWN
 
 
-def test_with_the_shipped_registry_nothing_is_derived_and_ids_hold():
+def test_with_a_table_that_names_no_pair_nothing_is_derived_and_ids_hold(tmp_path):
+    empty = registry_with_not_applicable(tmp_path, {})
     # Pinned before MODEL-638 taught the build the state.
-    assert build_snapshot(inputs(), registry=REGISTRY, as_of=AS_OF).snapshot_id == (
+    assert build_snapshot(inputs(), registry=empty, as_of=AS_OF).snapshot_id == (
         "snap_65bf2ff05b4278a6")
     typed = _na_inputs(_tools("not_disclosed"))
     untyped = snap.SnapshotInputs(**{
         **{f: getattr(typed, f) for f in typed.__dataclass_fields__},
         "models": [{k: v for k, v in m.items() if k != "model_type"} for m in typed.models],
     })
-    built = build_snapshot(typed, registry=REGISTRY, as_of=AS_OF)
-    assert built.snapshot_id == build_snapshot(untyped, registry=REGISTRY, as_of=AS_OF).snapshot_id
+    built = build_snapshot(typed, registry=empty, as_of=AS_OF)
+    assert built.snapshot_id == build_snapshot(untyped, registry=empty, as_of=AS_OF).snapshot_id
     assert _index(built).fact(EMBED, TOOLS).state == "not_disclosed"
 
 

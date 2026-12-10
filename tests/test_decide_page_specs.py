@@ -63,9 +63,11 @@ def test_the_web_fixture_has_the_shape_the_builder_writes():
     assert set(VOCABULARY["refinements"][0]) == set(fresh["refinements"][0])
     fixture_facets = {row["id"]: set(row) for row in VOCABULARY["facets"]}
     for row in fresh["facets"]:
-        assert fixture_facets[row["id"]] <= set(row) | {"range", "values", "literals"}, row["id"]
+        # MODEL-639: only a fact the registry's table names carries not_applicable_to.
+        optional = {"range", "values", "literals", "not_applicable_to"}
+        assert fixture_facets[row["id"]] <= set(row) | optional, row["id"]
         # MODEL-280 adds finite allowed values; older page vocabularies omit it.
-        assert set(row) <= fixture_facets[row["id"]] | {"range", "values", "literals", "allowed_values"}, row["id"]
+        assert set(row) <= fixture_facets[row["id"]] | optional | {"allowed_values"}, row["id"]
 
 
 PAGE_SNAPSHOT_KEY = b"model-111-page-parity"

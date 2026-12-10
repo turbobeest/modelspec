@@ -558,8 +558,14 @@ _NA_SENTENCE = "this kind of model returns vectors or scores, not generated text
 
 
 def _na_registry(tmp_path, entry):
+    """The shipped registry with ``entry`` added and no other ``not_applicable_to``."""
+    def add(d):
+        for facet in d["facets"]:
+            facet.pop("not_applicable_to", None)
+        d["facets"].append(entry)
+
     root = _copy(tmp_path)
-    _edit(root, "facets", lambda d: d["facets"].append(entry))
+    _edit(root, "facets", add)
     return _load(root)
 
 
@@ -612,12 +618,6 @@ def test_not_applicable_to_is_refused_on_the_class_facet(tmp_path):
     _edit(root, "facets", add)
     with pytest.raises(RegistryError, match="model.class"):
         _load(root)
-
-
-def test_the_shipped_table_is_empty_until_the_contract_carries_the_state():
-    assert [f.id for f in reg.default().facets() if f.not_applicable_to] == [], (
-        "Before the first rule is added, MODEL-649 must be closed: a row under may_qualify "
-        "that the objective cannot rank, and the vocabulary's coverage count.")
 
 
 def test_provider_attestation_must_be_sourced_or_unknown(tmp_path):

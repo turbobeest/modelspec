@@ -290,6 +290,7 @@
   "tests/test_next_move.py": 0.799,
   "tests/test_no_font_cdn.py": 0.009,
   "tests/test_not_applicable.py": 0.3,
+  "tests/test_not_applicable_table.py": 28.95,
   "tests/test_not_published_since.py": 0.73,
   "tests/test_offering_drafter.py": 0.397,
   "tests/test_offering_fetch.py": 1.155,

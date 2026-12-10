@@ -2292,6 +2292,15 @@ that used to be accepted is a major change; accepting more is not.
 
 ## Change log
 
+- **MODEL-640, under 3.0 without a version change:** the registry names its
+  first ten pairs: `model.max_output_tokens`, `feature.streaming`,
+  `feature.structured_output`, `feature.tool_calling` and
+  `feature.effort_controls` do not apply to the classes `vectoriser` and
+  `orderer`, each with one sentence. No field, enum value or range changes;
+  answers about the models of those two classes now carry what 3.0 defined
+  for a fact that does not apply. In the vocabulary, those five facets carry
+  `not_applicable_to`, and their `of` leaves those models out;
+  `vocabulary_version` stays 1. Bounded stays 2.0 and the named comparison 2.0.
 - **MODEL-649, under 3.0 without a version change:** `max`, `min` and a first
   `lexicographic` step now remove a row their fact does not apply to wherever
   the hard conditions left it: a row a hard condition or the reach had set

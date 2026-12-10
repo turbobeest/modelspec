@@ -288,13 +288,18 @@ def test_a_fact_the_table_does_not_name_has_no_such_key(na_vocabulary):
     assert unnamed and all("not_applicable_to" not in row for row in unnamed)
 
 
-def test_the_key_is_the_only_difference_the_table_makes(vocabulary, na_vocabulary):
-    """With the shipped (empty) table no entry carries the key, so the file is unchanged."""
-    assert all("not_applicable_to" not in row for row in vocabulary["facets"])
+def test_the_key_is_the_only_difference_the_table_makes(snapshot, vocabulary, tmp_path):
+    """With a table that names no pair no entry carries the key; the shipped table adds it to
+    exactly the facts it names and changes nothing else."""
+    empty = build_vocabulary(snapshot, pages=PAGES, cards=CARDS,
+                             registry=registry_with_not_applicable(tmp_path, {}))
+    assert all("not_applicable_to" not in row for row in empty["facets"])
+    assert {row["id"] for row in vocabulary["facets"] if "not_applicable_to" in row} == set(
+        NA_FACTS)
     stripped = [{key: value for key, value in row.items() if key != "not_applicable_to"}
-                for row in na_vocabulary["facets"]]
-    assert stripped == vocabulary["facets"]
-    assert na_vocabulary | {"facets": vocabulary["facets"]} == vocabulary
+                for row in vocabulary["facets"]]
+    assert stripped == empty["facets"]
+    assert vocabulary | {"facets": empty["facets"]} == empty
 
 
 def test_coverage_counts_what_the_snapshot_actually_knows(vocabulary):
