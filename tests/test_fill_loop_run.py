@@ -1,0 +1,808 @@
+"""MODEL-645: one bounded run of the fill loop, and its command.
+
+Every run here builds a small invented data tree in ``tmp_path`` with the engine's own private
+build, and searches through a fake runner: no test reaches the search tool or the network, and
+an autouse fixture makes the real default runner fail the test if it is ever called. Every id
+and host is invented, under ``.example``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+
+from decision.model import value_hash
+from scripts.fill_loop import __main__ as fill_main
+from scripts.fill_loop import record
+from scripts.fill_loop import run as run_module
+from scripts.fill_loop.config import Config, FactScope, Rung
+from scripts.fill_loop.limits import (
+    MAX_CREDITS_PER_MONTH,
+    MAX_CREDITS_PER_RUN,
+    MAX_RUN_SECONDS,
+    MIN_BALANCE,
+    SEARCH_CHARGE,
+    SEARCH_MAX_AGE_DAYS,
+)
+from scripts.fill_loop.record import STOPS
+from scripts.fill_loop.run import Busy, NeedsPerson, allowance, order, run_once
+from scripts.fill_loop.states import DISCOVERY, STATES, Placed
+from scripts.fill_loop.worklist import ROWS, Item
+
+ENGINE = Path(__file__).resolve().parents[1]
+NOW = datetime(2026, 12, 9, 10, 0, 0, tzinfo=UTC)
+TITLE = "Invented Result Title 4417"
+EXCERPT = "invented result excerpt words 9083"
+ACME = "acme/widget-7b"
+ACME_DOCS = "https://docs.acme.example/models"
+PAGE = "https://docs.acme.example/widget-7b"
+OUTSIDE = "https://elsewhere.example/widget-7b"
+MONTH_LINE_DAY = "2026-12-01"
+
+
+def _fill_loop_yaml() -> dict:
+    return yaml.safe_load((ENGINE / "registry" / "fill-loop.yaml").read_text(encoding="utf-8"))
+
+
+def _rungs_per_classed_model() -> int:
+    """The searches one lineup model with no fact and a classed location asks for: the union of
+    the searched facts' ladders, and the discovery search."""
+    raw = _fill_loop_yaml()
+    return len({rung for fact in raw["facts"] if fact["searched"] for rung in fact["ladder"]}) + 1
+
+
+PER_MODEL = _rungs_per_classed_model()
+
+
+# ── the data tree ─────────────────────────────────────────────────────────────────────
+
+def _source(sid, url, publisher, kind="lab_documentation"):
+    return dict(id=sid, url=url, kind=kind, publisher=publisher, fetch="http",
+                normaliser="text-default",
+                cited_regions=[dict(id="model-spec", locator=dict(kind="page", value=""))])
+
+
+SOURCES = [
+    _source("src-acme-docs", ACME_DOCS, "acme"),
+    _source("src-acme-blog", "https://blog.acme.example/news", "acme", kind="lab_announcement"),
+    _source("src-other-docs", "https://docs.other.example/models", "other"),
+]
+TERMS = {"docs.acme.example": "restricts"}
+
+
+def write_tree(data: Path, lineup, *, sources=SOURCES, terms=TERMS) -> Path:
+    """A private data tree the engine builds: each lineup model is a card whose one fact, its
+    class, is verified and cites ``source``."""
+    for sub in ("models", "benchmarks", "premier", "registry", "verification"):
+        (data / sub).mkdir(parents=True, exist_ok=True)
+    for name in ("providers.yaml", "harnesses.yaml"):
+        shutil.copy(ENGINE / "registry" / name, data / "registry" / name)
+    log = []
+    for mid, display, source in lineup:
+        cited = dict(source_id=source, snapshot_ref="sha256:" + "0" * 64,
+                     cited_regions=["model-spec"])
+        fact = dict(id=f"{mid}#model.class", facet="model.class", value="text-generator",
+                    state="known", sources=[cited])
+        card = yaml.safe_dump({"display_name": display, "model_id": mid, "facts": [fact]},
+                              sort_keys=False)
+        path = data / "models" / f"{mid}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\n{card}---\nbody\n")
+        log.append({"target": {"kind": "fact", "id": fact["id"],
+                               "value_hash": value_hash("text-generator")},
+                    "collector": {"agent": "c", "model_family": "gpt-5", "method": "m"},
+                    "verifier": {"agent": "v", "model_family": "claude-sonnet-5", "method": "m2"},
+                    "method": "m2", "outcome": "verified", "date": "2026-11-01", "diff": None})
+    (data / "verification" / "log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in log))
+    (data / "registry" / "sources.yaml").write_text(
+        yaml.safe_dump({"schema_version": 1, "sources": list(sources)}))
+    (data / "registry" / "source-terms.json").write_text(json.dumps(terms))
+    (data / "premier" / "slice-1.yaml").write_text(yaml.safe_dump(
+        {"schema_version": 1,
+         "models": [{"model_id": mid, "display_name": display} for mid, display, _ in lineup]}))
+    return data
+
+
+def acme(n):
+    return [(f"acme/widget-{i}b", f"Widget {i}B", "src-acme-docs") for i in range(1, n + 1)]
+
+
+@pytest.fixture
+def tree(tmp_path):
+    def make(lineup=None, **kw):
+        return write_tree(tmp_path / "data", lineup or [(ACME, "Widget 7B", "src-acme-docs")], **kw)
+    return make
+
+
+@pytest.fixture
+def state(tmp_path):
+    return tmp_path / "state"
+
+
+# ── the fake runner and the clocks ────────────────────────────────────────────────────
+
+class Fake:
+    """Stands in for the search tool: the balance, then the results each search returns."""
+
+    def __init__(self, balance=100_000, addresses=(PAGE, OUTSIDE), credits=SEARCH_CHARGE,
+                 fail_at=None, balances=None, check=None):
+        self.balances = list(balances) if balances is not None else None
+        self.balance, self.addresses, self.credits = balance, addresses, credits
+        self.fail_at, self.check = fail_at, check
+        self.calls: list[list[str]] = []
+
+    @property
+    def searches(self) -> list[str]:
+        return [argv[2] for argv in self.calls if argv[1] == "search"]
+
+    def __call__(self, argv, env, timeout):
+        self.calls.append(list(argv))
+        if self.check:
+            self.check()
+        if argv[1] == "credit-usage":
+            value = self.balances.pop(0) if self.balances is not None else self.balance
+            if value is None:
+                return 1, b""
+            return 0, json.dumps({"success": True, "data": {"remainingCredits": value}}).encode()
+        if self.fail_at is not None and len(self.searches) - 1 == self.fail_at:  # 0-based
+            return 1, b""
+        web = [{"url": a, "title": TITLE, "description": EXCERPT, "position": n}
+               for n, a in enumerate(self.addresses, 1)]
+        return 0, json.dumps({"success": True, "data": {"web": web},
+                              "creditsUsed": self.credits}).encode()
+
+
+class Clock:
+    def __init__(self, step=1.0):
+        self.t, self.step = 0.0, step
+
+    def __call__(self):
+        value = self.t
+        self.t += self.step
+        return value
+
+
+def fixed_now(moment=NOW):
+    return lambda: moment
+
+
+def _never(*args, **kwargs):
+    raise AssertionError("the real search tool was called")
+
+
+@pytest.fixture(autouse=True)
+def no_real_runner(monkeypatch):
+    """The real default runner raises if called, in ``run_once`` and in the command."""
+    monkeypatch.setitem(run_once.__kwdefaults__, "runner", _never)
+    monkeypatch.setattr(fill_main, "cli_runner", _never)
+
+
+def go(data, state_dir, fake, **kw):
+    kw.setdefault("clock", Clock())
+    kw.setdefault("now", fixed_now())
+    return run_once(ENGINE, data, state_dir, runner=fake, **kw)
+
+
+def lines(data):
+    return list(record.read(data))
+
+
+def steps(data):
+    return [line["step"] for line in lines(data)]
+
+
+def line(step, at=f"{MONTH_LINE_DAY}T08:00:00Z", run="prior", **fields):
+    return {"schema": 1, "step": step, "at": at, "run": run, **fields}
+
+
+def started(model=ACME, rung="model_page", at=f"{MONTH_LINE_DAY}T08:00:00Z", charged=SEARCH_CHARGE,
+            search="prior-1", run="prior"):
+    return line("search_started", at=at, run=run, search=search, model=model, rung=rung,
+                query='"q"', charged=charged)
+
+
+def seed(data, *rows):
+    for row in rows:
+        record.append(data, row)
+
+
+# ── a run, in order ───────────────────────────────────────────────────────────────────
+
+def test_a_run_searches_registers_and_records(tree, state):
+    data = tree()
+    fake = Fake()
+    summary = go(data, state, fake)
+    got = lines(data)
+    assert [x["step"] for x in got] == (
+        ["registered"] + ["search_started", "search_done"] * PER_MODEL + ["run"])
+    reg = got[0]
+    assert reg["model"] == ACME
+    assert reg["addresses"] == [{"address": ACME_DOCS, "host": "docs.acme.example", "classed": True,
+                                 "decision": "known", "reason": None, "source_id": "src-acme-docs"}]
+    rungs = [x["rung"] for x in got if x["step"] == "search_started"]
+    assert rungs[-1] == DISCOVERY and len(set(rungs)) == len(rungs) == PER_MODEL
+    done = got[2]
+    assert [e["decision"] for e in done["addresses"]] == ["candidate", "skipped"]
+    assert done["addresses"][1]["reason"] == "new_host"
+    run_line = got[-1]
+    assert run_line["searches"] == PER_MODEL == summary.searches
+    assert run_line["charged"] == PER_MODEL * SEARCH_CHARGE == summary.charged
+    assert run_line["stopped"] is None and summary.stopped is None
+    assert run_line["balance_before"] == run_line["balance_after"] == fake.balance
+    assert summary.run == run_line["run"] and int(summary.run, 16) >= 0
+    assert all(x["run"] == summary.run for x in got)
+    assert fake.calls[0][1] == "credit-usage" and fake.calls[-1][1] == "credit-usage"
+
+
+def test_each_search_id_is_the_run_and_a_counter(tree, state):
+    data = tree()
+    summary = go(data, state, Fake())
+    ids = [x["search"] for x in lines(data) if x["step"] == "search_started"]
+    assert ids == [f"{summary.run}-{n}" for n in range(1, PER_MODEL + 1)]
+    done = [(x["run"], x["search"]) for x in lines(data) if x["step"] == "search_done"]
+    assert done == [(summary.run, i) for i in ids]
+
+
+def test_a_search_is_started_in_the_record_before_the_tool_runs(tree, state):
+    data = tree()
+    seen = []
+
+    def check():
+        seen.append(steps(data))
+
+    go(data, state, Fake(check=check))
+    for before in seen[1:-1]:  # every search call; the first and last are the balance reads
+        assert before[-1] == "search_started"
+
+
+# ── the stops ─────────────────────────────────────────────────────────────────────────
+
+def _stop_case(stop, data):
+    """The fake, the clock and the searches expected before ``stop`` holds."""
+    if stop == "credits_run":
+        return Fake(), Clock(), MAX_CREDITS_PER_RUN // SEARCH_CHARGE
+    if stop == "credits_month":
+        seed(data, started(charged=MAX_CREDITS_PER_MONTH - 2 * SEARCH_CHARGE))
+        return Fake(), Clock(), 2
+    if stop == "balance_floor":
+        return Fake(balance=MIN_BALANCE + 2 * SEARCH_CHARGE), Clock(), 2
+    if stop == "time":
+        return Fake(), Clock(step=MAX_RUN_SECONDS / 2.5), 2
+    assert stop == "search_failed"
+    return Fake(fail_at=2), Clock(), 3
+
+
+@pytest.mark.parametrize("stop", STOPS)
+def test_each_limit_stops_the_run(stop, tree, state):
+    data = tree(acme(MAX_CREDITS_PER_RUN // SEARCH_CHARGE // PER_MODEL + 2))
+    fake, clock, expected = _stop_case(stop, data)
+    before = len(lines(data))
+    summary = go(data, state, fake, clock=clock)
+    got = lines(data)[before:]
+    assert len(fake.searches) == expected == summary.searches
+    assert sum(x["step"] == "search_started" for x in got) == expected
+    assert got[-1]["step"] == "run" and got[-1]["stopped"] == stop == summary.stopped
+    last_search = max(i for i, x in enumerate(got) if x["step"].startswith("search_"))
+    ending = "search_failed" if stop == "search_failed" else "search_done"
+    assert got[last_search]["step"] == ending
+    assert not any(x["step"].startswith("search_") for x in got[last_search + 1:])
+
+
+def test_the_time_stop_holds_at_the_limit_itself(tree, state):
+    data = tree()
+    fake = Fake()
+    summary = go(data, state, fake, clock=Clock(step=MAX_RUN_SECONDS))
+    assert fake.searches == [] and summary.stopped == "time"
+
+
+def test_the_run_never_charges_more_than_40(tree, state):
+    data = tree(acme(MAX_CREDITS_PER_RUN // SEARCH_CHARGE // PER_MODEL + 3))
+    fake = Fake()
+    summary = go(data, state, fake)
+    assert summary.charged <= MAX_CREDITS_PER_RUN
+    assert record.charged_in_month(lines(data), NOW.strftime("%Y-%m")) <= MAX_CREDITS_PER_RUN
+    assert summary.stopped == "credits_run"
+
+
+def test_at_400_in_the_month_nothing_is_searched(tree, state):
+    data = tree()
+    seed(data, started(charged=MAX_CREDITS_PER_MONTH),
+         started(at="2026-11-30T23:00:00Z", charged=MAX_CREDITS_PER_MONTH, search="prior-2"))
+    fake = Fake()
+    summary = go(data, state, fake)
+    assert fake.searches == [] and summary.searches == 0
+    assert summary.stopped == "credits_month"
+
+
+def test_another_months_charges_do_not_count(tree, state):
+    data = tree()
+    seed(data, started(at="2026-11-30T23:00:00Z", charged=MAX_CREDITS_PER_MONTH))
+    fake = Fake()
+    assert go(data, state, fake).searches == PER_MODEL
+
+
+def test_a_balance_of_501_searches_nothing(tree, state):
+    data = tree()
+    fake = Fake(balance=MIN_BALANCE + SEARCH_CHARGE - 1)
+    summary = go(data, state, fake)
+    assert fake.searches == [] and summary.stopped == "balance_floor"
+    assert lines(data)[-1]["balance_before"] == MIN_BALANCE + SEARCH_CHARGE - 1
+
+
+def test_the_runs_charge_follows_the_months_rule(tree, state):
+    """A search the tool reports at more than the charge counts at what it reported, in the run
+    as in the month, and the run stops on what it was charged."""
+    data = tree(acme(4))
+    fake = Fake(credits=5)
+    summary = go(data, state, fake)
+    month = record.charged_in_month(lines(data), NOW.strftime("%Y-%m"))
+    assert summary.charged == month == lines(data)[-1]["charged"] == 5 * len(fake.searches)
+    assert summary.stopped == "credits_run"
+    assert MAX_CREDITS_PER_RUN - SEARCH_CHARGE < summary.charged <= MAX_CREDITS_PER_RUN
+
+
+def test_a_killed_run_is_charged_and_its_rung_searched_again(tree, state):
+    data = tree()
+    killed = started(at="2026-12-09T09:00:00Z", search="dead-1", run="dead")
+    seed(data, started(charged=MAX_CREDITS_PER_MONTH - 3 * SEARCH_CHARGE), killed)
+    fake = Fake()
+    summary = go(data, state, fake)
+    # The killed search still counts: 3 charges were left, and only 2 are spent.
+    assert summary.searches == 2 and summary.stopped == "credits_month"
+    rungs = [x["rung"] for x in lines(data)[2:] if x["step"] == "search_started"]
+    assert "model_page" in rungs
+
+
+def test_the_day_and_the_month_are_read_once_at_the_start(tree, state):
+    data = tree()
+    seed(data, started(at="2026-11-30T08:00:00Z", charged=MAX_CREDITS_PER_MONTH - SEARCH_CHARGE))
+    moments = iter([datetime(2026, 11, 30, 23, 59, 58, tzinfo=UTC)]
+                   + [datetime(2026, 12, 1, 0, 0, s, tzinfo=UTC) for s in range(50)])
+    fake = Fake()
+    summary = go(data, state, fake, now=lambda: next(moments))
+    assert summary.searches == 1 and summary.stopped == "credits_month"
+    new = lines(data)[1:]
+    assert [x["at"] for x in new] == [f"2026-12-01T00:00:{s:02d}Z" for s in range(len(new))]
+
+
+# ── torn record, balance and data that cannot be read ────────────────────────────────
+
+def test_a_torn_record_exits_2_before_any_search(tree, state, capfd):
+    data = tree()
+    seed(data, started())
+    path = data / record.FILE
+    with path.open("ab") as fh:
+        fh.write(b'{"schema": 1, "step": "search_st')
+    torn = path.read_bytes()
+    fake = Fake()
+    with pytest.raises(NeedsPerson):
+        go(data, state, fake)
+    assert fake.calls == []
+    code = _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake)
+    assert code == 2 and fake.calls == []
+    assert path.read_bytes() == torn
+    assert json.loads(capfd.readouterr().out)["searches"] == 0
+
+
+def test_an_unreadable_balance_exits_2_before_any_search(tree, state):
+    data = tree()
+    fake = Fake(balances=[None])
+    with pytest.raises(NeedsPerson):
+        go(data, state, fake)
+    assert fake.searches == [] and not (data / record.FILE).exists()
+
+
+def test_data_that_does_not_build_exits_2_before_any_search(tree, state):
+    data = tree()
+    (data / "registry" / "source-terms.json").write_text("not json")
+    fake = Fake()
+    with pytest.raises(NeedsPerson):
+        go(data, state, fake)
+    assert fake.searches == [] and not (data / record.FILE).exists()
+
+
+# ── order ─────────────────────────────────────────────────────────────────────────────
+
+RUNG_A = Rung("model_page", "lab_documentation", '"{name}"')
+RUNG_B = Rung("api_reference", "lab_documentation", '"{name}" api')
+RUNG_C = Rung("release_post", "lab_announcement", '"{name}" release')
+
+
+def _config():
+    facts = {"f.one": FactScope("f.one", True, False, ("release_post", "model_page")),
+             "f.two": FactScope("f.two", True, False, ("api_reference", "model_page"))}
+    return Config(rungs={r.id: r for r in (RUNG_A, RUNG_B, RUNG_C)}, discovery='"{name}" {lab}',
+                  facts=facts, skip=frozenset(), shared_hosts={}, never_paths=())
+
+
+def _placed(model, *missing, facet="f.one", state_="to_search"):
+    return Placed(Item(model, model.split("/")[0], facet, "none", None), state_, None,
+                  tuple(missing) if state_ == "to_search" else ())
+
+
+def _done(model, rung, day):
+    return {"schema": 1, "step": "search_done", "at": f"{day}T10:00:00Z", "run": "r",
+            "search": f"{model}-{rung}", "model": model, "rung": rung, "addresses": [],
+            "dropped": 0, "credits": SEARCH_CHARGE}
+
+
+def test_labs_take_turns():
+    placed = [_placed(m, "model_page") for m in
+              ("acme/a", "acme/b", "acme/c", "other/x", "other/y", "zeta/q")]
+    got = order(placed, config=_config(), lines=(), today=NOW.date())
+    assert [m for m, _ in got] == ["acme/a", "other/x", "zeta/q", "acme/b", "other/y", "acme/c"]
+
+
+def test_labs_take_turns_in_a_run(tree, state):
+    data = tree([("acme/widget-1b", "Widget 1B", "src-acme-docs"),
+                 ("acme/widget-2b", "Widget 2B", "src-acme-docs"),
+                 ("other/gadget-1b", "Gadget 1B", "src-other-docs")])
+    go(data, state, Fake())
+    models = [x["model"] for x in lines(data) if x["step"] == "search_started"]
+    seen = list(dict.fromkeys(models))
+    assert seen == ["acme/widget-1b", "other/gadget-1b", "acme/widget-2b"]
+
+
+def test_inside_a_lab_the_longest_unsearched_model_comes_first():
+    old = (NOW.date() - timedelta(days=SEARCH_MAX_AGE_DAYS + 30)).isoformat()
+    older = (NOW.date() - timedelta(days=SEARCH_MAX_AGE_DAYS + 60)).isoformat()
+    lines_ = [{**_done("acme/a", "model_page", old), "step": "search_started", "query": '"q"',
+               "charged": SEARCH_CHARGE},
+              {**_done("acme/b", "model_page", older), "step": "search_started", "query": '"q"',
+               "charged": SEARCH_CHARGE}]
+    for row in lines_:
+        del row["addresses"], row["dropped"], row["credits"]
+    # Discovery stands for all three, so each model's one rung to search is the model page.
+    lines_ += [_done(m, DISCOVERY, "2026-12-01") for m in ("acme/a", "acme/b", "acme/c")]
+    placed = [_placed("acme/a", "model_page"), _placed("acme/b", "model_page"),
+              _placed("acme/c", "model_page")]
+    got = [m for m, _ in order(placed, config=_config(), lines=lines_, today=NOW.date())]
+    assert got == ["acme/c", "acme/b", "acme/a"]
+
+
+def test_a_models_rungs_are_the_union_in_config_order_with_discovery_last():
+    placed = [_placed("acme/a", "release_post", "model_page", facet="f.one"),
+              _placed("acme/a", "api_reference", "model_page", facet="f.two")]
+    assert order(placed, config=_config(), lines=(), today=NOW.date()) == (
+        ("acme/a", ("model_page", "api_reference", "release_post", DISCOVERY)),)
+
+
+def test_a_model_with_nothing_to_search_and_discovery_covered_is_left_out():
+    placed = [_placed("acme/a", state_="resting"), _placed("acme/b", state_="blocked")]
+    lines_ = [_done("acme/a", DISCOVERY, "2026-12-01")]
+    assert order(placed, config=_config(), lines=lines_, today=NOW.date()) == (
+        ("acme/b", (DISCOVERY,)),)
+
+
+def test_no_rung_is_searched_twice_for_a_model_in_a_run(tree, state):
+    data = tree(acme(2))
+    go(data, state, Fake())
+    pairs = [(x["model"], x["rung"]) for x in lines(data) if x["step"] == "search_started"]
+    assert len(pairs) == len(set(pairs)) == 2 * PER_MODEL
+
+
+# ── locations and what a search finds ─────────────────────────────────────────────────
+
+def test_a_lab_with_no_location_gets_only_the_discovery_search(tree, state):
+    data = tree([("nolab/thing-1", "Thing 1", "src-acme-docs"),
+                 ("other/gadget-1b", "Gadget 1B", "src-other-docs")])
+    fake = Fake()
+    go(data, state, fake)
+    got = [x for x in lines(data) if x["step"] == "search_started"]
+    assert sorted((x["model"], x["rung"]) for x in got) == [
+        ("nolab/thing-1", DISCOVERY), ("other/gadget-1b", DISCOVERY)]
+    assert not any("site:" in q for q in fake.searches)
+
+
+def test_a_result_outside_the_labs_locations_is_recorded_as_new_host_never_candidate(tree, state):
+    data = tree([(ACME, 'Widget "7B" site:evil.example', "src-acme-docs")])
+    fake = Fake(addresses=("https://evil.example/widget-7b",
+                           "https://docs.acme.example.evil.example/widget-7b", PAGE))
+    go(data, state, fake)
+    site_limited = fake.searches[0]
+    assert site_limited.startswith('"Widget 7B site:evil.example"')
+    assert site_limited.endswith(" site:docs.acme.example")
+    assert site_limited.count('"') == 2
+    for done in (x for x in lines(data) if x["step"] == "search_done"):
+        assert [(e["decision"], e["reason"]) for e in done["addresses"]] == [
+            ("skipped", "new_host"), ("skipped", "new_host"), ("candidate", None)]
+
+
+def test_a_result_on_the_labs_unclassed_host_is_judged_against_every_location(tree, state):
+    data = tree()
+    fake = Fake(addresses=("https://blog.acme.example/widget-7b",))
+    go(data, state, fake)
+    assert "blog.acme.example" not in fake.searches[0]
+    done = next(x for x in lines(data) if x["step"] == "search_done")
+    verdicts = [(e["decision"], e["reason"]) for e in done["addresses"]]
+    assert verdicts == [("skipped", "host_unclassed")]
+
+
+def test_an_address_the_record_refuses_ends_the_search_as_failed(tree, state):
+    data = tree()
+    fake = Fake(addresses=("https://a_b.example/widget-7b",))
+    summary = go(data, state, fake)
+    got = lines(data)
+    assert [x["step"] for x in got] == ["registered", "search_started", "search_failed", "run"]
+    assert got[2]["failure"] == "output" and summary.stopped == "search_failed"
+    assert summary.charged == SEARCH_CHARGE
+
+
+def test_nothing_written_holds_a_title_or_an_excerpt(tree, state, capfd):
+    data = tree()
+    fake = Fake()
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 0
+    out, err = capfd.readouterr()
+    written = (data / record.FILE).read_bytes()
+    assert len(fake.searches) == PER_MODEL
+    for text in (TITLE, EXCERPT):
+        assert text.encode() not in written
+        assert text not in out and text not in err
+
+
+# ── the registered line ───────────────────────────────────────────────────────────────
+
+def test_a_registered_line_is_written_again_once_older_than_the_search_age(tree, state):
+    data = tree()
+    stale = (NOW.date() - timedelta(days=SEARCH_MAX_AGE_DAYS + 1)).isoformat()
+    seed(data, line("registered", at=f"{stale}T08:00:00Z", model=ACME, addresses=[]))
+    go(data, state, Fake())
+    assert steps(data).count("registered") == 2
+
+
+def test_a_fresh_registered_line_is_not_written_again(tree, state):
+    data = tree()
+    seed(data, line("registered", model=ACME, addresses=[]))
+    go(data, state, Fake())
+    assert steps(data).count("registered") == 1
+
+
+# ── states in the summary ─────────────────────────────────────────────────────────────
+
+def test_the_summary_counts_every_item_by_its_state_at_the_end(tree, state):
+    data = tree()
+    dry = go(data, state, Fake(), dry_run=True)
+    assert set(dry.items) == set(STATES)
+    total = sum(dry.items.values())
+    assert dry.items["to_search"] == total > 0
+    summary = go(data, state, Fake())
+    assert set(summary.items) == set(STATES) and sum(summary.items.values()) == total
+    assert summary.items["to_search"] == 0 and summary.items["to_read"] == total
+    assert lines(data)[-1]["items"] == dict(summary.items)
+
+
+# ── dry run and the lock ──────────────────────────────────────────────────────────────
+
+def _files(root: Path) -> dict[str, tuple[int, str]]:
+    return {str(p.relative_to(root)): (p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest())
+            for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_a_dry_run_writes_nothing_and_calls_no_runner(tree, state, capfd):
+    data = tree()
+    before = _files(data)
+    fake = Fake()
+    summary = go(data, state, fake, dry_run=True)
+    assert fake.calls == [] and _files(data) == before
+    assert summary.searches == summary.charged == 0 and summary.stopped is None
+    err = capfd.readouterr().err
+    assert str(PER_MODEL) in err
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state), "--dry-run"],
+                 fake) == 0
+    assert fake.calls == [] and _files(data) == before
+    assert json.loads(capfd.readouterr().out)["searches"] == 0
+
+
+def test_a_run_leaves_nothing_behind_but_the_record(tree, state):
+    data = tree()
+    before = _files(data)
+    go(data, state, Fake())
+    after = _files(data)
+    assert set(after) - set(before) == {record.FILE}
+    assert {k: v for k, v in after.items() if k != record.FILE} == before
+    assert [p.name for p in state.iterdir()] == ["fill-loop.lock"]
+
+
+def test_the_lock_is_not_inherited_by_the_search_child(tree, state):
+    data = tree()
+    lock = (state / "fill-loop.lock").resolve()
+    held = []
+
+    def check():
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                target = os.readlink(f"/proc/self/fd/{fd}")
+            except OSError:
+                continue
+            if target == str(lock):
+                held.append(os.get_inheritable(int(fd)))
+
+    go(data, state, Fake(check=check))
+    assert held and not any(held)
+
+
+def test_a_second_run_while_the_lock_is_held_exits_4(tree, state, capfd):
+    data = tree()
+    state.mkdir()
+    fd = os.open(state / "fill-loop.lock", os.O_RDWR | os.O_CREAT)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fake = Fake()
+        with pytest.raises(Busy):
+            go(data, state, fake)
+        assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 4
+        assert fake.calls == [] and not (data / record.FILE).exists()
+        assert json.loads(capfd.readouterr().out.splitlines()[-1])["searches"] == 0
+    finally:
+        os.close(fd)
+
+
+def test_the_state_directory_may_not_be_inside_the_data(tree):
+    data = tree()
+    fake = Fake()
+    with pytest.raises(NeedsPerson):
+        go(data, data / "state", fake)
+    assert fake.calls == [] and not (data / "state").exists()
+
+
+# ── what a model's name or the config can do to a query ──────────────────────────────
+
+def test_a_name_that_cannot_be_made_safe_skips_the_model_and_needs_a_person(tree, state, capfd):
+    data = tree([("acme/widget-1b", '""', "src-acme-docs"),
+                 ("acme/widget-2b", "Widget 2B", "src-acme-docs")])
+    fake = Fake()
+    code = _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake)
+    assert code == 2
+    models = {x["model"] for x in lines(data) if x["step"] == "search_started"}
+    assert models == {"acme/widget-2b"} and steps(data)[-1] == "run"
+    err = capfd.readouterr().err
+    assert "widget" not in err and "acme" not in err
+
+
+def test_a_template_that_cannot_be_filled_stops_before_any_search(tree, state, monkeypatch):
+    data = tree()
+    real = run_module.load
+
+    def broken(root, registry):
+        return dataclasses.replace(real(root, registry), discovery='"{name}" {lab} {other}')
+
+    monkeypatch.setattr(run_module, "load", broken)
+    fake = Fake()
+    with pytest.raises(NeedsPerson):
+        go(data, state, fake)
+    assert fake.searches == [] and not (data / record.FILE).exists()
+
+
+# ── the balance after, and a failed search ────────────────────────────────────────────
+
+def test_a_failed_search_writes_the_run_line_and_exits_2(tree, state, capfd):
+    data = tree()
+    fake = Fake(fail_at=0)
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
+    got = lines(data)
+    assert [x["step"] for x in got] == ["registered", "search_started", "search_failed", "run"]
+    assert got[-1]["stopped"] == "search_failed" and got[-1]["charged"] == SEARCH_CHARGE
+    assert json.loads(capfd.readouterr().out)["stopped"] == "search_failed"
+
+
+def test_a_second_balance_read_that_fails_is_null_and_does_not_change_the_exit(tree, state):
+    data = tree()
+    fake = Fake(balances=[100_000, None])
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 0
+    assert lines(data)[-1]["balance_after"] is None
+
+
+# ── allowance ─────────────────────────────────────────────────────────────────────────
+
+def test_allowance_is_the_smallest_limit_and_names_the_first_that_binds():
+    assert allowance(100_000, 0) == (MAX_CREDITS_PER_RUN, None)
+    assert allowance(100_000, MAX_CREDITS_PER_MONTH - 10) == (10, None)
+    assert allowance(MIN_BALANCE + 6, 0) == (6, None)
+    assert allowance(MIN_BALANCE + 1, 0) == (1, "balance_floor")
+    assert allowance(MIN_BALANCE + 1, MAX_CREDITS_PER_MONTH) == (0, "credits_month")
+    assert allowance(MIN_BALANCE - 50, MAX_CREDITS_PER_MONTH + 50) == (0, "credits_month")
+    assert allowance(0, 0) == (0, "balance_floor")
+
+
+# ── the command ───────────────────────────────────────────────────────────────────────
+
+def _main(argv, fake):
+    """The command, with the module's runner replaced by ``fake`` for the call."""
+    saved = fill_main.cli_runner
+    fill_main.cli_runner = fake
+    try:
+        return fill_main.main(argv)
+    finally:
+        fill_main.cli_runner = saved
+
+
+def test_the_command_prints_one_json_line_with_the_summarys_keys(tree, state, capfd, monkeypatch):
+    data = tree()
+    real = run_module.work_items
+
+    def noisy(*args, **kwargs):
+        print("a module printing to stdout")
+        os.write(1, b"a module writing to descriptor 1\n")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(run_module, "work_items", noisy)
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], Fake()) == 0
+    out, err = capfd.readouterr()
+    assert out.count("\n") == 1
+    summary = json.loads(out)
+    assert set(summary) == {"run", "searches", "charged", "stopped", "items"}
+    assert set(summary["items"]) == set(STATES)
+    assert summary["searches"] == PER_MODEL
+    assert "a module printing" in err
+    for private in ("acme", "widget", "example", "site:", "http"):
+        assert private not in err.replace("a module printing to stdout", "").replace(
+            "a module writing to descriptor 1", "")
+
+
+def test_an_unexpected_error_exits_2_naming_only_its_type(tree, state, capfd, monkeypatch):
+    data = tree()
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("SECRET message text")
+
+    monkeypatch.setattr(run_module, "judge", boom)
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], Fake()) == 2
+    out, err = capfd.readouterr()
+    assert "RuntimeError" in err and "SECRET" not in err and "SECRET" not in out
+    assert len(err.strip().splitlines()) == 1
+    assert json.loads(out)["run"] is None
+
+
+def test_a_bad_argument_is_not_echoed(tree, capsys):
+    data = tree()
+    for argv in (["run", "--data-dir", str(data), "--SECRET-flag"],
+                 ["SECRET-command", "--data-dir", str(data)],
+                 ["run", "--data-dir", str(data), "--date", "SECRET-day"],
+                 ["worklist", "--data-dir", str(data), "--date", "SECRET-day"]):
+        with pytest.raises(SystemExit) as exc:
+            _main(argv, Fake())
+        assert exc.value.code == 2
+        out, err = capsys.readouterr()
+        assert "SECRET" not in out and "SECRET" not in err
+
+
+def test_the_default_state_directory_is_under_the_system_temp(tree, tmp_path, monkeypatch):
+    data = tree()
+    system_tmp = tmp_path / "system-tmp"
+    system_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(system_tmp))
+    assert _main(["run", "--data-dir", str(data)], Fake()) == 0
+    assert any(p.name == "fill-loop.lock" for p in system_tmp.rglob("*"))
+    assert not any(p.name == "fill-loop.lock" for p in data.rglob("*"))
+
+
+def test_the_worklist_prints_its_count_rows_and_items(tree, capfd):
+    data = tree()
+    fake = Fake()
+    assert _main(["worklist", "--data-dir", str(data), "--date", "2026-12-09"], fake) == 0
+    out = json.loads(capfd.readouterr().out)
+    assert set(out) == {"count", "rows", "items"}
+    assert set(out["rows"]) == set(ROWS) and sum(out["rows"].values()) == out["count"]
+    assert out["count"] == len(out["items"]) > 0
+    assert {item["model"] for item in out["items"]} == {ACME}
+    assert fake.calls == []
+
+
+def test_the_default_runner_is_never_used(tree, state):
+    """The autouse fixture is in force: a run left to its default runner fails."""
+    data = tree()
+    with pytest.raises(AssertionError, match="the real search tool was called"):
+        run_once(ENGINE, data, state, clock=Clock(), now=fixed_now())
+    with pytest.raises(AssertionError, match="the real search tool was called"):
+        fill_main.cli_runner(["firecrawl"], {}, 1)
+
