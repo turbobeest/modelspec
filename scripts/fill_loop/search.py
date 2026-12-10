@@ -62,17 +62,25 @@ def cli_runner(argv: Sequence[str], env: Mapping[str, str], timeout: int) -> tup
     if tool is None:
         raise SearchError("missing")
     with tempfile.TemporaryDirectory(prefix="fill-loop-") as workdir:
+        # SearchError is raised outside every except block: inside one, the caught exception would stay
+        # on __context__, and a TimeoutExpired holds the partial stdout.
+        child = None
         try:
             child = subprocess.Popen([tool, *argv[1:]], env=dict(env), cwd=workdir, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError:
-            raise SearchError("missing") from None
+            pass
+        if child is None:
+            raise SearchError("missing")
+        timed_out = False
+        stdout = b""
         try:
             stdout, _ = child.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            _kill_group(child)
-            raise SearchError("timeout") from None
+            timed_out = True
         _kill_group(child)
+        if timed_out:
+            raise SearchError("timeout")
     if len(stdout) > MAX_OUTPUT_BYTES:
         raise SearchError("output")
     return child.returncode, stdout
@@ -99,7 +107,8 @@ def _run(runner: Runner, argv: list[str], timeout: int) -> object:
     try:
         return json.loads(stdout.decode("utf-8"))
     except (ValueError, RecursionError):
-        raise SearchError("output") from None
+        pass  # raised below: the exception holds the whole output and must not become a __context__
+    raise SearchError("output")
 
 
 def _is_count(value: object) -> bool:

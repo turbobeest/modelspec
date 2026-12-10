@@ -289,3 +289,38 @@ def test_cli_runner_refuses_a_huge_stdout(tmp_path, monkeypatch):
     with pytest.raises(SearchError) as caught:
         cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 10)
     assert caught.value.kind == "output"
+
+
+PLANTED = "planted-title-words"
+
+
+def _assert_clean(error: SearchError) -> None:
+    import traceback
+
+    assert error.__context__ is None and error.__cause__ is None
+    shown = [str(error), repr(error), repr(error.args), "".join(traceback.format_exception(error))]
+    assert not any(PLANTED in text for text in shown)
+
+
+@pytest.mark.parametrize("stdout", [PLANTED.encode(), PLANTED.encode() + b"\xff\xfe"])
+def test_a_malformed_output_leaves_no_trace_of_itself_on_the_error(stdout):
+    for call in (lambda: search("acme widget-7b", Fake(stdout=stdout)), lambda: balance(Fake(stdout=stdout))):
+        with pytest.raises(SearchError) as caught:
+            call()
+        _assert_clean(caught.value)
+
+
+def test_a_timeout_after_partial_output_leaves_no_trace_of_it_on_the_error(tmp_path):
+    bin_dir, _ = _stub_path(tmp_path, f"#!/bin/sh\nprintf '{PLANTED}'\nsleep 30\n")
+    with pytest.raises(SearchError) as caught:
+        cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 1)
+    assert caught.value.kind == "timeout"
+    _assert_clean(caught.value)
+
+
+def test_a_tool_that_cannot_start_leaves_no_trace_on_the_error(tmp_path):
+    bin_dir, _ = _stub_path(tmp_path, f"#!/nonexistent/{PLANTED}\n")
+    with pytest.raises(SearchError) as caught:
+        cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 1)
+    assert caught.value.kind == "missing"
+    _assert_clean(caught.value)
