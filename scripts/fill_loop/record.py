@@ -79,6 +79,12 @@ def plain_address(value: object) -> bool:
         return False
 
 
+def plain_id(value: object) -> bool:
+    """Whether ``value`` is an id the record writes: 1 to 200 characters, no space and no
+    control character."""
+    return _is_text(value, _TOKEN)
+
+
 def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 

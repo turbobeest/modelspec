@@ -103,14 +103,25 @@ def _publishers(sources: Mapping[str, Source]) -> dict[str, set[str]]:
     return out
 
 
+def _shared(host: str, config: Config) -> str | None:
+    """The shared host that ``host`` is, or is a subdomain of (the longest such); None when it
+    is none. A subdomain takes its shared host's rules, so it is never a whole-host location."""
+    found = [shared for shared in config.shared_hosts
+             if host == shared or host.endswith("." + shared)]
+    return max(found, key=len) if found else None
+
+
 def _shared_prefix(read: _Address, config: Config) -> str | None:
     """The prefix a lab would own on a shared host for this address; None when the host
-    gives no lab a segment, the path has too few, or the first is never a lab's."""
-    n = config.shared_hosts[read.host]
+    gives no lab a segment, the path has too few, or the first is never a lab's or holds a
+    percent-escape (which could spell one that is)."""
+    shared = _shared(read.host, config)
+    n = config.shared_hosts[shared]
     segments = read.path.split("/")[1:1 + n]
     if not n or len(segments) != n or not all(segments):
         return None
-    if segments[0].lower() in config.not_lab_segments.get(read.host, frozenset()):
+    if "%" in segments[0] or segments[0].lower() in config.not_lab_segments.get(
+            shared, frozenset()):
         return None
     return "/" + "/".join(segments) + "/"
 
@@ -122,7 +133,7 @@ def _prefix_publishers(sources: Mapping[str, Source],
     out: dict[tuple[str, str], dict[str, set[str]]] = {}
     for row in sources.values():
         read = _read(str(row.url))
-        if read is None or read.host not in config.shared_hosts or not row.publisher:
+        if read is None or _shared(read.host, config) is None or not row.publisher:
             continue
         prefix = _shared_prefix(read, config)
         if prefix is not None:
@@ -147,7 +158,7 @@ def locations(sources: Mapping[str, Source], lab: str, config: Config) -> tuple[
         read = _read(str(row.url))
         if read is None:
             continue
-        if read.host in config.shared_hosts:
+        if _shared(read.host, config) is not None:
             prefix = _shared_prefix(read, config)
             if prefix is not None and not _unruled(prefixes[(read.host, prefix.lower())]):
                 found.add(Location(read.host, prefix))
@@ -159,7 +170,7 @@ def locations(sources: Mapping[str, Source], lab: str, config: Config) -> tuple[
 def unruled_hosts(sources: Mapping[str, Source], config: Config) -> tuple[str, ...]:
     """Hosts that rows of more than one publisher use and no shared-host rule names, sorted."""
     return tuple(sorted(host for host, publishers in _publishers(sources).items()
-                        if len(publishers) > 1 and host not in config.shared_hosts))
+                        if len(publishers) > 1 and _shared(host, config) is None))
 
 
 def unruled_prefixes(sources: Mapping[str, Source], config: Config) -> tuple[Location, ...]:
@@ -212,9 +223,11 @@ def _inside(read: _Address, loc: Location) -> bool:
 
 def _never(path: str, never_paths: Sequence[str]) -> bool:
     """Whether a path is one no lab authors, also when percent-encoded or re-cased (a false
-    skip is the safe side), or holds an encoded slash or backslash."""
+    skip is the safe side), or holds an encoded slash or backslash. A never-path ending in
+    ``/`` matches its segment as the path's last one too."""
     if _ENCODED_SEPARATOR.search(path):
         return True
+    path += "/"
     decoded = unquote(path).casefold()
     return any(never in path or never.casefold() in decoded for never in never_paths)
 

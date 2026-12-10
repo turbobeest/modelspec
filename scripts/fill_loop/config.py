@@ -8,6 +8,8 @@ with the first path segments on each that are never a lab's own.
 
 from __future__ import annotations
 
+import re
+import string
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +28,10 @@ _FACT = frozenset({"facet", "searched", "read", "ladder"})
 _SKIP = frozenset({"classes", "facets"})
 _HOST = frozenset({"host", "lab_segments"})
 _HOST_OPTIONAL = frozenset({"not_lab_segments"})
+# The rung ids that ``record.covered`` and the run give their own meaning.
+_RESERVED_RUNGS = ("registered", "discovery")
+# What a search engine reads as an operator: a template must not widen or narrow a search.
+_SEARCH_SYNTAX = re.compile(r"(?i:site:)|\bOR\b")
 
 
 class ConfigError(ValueError):
@@ -88,6 +94,20 @@ def _strings(errors: list[str], where: str, value: Any) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _template(errors: list[str], where: str, template: str, fields: frozenset[str]) -> None:
+    try:
+        parsed = list(string.Formatter().parse(template))
+    except ValueError:
+        errors.append(f"{where} is not a template")
+        return
+    if any(field is not None and (field not in fields or spec or conversion)
+           for _text, field, spec, conversion in parsed):
+        errors.append(f"{where} holds a field other than "
+                      + " and ".join(f"{{{name}}}" for name in sorted(fields, reverse=True)))
+    if _SEARCH_SYNTAX.search(template):
+        errors.append(f"{where} holds search syntax")
+
+
 def parse(raw: object, registry: Registry) -> Config:
     """Validate the file's parsed content against ``registry`` and return its config."""
     if not isinstance(raw, Mapping):
@@ -103,11 +123,19 @@ def parse(raw: object, registry: Registry) -> Config:
     if errors and not (_TOP <= raw.keys()):
         raise ConfigError("invalid " + PATH + ":\n  " + "\n  ".join(errors))
 
+    from scripts.fill_loop.record import plain_id
+
     rungs: dict[str, Rung] = {}
     for row in _rows(errors, raw, "rungs", _RUNG):
         rid, kind, query = row["id"], row["source_kind"], row["query"]
         if not isinstance(rid, str):
             errors.append("a rung's id is a string")
+            continue
+        if not plain_id(rid):
+            errors.append(f"rung {rid!r}: the id is not a plain id")
+            continue
+        if rid in _RESERVED_RUNGS:
+            errors.append(f"rung {rid}: the id is reserved")
             continue
         if rid in rungs:
             errors.append(f"rung {rid}: repeated")
@@ -118,11 +146,15 @@ def parse(raw: object, registry: Registry) -> Config:
         if not isinstance(query, str) or "{name}" not in query:
             errors.append(f"rung {rid}: query holds {{name}}")
             query = str(query)
+        else:
+            _template(errors, f"rung {rid}: query", query, frozenset({"name"}))
         rungs[rid] = Rung(rid, kind, query)
 
     discovery = raw["discovery"]
     if not isinstance(discovery, str) or "{name}" not in discovery or "{lab}" not in discovery:
         errors.append("discovery holds {name} and {lab}")
+    else:
+        _template(errors, "discovery", discovery, frozenset({"name", "lab"}))
 
     from api.classes import CLASS_BY_ID
 
@@ -137,6 +169,8 @@ def parse(raw: object, registry: Registry) -> Config:
             errors.append(f"fact {fid}: searched and read are true or false")
             continue
         ladder = _strings(errors, f"fact {fid}: ladder", row["ladder"])
+        for rung_id in sorted({r for r in ladder if ladder.count(r) > 1}):
+            errors.append(f"fact {fid}: ladder names rung {rung_id} twice")
         if read and not searched:
             errors.append(f"fact {fid}: read is true while searched is false")
         if searched and not ladder:

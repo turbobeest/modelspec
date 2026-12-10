@@ -168,6 +168,29 @@ def test_a_segment_that_is_never_a_labs_gives_no_location():
     assert unruled_prefixes(rows, HUB_RULES) == ()
 
 
+def test_a_first_segment_with_a_percent_escape_gives_no_location():
+    rows = {s.id: s for s in [
+        source("a", "https://hub.example/%64atasets/acme-x"),
+        source("b", "https://hub.example/ac%6De/widget-7b"),
+    ]}
+    assert locations(rows, "acme", HUB_RULES) == ()
+    assert unruled_prefixes(rows, HUB_RULES) == ()
+
+
+def test_a_subdomain_of_a_shared_host_is_shared():
+    rows = {s.id: s for s in [
+        source("a", "https://www.hub.example/acme/widget-7b"),
+        source("b", "https://www.hub.example/other/gadget-1b", publisher="other"),
+        source("c", "https://WWW.hub.example/datasets/acme/x"),
+    ]}
+    assert locations(rows, "acme", HUB_RULES) == (Location("www.hub.example", "/acme/"),)
+    assert unruled_hosts(rows, HUB_RULES) == ()
+    locs = locations(rows, "acme", HUB_RULES)
+    assert one("https://www.hub.example/other/fork", locs=locs, sources=rows).reason == "new_host"
+    assert one("https://www.hub.example/acme/widget-7b", locs=locs,
+               sources=rows).decision == "known"
+
+
 def test_a_prefix_two_named_publishers_give_is_nobodys():
     rows = {s.id: s for s in [
         source("a", "https://hub.example/shared/widget-7b"),
@@ -219,6 +242,16 @@ def test_the_shipped_shared_hosts():
         Location("raw.githubusercontent.com", "/acme/"))
     assert unruled_hosts(rows, config) == ()
     assert unruled_prefixes(rows, config) == ()
+
+
+def test_a_www_spelling_of_a_shipped_shared_host_is_not_a_whole_host():
+    config = cfg.load(ROOT, default())
+    rows = {"a": source("a", "https://www.github.com/acme/widget")}
+    locs = locations(rows, "acme", config)
+    assert locs == (Location("www.github.com", "/acme/"),)
+    (verdict,) = judge(["https://www.github.com/someone-else/fork"], locs=locs, sources=rows,
+                       classified=frozenset({"github.com"}), config=config, guard=GUARD)
+    assert (verdict.decision, verdict.reason) == ("skipped", "new_host")
 
 
 # ── the search words ──────────────────────────────────────────────────────────────
@@ -328,6 +361,17 @@ def test_judge(address, decision, reason):
 ])
 def test_each_rule_comes_before_the_next(address, reason):
     assert one(address).reason == reason
+
+
+@pytest.mark.parametrize("address", [
+    "https://hub.example/acme/w/blob",
+    "https://hub.example/acme/w/blob/",
+    "https://docs.acme.example/w/BLOB",
+    "https://hub.example/acme/w/%62lob",
+    "https://hub.example/acme/w/discussions",
+])
+def test_a_never_path_with_nothing_after_it_is_not_lab_authored(address):
+    assert (one(address).decision, one(address).reason) == ("skipped", "not_lab_authored")
 
 
 @pytest.mark.parametrize("address", [

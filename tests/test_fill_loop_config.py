@@ -142,6 +142,23 @@ def _repeat(key):
      "host huggingface.co: not_lab_segments is a list of path segments"),
     (lambda raw: _fact(raw, "model.context_window").update(facet="offering.price.input"),
      "fact offering.price.input: a searched fact's subject is model"),
+    (lambda raw: _fact(raw, "model.context_window").update(
+        ladder=["model_page", "api_reference", "model_page"]),
+     "fact model.context_window: ladder names rung model_page twice"),
+    (_set(["rungs", 0], "id", "registered"), "rung registered: the id is reserved"),
+    (_set(["rungs", 0], "id", "discovery"), "rung discovery: the id is reserved"),
+    (_set(["rungs", 0], "id", "two words"), "rung 'two words': the id is not a plain id"),
+    (_set(["rungs", 0], "id", ""), "rung '': the id is not a plain id"),
+    (_set(["rungs", 0], "query", '"{name}" {lab}'), "rung model_page: query holds a field"),
+    (_set(["rungs", 0], "query", '"{name}" {}'), "rung model_page: query holds a field"),
+    (_set(["rungs", 0], "query", '"{name}" "{name!r}"'), "rung model_page: query holds a field"),
+    (_set(["rungs", 0], "query", '"{name}" {'), "rung model_page: query is not a template"),
+    (_set(["rungs", 0], "query", '"{name}" site:acme.example'),
+     "rung model_page: query holds search syntax"),
+    (_set(["rungs", 0], "query", '"{name}" OR anything'),
+     "rung model_page: query holds search syntax"),
+    (_set([], "discovery", '"{name}" {lab} {other}'), "discovery holds a field"),
+    (_set([], "discovery", '"{name}" {lab} Site:acme.example'), "discovery holds search syntax"),
 ])
 def test_parse_refuses(edit, message):
     with pytest.raises(cfg.ConfigError, match=message.replace("{", r"\{").replace("}", r"\}")):
