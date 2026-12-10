@@ -181,7 +181,7 @@ Each place below shows the fact's label and the rule's sentence:
 - **Decisions.** A decision has no per-fact state today; a missing value is listed under `unknown_facets`. Facts that do not apply get their own list beside it, with their sentences, and never appear under unknown.
 - **Eliminations.** Today "unverified" is text added to the condition. "Not applicable" is added the same way, and the elimination also names the facts in a field of its own, so a program need not parse the text.
 - `PreferenceStatus` gains `not_applicable`. Objective contributions gain the label.
-- **Vocabulary.** Each fact lists the classes it does not apply to, with the sentence, so a client can know before asking.
+- **Vocabulary.** Each fact lists the classes it does not apply to, with the sentence, so a client can know before asking. Its coverage count leaves those models out (MODEL-649).
 - **Versions.** Decision contract 2.21 to 3.0; model comparison 1.3 to 2.0; registry schema 3 to 4. The bounded response moves 1.5 to 2.0, because `preference_status` widens there too. The card export schema does not change. The fields and texts as built are in `docs/decision-contract.md`, section "Facts that do not apply".
 - The schema file, the OpenAPI file, the MCP version file and the web fixtures are regenerated with the change, with change-log entries.
 - New guard: a test that fails when an output enum in the generated schema gains a value without a major bump. Today nothing catches a forgotten bump.

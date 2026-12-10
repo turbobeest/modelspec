@@ -153,3 +153,12 @@ describe("the empty-result panel on the page", () => {
     expect(within(panel).queryByRole("button", { name: /Type:/ })).not.toBeInTheDocument();
   });
 });
+
+it("says a fact applies to no model, never 'any of the 0 models' (MODEL-649)", () => {
+  // Synthetic: only the wording is under test.
+  const v = { ...realVocabulary, facets: realVocabulary.facets.map((f) =>
+    f.id === "model.fits_hardware" ? { ...f, known: 0, of: 0 } : f) };
+  expect(lineupCoverage(EMPTY_DECISIONS.q17, EMPTY_SPECS.q17, v)!.needed).toEqual([
+    "Fits hardware: nvidia rtx 4090 — does not apply to any model in the lineup",
+  ]);
+});

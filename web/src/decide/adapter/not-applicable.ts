@@ -10,3 +10,8 @@ export function noCreditLine(label: string): string {
 export function noWeightLine(): string {
   return "not applicable, so it earns nothing here";
 }
+
+/** A fact the vocabulary says applies to no model in the lineup (`of` is 0). */
+export function appliesToNoModelLine(): string {
+  return "does not apply to any model in the lineup";
+}

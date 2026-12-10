@@ -9,8 +9,9 @@ list of facets or benchmarks of its own:
   below), with its label, unit, subject, value type, the condition operators
   that type admits, whether it can be an objective, and how much of the
   snapshot's lineup knows it (``known`` of ``of``), with the values or the
-  range it takes there. A facet no lineup candidate knows is listed with
-  ``known: 0``; a client should not offer it. A facet whose lineup values
+  range it takes there. ``of`` leaves out the models the fact does not apply
+  to (MODEL-649), so it is 0 when the fact applies to no model in the lineup.
+  A facet no lineup candidate knows is listed with ``known: 0``; a client should not offer it. A facet whose lineup values
   ModelSpec measured adds ``measurement``: who measured, the method and its
   URL, the workloads, how many values, the smallest sample and the window
   (MODEL-212). An unmeasured facet has no ``measurement`` key. A fact the
@@ -67,7 +68,7 @@ from decision.contract import (
 )
 from decision.coverage import class_counts, estimate_models as _estimate_models, lineup as _lineup
 from decision.engine import decide
-from decision.fact_state import has_value
+from decision.fact_state import does_not_apply, has_value
 from decision.filter import _INDEPENDENT as INDEPENDENT_MEASURERS
 from decision.refinements import evidence_state as refinement_evidence_state
 from decision.templates import load_catalogue
@@ -183,8 +184,10 @@ def _facet_row(facet: Any, snapshot: Any, subjects: Iterable[str], unit_definiti
     subjects = list(subjects)
     values: list[Any] = []
     measured: list[Mapping[str, Any]] = []
+    applies = 0
     for cid in subjects:
         fact = snapshot.fact(cid, facet.id)
+        applies += not does_not_apply(fact.state)
         if has_value(fact.state) and fact.value is not None:
             values.append(fact.value)
             if fact.measurement is not None:
@@ -215,7 +218,7 @@ def _facet_row(facet: Any, snapshot: Any, subjects: Iterable[str], unit_definiti
         "risk": facet.risk,
         "computed_by": facet.computed_by,
         "known": len(values),
-        "of": len(subjects),
+        "of": applies,
     }
     if kind == "number":
         numbers = [n for n in map(_number, values) if n is not None]

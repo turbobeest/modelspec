@@ -2123,7 +2123,10 @@ it instead of carrying its own list of facets or benchmarks. Built by
   `between` for `facet in [low, high]`, `in` and `not in` for `facet in {…}`,
   `known`), whether it can be an `objective`, its `risk` and `computed_by`, and
   how much of the lineup knows it: `known` of `of` models or offerings, with
-  the `values` (and counts) or the `range` it takes there. Each value of an
+  the `values` (and counts) or the `range` it takes there. `of` counts the
+  models or offerings the fact applies to: a model whose class the fact does
+  not apply to is left out (MODEL-649), so `of` is 0 when the fact applies to
+  no model in the lineup. Each value of an
   enum or set facet carries the registry's plain `label` where
   `registry/facets.yaml` gives one (`value_labels`), so a client shows
   "Permitted with conditions", not `permitted_with_conditions`. A client offers
@@ -2291,8 +2294,9 @@ that used to be accepted is a major change; accepting more is not.
   step that set it aside still counts it under `may_qualify`, and the
   objective's step, present whenever the objective removed a row, can read
   `before` equal to `after`. No field, enum value or range changes, and with
-  no class rule in the registry no response changes. Bounded stays 2.0 and the
-  named comparison 2.0.
+  no class rule in the registry no response changes. In the vocabulary, a
+  facet's `of` leaves out the models the fact does not apply to;
+  `vocabulary_version` stays 1. Bounded stays 2.0 and the named comparison 2.0.
 - **3.0, MODEL-639:** A major for the `not_applicable` fact state: a fact that
   cannot exist for a model's class. `preference_status` gains the value
   `not_applicable`. Optional fields, each absent when empty: `not_applicable_facets`

@@ -8,6 +8,7 @@ import {
   renderContractCondition,
   valueWithUnit,
 } from "../adapter/condition-label";
+import { appliesToNoModelLine } from "../adapter/not-applicable";
 import { contractCondition } from "../adapter/view-model";
 import type { Cond, Spec } from "../engine/types";
 import { CLASS_OF_TYPE } from "./index";
@@ -120,6 +121,7 @@ function neededLine(
     if (row && row.models === 0) return `${label} — the lineup has no ${noun(row.id, 2)} yet`;
   }
   const known = v.facets.find((f) => f.id === facet);
+  if (known && known.of === 0) return `${label} — ${appliesToNoModelLine()}`;
   if (known && known.known === 0)
     return `${label} — not recorded for any of the ${known.of === undefined ? "lineup" : count(known.of, known.subject)} yet${mayText}`;
   if (facet && uncollectedFacets(decision).includes(facet))

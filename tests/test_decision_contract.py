@@ -1656,3 +1656,13 @@ def test_enum_baseline_writes_for_a_new_path_and_after_a_major_change(
     assert json.loads(target.read_text()) == now
     fresh = tmp_path / "none.json"
     assert _run_enum_baseline(monkeypatch, fresh) == 0 and fresh.is_file()
+
+
+def test_the_doc_says_what_the_vocabularys_of_counts() -> None:
+    section = " ".join(_doc_section("## The published vocabulary (MODEL-153)").split())
+    assert ("`of` counts the models or offerings the fact applies to: a model whose class the "
+            "fact does not apply to is left out (MODEL-649), so `of` is 0 when the fact applies "
+            "to no model in the lineup.") in section
+    log = " ".join(_doc_section("## Change log").split())
+    assert ("In the vocabulary, a facet's `of` leaves out the models the fact does not apply to; "
+            "`vocabulary_version` stays 1.") in log
