@@ -840,6 +840,24 @@ def test_a_known_class_row_on_an_excluded_source_is_not_refused_by_the_check(
     assert run(facet=NA_FACET).reason != "not_applicable"
 
 
+def test_a_class_row_whose_verdict_differs_under_the_two_settings_is_not_served(data, na_registry):
+    """Its only verdict is a retired method's (``retained-source-proof@1``): it verifies the row
+    with retirement off and is no verdict with it on, so one build serves the class and the other
+    does not. The gate reads it as served under neither statement."""
+    from decision.cited_change import VERIFICATION_LOG, stating_private
+    from tests.snapshot_records import verification
+
+    na_card(data, outcome=None)
+    proof = verification("fact", f"{SUBJECT}#model.class", value="vectoriser")
+    proof["method"] = "retained-source-proof@1"
+    proof["verifier"] = {**proof["verifier"], "method": "retained-source-proof@1"}
+    (data.root / VERIFICATION_LOG).parent.mkdir(parents=True, exist_ok=True)
+    (data.root / VERIFICATION_LOG).write_text(json.dumps(proof) + "\n")
+    assert run(facet=NA_FACET).reason != "not_applicable"
+    with stating_private(True):
+        assert run(facet=NA_FACET).reason != "not_applicable"
+
+
 @pytest.mark.parametrize("outcome", ["verified", "mismatch", None])
 def test_the_gate_refuses_exactly_when_the_build_derives_the_state(data, na_registry, outcome):
     """The same ``model.class`` row and ``model_type``, built and gated: the fact is derived not

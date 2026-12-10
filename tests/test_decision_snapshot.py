@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import gc
 import gzip
 import json
 import random
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -684,6 +685,45 @@ def test_a_card_cannot_author_not_applicable():
     with pytest.raises(SnapshotBuildError, match="unknown state"):
         build_snapshot(inputs(models=[model("lab/alpha", facts=facts)], offerings=[],
                               evidence=[]), registry=REGISTRY, as_of=AS_OF)
+
+
+def _refused_listing(row, at):
+    """A held listing of ``row`` as filed, resting on the gate's refusal line for it: the listing
+    and the raw refusal line (``SnapshotInputs.held``, ``cited_refusal_lines``)."""
+    from datetime import UTC, datetime
+
+    from decision.cited_change import fact_epoch
+    from decision.held_list import line
+    from decision.hold_evidence import refusal_line
+    from decision.model import fact_verification_value
+
+    subject, facet = row["subject"]["id"], row["facet"]
+    when = datetime.fromisoformat(at).replace(tzinfo=UTC)
+    bound = value_hash(fact_verification_value(row))
+    refusal = json.dumps(refusal_line(subject=subject, facet=facet, value_hash=bound,
+                                      reason="quarantined", epoch=fact_epoch(row),
+                                      source_id="src-lab-docs", fetched=False, at=when),
+                         sort_keys=True, ensure_ascii=False)
+    return line(subject=subject, facet=facet, value_hash=bound, reason="refused",
+                attempt_line=refusal, at=when), refusal
+
+
+def test_a_held_at_cutoff_row_cannot_author_not_applicable():
+    """A fact ruled after the build's cutoff, whose listing stands at it, is held without its
+    sources being read (MODEL-610); its state is still checked."""
+    row = fact("model", "lab/alpha", "model.context_window", None, state="not_applicable")
+    row["derivation"] = {"owner_ruling": {"ruled_at": (AS_OF + timedelta(days=1)).isoformat()}}
+    listing, refusal = _refused_listing(row, "2026-09-20T09:00:00")
+
+    def built(held):
+        return build_snapshot(inputs(models=[model("lab/alpha", facts=[row])], offerings=[],
+                                     evidence=[], held=held, cited_refusal_lines=[refusal]),
+                              registry=REGISTRY, as_of=AS_OF)
+
+    with pytest.raises(SnapshotBuildError, match="unknown state"):
+        built([listing])
+    # Unlisted, the later ruling withholds the row before its state is read.
+    assert built([]).content
 
 
 def test_an_offering_of_an_unknown_model_fails_loudly():
@@ -1579,6 +1619,17 @@ def test_a_rejected_row_is_served_not_applicable_and_its_rejection_kept(na_regis
     assert audit.rejected[(EMBED, TOOLS)] == reason
     assert audit.not_applicable_overrode == {TOOLS: 1}
     assert not [gap for gap in audit.gaps if gap.subject == EMBED and gap.facet == TOOLS]
+
+
+def test_a_held_listed_row_on_a_pair_is_served_not_applicable_and_counted(na_registry):
+    row = _tools("not_disclosed")
+    listing, refusal = _refused_listing(row, "2026-09-20T09:00:00")
+    listed = dataclasses.replace(_na_inputs(row), held=[listing], cited_refusal_lines=[refusal])
+    audit = snap.audit_build(listed, registry=na_registry, premier=["lab/alpha", EMBED],
+                             as_of=AS_OF, guard=None)
+    assert _index(audit.snapshot).fact(EMBED, TOOLS) == NOT_APPLICABLE
+    assert audit.rejected[(EMBED, TOOLS)] == snap.HELD_LISTED
+    assert audit.not_applicable_overrode == {TOOLS: 1}
 
 
 @pytest.mark.parametrize("class_state", ["known", None])
