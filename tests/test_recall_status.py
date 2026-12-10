@@ -98,13 +98,19 @@ def test_the_recall_job_takes_its_runner_from_one_variable_and_falls_back_to_the
     assert "secrets." not in text
 
 
-def test_the_broader_data_tests_run_in_parallel_one_file_to_a_worker() -> None:
+def test_the_broader_data_tests_run_on_two_workers_with_each_file_kept_whole() -> None:
     # This step is most of the job's time. Run one file after another it sits close to the
     # job's time limit; a run that passes it is cancelled, which reads as a failed check.
+    # Two workers is the number that was measured; more would multiply the large fixtures
+    # each worker builds on a runner with little memory.
     step = next(s for s in _jobs()["recall"]["steps"] if s["name"] == "Run broader data tests")
-    command = step["run"].splitlines()[0]
-    assert command.startswith("python -m pytest -q -n auto --dist loadfile ")
+    lines = step["run"].splitlines()
+    assert lines[0] == "python -m pytest -q -n 2 --dist loadfile .github/scripts/tests \"
     assert step["run"].count("pytest") == 1
+    # Nothing may swallow a failure: the last test line ends the command, and the next
+    # line is the owner-rulings check.
+    assert "||" not in step["run"] and "continue-on-error" not in step
+    assert lines[-1] == "python .github/scripts/check_owner_rulings.py --root ."
 
 
 def test_only_the_status_jobs_hold_statuses_write_and_nothing_else() -> None:
