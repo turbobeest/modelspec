@@ -1478,10 +1478,11 @@ def test_the_doc_says_the_objective_removes_a_row_wherever_the_hard_conditions_l
     assert ("a model the fact does not apply to is removed, whether the hard conditions kept its "
             "row or left it unknown (MODEL-649).") in design
     assert "is open (MODEL-649)" not in design
-    assert ("If the hard conditions kept rows and that removes every one of them, or they kept "
-            "none and that removes every row they had set aside, the decision is `no_feasible` "
-            "and says the objective applies to none of them, unless removing a hard condition "
-            "admits a row the objective can rank; `relax` then names that condition.") in design
+    assert ("If the hard conditions kept rows and that removes every one of them, the decision is "
+            "`no_feasible` and says the objective applies to none of them. If they kept none and "
+            "that removes every row they had set aside, it says the same, unless removing a hard "
+            "condition admits a row the objective can rank; `relax` then names that "
+            "condition.") in design
     assert "If that removes every row the hard conditions kept" not in design
 
 
