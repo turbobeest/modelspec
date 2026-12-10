@@ -1,12 +1,14 @@
-"""python -m scripts.fill_loop worklist|run|digest --data-dir D [--state-dir S] [--dry-run]
-[--date DAY] [--out FILE]
+"""python -m scripts.fill_loop worklist|run|digest --data-dir D, then each command's options.
 
-``worklist`` prints the work list as one JSON line; it names models, so it is private.
-``run`` makes one bounded run and prints its summary as one JSON line. Exit 0: done, a stop on
-a limit and nothing to do included; 2: a person is needed; 4: another run holds the lock.
-``digest`` writes the weekly page to ``--out``, a 0600 file outside the engine and the data,
-and prints the items' counts by state as one JSON line; it searches nothing and writes no
-record.
+``worklist [--date DAY]`` prints the work list as one JSON line; it names models, so it is
+private.
+``run --state-dir S [--dry-run]`` makes one bounded run and prints its summary as one JSON
+line. ``--state-dir`` is required and holds the lock: a directory of the caller's that no one
+else may write, made 0700 when absent. Exit 0: done, a stop on a limit and nothing to do
+included; 2: a person is needed; 4: another run holds the lock.
+``digest --out FILE [--date DAY]`` writes the weekly page to ``--out``, a 0600 file outside
+the engine and the data, and prints the items' counts by state as one JSON line; it searches
+nothing and writes no record.
 """
 
 from __future__ import annotations
@@ -51,6 +53,10 @@ def _stdout_to_stderr() -> Iterator[None]:
         with redirect_stdout(sys.stderr):
             yield
     finally:
+        # A stream a module kept from before holds text for descriptor 1 in its buffer: it
+        # must leave while descriptor 1 is still stderr.
+        with suppress(Exception):
+            sys.stdout.flush()
         with suppress(Exception):
             sys.stderr.flush()
         os.dup2(saved, 1)
@@ -93,10 +99,9 @@ def _worklist(args) -> int:
 
 
 def _run(args) -> int:
-    state = args.state_dir or Path(tempfile.gettempdir()) / "modelspec-fill-loop"
     try:
         with _stdout_to_stderr():
-            summary = run_once(ENGINE, args.data_dir, state, runner=cli_runner,
+            summary = run_once(ENGINE, args.data_dir, args.state_dir, runner=cli_runner,
                                dry_run=args.dry_run)
     except Busy:
         say("another run holds the lock")
@@ -163,8 +168,8 @@ def main(argv: list[str] | None = None) -> int:
                           help="the build's as-of day (default: today, UTC)")
     run = commands.add_parser("run", help="make one bounded run")
     run.add_argument("--data-dir", type=Path, required=True)
-    run.add_argument("--state-dir", type=Path,
-                     help="where the lock lives (default: a directory under the system temp)")
+    run.add_argument("--state-dir", type=Path, required=True,
+                     help="where the lock lives: a directory only this user may write")
     run.add_argument("--dry-run", action="store_true", help="search nothing, write nothing")
     page = commands.add_parser("digest", help="write the weekly page")
     page.add_argument("--data-dir", type=Path, required=True)

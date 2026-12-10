@@ -756,7 +756,7 @@ def test_the_lock_is_not_inherited_by_the_search_child(tree, state):
 
 def test_a_second_run_while_the_lock_is_held_exits_4(tree, state, capfd):
     data = tree()
-    state.mkdir()
+    state.mkdir(mode=0o700)
     fd = os.open(state / "fill-loop.lock", os.O_RDWR | os.O_CREAT)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -848,6 +848,14 @@ def test_allowance_is_the_smallest_limit_and_names_the_first_that_binds():
 
 # ── the command ───────────────────────────────────────────────────────────────────────
 
+NO_RECORD = "fill loop: no record file: the month's charge starts at 0"
+
+
+def _said(err: str) -> list[str]:
+    """The lines on stderr, less the one that says the record file is absent."""
+    return [x for x in err.strip().splitlines() if x != NO_RECORD]
+
+
 def _main(argv, fake):
     """The command, with the module's runner replaced by ``fake`` for the call."""
     saved = fill_main.cli_runner
@@ -891,7 +899,7 @@ def test_an_unexpected_error_exits_2_naming_only_its_type(tree, state, capfd, mo
     assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], Fake()) == 2
     out, err = capfd.readouterr()
     assert "RuntimeError" in err and "SECRET" not in err and "SECRET" not in out
-    assert len(err.strip().splitlines()) == 1
+    assert len(_said(err)) == 1
     printed = json.loads(out)
     assert printed["searches"] == 1 and printed["charged"] == SEARCH_CHARGE
     got = lines(data)
@@ -1013,7 +1021,7 @@ def test_any_other_exit_from_inside_the_run_is_exit_2(tree, state, capfd, raised
         pytest.fail(f"{type(escaped).__name__} left main")
     assert code == 2
     err = capfd.readouterr().err
-    assert len(err.strip().splitlines()) == 1 and type(raised).__name__ in err
+    assert len(_said(err)) == 1 and type(raised).__name__ in err
     assert "Traceback" not in err
 
 
@@ -1051,14 +1059,107 @@ def test_a_bad_argument_is_not_echoed(tree, capsys):
         assert "SECRET" not in out and "SECRET" not in err
 
 
-def test_the_default_state_directory_is_under_the_system_temp(tree, tmp_path, monkeypatch):
+@pytest.mark.parametrize("dry", [False, True], ids=["run", "dry-run"])
+def test_a_run_needs_a_state_directory(tree, tmp_path, monkeypatch, capsys, dry):
     data = tree()
     system_tmp = tmp_path / "system-tmp"
     system_tmp.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(system_tmp))
-    assert _main(["run", "--data-dir", str(data)], Fake()) == 0
-    assert any(p.name == "fill-loop.lock" for p in system_tmp.rglob("*"))
-    assert not any(p.name == "fill-loop.lock" for p in data.rglob("*"))
+    fake = Fake()
+    with pytest.raises(SystemExit) as exc:
+        _main(["run", "--data-dir", str(data), *(["--dry-run"] if dry else [])], fake)
+    assert exc.value.code == 2
+    assert fake.calls == [] and not (data / record.FILE).exists()
+    assert list(system_tmp.iterdir()) == []
+
+
+def test_a_state_directory_it_creates_is_the_callers_alone(tree, state):
+    data = tree()
+    go(data, state, Fake(), dry_run=True)
+    assert state.stat().st_mode & 0o777 == 0o700
+    assert (state / run_module.LOCK).stat().st_mode & 0o777 == 0o600
+
+
+def _symlinked(state: Path, monkeypatch) -> None:
+    real = state.parent / "real-state"
+    real.mkdir(mode=0o700)
+    state.symlink_to(real)
+
+
+def _a_file(state: Path, monkeypatch) -> None:
+    state.write_text("")
+
+
+def _mode(mode: int):
+    def make(state: Path, monkeypatch) -> None:
+        state.mkdir(mode=0o700)
+        state.chmod(mode)
+    return make
+
+
+def _someone_elses(state: Path, monkeypatch) -> None:
+    state.mkdir(mode=0o700)
+    real = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: real + 1)
+
+
+@pytest.mark.parametrize("make", [_symlinked, _a_file, _mode(0o770), _mode(0o702),
+                                  _mode(0o1777), _someone_elses],
+                         ids=["symlink", "file", "group-writable", "other-writable",
+                              "shared-temp", "not-owned"])
+def test_a_state_directory_that_is_not_the_callers_alone_is_refused(tree, state, capfd,
+                                                                     monkeypatch, make):
+    data = tree()
+    make(state, monkeypatch)
+    fake = Fake()
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
+    with pytest.raises(NeedsPerson):
+        go(data, state, fake, dry_run=True)
+    assert fake.calls == [] and not (data / record.FILE).exists()
+    err = capfd.readouterr().err
+    assert "needs a person: the state directory" in err and len(err.strip().splitlines()) == 1
+    assert not any(p.name == run_module.LOCK for p in state.parent.rglob("*"))
+
+
+def test_a_lock_file_that_is_a_symbolic_link_is_refused(tree, state, capfd):
+    data = tree()
+    state.mkdir(mode=0o700)
+    target = state.parent / "elsewhere"
+    target.write_text("")
+    (state / run_module.LOCK).symlink_to(target)
+    fake = Fake()
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
+    assert fake.calls == [] and not (data / record.FILE).exists()
+    assert "needs a person: the lock file is a symbolic link" in capfd.readouterr().err
+    assert target.read_text() == ""
+
+
+def test_text_a_module_kept_for_stdout_reaches_stderr_not_stdout():
+    import subprocess
+    import sys
+
+    code = ("import sys\n"
+            "from scripts.fill_loop.__main__ import _emit, _stdout_to_stderr\n"
+            "held = sys.stdout\n"
+            "with _stdout_to_stderr():\n"
+            "    held.write('text a module wrote to the stream it kept\\n')\n"
+            "sys.exit(_emit({'run': None}, 0))\n")
+    child = subprocess.run([sys.executable, "-c", code], cwd=ENGINE, capture_output=True,
+                           timeout=60,
+                           env={**os.environ, "PYTHONPATH": str(ENGINE),
+                                "PYTHONDONTWRITEBYTECODE": "1"})
+    assert child.returncode == 0
+    assert child.stdout.decode().splitlines() == ['{"run": null}']
+    assert "text a module wrote to the stream it kept" in child.stderr.decode()
+
+
+def test_a_run_says_when_the_record_is_absent(tree, state, capfd):
+    data = tree()
+    go(data, state, Fake(), dry_run=True)
+    assert NO_RECORD in capfd.readouterr().err.splitlines()
+    seed(data, started())
+    go(data, state, Fake(), dry_run=True)
+    assert "no record file" not in capfd.readouterr().err
 
 
 def test_the_worklist_prints_its_count_rows_and_items(tree, capfd):

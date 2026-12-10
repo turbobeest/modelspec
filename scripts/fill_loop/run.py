@@ -17,6 +17,7 @@ import dataclasses
 import fcntl
 import os
 import secrets
+import stat
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -245,12 +246,36 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _own_directory(state_dir: Path) -> None:
+    """Make ``state_dir`` 0700 when it is absent. Raises ``NeedsPerson`` when it is a symbolic
+    link, is not a directory, is not the caller's or may be written by group or others: another
+    user could then hold the lock or replace the lock file."""
+    if not os.path.lexists(state_dir):
+        state_dir.parent.mkdir(parents=True, exist_ok=True)
+        with suppress(FileExistsError):
+            state_dir.mkdir(mode=0o700)
+    found = os.lstat(state_dir)
+    if stat.S_ISLNK(found.st_mode):
+        raise NeedsPerson("the state directory is a symbolic link")
+    if not stat.S_ISDIR(found.st_mode):
+        raise NeedsPerson("the state directory is not a directory")
+    if found.st_uid != os.geteuid():
+        raise NeedsPerson("the state directory is not owned by this user")
+    if found.st_mode & 0o022:
+        raise NeedsPerson("the state directory may be written by group or others")
+
+
 @contextmanager
 def _lock(state_dir: Path) -> Iterator[None]:
-    """A non-blocking ``flock`` on the state directory's lock file. The descriptor is closed on
-    exec, so no child holds it."""
-    state_dir.mkdir(parents=True, exist_ok=True)
-    fd = os.open(state_dir / LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    """A non-blocking ``flock`` on the state directory's lock file, opened without following a
+    symbolic link and created 0600. The descriptor is closed on exec, so no child holds it."""
+    try:
+        fd = os.open(state_dir / LOCK,
+                     os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        if (state_dir / LOCK).is_symlink():
+            raise NeedsPerson("the lock file is a symbolic link") from None
+        raise
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -281,14 +306,20 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
     begun = now().astimezone(UTC)
     today, month = begun.date(), begun.strftime("%Y-%m")
     run = secrets.token_hex(8)
-    data, state_dir = Path(data).resolve(), Path(state_dir).resolve()
+    data = Path(data).resolve()
+    if Path(state_dir).is_symlink():
+        raise NeedsPerson("the state directory is a symbolic link")
+    state_dir = Path(state_dir).resolve()
     if state_dir.is_relative_to(data):
         raise NeedsPerson("the state directory is inside the data directory")
+    _own_directory(state_dir)
     with _lock(state_dir):
         try:
             lines = record.read(data)
         except record.RecordError as err:
             raise NeedsPerson(f"the record cannot be read: {err}") from None
+        if not lines and not (data / record.FILE).exists():
+            say("no record file: the month's charge starts at 0")
         balance_before = 0
         if not dry_run:
             try:
