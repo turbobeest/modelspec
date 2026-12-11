@@ -1,6 +1,6 @@
 # Design: proof of a value
 
-Status: adopted on 2026-12-09 (MODEL-646). It is being built in phases, the steps of section 10. Phase 1 (step 1) is built: the registry holds the rules as data, and nothing outside the loader and its tests reads them. Everything else in this document is designed and not built yet. Section 13 says exactly what exists.
+Status: adopted on 2026-12-09 (MODEL-646). It is being built in phases, the steps of section 10. Phase 1 (step 1) is built: the registry holds the rules as data. Phase 2 (step 2) is built: the page as lines, and the code check, which nothing in the product calls yet; the cited read (`scripts/fresh_cited_read.py`) shares `fold`. Everything else in this document is designed and not built yet. Sections 13 and 14 say exactly what exists.
 
 It is the second of three designs. The first is `docs/design/not-applicable-state.md`. The third, still to come, covers where to look, when to stop looking and what to read next.
 
@@ -21,7 +21,7 @@ A trial filled "not disclosed" facts through the engine's two-reader gate. It sh
 - At most three attempts are allowed for one model and fact in an epoch, counted across every page (`MAX_ATTEMPTS`, `decision/cited_change.py`).
 - The gate keeps no copy of any page it reads.
 - No engine command writes a card fact after an agreement. A data change writes it by hand (`docs/handoff/README.md`).
-- Before this design's step 1, no mechanism held a convention that covers many facts; conventions were prose in `docs/handoff/README.md`. Step 1 added the registry records of section 9.2, and nothing outside the loader and its tests reads them.
+- Before this design's step 1, no mechanism held a convention that covers many facts; conventions were prose in `docs/handoff/README.md`. Step 1 added the registry records of section 9.2; since step 2 the code check of section 9.4 reads the proof blocks and the relations.
 
 ## 3. Decisions this design rests on
 
@@ -135,7 +135,7 @@ Not built yet (section 10, step 3): the convention sentences enter the `@2` prom
 
 ### 9.3 What the reader sees and answers
 
-Not built yet (section 10: the page as lines in step 2, the template in step 3).
+The page as lines is built (section 10, step 2; `decision/page_lines.py`, section 14). The template is not built yet (step 3).
 
 Template `cited-reader-prompt@2`. Template `cited-reader-prompt@1` stays exactly as it is.
 
@@ -147,23 +147,29 @@ Template `cited-reader-prompt@2`. Template `cited-reader-prompt@1` stays exactly
 
 ### 9.4 The code check
 
-Not built yet (section 10, step 2). The rule names it will implement are fixed now: `PROOF_TYPE_RULES` and `PROOF_CONVENTION_RULES` in `decision/registry.py`.
+Built in phase 2 (section 10, step 2; section 14 lists what exists). The check is `check_answer(answer, page, ctx, registry=None) -> Checked` in `decision/proof.py`. The page comes as numbered lines from `decision/page_lines.py`. Nothing in the product calls the check yet; phases 3 and 4 do. The rule names it implements are those of `PROOF_TYPE_RULES` and `PROOF_CONVENTION_RULES` in `decision/registry.py`.
 
-For each reader's answer, in order:
+For each reader's answer, in order; the first failure decides. An answer that is not well formed (a quote over 300 characters, more than two support lines, a value that is not JSON) is "no proof" before step 1.
 
-1. **Every span is on the page.** The quote and each support line must occur in the page as that reader was shown it, after folding case, spacing and typographic quotes (`fold` in `scripts/fresh_cited_read.py`). If not: "no proof".
-2. **The support is bound to the quote.** A header row must be the header of the same table, and the label is then read from the column the value sits in. A heading must be the nearest one above the quote. Anything else: "cannot tell".
-3. **The words are about the fact.** The quote, or the bound header cell, holds one of the fact's registered `labels`.
-4. **The words are about the model.** The quote, a support line or the page's title names the model by one of its names: its display name or the last part of its id. A span that names a different model and not this one is "no proof". No new field on a source is needed. The card has no alias list; one would be a later change of its own.
-5. **Code reads the value from the quote**, by the fact's rule and conventions:
-   - **Clauses.** A clause ends at `;`, at a comma followed by a space, or at the words "but", "while" or "whereas". In a sentence, a number counts for the fact only in a clause that names the fact.
-   - **Token counts** (`tokens@1`). A number printed in full is itself. An abbreviated count is the decimal multiple (R1). When both appear, the full number wins. Numbers with another unit are set aside. More than one candidate left: "cannot tell".
-   - **Yes/no features** (`yes_no@1`). "Yes" needs the feature named with no denial in the same clause; a thinking on/off parameter counts for effort controls (R3). "No" needs a denial of the feature in the same clause (R2). A complete capability list is not a route to "no" in version 1 (section 11).
-   - **Dates** (`date@1`). Exactly one full date; the year may come from a bound heading. For a release date the quote must also hold release wording, and the source must be registered as the lab's own (its publisher is the model's lab), never a cloud provider's or reseller's (R4).
-   - **Sets** (`set@1`). Each value needs one of its registered words in the quote, and the quote or its bound header must say input or output (`io`). A model-type label alone (`kind_labels`) is "cannot tell" until a convention covers it.
-6. **Sanity.** The value must fall in the fact's registered limits, a date may not be in the future, and registered relations must hold. A failure is a logged refusal with its reason. It does not lock the fact. It is cleared by a reviewed change to the registered limits, or the fact stays unfilled.
+1. **Every span is on the page.** The quote and each support line are matched against the page as that reader was shown it, after folding case, spacing, typographic quotes and dashes (`fold` in `decision/page_lines.py`). The quote is a whole line or a part of one line. It must start and end on a whole word or number: a quote that cuts a word, or starts or ends on the comma or point inside a number, is "no proof". A quote found on no line is "no proof". A quote found on two lines, or in two different cells of one table row, is "cannot tell". A support line must be a whole line of the page; else "no proof".
+2. **The support is bound to the quote.** A header row must be the header of the quote's own table, and a heading must be the nearest heading above the quote. A row of a table that has a header row needs that header in its support. Under a header the value is read from one column: in a comparison table (its header cells name models) this model's column; else the one column whose header cell holds a label of the fact, or the one cell the quote reaches besides the row's first, or the one cell it lies in. A quote on a header row, a header whose cells do not line up with the row, and a row where no one column can be told are "cannot tell". Anything else: "cannot tell".
+3. **The words are about the fact.** The quote, or the header cell over the value's column, holds one of the fact's registered `labels`. For a size, a label that is part of a rate or a price ("output tokens per minute") does not count. For a release date the quote itself must hold the release wording (R4). For effort controls a thinking switch phrase counts in a sentence that also names a request parameter (R3). Else: "no proof".
+4. **The words are about the model.** `Context.names` holds this model's names: its display name and its ids, as the caller lists them. `Context.others` holds the names of other models that may stand near it. A name matches whole, in folded text, longer names first.
+   - The quote's own line decides first, read whole with the header cell over the value's column. It passes when it names this model and no other. It is "no proof" when it names only another model, and "cannot tell" when it names both.
+   - When the line names no model, the place above decides: the nearest ancestor heading that names a model, else the page's title. Only that heading or the title, by itself, can name this model. The nearest line above in the quote's own section that names a model is read with it, and may only refuse.
+   - Another model is named by a name of `others`, or by this model's name run on into a longer one: a sibling's marker ("Pro" of "Widget 7B Pro"), a variant word ("Mini"), a version ("2.5"), or more joined to it ("Widget 7B+", "widget-7b:q4"). A name with a version that is in no list ("Gizmo 3") on the quote's own line names another model too. In a place above, this model's name followed by a word the check does not know ("Widget 7B Realtime") is another model's name.
+   - A word that points at another model without naming it ("successor", "flagship", "the enterprise plan"), or a contrast word before the name ("unlike", "than"), refuses the answer.
+   - More places are read only to refuse: the line above, the headings between, a heading that names another model over the section beside the quote's, a note below, a plan or region column; once the value is read, a one-cell row above the quote's row and, above a line or a row that itself names the model, a heading or a short lead-in, when one of them holds a word the check does not know; and another row or line that gives this model another value (after steps 5 and 6). Section 14 lists each rule.
+   - No new field on a source is needed. The card has no alias list; the caller passes the ids. An id with an owner ("acme/widget-7b") is this model's only when that whole id is one of the names.
+5. **Code reads the value**, by the fact's rule and conventions. The rule reads the quote's own words (under a header, those in the value's cell), then once more the wider text (the whole value cell, else the whole line or the cells the quote touches). The wider text may only refuse: another value there is "cannot tell", and a refusal there stands. A heading states no value. A rule returns a value only for text it knows whole: once its labels, its one value, this model's names and a short closed list of plain words are taken out, only marks may be left. Any other word is "cannot tell". Text beside, above and below the value may then refuse (section 14).
+   - **Clauses.** A clause ends at `;`, at a comma followed by a space, at the words "but", "while" or "whereas", and at the end of a sentence (`.`, `!` or `?` before a space or the end of the text). A cell's edge ends one too, except where the set rule reads a row whose header cell or first cell names the fact. For a token count a comma before a digit ends no clause, and for a set no comma does, so a list of numbers or of value words stays one clause. In prose a number or a value word counts for the fact only in a clause that names the fact; on a row whose header cell or first cell names the fact, every clause of the text read counts.
+   - **Token counts** (`tokens@1`). It reads the numbers in a clause that holds this fact's label, or on a row the value's cell when the header cell or the row's first cell holds the label. A number printed in full is itself. An abbreviated count is the decimal multiple (R1): 32K is 32,000. The full number wins when every abbreviation beside it agrees within 5% ("32K (32,768 tokens)" is 32,768). Set aside: a number with another unit ("8,192 characters"), a rate or a price, and a number in another size fact's clause. "Cannot tell": two different numbers, a bound or an estimate ("over", "about", "128K+"), a denied or retired number ("previously"), a note of scale apart from the number ("in thousands", "(K)", "x1000"), and a bare number from 1900 to 2100 with no token word after it, unless a colon or a cell edge stands between it and the label (it may be a year).
+   - **Yes/no features** (`yes_no@1`). A row is read as a row: the feature named in the header cell or the row's first cell, the value in the value's cell. Prose is read clause by clause, and a clause that only names the feature says nothing. "Yes" needs a value word ("yes", "supported", "available", a check mark) and no denial. "No" needs a denial bound to the feature ("not supported", "no", a cross) (R2). For effort controls, a request parameter that switches thinking, or two or more effort levels after the label, is a "yes" (R3); thinking that is always on, or a switch in a chat app, is no control. "Cannot tell": a dash, "n/a" or an empty value, wording about the future or about no effect, two denials, value words of both kinds, one effort level alone, and for effort controls a "no" from text that holds the word "none" (it may be a level). A complete capability list is not a route to "no" in version 1 (section 11).
+   - **Dates** (`date@1`). For a release date, only on a page whose publisher is the model's lab (`Context.lab_source`), never a cloud provider's or reseller's (R4); else "no proof". Exactly one full day, in a sentence that holds the release wording. A month and a day take the year of the bound heading, when that heading holds only a year and words such as "updates" or "changelog". "Cannot tell": two days, a day whose order cannot be told ("03/05/2026"), a denial or a plan beside the release wording ("not", "delayed", "will be"). "No proof": a month with no day, a day with no year, digits inside a version or an id.
+   - **Sets** (`set@1`). It reads value words, as whole words, in the clauses that hold an `io` word of this fact's direction, or in the value's cell under such a header. The value is the whole list, so it is read only from a statement of the list: a label, then ":", a cell edge, "is" or "are", then only value words ("Input modalities: text, image"); or a whole value cell under the fact's header. "Cannot tell": the other direction's words in the text, a value word in a clause with a denial or the future, a model-type phrase (`kind_labels`, such as "embedding model"), a verb before the values ("Accepts text and image input").
+6. **Sanity.** The value must fall in the fact's registered limits, a date may not be after `Context.today`, and registered relations must hold. A relation is held against the model's filed value of the other fact (`Context.related`); a filed value that is not a whole number fails it. The check writes and logs nothing; the gate that calls it (phase 4) logs a failure as a refusal with its reason. It does not lock the fact. It is cleared by a reviewed change to the registered limits, or the fact stays unfilled.
 
-A reader's result is `proved`, `silent` (a `null` quote with a `null` value) or `failed`. A failure's reason is `no_proof`, `cannot_tell` or `sanity`. Each is logged with its reason. Together they are the list from which the next conventions and binding rules are written. Version 1 will refuse some true values, by design.
+A reader's result is `proved`, `silent` (a `null` quote with a `null` value and no support) or `failed`. A failure's reason is `no_proof`, `cannot_tell` or `sanity`. The gate (phase 4) logs each with its reason. Together they are the list from which the next conventions and binding rules are written. Version 1 refuses some true values, by design (section 14).
 
 ### 9.5 Outcomes
 
@@ -251,12 +257,12 @@ Not built yet (section 10, step 3).
 
 - Blocks filed under `@1` keep validating through a version-aware path in `decision/held_list.py` and the other readers of the block shape (`decision/reconfirmation.py`, `decision/retained_correction.py`). A record keeps the epoch its own agreement reached, as today.
 - No old log line gains a key. New lines carry the new fields.
-- The deterministic readers in `decision/verify.py` are unchanged and still run first. Their helpers (`parse_quantity`, `_parse_date`, `_feature_state`) are reused by the code check.
+- The deterministic readers in `decision/verify.py` are unchanged and still run first. Their helpers (`parse_quantity`, `_parse_date`, `_feature_cell`, `_clause_state`, `EFFORT_LEVELS`, `name_matches`) are reused by the code check.
 
 ## 10. Order of work and tests
 
 1. Registry: the conventions, the proof blocks with their labels and limits, and the relation, with the test that ties registry and code rule names together. No behaviour change. **Built.**
-2. The page as lines, and the code check on those lines as a library with no reader attached, tested on a fixed corpus of invented page text built from the classes of mistake in section 1.
+2. The page as lines, and the code check on those lines as a library with no reader attached, tested on a fixed corpus of invented page text built from the classes of mistake in section 1. **Built** (section 14).
 3. Template `@2`, the attempt log fields and the version-aware block shape. Still no fact uses them.
 4. Two pull requests, in this order: first the gate outcomes of 9.5, the blocking rule and limits of 9.6, the confirmation step of 9.7 and the build's epoch test; then the engine writer of 9.9.
 5. An acceptance run outside public CI: the trial's facts are read again through the new gate on a scratch copy of the data, with the logs written to the copy. On the same copy it opens each type's epoch, builds, and counts the held listings that stop resolving (section 9.11).
@@ -303,7 +309,7 @@ Calls made while planning:
 6. A stale conflict is recorded by the gate (9.10).
 7. Agreed silence keeps today's effect (9.5).
 8. How a clause is cut (9.4).
-9. A model's names: its display name and the last part of its id (9.4).
+9. A model's names: its display name and the last part of its id. As built, the caller passes the names (section 9.4).
 10. The first label words and limits are in the registry (9.2).
 11. A reader that never answered is not a read (9.6).
 12. The build's message on an epoch-opening day stays counts only (10).
@@ -323,6 +329,142 @@ What exists now:
 - **The loader refuses**, with every problem reported in one error: an unknown key in a proof block, a convention, a ruling or a relation; `opens` below 2, or a block that is neither pending nor open with its epoch; a rule outside `PROOF_TYPE_RULES`, or one whose kind is not the fact's; `tokens@1` on a fact whose unit is not tokens; a `proof:` key with no value; a proof that names a convention that is not registered, or names one twice; a convention id registered twice, or a convention whose rule is outside `PROOF_CONVENTION_RULES`; a ruling by someone outside `OWNERS`, a ruling day that is not an ISO day; a ruling key that YAML reads as a boolean (a bare `on:`, `yes:` or `true:`), since the day's key is written `"on":`; empty `labels` or `io`; a set value with no words, or `values` that are not exactly the fact's allowed values; `minimum` not below `maximum`; a limit, `not_before`, `io`, `values` or `kind_labels` on a rule they do not belong to; a proof on a fact whose subject is not a model, or on an identity fact, a computed fact (one with `computed_by`) or a licence fact (an id starting `licence.`); a relation whose operator is not `<=` or whose two facts are not both `tokens@1` proofs, a relation of a fact to itself, or a relation written twice. No check compares with today's date.
 - **The registry holds** R1 to R4, the one relation and the ten proof blocks of section 9.2.
 - **All ten blocks are pending.** Each `opens` is its fact's `definition_version` plus one, so `proof_open` is false for each. No epoch has moved: `model.context_window` stays at definition version 2 and the other nine at 1.
-- **No response, schema or page changes.** Nothing outside the loader and its tests reads the three records. The definition each reader is shown is unchanged, and a test pins its hash for the ten facts. The generated schema and OpenAPI files are unchanged.
+- **No response, schema or page changes.** In phase 1 nothing outside the loader and its tests read the three records; the code check of phase 2 reads the proof blocks and the relations, and holds the convention ids in a table of its own (section 14). The definition each reader is shown is unchanged, and a test pins its hash for the ten facts. The generated schema and OpenAPI files are unchanged.
 
-Everything else in this document is not built yet.
+Section 14 says what phase 2 built. Everything else in this document is not built yet.
+
+## 14. As built: phase 2
+
+### What exists
+
+- **The page as lines** (`decision/page_lines.py`, standard library only). `page_lines(page_bytes)` gives a `PageLines`: the page's `title` apart, its `lines` in order, and whether it was `truncated`. A `Line` has a `kind`: `heading` (with its `level`), `header` (a table's header row), `row` (a table row) or `text`. A table line keeps its `cells`, joined by " | " in its `text`, and the index of its `table`. Hidden elements, scripts and styles are left out. Text that begins with a digit and follows a tag stands apart from a digit before the tag (G1). The title is the first `<title>` element outside every `svg` element (G6). `render(page)` is the text a reader is shown, cut at 90,000 characters (`MAX_PAGE_CHARS`). `fold` folds case, spacing, typographic quotes and dashes.
+- **The check** (`decision/proof.py`): `check_answer(answer, page, ctx, registry=None) -> Checked`. It writes and logs nothing. It raises `ValueError` for a caller's error and for nothing else: a `ctx` that is no `Context`; a `ctx.facet` that is not a registered fact with a proof block; `ctx.names` or `ctx.others` that is no tuple or list of non-empty strings; a `ctx.related` that is no mapping; a `ctx.today` that is no `date`, or is a `datetime`; a `page` that `page_lines` did not make. It never raises on a reader's answer or on the words of a page. Whether the block is open is the caller's question (`Registry.proof_open`). With no `registry` it reads the default one.
+- `Answer`: `quote` (words copied from one line, or `None`), `support` (a tuple of at most two whole lines: the quote's table header, the nearest heading above it), `value` (the reader's own reading; it never decides).
+- `Context`: `facet` (the fact's id); `names` (this model's display name and ids, for step 4); `others` (other models' names that may stand near it, for step 4); `lab_source` (the page's publisher is the model's lab, for R4); `related` (the model's filed values of related facts, for the relations); `today` (the only clock, for a date in the future); `keeps_copies` (the host lets us keep copies, for the hash); `heading` (the bound heading's text, from which a date takes its year; the check sets it and ignores a caller's value).
+- `Span`: `role` (`quote`, `header` or `heading`), `line` (its line number, counted from 1; the title is no line), `length` (of the folded quote, or of the whole folded support line), `sha256` (of the folded text, only when `keeps_copies` is exactly `True`, else `None`). No span and no field of a `Checked` holds the page's words.
+- `Checked`: `status`, `reason`, `check` (the check that failed), `rule` (the fact's rule, once step 3 has run), `value` (code's reading, `None` unless proved), `spans`.
+- `Rule`: `about(quote, header_cell, spec)` says the words are about the fact; `read(line, text, header_cell, spec, ctx)` gives a value, "cannot tell" or "no proof"; `refuses(text, spec)`, when the rule has one, says a text beside the value takes the plain reading away; `scale(text, spec)`, when the rule has one, asks only for a note of scale. `RULES` holds the four rules by id.
+
+### A result
+
+| `status` | `reason` | `check` |
+|---|---|---|
+| `proved` | `None` | `None` |
+| `silent` | `None` | `None` |
+| `failed` | `no_proof` or `cannot_tell` | `answer`, `on_page`, `bound`, `about_fact`, `about_model` or `read` |
+| `failed` | `sanity` | `range`, `future` or `relation` |
+
+`silent` needs a `null` quote, a `null` value and no support. A failure keeps the spans found before it, and its `value` is `None`.
+
+### The rules by id
+
+The code and its tests cite these ids. The step is the step of section 9.4 ("page": how the page becomes lines; "answer": before step 1; "after 6": once a value is proved; "corpus" and "tests": rules of the tests).
+
+| Id | Step | What it does |
+|---|---|---|
+| A4 | 1 | A quote that starts or ends inside a word or a number of its line is "no proof". |
+| A7 | 2 | When cells of the header row name models (a comparison table), the value is read from the one column whose header cell names this model and no other; with no such column, "no proof". |
+| A9 | answer | A reader's value nested deeper than 32 levels is no answer: "no proof". |
+| A10 | 5 | The quote proves the value by its own words; the wider text (its whole cell or line) is read again and may only refuse. |
+| A11 | 4 | This model's name run on into a sibling's marker, a variant word or a version names another model; a contrast word ("unlike", "than") within three words before the name is "cannot tell". |
+| A12 | 2 | Outside a comparison table the value's column is the one header cell with this fact's label, else the one cell the quote reaches besides the first, else the one cell it lies in; otherwise "cannot tell". |
+| A13 | 1 | A quote that starts or ends on the comma or point inside a number is "no proof". |
+| A15 | 4 | Two header cells that each name only this model: no column can be told, "cannot tell". |
+| A17 | 4 | This model's name joined to a letter, a digit or a joining mark ("widget-7b-x") is a longer name, another model's. |
+| A18 | 5 | The header cell over the value, the row's first cell and each other cell with no digit are asked whether they take the plain reading away (a note of scale, another unit, a qualifier): "cannot tell". |
+| A19 | 4 | A word that points at another model ("successor", "counterpart", "the larger model") in a place step 4 reads is "cannot tell"; a sibling's marker before a model noun ("the pro version") names the sibling. |
+| A20 | 4 | When the quote's line names no model, the place above decides: the nearest ancestor heading that names a model, else the title, read with the nearest line above that names one; a table with no header row whose first row names models is read as a comparison table. |
+| A21 | 1 | A span's hash is computed only when `keeps_copies` is exactly `True`. |
+| A22 | 4 | In one place, a word that points at another model outranks a sibling's name: "cannot tell". |
+| A23 | 4 | A line above never names this model: a pass needs the quote's own line, or the naming heading or title by itself. |
+| A24 | 5 | On a row with no value's column, every cell with no digit is asked A18's question, also a cell the quote touches. |
+| B1 | 5 | `tokens@1`: a number with another unit, a rate or a price is set aside; a bound, an estimate, a denied or retired number, two different numbers, or an abbreviation that disagrees with the full number by more than 5% is "cannot tell". |
+| B2 | 5 | `yes_no@1`: the longest label at the earliest place; a row read as a row; a cross or a bound denial is "no"; a dash, "n/a", the future, no effect or two denials is "cannot tell"; a thinking switch counts only beside a request parameter (R3); for a fact with R3, "none" is no denial (G5). |
+| B3 | 5 | `set@1`: value words, as whole words, only in a clause or a cell bound to this fact's direction; both directions, a denial or the future beside a value is "cannot tell". |
+| B4 | 5 | `date@1`: a day is never read inside a version, an id or a name; a denial or a plan beside the release wording is "cannot tell"; a month with no day is "no proof"; a year comes only from the bound heading. |
+| B5 | 5 | No rule raises: odd text, an empty line or a row with no cells gives a result. |
+| B7 | corpus | The first corpus file and its test: a wrong case is never proved, a true case proves exactly its value. |
+| B8 | 5 | A note of scale apart from the number ("in thousands", "(K)", "tokens K", "x1000") is "cannot tell"; a rate is no size. |
+| B10 | 5 | The gate: a rule returns a value only when, with the parts it knows taken out of the text, the header cell and the row's first cell, nothing but white space and marks is left; else "cannot tell". |
+| B11 | 5 | What each rule knows: its labels, exactly one value in a form it reads, this model's names, and a closed list of plain words (a few more in a header cell). |
+| B12 | 5 | Every rule's `refuses` is true for a text that holds a qualifier: a word of the future, of a retired value or of a kind of number ("planned", "deprecated", "estimated", "default"). |
+| B13 | tests | An unknown word put at the start, at the end or between two words of a text the tests prove refuses it. |
+| B14 | 3 | In prose a size needs a whole registered label: "context" alone is none. |
+| B15 | 5 | A text that opens with its verb ("Is streaming supported") states nothing; "support" alone is no "yes"; a heading states no value; a set is read only from a statement of the list; a thinking parameter is made only of known parts; "api" is known only in "to the api"; a number that may be a year needs a colon or a cell edge between the label and it. |
+| B16 | 5 | A heading longer than the limit gives no year; it is refused whole, never cut. |
+| B17 | 5 | A statement of a list: the first ":" or cell edge, else "is" or "are", parts the text; left of it only a label, plain words, this model's names and marks; right of it only value words, what parts them and marks. |
+| B18 | 5 | A "," after a number is a thousands comma only before three digits; a question turned round is left over, "cannot tell": a form of "is", "are", "was", "has" or "have" before "it" or "this", or before "the model" or one of this model's names with more after it ("Streaming is it supported", "Streaming is Widget 7B supported"); "2048-token" is a size. The two forms about the model are asked of the quote: where D21 or D25 reads another line or row, it is read without them, and "256,000 tokens is the Widget 7B context window." there is a second value. |
+| C0 | corpus | The second corpus file holds inputs that were run through the check to look for a wrong value that comes out proved; the corpus test reads both files and finds no id twice and no page that names a real host. |
+| C1 | 4 | Step 4's later readings may only refuse: a header cell with this model's name joined to more is no column of ours, and makes no other column ours. |
+| C2 | 4 | Those readings are asked only of an answer the earlier ones pass, so none changes an earlier refusal's reason; a word added to a list to keep a true page proved is named in the tests with that page. |
+| C7 | tests | The insertion test of B13 also reads the texts that the tests of B15 and B18 prove. |
+| D1 | 4 | Under a header whose first cell says what the rows are ("Model", "Plan", "Tier"), the row's first cell must name this model, else the row is another model's. |
+| D2 | 4 | A name-like run with a version ("Gizmo 3", "Widget 9X") on the quote's own line, outside every listed name, names another model. |
+| D3 | 4 | Another model's name counts also when joined to more or given as an id ("Gizmo 3-Mini", "acme/gizmo-3"). |
+| D4 | 4 | This model's name followed by a joining mark and more ("Widget 7B+", "widget-7b/mini"), or by a round, square or curly bracket that opens with a marker, a variant word or a version ("Widget 7B (Preview)") is another model's name. |
+| D5 | 4 | More words that point at another model: "flagship", "big brother", "follow-up", "newer model" and the like. |
+| D6 | 4 | A sibling's marker within three words before a model noun, or joined to it by a hyphen ("the pro and mini versions", "pro-tier"), names the sibling. |
+| D7 | 4 | A qualified noun (version, variant, edition, tier, plan) after a word that is not neutral ("the enterprise plan", "Larger variant") is "cannot tell". |
+| D8 | 4 | Read above the quote, only to refuse: the line above it or its table when no heading stands between, each heading between it and the naming place, and a line that names a model in the opening text of a section above. |
+| D9 | 4 | A note on the line directly below the quote's line or its table refuses when it points at another model, or says "only" and does not name this model. |
+| D10 | 5 | A note of scale or a multiplier ("in thousands", "K tokens", "x1000", "1K = 1,000 tokens") also refuses from other cells of the row and from the header row, caption, rows, heading and line around the table. |
+| D11 | 6 | A relation is held against a filed value only when it is a whole number; any other filed value fails the relation. |
+| D12 | 5 | A cell beside the value that denies ("no", "not", "none", "n/a", "unavailable", "disabled", "never") refuses, on a row with no header or under a header cell of status words. |
+| D13 | 5 | A row with no header over it is one statement: the rule reads every cell, so a word it does not know in another cell refuses. |
+| D14 | 5 | The first cell of the header row may hold only words that say what the rows are ("Model", "Feature", "Spec", "Limits"), this model's names and marks, with a slash between two such words; anything else ("Upcoming models", "Request") is "cannot tell". |
+| D15 | 5 | A cell under a notes or status column may hold only "preview", "beta", "GA", "available", "yes" and the like; anything else ("Broken", "1M in beta") is "cannot tell". |
+| D16 | 2 | Two header cells that hold this fact's label: nothing says which column is meant, "cannot tell". |
+| D17 | 5 | On a row with no header whose first cell holds the label, the value is read only from the second cell. |
+| D18 | 4 | An id with an owner ("acme/widget-7b") is this model's only when the whole id is one of its names; else it is another owner's copy, "cannot tell". |
+| D19 | 4 | In the lead line, the naming heading and the title, this model's name followed by a word the check does not know, or after a name-like word it does not know, is another model's name. |
+| D20 | 4 | In those places, the first word inside a round or square bracket right after the name, or the last word inside one right before it, is put to D19's test; a note such as "(128K context)" after the name passes. |
+| D21 | 5 | After the value is read, another row of the quote's table for the same model that gives another value: "cannot tell". A row is for the same model when its first cell names this model and no other, or reads as the first cell of the quote's row does, case, spacing and marks apart ("Context window*"); such a row is read as it stands and with the first cell of the quote's row in place of its own. In a table with no header row it is a row whose first cell reads the same. |
+| D22 | 4 | A cell under a column that says which plan, tier, region or build is meant, when it holds more than neutral words, and a heading or a short lead-in ending in a colon between the name and the quote that holds a word the check does not know: "cannot tell". G2 asks the same of what stands above a line that itself names the model. |
+| D24 | 4 | An id joined to more by a mark such as ":" ("widget-7b:q4", "tinker-lab:widget-7b") is another model's name, unless the whole form is one of the names. |
+| D25 | after 6 | After a value is proved, the check looks through the page's other lines and table rows for another value of this fact for this model: each one that may be quoted (shown whole to the reader, within the length of a quote) and may state the fact is checked as an answer of its own, where it stands on the page, a row with its table's header; one it finds is "cannot tell". A row that D21 refuses is one it finds: the rows of its table give its model two values, and one of them is not the quote's. |
+| E1 | 4 | When the header cell over the value names this model and the row's first cell is the fact's label, the corner cell names the columns, and that header cell names the model for D1. |
+| E2 | 5 | Under a header, D12 reads the cells whose header cell is empty or made of status words ("Supported", "Status", "Notes"); a "No" under another fact's column is that column's own value. |
+| E3 | 5 | The places D10 added are read for a note of scale; the caption, a one-cell row above and the heading above are also read, for every rule, for a word of the future or the past ("planned", "deprecated"). |
+| F1 | 5 | A scale word right after "per" or "/" is a rate's unit, not a note of scale ("$3 per million tokens"). |
+| F2 | 4 | Another model's name is not found inside a longer word: "Widget 7B Pro" is not in "Widget 7B provides". |
+| F3 | 4 | D19's lists hold section words ("overview", "specifications", "changelog") and plain verbs ("supports", "ships"); "at a glance" passes as one. |
+| F4 | 5 | The first header cell may also say "ID", "API" or "family" ("Model ID", "Model family"). |
+| G1 | page | Text that begins with a digit and follows a tag does not join a digit before the tag: a footnote mark set after a number (`128000<sup>1</sup>`) is no digit of it. The number as the tag joined it is on no line, "no proof", and the rule refuses the line as it reads, a number with a second number beside it. Where another row or line is read for a second value (D21, D25), one that holds a space between two digits is read as it stands and once more with those spaces taken out: a number that a tag parts (`256<b>000</b>`) or that is written with spaces between its digits ("256 000") beside the quoted value is a second value. |
+| G2 | 5 | After the value is read, a place above it that holds a word the check does not know (D22's question, with every model's name taken out) is "cannot tell": a one-cell row above the quote's row in its table; and, when the quote's own line or the header cell over the value names the model, the heading above it, and a line that ends in a colon with at most four words besides names above it or its table ("Enterprise", "Long-context beta:"). The question is asked of the quote: where D25 checks another line or row, such a word above it hides no second value. |
+| G3 | after 6 | D25 checks at most 400 other lines and rows in full for one answer (`MAX_OTHER_LINES`), and beside the rows among them D21 reads at most 2,000 rows of their tables (`MAX_OTHER_ROWS`); a bound is reached on a page that holds more. When either bound is reached the answer is "cannot tell". |
+| G4 | 4 | When the place above decides, a heading between the naming place and the quote that is no ancestor of the quote's line, names another model and not this one, and holds besides names no word the check does not know ("Widget 7B Pro", "The Gizmo 3") heads another model's section beside the value's: "cannot tell". The question is asked of the quote: where D25 checks another line or row, another model's heading over the section beside it hides no second value. |
+| G5 | 5 | `yes_no@1`, for a fact with R3: a "no" read from text that holds the word "none" is "cannot tell", since "none" may be a level of the control ("Reasoning effort: none"). The question is asked of the quote: where D21 or D25 reads another line or row, "none" is read as a "no", and a "yes" quoted beside it is "cannot tell". |
+| G6 | page | The page's title is taken from the first `<title>` element that stands outside every `svg` element: a drawing's title names the drawing and scopes no value. |
+
+### What version 1 refuses although the page is true
+
+Each is refused by design. A corpus case of kind "refused", or a test, pins it.
+
+- Free prose with a word the rule does not know ("Context window: raised in 2024 to 128K tokens", "Tool calling: yes, with no limits", "Streaming cannot be disabled"). A rule returns a value only for text it knows whole (B10).
+- A list of modalities in a sentence with a verb ("Accepts text and image input"). A set's value is the whole list, read only from a statement of the list (B15, B17).
+- A value in a table's header row. A header row labels columns and never carries a value.
+- A page where only a neighbouring line names the model (a bold line, a list item, a caption or a one-cell row above the table), and no heading or title does. A line above never names the model (A23).
+- A table with no header row whose rows begin with model names. Its first row is read as the header of a comparison table (A20). A reader who gives such a first row as support is refused too: support binds only to a header row or a heading.
+- An id with an owner that the caller does not list ("acme/widget-7b"). It may be another owner's copy (D18).
+- A lab's name before the model's name in a heading or a title ("Acme Widget 7B"), until the caller passes it among the names; a word in brackets after the name, such as "(new)" (D19, D20).
+- A word after the name that could end a longer name ("Widget 7B max output: 8,192 tokens"): "max" is a variant word (A11).
+- A note, a stray scale letter or a sibling's value in another cell of the row ("Max output | 8,192 | Preview" on a row with no header) (A11, A24, D13).
+- A tier or plan column beside the value, even when its cell says "Max" (D22).
+- A label in a middle cell of a row with no header ("Widget 7B | Max output | 8,192"). The label is read only from the row's first cell.
+- Two rows or two lines that give one model two values, such as a default and a larger beta value: when the check finds the second value, it refuses both (D21, D25).
+- A heading, a one-cell row or a short lead-in with a word the check does not know above a line or a row that itself names the model ("Plans and limits" above a table of models) (G2).
+- A page with more than 400 other lines and rows that may state the fact, or where the tables of the rows among them hold more than 2,000 rows, a table counted once for each such row (G3).
+- For effort controls, "none" where it denies the control ("Reasoning effort: none"): it may be a level (G5).
+
+### The corpus
+
+Two fixture files hold invented pages and the answer a reader might give to each, with what `check_answer` must return. `tests/test_proof_corpus.py` runs every case.
+
+- `tests/fixtures/proof_corpus.yaml`, built from the classes of mistake in section 1: 158 cases, of which 115 are wrong, 32 true and 11 refused.
+- `tests/fixtures/proof_corpus_reviews.yaml`, inputs that were run through the check to look for a wrong value that comes out proved, or for a true value that is refused: 369 cases, of which 244 are wrong, 101 true and 24 refused.
+
+A "wrong" case's quote does not state the value for this fact and this model: it is never proved; it has the expected status, and the expected reason unless that is "any". A "true" case's page states the value: it is proved with exactly that value. A "refused" case's page states the value, and version 1 refuses it by design: it fails, for any reason. If a later version proves it, the case becomes "true". No wrong case was weakened to make it pass, a true case that version 1 refuses is of kind "refused", and no case is marked as an expected failure or skipped. The test pins each file's count and the sha256 of its bytes, so an edited case fails until the digest is changed on purpose. Every page names only invented models and the host `docs.acme.example`.
+
+### What version 1 does not do
+
+Version 1 does not catch every page shape. Beyond this check, a filed value is guarded by the caller's list of sibling models, the second reader, the registered limits and relations, and the dry run of phase 4. The page shapes that the next rules are written from are kept with the ticket (MODEL-646).

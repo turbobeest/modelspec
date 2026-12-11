@@ -1,0 +1,2765 @@
+"""MODEL-646: the code check of a cited reader's answer (docs/design/proof-of-a-value.md, 9.4).
+
+A reader quotes words from the page. Code checks, in order, that the words are on the page as
+the reader was shown it, in whole tokens; bound to their table header or heading; about the
+fact; about the model; then the fact's rule reads the value, and code checks it is sane. The
+first failure decides. The reader's own ``value`` never decides.
+
+The quote proves the value by its own words. The text around it may only refuse: the model
+test reads whole places (the row, the line, the nearest heading, the title), and the value is
+read once more from the quote's whole line or cell, where another value or a unit refuses it.
+So a trimmed quote cannot hide a sibling's name, a heading, the rest of a number or a unit.
+D1 to D25 read more of the page the same way, only to refuse: the row's first
+cell and the first cell of its header, the lines above and below, a caption, the cells beside
+the value, the other rows of its table, the word before and after this model's name in a place
+above, and every word of a heading or a short lead-in between the naming place and the quote.
+Last, each other line of text and table row that may be quoted and may state the fact is
+checked as an answer of its own, where it stands: one that is proved with another value
+refuses the first, and so does a row beside which another row gives its model another value
+(D25).
+
+``check_answer`` is pure: it writes and logs nothing. It raises ``ValueError`` for a caller's
+error (a fact with no proof block, a context or a page of the wrong shape) and never on a
+reader's answer or the words of a page. No field of a ``Checked`` holds a span's words (9.8):
+a span keeps its role, line number and length, and its ``sha256`` only when the page's host
+lets us keep copies.
+
+Nothing in ``decision/`` or ``pipeline/`` imports this module at module scope.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import functools
+import hashlib
+import math
+import re
+import unicodedata
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import date, datetime
+from types import MappingProxyType
+from typing import NamedTuple
+
+from pydantic import JsonValue
+
+from decision import registry as _registry
+from decision.page_lines import MAX_PAGE_CHARS, Line, PageLines, fold
+from decision.registry import PROOF_TYPE_RULES, ProofSpec, Registry
+
+MAX_QUOTE_CHARS = 300
+MAX_SUPPORT = 2
+#: G3: how many other lines and rows of a page are checked in full for one answer (D25).
+MAX_OTHER_LINES = 400
+#: G3: how many rows of their tables are read beside the rows checked that way (D21).
+MAX_OTHER_ROWS = 2000
+STATUSES = ("proved", "silent", "failed")
+REASONS = ("no_proof", "cannot_tell", "sanity")
+CHECKS = ("answer", "on_page", "bound", "about_fact", "about_model", "read", "range", "future",
+          "relation")
+#: Words that, right after a model's name, make it the name of another model (A11).
+VARIANT_WORDS = ("mini", "pro", "max", "plus", "lite", "turbo", "nano", "micro", "small", "medium",
+                 "large", "xl", "ultra", "flash", "fast", "instruct", "chat", "vision", "preview",
+                 "embed", "embedding", "code", "coder", "thinking", "reasoning", "base", "air",
+                 "distilled", "exp", "experimental", "beta", "alpha", "next", "edge")
+#: Words that, within the three words before this model's name, set it against another (A11).
+CONTRAST_WORDS = ("unlike", "than", "versus", "vs", "compared to", "compared with",
+                  "in contrast to", "instead of", "successor to", "replaces")
+#: Words near which a sibling's marker, in any case, names the sibling (A19, D6).
+MODEL_NOUNS = ("version", "versions", "model", "models", "variant", "variants", "edition", "tier",
+               "series", "one")
+#: Words that point at another model without naming it; a place that holds one cannot tell (A19).
+_A19_REFERENCES = ("successor", "predecessor", "replacement", "replaced by", "superseded",
+                   "supersedes", "sibling", "siblings", "counterpart", "next generation",
+                   "previous generation", "next version", "previous version", "earlier version",
+                   "older version", "newer version", "larger model", "smaller model",
+                   "bigger model", "other model", "other models", "another model")
+#: D5: more of them. Like every reading from D1 on in step 4 they are asked only of an answer
+#: that A11 to A23 pass (C2), so a line that nothing above makes this model's stays ``no_proof``.
+_D5_REFERENCES = ("flagship", "big brother", "bigger brother", "little brother", "follow-up",
+                  "follow up", "newer model", "older model")
+REFERENCE_WORDS = _A19_REFERENCES + _D5_REFERENCES
+#: D1: a header's first cell that holds one of these says the rows' first cells are subjects.
+SUBJECT_WORDS = ("model", "models", "name", "variant", "version", "tier", "plan", "edition")
+#: D2: capitalised words that begin no model's name before a number.
+NOT_A_NAME = ("Step", "Table", "Figure", "Section", "Page", "Note", "Item", "Part", "Chapter",
+              "Appendix", "Option", "Type", "Level", "Phase", "Line", "Row", "Column", "Day",
+              "Week", "Top", "Over", "Under", "About", "Around", "Only", "Just", "Since", "Until",
+              "Before", "After", "With", "From")
+#: D7: nouns that a word before them makes another offer of the model, unless it is ``NEUTRAL``.
+QUALIFIED_NOUNS = ("version", "versions", "variant", "variants", "edition", "editions", "tier",
+                   "tiers", "plan", "plans")
+NEUTRAL = ("the", "this", "that", "a", "an", "our", "its", "each", "every", "any", "all", "same",
+           "current", "latest", "model", "base", "standard", "default")
+#: D19: the words that may follow this model's name in a place above (the lead line, the naming
+#: heading, the title) and leave it this model's; ``NEUTRAL`` and the words of every fact's
+#: labels may too. No preposition is here: "for teams", "on Cloud Nine", "with vision", "in
+#: preview" and "at Acme Cloud" each narrow the name ("at a glance" passes as one, F3). Any
+#: other word joined on makes it another model's name. A word is here only when no vendor would
+#: name a sibling, an edition or a setup by it: "developer", "deep", "versions", "examples",
+#: "runs" and their like stay out on purpose.
+AFTER_NAME = ("overview", "model", "card", "specifications", "specification", "specs", "spec",
+              "details", "features", "capabilities", "limits", "pricing", "api", "reference",
+              "documentation", "docs", "summary", "information", "info", "family", "parameters",
+              "properties", "release", "quickstart", "guide", "faq", "is", "has", "supports",
+              "offers", "provides", "includes", "can", "does", "accepts", "uses", "was", "will",
+              "comes", "handles", "returns", "lets", "also", "now", "and", "or",
+              # F3: section words
+              "technical", "tech", "key", "rate", "highlights", "usage", "benchmarks",
+              "performance", "introduction", "description", "limitations", "basics", "launch",
+              "announcement", "availability", "datasheet", "faqs", "notes", "facts", "profile",
+              "prices", "costs", "billing", "quotas", "modalities", "safety", "evaluation",
+              "results", "status", "support", "license", "terms", "general", "quick", "changelog",
+              "updates",
+              # F3: verbs
+              "ships", "gives", "brings", "delivers", "excels", "understands", "reads", "balances",
+              "sets", "gets", "powers", "answers", "became", "takes", "generates", "produces",
+              "processes", "outputs", "scores", "achieves", "combines",
+              # added under C2, each for a page that was proved before D19 (named in the tests)
+              "turns")
+#: D19: the capitalised words that may stand before it there; ``NEUTRAL`` may too, and so may a
+#: sentence's ordinary word, which begins with a lower-case letter. "run", "deploy", "build",
+#: "start" and "learn" stay out on purpose: each can head a setup's page.
+BEFORE_NAME = ("the", "about", "introducing", "meet", "using", "with", "for", "of", "to", "in",
+               "on", "our", "new", "what", "is", "why", "and", "from", "by", "use", "try", "get",
+               "see", "announcing", "inside", "understanding", "exploring", "explore", "discover",
+               "hello")
+#: D22 (a): a header cell that is, whole, one of these heads a column that says which plan,
+#: build or place of a model the row is about.
+NARROWING_HEADERS = QUALIFIED_NOUNS + ("subscription", "access", "mode", "option", "provider",
+                                       "platform", "host", "region", "deployment", "quantization")
+#: D22 (a), added under C2: "Access" is a status header too (E2), and under it a cell that says
+#: "yes" narrows nothing. "Access | Yes" beside a value was proved before D22 (named in the
+#: tests). Under every other narrowing header only ``NEUTRAL`` words and marks pass.
+ACCESS_FREE = ("yes",)
+
+
+@dataclass(frozen=True)
+class Answer:
+    """A reader's answer: ``quote`` copied from one line or ``None``, at most two ``support``
+    lines (the quote's table header, the nearest heading above it), and the reader's own
+    ``value``, which is logged and compared and never decides."""
+    quote: str | None
+    support: tuple[str, ...]
+    value: JsonValue
+
+
+@dataclass(frozen=True)
+class Span:
+    role: str            # "quote" | "header" | "heading"
+    line: int            # 1-based index of its line in page.lines (the title is not a line)
+    length: int          # len(fold(text)) of the quote, or of the whole support line
+    sha256: str | None   # of fold(text); None unless ctx.keeps_copies
+
+
+@dataclass(frozen=True)
+class Context:
+    facet: str
+    names: tuple[str, ...]           # the model's names: display name, last part of its id
+    others: tuple[str, ...]          # other models' names that may stand near this one's
+    lab_source: bool                 # the page's publisher is the model's lab
+    related: Mapping[str, JsonValue]  # filed values of the model's related facts, by facet id
+    today: date                      # the only clock
+    keeps_copies: bool               # True only when the host lets us keep copies of its text
+    #: The text of the heading line bound by the answer's support, for a rule to read (date@1
+    #: takes a day's year from it). ``check_answer`` sets it, to that text or ``None``; a
+    #: caller's value is ignored.
+    heading: str | None = None
+    #: True where a rule reads a line or a row that is not the quote's own, for a second value
+    #: (D21, D25): G5 and the two forms of B18, 3 that are about the model are asked of the
+    #: quote alone. ``check_answer`` sets it; a caller's value is ignored.
+    other: bool = False
+
+
+@dataclass(frozen=True)
+class Checked:
+    status: str              # one of STATUSES
+    reason: str | None       # one of REASONS when failed
+    check: str | None        # one of CHECKS when failed: the check that failed
+    rule: str | None         # the fact's rule, once it has run (step 3 on)
+    value: JsonValue         # code's reading; None unless proved
+    spans: tuple[Span, ...]
+
+
+@dataclass(frozen=True)
+class Rule:
+    """How a fact's value is proved from a quote. ``about(quote, header_cell, spec)`` says the
+    quote's own words, or the bound header cell, are about the fact. ``read(line, text,
+    header_cell, spec, ctx)`` returns ``("value", v)``, ``("cannot_tell", None)`` or
+    ``("no_proof", None)``. It is called twice: on the quote's own words (under a bound header,
+    those in the value's cell), then on the wider text (the whole value cell under a bound
+    header; else the whole line, or the whole cells the quote touches), which may only refuse.
+    ``header_cell`` is the bound header's cell over the value's column, or ``None``.
+    ``refuses(text, spec)``, when the rule has one, says that this text, standing beside the
+    value in its row, takes the plain reading away (A18). ``scale(text, spec)``, when the rule
+    has one, is the narrower question for the places D10 added (E3): a note of scale only."""
+    about: Callable[[str, str | None, ProofSpec], bool]
+    read: Callable[[Line, str, str | None, ProofSpec, Context], tuple[str, JsonValue]]
+    refuses: Callable[[str, ProofSpec], bool] | None = None
+    scale: Callable[[str, ProofSpec], bool] | None = None
+
+
+# ── where a quote stands ────────────────────────────────────────────────────────────────
+
+
+def _cell_bounds(line: Line) -> list[tuple[int, int]] | None:
+    """Each cell's ``[start, end)`` in ``fold(line.text)``; ``None`` when they cannot be placed
+    (no cells, or an empty cell that folding squashes away)."""
+    cells = [fold(cell) for cell in line.cells]
+    if not cells or " | ".join(cells) != fold(line.text):
+        return None
+    bounds, at = [], 0
+    for cell in cells:
+        bounds.append((at, at + len(cell)))
+        at += len(cell) + len(" | ")
+    return bounds
+
+
+def _cuts_a_token(text: str, start: int, end: int) -> bool:
+    """The quote ``text[start:end]`` starts or ends inside a word or a number (A4, A13)."""
+    first, last = text[start], text[end - 1]
+
+    def digit(at: int) -> bool:
+        return 0 <= at < len(text) and bool(re.match(r"\d", text[at]))
+
+    return bool(
+        (re.match(r"\w", first) and start > 0 and re.match(r"\w", text[start - 1]))
+        or (re.match(r"\w", last) and end < len(text) and re.match(r"\w", text[end]))
+        or (re.match(r"\d", first) and re.search(r"\d[.,]$", text[max(0, start - 2):start]))
+        or (re.match(r"\d", last) and re.match(r"[.,]\d", text[end:end + 2]))
+        or (first in ".," and digit(start - 1) and digit(start + 1))
+        or (last in ".," and digit(end - 2) and digit(end)))
+
+
+# ── naming a model (A11) ────────────────────────────────────────────────────────────────
+
+
+def _segments(name: str) -> list[str]:
+    return [part for part in re.split(r"[-_.\s]+", fold(name)) if part]
+
+
+def _markers(ctx: Context) -> set[str]:
+    """The token that follows this model's name in another's: "pro" of "Widget 7B Pro"."""
+    out = set()
+    for other in ctx.others:
+        tail = _segments(other)
+        for name in ctx.names:
+            head = _segments(name)
+            if head and len(tail) > len(head) and tail[:len(head)] == head:
+                out.add(tail[len(head)])
+    return out
+
+
+def _hits(folded: str, ctx: Context) -> list[tuple[int, int, str]]:
+    """Where a model is named in ``folded``, each with its kind: "own" (this model), "other"
+    (another model), "copy" (this model's name after an owner that is not listed, D18) or
+    "joined" (this model's name after a letter or a digit and ``:`` or ``@``, D24:
+    "tinker-lab:widget-7b"; another model's, but ``_named_before`` still knows it).
+
+    Whole matches of ``ctx.names`` and ``ctx.others`` come first, longer names first, each
+    match's text excluded from shorter ones. Then (A17, D3) a match of any listed name that
+    ``name_matches`` refuses to end (a word character, ``-``, ``_``, or ``.`` and a word
+    character follow it), or that is joined to something on its left (a word character, ``-``,
+    ``_``, ``.`` or ``/``), names another model, unless it lies inside a whole match. So
+    "Gizmo 3-Mini", "Super-Gizmo 3" and "acme/gizmo-3" name another model (D3). One of this
+    model's own names, whole on its right and directly after ``/``, is a "copy" (D18):
+    "acme/widget-7b" is this model's only when the whole of it is one of ``ctx.names``.
+    Another model's name is not found inside a longer word (F2): "Widget 7B Pro" is not in
+    "Widget 7B provides", though it is in "Widget 7B Pro2" and "Widget 7B Pro-X"."""
+    from decision.verify import name_matches
+
+    ranked = sorted([(n, True) for n in ctx.names] + [(n, False) for n in ctx.others],
+                    key=lambda pair: (-len(pair[0]), not pair[1]))
+    hits: list[tuple[int, int, str]] = []
+    for name, is_own in ranked:
+        for match in name_matches(folded, name):
+            if not any(left < match.end() and match.start() < right for left, right, _ in hits):
+                tagged = is_own and re.search(r"[^\W_][:@]$", folded[:match.start()]) is not None
+                hits.append((match.start(), match.end(),
+                             "joined" if tagged else "own" if is_own else "other"))
+    for name, is_own in ranked:
+        pattern = r"[-_.\s]+".join(re.escape(part) for part in _segments(name))
+        if not pattern:
+            continue
+        for match in re.finditer(pattern, folded, re.I):
+            start, end = match.span()
+            if any(left <= start and end <= right for left, right, _ in hits):
+                continue  # inside a whole match
+            if not is_own and folded[end - 1:end].isalpha() and folded[end:end + 1].isalpha():
+                continue  # F2: the last part runs on into a longer word ("pro" in "provides")
+            whole_right = re.match(r"[\w-]|\.\w", folded[end:]) is None
+            before = folded[start - 1:start]
+            if whole_right and re.match(r"[\w./-]", before) is None:
+                continue  # whole on both sides: name_matches holds it, or a longer match does
+            copy = is_own and whole_right and before == "/"
+            hits.append((start, end, "copy" if copy else "other"))
+    return hits
+
+
+def _name_hits(folded: str, ctx: Context) -> list[tuple[int, int, bool]]:
+    """``_hits`` as (start, end, names this model): a "copy" is another model's (D18)."""
+    return [(left, right, kind == "own") for left, right, kind in _hits(folded, ctx)]
+
+
+_VERSION = re.compile(r"[-_.\s]+(?:v?\d+(?:\.\d+)*|ii|iii|iv|vi|vii|viii|ix)(?!\w|[.,]\d)")
+
+
+def _runs_on(after: str, markers: set[str], joined: bool = True) -> bool:
+    """The text after a match of this model's name runs on into a longer name: a sibling's
+    marker, a word of ``VARIANT_WORDS`` or a version token (A11); or, with ``joined`` (D4), a
+    ``+``, a ``/`` and a word character, or a bracket that opens with one of those three
+    ("Widget 7B+", "widget-7b/mini", "Widget 7B (Preview)"; not "Widget 7B (128K context)");
+    or (D24) a ``:`` or an ``@`` and, with no space, a letter or a digit ("widget-7b:q4",
+    "widget-7b@tinker-lab"; not "widget-7b: overview")."""
+    word = re.match(r"[-_.\s]+([^\W_]+)", after)
+    if word is not None and (word[1] in markers or word[1] in VARIANT_WORDS):
+        return True
+    if _VERSION.match(after) is not None:
+        return True
+    if not joined:
+        return False
+    if re.match(r"\+|/\w|[:@][^\W_]", after) is not None:
+        return True
+    bracket = re.match(r"\s*[(\[{]\s*", after)
+    if bracket is None:
+        return False
+    inside = after[bracket.end():]
+    word = re.match(r"[^\W_]+", inside)
+    return (word is not None and (word[0] in markers or word[0] in VARIANT_WORDS)) \
+        or _VERSION.match(" " + inside) is not None
+
+
+def _contrasted(before: str) -> bool:
+    """A contrast word lies within the three words before a name."""
+    words = re.findall(r"\w+", before)
+    for phrase in CONTRAST_WORDS:
+        parts = phrase.split()
+        for i in range(max(0, len(words) - 3 - len(parts) + 1), len(words) - len(parts) + 1):
+            if words[i:i + len(parts)] == parts and i + len(parts) > len(words) - 3:
+                return True
+    return False
+
+
+_NOUN_NEXT = re.compile(r"\s+(?:" + "|".join(MODEL_NOUNS) + r")(?!\w)", re.I)
+
+
+def _noun_follows(after: str) -> bool:
+    """One of ``MODEL_NOUNS`` is the next word (A19); or (D6) it is among the next three words
+    of the clause, or is joined on by a hyphen: "pro version", "pro and mini versions",
+    "pro-tier". A cell's edge ends the clause, so a row names what one of its cells names."""
+    if _NOUN_NEXT.match(after) is not None:
+        return True
+    near = after[:120]  # room for three words
+    cuts = (CLAUSE.search(near), _SENTENCE_END.search(near), _CELL_EDGE.search(near))
+    ends = [m.start() for m in cuts if m]
+    words = re.findall(r"[^\W_]+", near[:min(ends, default=len(near))])[:3]
+    return any(word.casefold() in MODEL_NOUNS for word in words)
+
+
+_BEFORE_NAME = frozenset(BEFORE_NAME + NEUTRAL)
+
+
+def _in_word(char: str) -> bool:
+    """A letter, a digit, an underscore or a combining mark: what a word is made of (D19)."""
+    return char.isalnum() or char == "_" or unicodedata.category(char).startswith("M")
+
+
+def _no_mark(char: str) -> bool:
+    """A space, a sign that hangs on a name ("Widget 7B™") or a character a reader does not
+    see (a zero-width space, a soft hyphen): D19 looks through it for the word beyond."""
+    return char.isspace() or char in "™®℠©" or unicodedata.category(char) == "Cf"
+
+
+def _word_after(text: str, begin: int = 0) -> tuple[int, str]:
+    """D19: the word that stands in ``text`` from ``begin`` on, after spaces only, with the
+    hyphens and apostrophes inside it ("fine-tuning" is one word), and where it begins; empty
+    when ``text`` ends or a mark comes first."""
+    while begin < len(text) and _no_mark(text[begin]):
+        begin += 1
+    end = begin
+    while end < len(text) and (_in_word(text[end]) or (
+            text[end] in "-'" and begin < end < len(text) - 1 and _in_word(text[end + 1]))):
+        end += 1
+    return begin, text[begin:end]
+
+
+def _count_words(folded: str) -> int:
+    """How many words ``folded`` holds, a word read as D19 reads one (``_word_after``): letters
+    and digits with the hyphens and apostrophes inside it, so "long-context" is one word. A
+    word with no letter and no digit in it is not counted."""
+    count = at = 0
+    while at < len(folded):
+        if not _in_word(folded[at]):
+            at += 1
+            continue
+        begin, word = _word_after(folded, at)
+        count += any(char.isalnum() for char in word)
+        at = begin + max(len(word), 1)
+    return count
+
+
+def _word_before(text: str, end: int | None = None) -> tuple[int, str, int]:
+    """D19: the word that stands in ``text`` up to ``end``, before spaces only; where it
+    begins, the word, and where it ends. Empty when nothing stands there or a mark stands
+    last."""
+    end = len(text) if end is None else end
+    while end > 0 and _no_mark(text[end - 1]):
+        end -= 1
+    start = end
+    while start > 0 and (_in_word(text[start - 1]) or (
+            text[start - 1] in "-'" and 1 < start < end and _in_word(text[start - 2]))):
+        start -= 1
+    return start, text[start:end], end
+
+
+def _begins_lower(text: str, folded: str, at: int) -> bool:
+    """The character of ``text`` that ``fold`` turned into ``folded[at]`` is a lower-case
+    letter. ``fold`` joins white space, trims, and folds case one character at a time (a
+    character may fold to more than one), so the place is found by counting."""
+    cased = re.sub(r"\s+", " ", text).strip()
+    widths = [len(char.casefold()) for char in cased]
+    if sum(widths) != len(folded):
+        return False
+    for char, width in zip(cased, widths):
+        if at < width:
+            return at == 0 and char.islower()
+        at -= width
+    return False
+
+
+def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset[str],
+                 own: frozenset[tuple[int, int]]) -> bool:
+    """D19: the match of this model's name at ``folded[left:right]`` is joined to no word the
+    check does not know. The word directly after it, with only spaces between, is absent (the
+    text ends or a mark follows) or one of ``after``; "at a glance" passes as one (F3). The
+    word directly before it is absent, is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins
+    with a lower-case letter in ``text`` (the page's own words, of which ``folded`` is the
+    fold).
+
+    A bracket directly beside the name is looked into (D20): the first word inside "(" or "["
+    after the name is put to the first test, the last word inside ")" or "]" before the name
+    to the second, and a word that begins with a digit, or one of this model's names (``own``
+    holds where each stands), passes: "Widget 7B (128K context)", "Widget 7B (widget-7b)".
+    Marks inside the bracket are looked through for that word, up to the bracket's other end."""
+    begin, word = _word_after(folded, right)
+    if not word and folded[begin:begin + 1] in ("(", "["):
+        begin += 1
+        while begin < len(folded) and not _in_word(folded[begin]) and folded[begin] not in ")]":
+            begin += 1
+        begin, word = _word_after(folded, begin)
+        if any(start == begin for start, _ in own) or word[:1].isdigit():
+            word = ""
+    if word and word not in after and not (
+            word == "at" and re.match(r"at a glance(?![\w-])", folded[begin:]) is not None):
+        return False
+    start, word, end = _word_before(folded, left)
+    if not word and end > 0 and folded[end - 1] in (")", "]"):
+        end -= 1
+        while end > 0 and not _in_word(folded[end - 1]) and folded[end - 1] not in "([":
+            end -= 1
+        start, word, end = _word_before(folded, end)
+        if any(stop == end for _, stop in own) or word[:1].isdigit():
+            word = ""
+    return not word or word in _BEFORE_NAME or _begins_lower(text, folded, start)
+
+
+def _naming(text: str | None, ctx: Context,
+            after: frozenset[str] | None = None) -> tuple[bool, bool, bool]:
+    """(names this model, names another, sets this model's name against another). With
+    ``after`` (the words that may follow the name), the text is a place above the quote's line
+    and a match of this model's name joined to an unknown word is another model's (D19)."""
+    text = text or ""
+    folded = fold(text)
+    markers = _markers(ctx)
+    own = other = contrast = False
+    hits = _name_hits(folded, ctx)
+    ours = frozenset((left, right) for left, right, is_own in hits if is_own)
+    for left, right, is_own in hits:
+        if not is_own or _runs_on(folded[right:], markers):
+            other = True
+            continue
+        if _contrasted(folded[:left]):
+            contrast = True  # set against: the place is refused whatever is joined to the name
+        elif after is not None and not _stands_free(text, folded, left, right, after, ours):
+            other = True
+            continue
+        own = True
+    for marker in markers:  # a marker standing alone: capitalised, or near a model noun
+        for m in re.finditer(rf"(?<!\w){re.escape(marker)}(?!\w)", text, re.I):
+            if m[0][:1].isupper() or _noun_follows(text[m.end():]):
+                other = True
+    return own, other, contrast
+
+
+def _named_before(text: str | None, ctx: Context) -> bool:
+    """``text`` holds this model's name as A11 and A17 took it: whole, or after an owner's
+    ``/``, and not running on into a marker, a variant word or a version. D4 and D18 make some
+    of these another model's; a header cell that held one is still a column that may be ours
+    (so no column is chosen that was not chosen before: C1)."""
+    folded = fold(text or "")
+    markers = _markers(ctx)
+    return any(kind != "other" and not _runs_on(folded[right:], markers, joined=False)
+               for _, right, kind in _hits(folded, ctx))
+
+
+def _copied(text: str | None, ctx: Context) -> bool:
+    """D18: ``text`` holds one of this model's names directly after an owner and ``/``, and the
+    whole "owner/name" is not one of ``ctx.names``: another owner's copy, which is another
+    build. A name that also runs on ("acme/widget-7b pro") is plainly another model's (A11)."""
+    folded = fold(text or "")
+    markers = _markers(ctx)
+    return any(kind == "copy" and not _runs_on(folded[right:], markers)
+               for _, right, kind in _hits(folded, ctx))
+
+
+def _referenced(text: str | None, words: tuple[str, ...] = REFERENCE_WORDS) -> bool:
+    """One of ``words`` (A19, D5) stands whole in ``text``."""
+    folded = fold(text or "")
+    return any(re.search(r"(?<!\w)" + r"\s+".join(map(re.escape, phrase.split())) + r"(?!\w)",
+                         folded) for phrase in words)
+
+
+_QUALIFIED = re.compile(r"(?<!\w)([^\W_]+)(?=(?:\s+|-)(?:" + "|".join(QUALIFIED_NOUNS)
+                        + r")(?!\w))")
+
+
+def _qualifier(text: str | None) -> bool:
+    """D7: one of ``QUALIFIED_NOUNS`` with a word directly before it that is not one of
+    ``NEUTRAL``: "the enterprise plan", "Larger variant", "free-tier"."""
+    return any(m[1] not in NEUTRAL for m in _QUALIFIED.finditer(fold(text or "")))
+
+
+#: D2: a capitalised word of three letters or more, one space or hyphen, a short version token.
+_NAME_LIKE = re.compile(r"(?<![^\W_])([^\W\d_]{3,})[ -][^\W\d_]?\d{1,2}(?:\.\d{1,2})?"
+                        r"[^\W\d_]{0,2}(?!\d|[,.]\d)")
+_NO_NAMES = frozenset(word.casefold() for word in NOT_A_NAME)
+_DASHES = str.maketrans({"–": "-", "—": "-", "\u00a0": " "})
+
+
+def _unlisted_name(text: str | None, ctx: Context) -> bool:
+    """D2: ``text`` holds a name-like run ("Gizmo 3", "Widget 9X") outside every match of a
+    listed name. Its word is capitalised, no month and none of ``NOT_A_NAME``; "Output 8,192"
+    and "Context 128K" are no such run, and neither is a word before the day of a date
+    ("Released 5 March 2026": C2, the earlier tests prove it)."""
+    raw = (text or "").translate(_DASHES)
+    hits = _hits(raw, ctx)
+    for m in _NAME_LIKE.finditer(raw):
+        word = m[1]
+        if not word[0].isupper() or word.casefold() in _NO_NAMES \
+                or re.fullmatch(_MONTH, word, re.I) is not None \
+                or re.match(rf"\s+(?:{_MONTH})\.?(?![^\W\d_])", raw[m.end():], re.I) is not None:
+            continue
+        if not any(left < m.end() and m.start() < right for left, right, _ in hits):
+            return True
+    return False
+
+
+def _verdict(texts: tuple[str | None, ...], ctx: Context,
+             after: frozenset[str] | None = None) -> str | None:
+    """One place's verdict under A11 and A19: "pass", "no_proof" or "cannot_tell"; ``None``
+    when the place names no model and holds no reference word. ``after`` is given for a place
+    above the quote's line (D19, see ``_naming``)."""
+    if any(_referenced(text, _A19_REFERENCES) for text in texts):
+        return "cannot_tell"
+    found = [_naming(text, ctx, after) for text in texts if text]
+    own, other = any(f[0] for f in found), any(f[1] for f in found)
+    if any(f[2] for f in found) or (own and other):
+        return "cannot_tell"
+    if other:
+        return "no_proof"
+    return "pass" if own else None
+
+
+def _names_a_model(text: str, ctx: Context) -> bool:
+    own, other, _ = _naming(text, ctx)
+    return own or other
+
+
+class _Above(NamedTuple):
+    """What stands above a line that names no model."""
+    lead: str | None        # A20: the nearest line that names a model, in the line's own section
+    naming: str             # A20: the nearest ancestor heading that names a model, else the title
+    near: str | None        # D8 (a): the line just above, when no heading stands between
+    headings: tuple[str, ...]  # D8 (b): the ancestor headings below `naming`
+    far: str | None         # D8 (c): the lead line, when it stands in a section above
+    side: str | None = None  # G4: the nearest heading below `naming` that names a model
+
+    @property
+    def read(self) -> tuple[str, ...]:
+        """What D8 (a) and (b) read, only to refuse."""
+        return (() if self.near is None else (self.near,)) + self.headings
+
+
+def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
+                 memo: dict[str, bool] | None = None) -> _Above:
+    """The lead line and the naming heading (or the title) above line ``at`` (A20), and what
+    D8 reads besides them, only to refuse:
+
+    (a) the nearest line above ``at``, or above its table, when no heading stands between;
+    (b) every ancestor heading below the naming place;
+    (c) when the line's own section holds no lead line, the nearest line that names a model in
+        the opening text of an ancestor section (the text between an ancestor heading and the
+        first heading under it), or in the page's text before its first heading;
+    (d) the nearest heading above ``at`` that is no ancestor of it and names a model (G4): the
+        heading of a section beside the line's own.
+
+    ``memo`` keeps, by a line's text, whether it names a model, for the checks of one page
+    for one model (D25 checks many lines of a page; each walks up through the same lines)."""
+    table = page.lines[at].table if page.lines[at].kind == "row" else None
+    lead = far = near = side = None
+    lowest: int | None = None
+    headings: list[str] = []
+    opening: list[str] = []  # the lines met since the last heading, nearest first
+
+    def names(text: str) -> bool:
+        if memo is None:
+            return _names_a_model(text, ctx)
+        if text not in memo:
+            memo[text] = _names_a_model(text, ctx)
+        return memo[text]
+
+    def far_lead() -> str | None:
+        if lead is not None or far is not None or lowest is None:
+            return far
+        return next((text for text in opening if names(text)), None)
+
+    for i in range(at - 1, -1, -1):
+        line = page.lines[i]
+        if skip_table is not None and line.table == skip_table:
+            continue
+        if line.kind == "heading":
+            level = line.level if line.level is not None else 7
+            if lowest is None or level < lowest:  # an ancestor
+                far = far_lead()
+                lowest = level
+                if names(line.text):
+                    return _Above(lead, line.text, near, tuple(headings), far, side)
+                headings.append(line.text)
+            elif side is None and names(line.text):
+                side = line.text
+            opening = []
+            continue
+        if lowest is None:
+            if near is None and (table is None or line.table != table):
+                near = line.text
+            if lead is None and names(line.text):
+                lead = line.text
+        else:
+            opening.append(line.text)
+    return _Above(lead, page.title, near, tuple(headings), far_lead(), side)
+
+
+def _line_below(page: PageLines, at: int) -> str | None:
+    """D9: the line directly below line ``at``, or below its table."""
+    line, last = page.lines[at], at
+    if line.kind == "row" and line.table is not None:
+        last = max(i for i, other in enumerate(page.lines) if other.table == line.table)
+    return page.lines[last + 1].text if last + 1 < len(page.lines) else None
+
+
+def _rows_below(page: PageLines, at: int) -> list[str]:
+    """D10 (d): each one-cell row of the table of row ``at`` that stands below it."""
+    line = page.lines[at]
+    if line.kind != "row" or line.table is None:
+        return []
+    return [other.text for other in page.lines[at + 1:]
+            if other.table == line.table and other.kind == "row" and len(other.cells) == 1]
+
+
+#: D9: how a note about the line above begins: a bracket, a footnote mark, a superscript digit,
+#: or one of these words ("Applies only to", "Footnote:").
+_NOTE = re.compile(r"[(\[{*†‡⁰¹²³⁴-⁹]|(?:note|applies|footnotes?|only)(?!\w)")
+_ONLY = re.compile(r"(?<!\w)only(?!\w)")
+#: D9: in a note below, the word "only" may stand directly after this model's name ("* Widget
+#: 7B only"; C2, named in the tests). Nowhere else is it a word that may follow the name.
+_NOTE_AFTER = frozenset({"only"})
+
+
+def _note_refuses(below: str | None, ctx: Context, after: frozenset[str]) -> bool:
+    """D9: the line below is a note that points at another model, or that holds the word
+    "only" and does not name this model ("Footnote: Enterprise plan only."). It names this
+    model only where step 4 would take the name as this model's (D19 and D20, with ``after``
+    the words that may follow the name): "* Widget 7B (Realtime) only" names another."""
+    if below is None or _NOTE.match(fold(below)) is None:
+        return False
+    after = after | _NOTE_AFTER
+    return _points_away(below, ctx, own_too=False, after=after) \
+        or (_ONLY.search(fold(below)) is not None and not _naming(below, ctx, after)[0])
+
+
+def _points_away(text: str | None, ctx: Context, own_too: bool = True,
+                 after: frozenset[str] | None = None) -> bool:
+    """D8, D9: a place read only to refuse points at another model: a reference word (A19, D5),
+    a qualifier (D7), or another model's name (a marker with its noun is one: A19, D6).
+    ``own_too`` False: another model's name counts only where this model's is not (D9).
+    ``after``: this model's name is read as step 4 reads it in a place above (D19, D20)."""
+    own, other, _ = _naming(text, ctx, after)
+    return _referenced(text) or _qualifier(text) or (other and (own_too or not own))
+
+
+def _without_names(folded: str, ctx: Context) -> str:
+    """``folded`` with every model name blanked, so the 7 of "Widget 7B" is never a number."""
+    for left, right, _ in _name_hits(folded, ctx):
+        folded = folded[:left] + " " * (right - left) + folded[right:]
+    return folded
+
+
+# ── the rules ───────────────────────────────────────────────────────────────────────────
+#
+# A rule is given text (the quote's own words, then the wider text, which may only refuse),
+# the bound header cell over the value's column, the fact's proof block and the context. It
+# reads folded text with every model name blanked, and returns ``("value", v)``,
+# ``("cannot_tell", None)`` or ``("no_proof", None)``. A rule is pure and never raises (B5).
+
+
+def has_label(text: str | None, labels: tuple[str, ...]) -> bool:
+    """One of ``labels`` stands whole in the folded ``text``."""
+    if not text:
+        return False
+    folded = fold(text)
+    return any(re.search(rf"(?<!\w){re.escape(fold(label))}(?!\w)", folded) for label in labels)
+
+
+#: Where a clause ends. A sentence end (``.``, ``!`` or ``?`` before white
+#: space or the end) ends one too, and so does a cell's edge (`` | ``) unless a rule reads a row.
+CLAUSE = re.compile(r";|,\s|\bbut\b|\bwhile\b|\bwhereas\b", re.I)
+#: Phrases that name a thinking switch. Under R3 they name ``feature.effort_controls`` only in a
+#: sentence that also holds a request parameter (B2).
+THINKING_SWITCH = ("enable thinking", "disable thinking", "thinking mode", "thinking on",
+                   "thinking off", "toggle thinking", "turn thinking", "extended thinking")
+#: The registry's convention ids and the rule each carries. A rule is given its proof block,
+#: not the registry, so this is held here; a test keeps it equal to ``registry/facets.yaml``.
+CONVENTION_RULES: Mapping[str, str] = MappingProxyType({
+    "R1": "decimal_abbreviation@1", "R2": "no_needs_denial@1", "R3": "thinking_switch@1",
+    "R4": "lab_release_date@1"})
+CONVENTIONS_BUILT: frozenset[str] = frozenset(CONVENTION_RULES.values())
+#: Every label of a token fact (a test holds the registry's to it) and a few more words for a
+#: size limit. A clause that holds one that is not this fact's own label is another fact's (B1).
+CONTEXT_LABELS = ("context window", "context length", "context size", "token context",
+                  "input token limit", "max input tokens", "maximum input tokens", "input context")
+OUTPUT_LABELS = ("max output tokens", "maximum output tokens", "output token limit", "max output",
+                 "maximum output", "output tokens", "max completion tokens")
+SIZE_LABELS = CONTEXT_LABELS + OUTPUT_LABELS + (
+    "completion tokens", "max tokens", "maximum tokens", "token limit", "output limit")
+#: The words that say input, then the words that say output (a test holds the registry's
+#: ``io`` words to them). A set fact's own direction is the one its ``io`` words fall in.
+INPUT_WORDS = ("input", "inputs", "accepts", "accept", "takes", "ingests", "understands")
+OUTPUT_WORDS = ("output", "outputs", "generates", "generate", "returns", "return", "produces",
+                "produce", "emits", "emit")
+IO_WORDS = INPUT_WORDS + OUTPUT_WORDS
+_IO_DIRECTIONS = (frozenset(INPUT_WORDS), frozenset(OUTPUT_WORDS))
+
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+_CELL_EDGE = re.compile(r"\s\|\s")
+#: Words that deny: ``verify._NEGATION`` read on folded text, with the forms it misses.
+_DENY = re.compile(r"(?<!\w)(?:not|no|never|without|non|cannot|neither|nor|lacks?|lacking"
+                   r"|missing|unavailable|unsupported|except|excluding|unlike|rather\s+than"
+                   r"|instead\s+of|other\s+than)(?!\w)|n't(?!\w)")
+#: Wording about the future (B2, B3, B4).
+_FUTURE = re.compile(r"(?<!\w)(?:coming\s+soon|soon|planned|roadmap|not\s+yet|will\s+be|upcoming"
+                     r"|in\s+development|waitlist|will\s+(?:support|add|offer|have)"
+                     r"|in\s+the\s+future|later\s+this)(?!\w)")
+#: A plan or a delay beside the release wording (B4).
+_PLAN = re.compile(_FUTURE.pattern + r"|(?<!\w)(?:scheduled|expected|delayed|postponed)(?!\w)")
+
+
+def _convention(spec: ProofSpec, rule: str) -> bool:
+    """The proof block names a convention that carries ``rule``."""
+    return any(CONVENTION_RULES.get(c) == rule for c in spec.conventions)
+
+
+def _joined(text: str) -> str:
+    """``text`` with ``_`` and ``-`` between word characters read as spaces, at the same length,
+    so "reasoning_effort" holds the label "reasoning effort" (B2)."""
+    return re.sub(r"(?<=\w)[_-](?=\w)", " ", text)
+
+
+def _spans(text: str, phrases, hyphen_binds: bool = False) -> list[tuple[int, int, str]]:
+    """Each whole occurrence of one of ``phrases`` in folded ``text``. With ``hyphen_binds``, a
+    hyphen joins words, so "long-context" does not hold "context" (B3)."""
+    edge = r"[\w-]" if hyphen_binds else r"\w"
+    out = []
+    for phrase in phrases:
+        words = fold(phrase).split()
+        if words:
+            pattern = rf"(?<!{edge})" + r"\s+".join(map(re.escape, words)) + rf"(?!{edge})"
+            out += [(m.start(), m.end(), phrase) for m in re.finditer(pattern, text)]
+    return out
+
+
+def _blank(text: str, spans) -> str:
+    """``text`` with each ``(start, end, ...)`` span turned to spaces, at the same length."""
+    chars = list(text)
+    for start, end, *_ in spans:
+        chars[start:end] = " " * (end - start)
+    return "".join(chars)
+
+
+def _cuts(text: str, *, commas: str = "all", cells: bool = True) -> list[tuple[int, int]]:
+    """The clauses of ``text`` as ``[start, end)``: cut by ``CLAUSE`` and sentence ends, and by
+    cell edges when ``cells``. ``commas``: "all" cuts at every ", "; "digits" not where a digit
+    follows (a list of numbers, a day and its year); "none" never (a list of value words)."""
+    marks = []
+    for m in CLAUSE.finditer(text):
+        if m.group().startswith(","):
+            if commas == "none" or (commas == "digits" and re.match(r"\s*[0-9]", text[m.end():])):
+                continue
+        marks.append(m.span())
+    marks += [m.span() for m in _SENTENCE_END.finditer(text)]
+    if cells:
+        marks += [m.span() for m in _CELL_EDGE.finditer(text)]
+    out, at = [], 0
+    for start, end in sorted(marks):
+        if start >= at:
+            out.append((at, start))
+        at = max(at, end)
+    out.append((at, len(text)))
+    return [(start, end) for start, end in out if text[start:end].strip()]
+
+
+def _sentences(text: str) -> list[tuple[int, int]]:
+    """The sentences of ``text`` as ``[start, end)``."""
+    out, at = [], 0
+    for m in _SENTENCE_END.finditer(text):
+        out.append((at, m.start()))
+        at = m.end()
+    out.append((at, len(text)))
+    return [(start, end) for start, end in out if text[start:end].strip()]
+
+
+def _first_cell(line: Line, ctx: Context) -> str:
+    """The row's first cell, folded, names blanked; "" off a row."""
+    if line.kind != "row" or not line.cells:
+        return ""
+    return _without_names(fold(line.cells[0]), ctx)
+
+
+# ── the gate (B10 to B12): a value only for text the rule knows whole ──────────────────────
+#
+# A rule's reading (B1 to B4) refuses what it knows to be wrong. The gate comes last and may
+# only refuse: before a rule returns a value it takes the parts it knows out of the text it was
+# given and out of the row's cells that stand for the value (the header cell over it, the
+# row's first cell). If anything but white space and a mark is left: ``cannot_tell``.
+
+#: What may be left once the known parts are out (B10); a hyphen or a dash with white space on
+#: both sides is a mark too. Nothing else is.
+MARKS = frozenset(":,.;()|\"'`")
+#: Words a header cell may hold beside the fact's label, for all four rules (B11).
+HEADER_WORDS = ("value", "status", "support", "supports", "supported", "availability")
+#: Words beside a value that take the plain reading away (B12): the future, a retired value, a
+#: kind of number. A bare denial is not one.
+QUALIFIERS = (
+    "planned", "plan", "plans", "coming soon", "soon", "upcoming", "roadmap", "not yet", "future",
+    "expected", "scheduled", "tentative", "proposed", "tbd", "tba", "tbc",
+    "deprecated", "retired", "removed", "discontinued", "sunset", "legacy", "no longer",
+    "previously", "formerly",
+    "estimate", "estimated", "approximate", "approximately", "approx", "about", "around",
+    "roughly", "minimum", "min", "at least", "average", "avg", "typical", "typically", "default",
+    "recommended", "effective",
+    "dropped", "broken", "withdrawn", "suspended", "paused", "end of life", "eol")
+#: A sentence that opens with one of these states nothing (B15, 1): "Is streaming supported".
+_LEAD_VERB = re.compile(r"(?:^|[.!?](?=\s))[^\w]*(?:is|are|was|has|have)(?!\w)")
+#: B18, 3: a verb directly before "it" or "this" is a question turned round ("Streaming is it
+#: supported"); both words are left over. So is a verb directly before "the model", or before
+#: one of this model's names with or without "the", when a word follows that ("Streaming is
+#: the model supported", "Streaming is Widget 7B supported"; not "The model is Widget 7B.").
+#: These two forms about the model are asked of the quote: a line or a row that is read for a
+#: second value (``Context.other``) is read without them, so "256,000 tokens is the Widget 7B
+#: context window." on another line is a second value.
+_TURNED = re.compile(r"(?<![\w-])(?:is|are|was|has|have)\s+(?:it|this)(?![\w-])")
+_TURNED_MODEL = re.compile(r"(?<![\w-])(?:is|are|was|has|have)\s+the\s+model\s+(?=\w)")
+_VERB_BEFORE = re.compile(r"(?<![\w-])(?:is|are|was|has|have)\s+(?:the\s+)?$")
+_TAKEN = "\x00"
+
+
+class _Known:
+    """Folded text, and the parts a rule has taken out of it as known (B10). A part is taken
+    once: its characters become ``_TAKEN``, which no pattern matches as a word or a space."""
+
+    def __init__(self, text: str, ctx: Context | None = None) -> None:
+        self.text = text.replace(_TAKEN, " ")
+        self.work = self.text
+        quoted = ctx is None or not ctx.other  # B18, 3 about the model: of the quote alone
+        self.lead_verb = _LEAD_VERB.search(self.text) is not None \
+            or _TURNED.search(self.text) is not None \
+            or (quoted and _TURNED_MODEL.search(self.text) is not None)
+        if ctx is not None:  # this model's names; an id after an owner only when listed (D18)
+            for start, end, own in _name_hits(self.text, ctx):
+                if own:
+                    self.take(start, end)
+                    before = self.text[max(0, start - 12):start]
+                    if quoted and _VERB_BEFORE.search(before) is not None \
+                            and re.match(r"\s+\w", self.text[end:end + 8]) is not None:
+                        self.lead_verb = True  # B18, 3: turned round about the model by name
+
+    def take(self, start: int, end: int) -> None:
+        self.work = self.work[:start] + _TAKEN * (end - start) + self.work[end:]
+
+    def take_all(self, pattern: str | re.Pattern[str], text: str | None = None) -> list:
+        """Take every match of ``pattern`` in the text left (or in ``text``, the same length)."""
+        found = list(re.finditer(pattern, self.work if text is None else text))
+        for m in found:
+            self.take(*m.span())
+        return found
+
+    def take_words(self, phrases, text: str | None = None) -> int:
+        """Take every whole occurrence of ``phrases``, longest first; how many were taken."""
+        taken = 0
+        for phrase in sorted({fold(p) for p in phrases}, key=len, reverse=True):
+            words = phrase.split()
+            if words:
+                pattern = r"(?<!\w)" + r"\s+".join(map(re.escape, words)) + r"(?!\w)"
+                taken += len(self.take_all(pattern, text))
+        return taken
+
+    def joined(self) -> str:
+        """The text left with ``_`` and ``-`` between word characters read as a space (B2)."""
+        return _joined(self.work)
+
+    def whole(self) -> bool:
+        """Nothing is left but white space and marks, and no sentence opens with its verb."""
+        if self.lead_verb:
+            return False
+        text = self.text
+        for i, ch in enumerate(self.work):
+            if ch == _TAKEN or ch.isspace() or ch in MARKS:
+                continue
+            if ch == "-" and 0 < i < len(text) - 1 and text[i - 1].isspace() \
+                    and text[i + 1].isspace():
+                continue
+            return False
+        return True
+
+
+def _qualified(text: str, spec: ProofSpec) -> bool:
+    """``refuses`` for every rule (B12): the text holds one of ``QUALIFIERS``."""
+    return bool(_spans(fold(text or ""), QUALIFIERS))
+
+
+_ONLY_MARKS = re.compile(r"[\s:,.;()|\"'`]*")
+
+
+def _label_pattern(labels) -> str:
+    """One pattern for any of ``labels``, longest first, as whole words."""
+    return r"(?<![\w-])(?:" + "|".join(
+        r"\s+".join(map(re.escape, fold(label).split()))
+        for label in sorted(labels, key=len, reverse=True)) + r")"
+
+
+def _whole_cell(line: Line, text: str, header_cell: str | None, labels) -> bool:
+    """``text`` (folded, its value taken out) is a whole cell of a row whose header cell over
+    it holds a label of this fact, or whose first cell is one (B15, 4 and 7)."""
+    return line.kind == "row" and _ONLY_MARKS.fullmatch(text) is not None and (
+        bool(_spans(fold(header_cell or ""), labels))
+        or bool(line.cells) and re.fullmatch(
+            r"[\s:,.;()|\"'`]*" + _label_pattern(labels) + r"[\s:,.;()|\"'`]*",
+            fold(line.cells[0])) is not None)
+
+
+def _row_cells(line: Line, header_cell: str | None) -> list[tuple[str, str]]:
+    """The cells the gate reads beside the text, by role: the header cell over the value, and
+    the row's first cell (the label or the model it stands for)."""
+    out = [] if header_cell is None else [("header", fold(header_cell))]
+    if line.kind == "row" and line.cells:
+        out.append(("first", fold(line.cells[0])))
+    return out
+
+
+# ── tokens@1 (R1) ───────────────────────────────────────────────────────────────────────
+
+_TOKEN_WORDS = frozenset({"token", "tokens"})
+#: Words that may follow a size and leave it a size: joining and range words, and words that
+#: lead on to a label (B1). Any other word after a number is another unit.
+_AFTER_A_SIZE = frozenset({"or", "and", "to", "in", "of", "on", "for", "with", "is", "are", "be",
+                           "the", "a", "an", "by", "at", "as", "via", "max", "maximum", "total",
+                           "combined", "long", "limit", "context", "window", "length", "size",
+                           "input", "output"})
+_MONTH = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+          r"|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
+#: A number as printed: digits with thousands commas or none, and a fraction.
+_SIZE = re.compile(r"(?<![\w.,])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(\.[0-9]+)?")
+_BOUND_BEFORE = re.compile(
+    r"(?:(?<!\w)(?:over|above|exceeds?|exceeding|beyond|more\s+than|greater\s+than|at\s+least"
+    r"|upwards\s+of|in\s+excess\s+of|minimum(?:\s+of)?|min\.?|under|below|less\s+than"
+    r"|fewer\s+than|about|around|approximately|approx\.?|roughly|nearly|almost|circa|ca\."
+    r"|close\s+to|some|estimated)|[>≥<≤~≈]=?)\s*$")
+_BOUND_AFTER = re.compile(r"\s*(?:tokens?(?!\w))?\s*(?:\+|or\s+(?:more|above|greater|higher"
+                          r"|larger)(?!\w)|plus(?!\w))")
+_YEAR_BEFORE = re.compile(rf"(?:(?<!\w)(?:in|since|from|during|as\s+of|by|copyright|{_MONTH})"
+                          r"|©)\s*$")
+_RETIRED = re.compile(r"(?<!\w)(?:no\s+longer|previously|formerly|used\s+to|up\s+from"
+                      r"|instead\s+of)(?!\w)")
+#: A rate or a price: a size per time or per request is not a size (B1, B8).
+_RATE = re.compile(r"(?<!\w)(?:per\s+(?:second|sec|minute|min|hour|hr|day|request|call|user"
+                   r"|1\s*[km]|1,000(?:,000)?|thousand|million|one\s+million|a\s+million)"
+                   r"|tpm|tps|rpm|rps|qps)(?!\w)"
+                   r"|/\s*(?:s|sec|second|min|minute|h|hr|hour|day|req|request)(?!\w)"
+                   r"|[$€£¥]|(?<!\w)usd(?!\w)")
+#: A scale word or letter as a whole token (B8): joined to digits it is not matched at all.
+_SCALE_TOKEN = re.compile(r"(?<!\w)(?:k|m|b|thousands?|millions?|billions?)(?!\w)")
+#: Another unit, standing alone in a cell beside the value (A18).
+_OTHER_UNIT = re.compile(r"(?<!\w)(?:characters?|chars|words|bytes|kb|mb|gb|tb|pages|lines"
+                         r"|requests|seconds|minutes|hours|ms|parameters|params|dimensions"
+                         r"|images|frames|users|percent)(?!\w)|%")
+
+
+#: A legend (D10): a scale joined to a number, then what it stands for: "1K = 1,000 tokens".
+_LEGEND = re.compile(r"(?<![\w.,])[0-9]+(?:\.[0-9]+)?\s?(?:k|m|b|thousand|million|billion)"
+                     r"\s*(?:=|(?:equals|means)(?!\w))")
+
+
+def _scale_note(text: str) -> bool:
+    """``text`` holds a note of scale or a multiplier that stands apart from a number (B8):
+    "(K)", "in thousands", "tokens K", "1,000. Thousand", "x1000", "× 1,000". "128 thousand"
+    is that number's own abbreviation, not a note; "128K" is not matched at all."""
+    if re.search(r"(?<![a-z])[x×]\s*[0-9]", text):
+        return True
+    for m in _SCALE_TOKEN.finditer(text):
+        before = text[max(0, m.start() - 24):m.start()]
+        if m.group() in ("thousand", "million", "billion") \
+                and re.search(r"(?<![0-9.,])[0-9]+(?:\.[0-9]+)? $", before):
+            continue
+        return True
+    return False
+
+
+def _own_labels(text: str, spec: ProofSpec) -> list[tuple[int, int, str]]:
+    """This fact's labels in folded ``text``, leaving out a label that is part of a rate or a
+    price ("output tokens per minute", "per 1M output tokens"; B1)."""
+    joined = _joined(text)
+    out = []
+    for start, end, label in _spans(joined, spec.labels):
+        after, before = joined[end:end + 24], joined[max(0, start - 24):start]
+        if re.match(r"\s*(?:per(?!\w)|/\s*[a-z]|tpm(?!\w)|tps(?!\w))", after) \
+                or re.search(r"(?:(?<!\w)per\s+|/\s*)(?:1\s*[km]|1,000(?:,000)?|one\s+million"
+                             r"|a\s+million|million|thousand)\s*$", before) \
+                or re.search(r"(?<!\w)per\s*$", before):
+            continue
+        out.append((start, end, label))
+    return out
+
+
+def _other_size_label(text: str, spec: ProofSpec) -> bool:
+    """``text`` holds a size label that is not one of this fact's, once its own are blanked."""
+    joined = _joined(text)
+    own = _spans(joined, spec.labels)
+    others = [label for label in SIZE_LABELS if label not in spec.labels]
+    return bool(_spans(_blank(joined, own), others))
+
+
+def _size(text: str, m: re.Match[str], end: int, spec: ProofSpec) -> tuple[str, int | None, bool]:
+    """One number's reading, within a clause that ends at ``end``: ("value", n, abbreviated),
+    ("cannot_tell" | "no_proof", None, False) when it is set aside, or ("year", None, False)."""
+    from decimal import Decimal
+
+    from decision.units import UNITS
+    from decision.verify import parse_quantity
+
+    set_aside = ("no_proof", None, False)
+    whole, fraction = m.group(1), m.group(2) or ""
+    if len(whole) + len(fraction) > 24:
+        return ("cannot_tell", None, False)  # far past any size, and past int()'s digit limit
+    after, before = text[m.end():end], text[max(0, m.start() - 32):m.start()]
+    if re.match(r"[0-9]|[.,][0-9]", after):
+        return ("cannot_tell", None, False)  # digits run on past the number as printed
+    if not fraction and len(whole) == 4 and 1900 <= int(whole) <= 2100 \
+            and _YEAR_BEFORE.search(before):
+        return ("year", None, False)
+    if re.search(r"(?:[$€£¥]|(?<!\w)usd)\s*$", before):
+        return set_aside  # a price
+    scale, rest = None, after
+    joined = re.match(r"[a-z]+", after)
+    if joined is not None:
+        if joined.group() in ("k", "m", "b"):
+            scale, rest = joined.group(), after[1:]
+        elif joined.group() not in _TOKEN_WORDS:
+            return set_aside  # "16gb", "30fps": another unit
+    else:
+        word = re.match(r" (thousand|million|billion)(?![a-z])", after)
+        if word is not None:
+            scale, rest = word.group(1), after[word.end():]
+    bound = _BOUND_BEFORE.search(before) is not None or _BOUND_AFTER.match(rest) is not None
+    following = re.match(r"\s*-?\s*([a-z]+|%|/\s*[a-z]+)", rest)
+    if following is not None:
+        word = following.group(1)
+        if word == "%" or word.startswith("/") or word in ("per", "tpm", "tps", "rpm", "rps"):
+            return set_aside  # a share or a rate
+        if word in _TOKEN_WORDS:
+            if re.match(r"\s*(?:per(?!\w)|/|tpm(?!\w)|tps(?!\w))", rest[following.end():]):
+                return set_aside  # "tokens per second"
+        elif word not in _AFTER_A_SIZE and word not in _label_words(spec):
+            return set_aside  # characters, words, parameters, images, video, ...
+    if scale is None:
+        if fraction:
+            return ("cannot_tell", None, False)  # a size in full is a whole number
+        value = int(whole.replace(",", ""))
+    else:
+        if "," in whole or not _convention(spec, "decimal_abbreviation@1"):
+            return ("cannot_tell", None, False)
+        quantity = parse_quantity(f"{whole}{fraction} {scale}", "tokens")
+        unit = UNITS.get(quantity.unit or "") if quantity is not None else None
+        if unit is None or unit[0] != "tokens":
+            return ("cannot_tell", None, False)
+        exact = Decimal(whole + fraction) * Decimal(int(unit[1]))
+        if exact != exact.to_integral_value():
+            return ("cannot_tell", None, False)
+        value = int(exact)
+    if bound:
+        return ("cannot_tell", None, False)
+    return ("value", value, scale is not None)
+
+
+def _label_words(spec: ProofSpec) -> frozenset[str]:
+    return frozenset(word for label in spec.labels for word in fold(label).split())
+
+
+def _tokens_about(quote: str, header_cell: str | None, spec: ProofSpec) -> bool:
+    return bool(_own_labels(fold(quote or ""), spec) or _own_labels(fold(header_cell or ""), spec))
+
+
+def _tokens_refuses(text: str, spec: ProofSpec) -> bool:
+    """A note of scale, a multiplier, another unit or a rate (A18, B8), a legend (D10), or a
+    qualifier (B12). A neighbour's plain value ("256,000", "256K", "8,192 tokens") is none: a
+    scale letter joined to a number is that number's own."""
+    folded = fold(text or "")
+    return _scale_note(folded) or _LEGEND.search(folded) is not None \
+        or _OTHER_UNIT.search(folded) is not None or _RATE.search(folded) is not None \
+        or _qualified(folded, spec)
+
+
+#: F1: a scale word or letter directly after "per" or "/" is the unit of a rate, not a note of
+#: scale: "$3.00 per million tokens", "$3 / M tokens".
+_RATE_UNIT = re.compile(r"(?:(?<!\w)per|/)\s*(?:k|m|b|thousands?|millions?|billions?)(?!\w)")
+
+
+def _tokens_scale(text: str, spec: ProofSpec) -> bool:
+    """E3: a note of scale, a multiplier or a legend, and nothing else of ``_tokens_refuses``.
+    Another unit, a rate, a price or a qualifier in another column's cell, in the header's
+    first cell, or above or below the table is that place's own matter; so is the unit of a
+    rate (F1)."""
+    folded = _RATE_UNIT.sub(" ", fold(text or ""))
+    return _scale_note(folded) or _LEGEND.search(folded) is not None
+
+
+def _tokens_reading(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                    ctx: Context) -> tuple[str, JsonValue]:
+    """R1. Candidates are the numbers in a clause that holds a label of this fact, or, on a row,
+    in the value's cell when the header cell above it or the row's first cell holds the label.
+    A note of scale anywhere refuses (B8); each number is then read or set aside (B1). One
+    distinct full number left wins when every abbreviation agrees with it within 5%; else one
+    distinct abbreviated value; else ``cannot_tell``; none, ``no_proof``."""
+    folded = _without_names(fold(text or ""), ctx)
+    head = _without_names(fold(header_cell or ""), ctx)
+    first = _first_cell(line, ctx)
+    if _scale_note(folded) or _scale_note(head) or _scale_note(first):
+        return ("cannot_tell", None)
+    # On a row, the label may stand over the value's column or in the row's first cell.
+    context = False
+    if line.kind == "row":
+        if _own_labels(head, spec):
+            if _other_size_label(head, spec) or _other_size_label(first, spec):
+                return ("cannot_tell", None)
+            context = True
+        elif _own_labels(first, spec) and not re.search(r"[0-9]", first) \
+                and not _other_size_label(first, spec):
+            for cell in line.cells[1:]:
+                cell = _without_names(fold(cell), ctx)
+                if not re.search(r"[0-9]", cell) \
+                        and (_own_labels(cell, spec) or _other_size_label(cell, spec)):
+                    return ("cannot_tell", None)  # two label cells: which value is whose
+            context = True
+    full, short, marks = set(), set(), set()
+    for start, end in _cuts(folded, commas="digits"):
+        clause = folded[start:end]
+        if not context and not _own_labels(clause, spec):
+            continue  # a clause that holds no label of this fact says nothing of it
+        if _other_size_label(clause, spec) or _RATE.search(clause):
+            marks.add("no_proof")
+            continue  # another fact's clause, or a rate or a price
+        retired = _DENY.search(clause) is not None or _RETIRED.search(clause) is not None
+        for m in _SIZE.finditer(folded, start, end):
+            kind, value, abbreviated = _size(folded, m, end, spec)
+            if kind == "year":
+                continue
+            if kind != "value" or retired:
+                marks.add("cannot_tell" if retired else kind)
+                continue
+            (short if abbreviated else full).add(value)
+    if len(full) > 1 or len(short) > 1 and not full:
+        return ("cannot_tell", None)
+    if full:
+        value = next(iter(full))
+        if any(abs(value - a) > 0.05 * a for a in short):
+            return ("cannot_tell", None)
+        return ("value", value)
+    if short:
+        return ("value", next(iter(short)))
+    return ("cannot_tell" if "cannot_tell" in marks else "no_proof", None)
+
+
+#: B11: the words a size text may hold besides labels, names and its one value.
+TOKENS_NEUTRAL = ("the", "a", "an", "is", "are", "has", "have", "of", "with", "and", "this", "it",
+                  "its", "model", "supports", "support", "limit", "size", "length", "token",
+                  "tokens")
+_SIZE_FORM = (r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\.[0-9]+)?)"
+              r"(?:[km](?![\w])|\s(?:thousand|million)(?![\w]))?")
+_TOKEN_WORD = r"(?:\s*-?\s*tokens?(?![\w]))?"
+_NO_SIGN = r"(?<![\w.,\-−])"
+#: One value as R1 reads it, with its token word, after "up to", "maximum", "max" or "at most".
+_ONE_SIZE = re.compile(rf"(?:(?<![\w])(?:up\s+to|maximum|max|at\s+most)\s+)?{_NO_SIGN}"
+                       rf"({_SIZE_FORM}){_TOKEN_WORD}(?![\w]|[.,][0-9])")
+#: The one double form: an abbreviation and a full number, the second in brackets (B11).
+_TWO_SIZES = re.compile(rf"(?:(?<![\w])(?:up\s+to|maximum|max|at\s+most)\s+)?{_NO_SIGN}"
+                        rf"({_SIZE_FORM}){_TOKEN_WORD}\s*\(\s*({_SIZE_FORM}){_TOKEN_WORD}\s*\)")
+
+
+def _size_value(form: str) -> tuple[int, bool] | None:
+    """A value as printed, read as R1 reads it: (tokens, abbreviated), or ``None``."""
+    from decimal import Decimal
+
+    m = re.fullmatch(r"([0-9,]+(?:\.[0-9]+)?)\s?(k|m|thousand|million)?", form)
+    if m is None:
+        return None
+    number, scale = m.group(1), m.group(2)
+    if len(number) > 24:
+        return None  # far past any size, and past int()'s digit limit
+    if scale is None:
+        return (int(number.replace(",", "")), False) if "." not in number else None
+    if "," in number:
+        return None
+    exact = Decimal(number) * {"k": 1000, "thousand": 1000, "m": 10**6, "million": 10**6}[scale]
+    return (int(exact), True) if exact == exact.to_integral_value() else None
+
+
+def _other_labels(spec: ProofSpec) -> tuple[str, ...]:
+    """The other size fact's labels (B11, 4)."""
+    return tuple(label for label in CONTEXT_LABELS + OUTPUT_LABELS if label not in spec.labels)
+
+
+def _tokens_known(text: str, value: int, spec: ProofSpec, ctx: Context, where: str) -> bool:
+    """B10, B11 for ``tokens@1``. ``where`` is "text" (exactly one value of this fact, the one
+    read), "first" (at most one, the one read) or "header" (none; header words are known)."""
+    if len(text) > 4 * MAX_QUOTE_CHARS:
+        return False
+    k = _Known(text, ctx)
+    others = sorted(_other_labels(spec), key=len, reverse=True)
+    label = r"(?<![\w])(?:" + "|".join(r"\s+".join(map(re.escape, o.split()))
+                                       for o in others) + r")(?![\w])"
+    size = _ONE_SIZE.pattern
+    k.take_all(rf"{label}(?:\s*:\s*|\s+(?:of|is)\s+|\s+){size}")     # "max output 64K"
+    k.take_all(rf"{size}\s+{label}")                                  # "64K max output"
+    seen = []
+    for m in k.take_all(_TWO_SIZES):
+        a, b = _size_value(m.group(1)), _size_value(m.group(2))
+        if a is None or b is None or a[1] == b[1]:
+            return False
+        full, short = (a, b) if b[1] else (b, a)
+        if abs(full[0] - short[0]) > 0.05 * short[0]:
+            return False
+        seen.append(full[0])
+    for m in k.take_all(_ONE_SIZE):
+        read = _size_value(m.group(1))
+        seen.append(None if read is None else read[0])
+    wanted = {"text": 1, "first": len(seen) and 1, "header": 0}[where]
+    if len(seen) != wanted or any(v != value for v in seen):
+        return False  # any other digit, a second copy, or a value that is not the one read
+    k.take_words(spec.labels)  # the fact's own labels; a parameter name joined by "_" is not one
+    k.take_words(TOKENS_NEUTRAL + (HEADER_WORDS if where == "header" else ()))
+    return k.whole()
+
+
+def _tokens_read(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                 ctx: Context) -> tuple[str, JsonValue]:
+    """R1 (``_tokens_reading``), then the gate: the value stands only when the text, the header
+    cell over it and the row's first cell hold nothing the rule does not know (B10, B11)."""
+    result, value = _tokens_reading(line, text, header_cell, spec, ctx)
+    if result != "value":
+        return (result, value)
+    if line.kind == "heading":
+        return ("no_proof", None)  # B15, 3: a heading states no value
+    if not _tokens_known(fold(text or ""), value, spec, ctx, "text"):
+        return ("cannot_tell", None)
+    if any(not _tokens_known(cell, value, spec, ctx, where)
+           for where, cell in _row_cells(line, header_cell)):
+        return ("cannot_tell", None)
+    if not _year_placed(line, fold(text or ""), value, header_cell, spec):
+        return ("cannot_tell", None)
+    return (result, value)
+
+
+def _year_placed(line: Line, text: str, value: int, header_cell: str | None,
+                 spec: ProofSpec) -> bool:
+    """B15, 7 and B18: a number from 1900 to 2100 with no thousands comma (three digits after
+    the ","), no scale and no token word after it ("2048 tokens", "2048-token") may be a year.
+    It is read only when a ":" or a cell edge stands between a label and it, or as the whole
+    value cell under the fact's header cell; "Context window 2026" and "Context window 2026,"
+    are not."""
+    if not 1900 <= value <= 2100:
+        return True
+    # B18, 1: a "," is a thousands comma only before three digits; B18, 2: "2048-token" too
+    after = r"(?!\w|,[0-9]{3}(?![0-9])|\.[0-9])"
+    bare = re.search(rf"(?<![\w,.]){value}{after}(?![\s-]*tokens?(?!\w))", text)
+    if bare is None:
+        return True
+    # B18, 2: a ":" or a cell edge stands between the label and the number; known parts (the
+    # gate has read them) may stand between them too: "Max output tokens: up to 2048"
+    if re.search(rf"{_label_pattern(spec.labels)}[^0-9:|]*[:|][^0-9]*(?<![\w,.]){value}{after}",
+                 text):
+        return True
+    return _whole_cell(line, text[:bare.start()] + text[bare.end():], header_cell, spec.labels)
+
+
+# ── yes_no@1 (R2, R3) ───────────────────────────────────────────────────────────────────
+
+_YES = frozenset({"yes", "y", "true", "supported", "available", "enabled", "✓", "✔", "✅", "☑",
+                  "full", "full support", "fully supported", "native", "generally available",
+                  "included"})
+_NO = frozenset({"no", "none", "false", "not supported", "unsupported", "not available",
+                 "unavailable", "not offered", "no support", "not included", "✕", "×", "✗",
+                 "✘", "❌"})
+#: Cell values that tell nothing: a dash may mean "no data" (B2).
+_UNKNOWN = frozenset({"", "-", "n/a", "na", "n.a", "tbd", "tba", "?", "unknown", "x",
+                      "not applicable", "varies", "depends"})
+_NO_EFFECT = re.compile(r"(?<!\w)(?:ignored|ha(?:s|ve)\s+no\s+effect|no\s+effect|not\s+used"
+                        r"|unused)(?!\w)")
+#: Denials that are about something else: "not only", "cannot be disabled", "no extra setup".
+_HARMLESS = re.compile(r"(?<!\w)(?:not\s+only|(?:cannot|can't|can\s+not)\s+be\s+(?:disabled"
+                       r"|turned\s+off|switched\s+off)|(?:no|without)\s+(?:extra|additional"
+                       r"|special|separate)\s+\w+)(?!\w)")
+#: R3: a thinking or reasoning that cannot be switched, or a switch that is not the caller's.
+_NO_CONTROL = re.compile(r"(?<!\w)(?:always\s+(?:on|active|enabled)|permanently\s+(?:on|active"
+                         r"|enabled)|(?:cannot|can't|can\s+not)\s+be\s+(?:turned\s+off|disabled"
+                         r"|switched\s+off)|chat\s+app|in\s+the\s+app|web\s+search"
+                         r"|switch(?:es|ing)?\s+to|model\s+decides|automatically)(?!\w)")
+#: "json schema" and "response schema" in a tool or function setting are tool calling's (B2).
+_SCHEMA_LABELS = ("json schema", "response schema")
+_TOOL_SETTING = re.compile(r"(?<!\w)(?:tool|function)s?\s+(?:arguments?|parameters?|inputs?"
+                           r"|definitions?|schemas?|calls?|calling|use)(?!\w)")
+_NOT_A_PARAMETER = frozenset({"e", "g", "i", "com", "org", "net", "io", "ai", "dev", "example",
+                              "www", "html", "md", "json", "yaml", "py", "js"})
+
+
+@functools.lru_cache(maxsize=64)  # asked once per clause of the same sentence
+def _has_parameter(sentence: str) -> bool:
+    """A request parameter: a name with ``_`` or ``.`` inside it, or the word "parameter"."""
+    if re.search(r"(?<!\w)(?:parameters?|params?)(?!\w)", sentence):
+        return True
+    return any(not set(re.split(r"[_.]", m.group())) & _NOT_A_PARAMETER
+               for m in re.finditer(r"(?<![\w.])[a-z][a-z0-9]*(?:[_.][a-z0-9]+)+(?![\w])",
+                                    sentence))
+
+
+def _feature_hits(clause: str, sentence: str, spec: ProofSpec) -> list[tuple[int, int, str]]:
+    """Where ``clause`` (folded, ``_`` and ``-`` read as spaces) names the feature."""
+    hits = _spans(clause, spec.labels)
+    if _TOOL_SETTING.search(clause):
+        hits = [h for h in hits if h[2] not in _SCHEMA_LABELS]
+    if _convention(spec, "thinking_switch@1") and _has_parameter(sentence):
+        hits += _spans(clause, THINKING_SWITCH)
+    return hits
+
+
+def _names_feature(text: str, spec: ProofSpec) -> bool:
+    folded = fold(text or "")
+    return any(_feature_hits(_joined(folded[s:e]), folded[s:e], spec)
+               for s, e in _sentences(folded))
+
+
+def _cell_value(value: str, spec: ProofSpec) -> str | bool:
+    """A value cell, or the words right after the feature's name: True, False or
+    "cannot_tell"."""
+    from decision.verify import EFFORT_LEVELS, _feature_cell
+
+    plain = value.replace("**", "").replace("`", "").strip()
+    if _FUTURE.search(plain) or _NO_EFFECT.search(plain):
+        return "cannot_tell"
+    unnoted = re.sub(r"\s*\([^)]*\)\s*$", "", plain).strip()  # "Yes (beta)" is a yes
+    plain = (unnoted or plain).rstrip(".").strip()
+    if plain in _UNKNOWN:
+        return "cannot_tell"
+    if plain in _NO:
+        return False
+    if _feature_cell(plain) != "supported":
+        return "cannot_tell"  # partial, or a word the helper reads as no that is not a denial
+    if plain in _YES:
+        return True
+    words = [w for w in re.split(r"[\s,/]+|(?<!\w)(?:or|and)(?!\w)", plain) if w]
+    if _convention(spec, "thinking_switch@1") and words \
+            and all(w in EFFORT_LEVELS for w in words):
+        return True  # "Effort level: low": the levels of an effort control
+    return "cannot_tell"
+
+
+def _clause_says(clause: str, sentence: str, spec: ProofSpec) -> str | bool:
+    """What one clause that names the feature says of it (B2): True, False, "cannot_tell", or
+    "no_proof" for a thinking that no caller switches."""
+    from decision.verify import _clause_state
+
+    if _convention(spec, "thinking_switch@1") and _NO_CONTROL.search(sentence):
+        return "no_proof"
+    if _FUTURE.search(clause) or _NO_EFFECT.search(clause):
+        return "cannot_tell"
+    denials = len(_DENY.findall(_blank(clause, [m.span() for m in _HARMLESS.finditer(clause)])))
+    if denials > 1:
+        return "cannot_tell"  # "does not not support"
+    joined = _joined(clause)
+    hits = _feature_hits(joined, sentence, spec)
+    start, end, label = min(hits, key=lambda h: (h[0], h[0] - h[1]))  # earliest, then longest
+    tail = re.match(r"\s*(?::|=|\s-\s)\s*(.*)$", clause[end:])
+    if tail is not None:
+        return _cell_value(tail.group(1), spec)
+    # verify's helper takes the first place a label stands: earlier stretches are blanked.
+    state = _clause_state(joined[:start].replace(label, " " * len(label)) + joined[start:],
+                          [label], [label])
+    if state == "not supported":
+        return False
+    if state != "supported" or denials:
+        return "cannot_tell"  # partial, or a denial the helper did not bind to the feature
+    return True
+
+
+def _combine(states: list) -> tuple[str, JsonValue]:
+    if not states:
+        return ("no_proof", None)
+    if all(s is True for s in states):
+        return ("value", True)
+    if all(s is False for s in states):
+        return ("value", False)
+    if all(s == "no_proof" for s in states):
+        return ("no_proof", None)
+    return ("cannot_tell", None)
+
+
+def _yes_no_prose(text: str, spec: ProofSpec) -> tuple[str, JsonValue]:
+    states: list = []
+    for s0, e0 in _sentences(text):
+        sentence = text[s0:e0]
+        for start, end in _cuts(sentence):
+            clause = sentence[start:end]
+            hits = _feature_hits(_joined(clause), sentence, spec)
+            rest = re.sub(r"\([^)]*\)", " ", _blank(clause, hits))
+            if hits and not re.fullmatch(r"[\s.()\[\]]*", rest):
+                states.append(_clause_says(clause, sentence, spec))  # a name alone says nothing
+    return _combine(states)
+
+
+def _yes_no_about(quote: str, header_cell: str | None, spec: ProofSpec) -> bool:
+    return _names_feature(quote, spec) or _names_feature(header_cell or "", spec)
+
+
+def _yes_no_reading(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                    ctx: Context) -> tuple[str, JsonValue]:
+    """R2 (and R3 for a block that names it). A row is read as a row: the feature named by the
+    header cell over the value or by the row's first cell, the value in the value's cell. Prose
+    is read clause by clause; a clause that does not name the feature says nothing."""
+    folded = _without_names(fold(text or ""), ctx)
+    if line.kind == "row" and not _names_feature(folded, spec):
+        if header_cell is not None:
+            if _names_feature(header_cell, spec) or _names_feature(_first_cell(line, ctx), spec):
+                return _combine([_cell_value(folded, spec)])
+            return ("no_proof", None)
+    if line.kind == "row" and header_cell is None:
+        parts = folded.split(" | ")
+        named = [i for i, part in enumerate(parts) if _names_feature(part, spec)]
+        if len(named) == 1:
+            label_cell = parts[named[0]]
+            values = [p for p in parts[named[0] + 1:] if p.strip()]
+            if values:
+                own = _yes_no_prose(label_cell, spec) if re.search(r"[:=]", label_cell) else None
+                states = [_cell_value(v, spec) for v in values]
+                if own is not None:
+                    states.append(own[1] if own[0] == "value" else own[0])
+                return _combine(states)
+        elif len(named) > 1:
+            return ("cannot_tell", None)
+    return _yes_no_prose(folded, spec)
+
+
+#: B11: the value words. Naming a feature is not one, so it is never a yes.
+YES_WORDS = ("yes", "supported", "supports", "available", "enabled", "✓", "✔", "✅", "☑")
+NO_WORDS = ("✕", "×", "✗", "✘", "no", "none", "not supported", "unsupported", "not available",
+            "does not support", "doesn't support", "do not support", "is not supported",
+            "isn't supported", "are not supported")
+YES_NO_NEUTRAL = ("the", "a", "an", "is", "are", "this", "it", "model", "also")
+#: R3: the levels of an effort control, and the words of a switch (B11, 6).
+EFFORT_LEVEL_WORDS = ("low", "medium", "high", "minimal", "xhigh", "max", "auto", "on", "off")
+SWITCH_WORDS = ("set", "to", "true", "false", "enable", "enabled", "disable", "disabled", "turn",
+                "turns", "on", "off", "thinking", "reasoning", "parameter", "use", "or", "and",
+                "controls", "control")
+_LEVEL = r"(?:" + "|".join(EFFORT_LEVEL_WORDS) + r")"
+_LEVELS = re.compile(rf"(?<![\w]){_LEVEL}(?:(?:\s*[,/]\s*(?:(?:or|and)\s+)?|\s+(?:or|and)\s+)"
+                     rf"{_LEVEL})+(?![\w])")
+
+
+#: The parts a request parameter of a thinking switch is made of (B15, 5).
+PARAMETER_PARTS = ("enable", "enabled", "disable", "thinking", "think", "reasoning", "effort",
+                   "budget", "tokens", "max", "type", "mode", "level", "extended", "config")
+
+
+def _switch_parameters(text: str) -> list[tuple[int, int]]:
+    """Request parameters of a thinking switch (B15, 5): a name with ``_`` or ``.`` inside it,
+    every part of which is one of ``PARAMETER_PARTS``, one of them thinking, think, reasoning or
+    effort, and whose part "tokens" stands only beside budget or max."""
+    out = []
+    for m in re.finditer(r"(?<![\w.])[a-z][a-z0-9]*(?:[_.][a-z0-9]+)+(?![\w])", text):
+        parts = re.split(r"[_.]", m.group())
+        if not set(parts) & {"thinking", "think", "reasoning", "effort"} \
+                or not set(parts) <= set(PARAMETER_PARTS):
+            continue
+        if any(p == "tokens" and not {parts[i - 1] if i else "", parts[i + 1]
+                                      if i + 1 < len(parts) else ""} & {"budget", "max"}
+               for i, p in enumerate(parts)):
+            continue
+        out.append(m.span())
+    return out
+
+
+def _yes_no_known(text: str, spec: ProofSpec, ctx: Context, where: str,
+                  cell_names: bool = False) -> tuple[bool, set[str]]:
+    """B10, B11 for ``yes_no@1``: whether the text is known whole, and the kinds of value it
+    states ("yes", "no"). ``cell_names``: a cell of the row names the feature, so levels may
+    stand alone in this text."""
+    if len(text) > 4 * MAX_QUOTE_CHARS:
+        return (False, set())
+    k = _Known(text, ctx)
+    kinds: set[str] = set()
+    effort = _convention(spec, "thinking_switch@1")
+    switch = False
+    if effort:
+        params = _switch_parameters(k.work)
+        named = [(s, e) for s, e, _ in _spans(k.joined(), spec.labels + THINKING_SWITCH)
+                 if not any(s < pe and ps < e for ps, pe in params)]
+        switch = bool(params and named)
+        if switch:
+            for start, end in params:
+                k.take(start, end)
+            kinds.add("yes")
+    labels = _spans(k.joined(), spec.labels + (THINKING_SWITCH if switch else ()))
+    for start, end, _ in sorted(labels, key=lambda h: (h[0] - h[1], h[0])):
+        if _TAKEN not in k.work[start:end]:
+            k.take(start, end)
+    if effort:
+        for m in _LEVELS.finditer(k.work):
+            before = k.work[:m.start()].rstrip(" \t:-")
+            if (before.endswith(_TAKEN) and any(e == len(before) for _, e, _ in labels)) \
+                    or (where == "text" and cell_names and not before.strip(_TAKEN + " ")):
+                k.take(*m.span())
+                kinds.add("yes")
+        if switch:
+            k.take_words(SWITCH_WORDS)
+    if where != "header":
+        if k.take_words(NO_WORDS):
+            kinds.add("no")
+        if k.take_words(YES_WORDS):
+            kinds.add("yes")
+    k.take_words(YES_NO_NEUTRAL + (HEADER_WORDS if where == "header" else ()))
+    return (k.whole(), kinds)
+
+
+def _yes_no_read(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                 ctx: Context) -> tuple[str, JsonValue]:
+    """R2, R3 (``_yes_no_reading``), then the gate (B10, B11): the text and the row's cells known
+    whole, and at least one value word of the kind read. None: ``no_proof``. For a fact whose
+    block names R3, a no read from a text that holds the word "none" is ``cannot_tell`` (G5):
+    "none" may be a level of the control. G5 is asked of the quote: on a line or a row that
+    is read for a second value (``ctx.other``), "none" is read as a no."""
+    result, value = _yes_no_reading(line, text, header_cell, spec, ctx)
+    if result != "value":
+        return (result, value)
+    if line.kind == "heading":
+        return ("no_proof", None)  # B15, 3: a heading states no value
+    kind = "yes" if value else "no"
+    cells = _row_cells(line, header_cell)
+    cell_names = any(_names_feature(cell, spec) for _, cell in cells)
+    whole, kinds = _yes_no_known(fold(text or ""), spec, ctx, "text", cell_names)
+    if not whole:
+        return ("cannot_tell", None)
+    if not kinds:
+        return ("no_proof", None)  # the text only names the feature
+    if kinds != {kind}:
+        return ("cannot_tell", None)
+    for where, cell in cells:
+        whole, kinds = _yes_no_known(cell, spec, ctx, where)
+        if not whole or kinds - {kind}:
+            return ("cannot_tell", None)
+    if value is False and not ctx.other and _convention(spec, "thinking_switch@1") \
+            and re.search(r"(?<!\w)none(?!\w)", fold(text or "")) is not None:
+        return ("cannot_tell", None)  # G5: asked of the quote
+    return (result, value)
+
+
+# ── date@1 (R4) ─────────────────────────────────────────────────────────────────────────
+
+_ISO_DAY = re.compile(r"(?<![\w.-])([0-9]{4})([-/])([0-9]{2})\2([0-9]{2})(?![\w/-]|\.[0-9])")
+#: Numeric days whose order cannot be told ("03/05/2026", "05.03.2026").
+_AMBIGUOUS_DAY = re.compile(r"(?<![\w./-])[0-9]{1,2}[./-][0-9]{1,2}[./-][0-9]{2,4}"
+                            r"(?![\w/-]|\.[0-9])")
+_MONTH_DAY = re.compile(rf"(?<![\w-])({_MONTH})\.?\s+([0-9]{{1,2}})(?:st|nd|rd|th)?"
+                        r"(?![0-9]|\.[0-9]|[a-z])(?:,?\s+([0-9]{4})(?![0-9]))?")
+_DAY_MONTH = re.compile(rf"(?<![\w.-])([0-9]{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH})\.?(?![a-z])"
+                        r"(?:,?\s+([0-9]{4})(?![0-9]))?")
+_YEAR = re.compile(r"(?<![0-9])[0-9]{4}(?![0-9])")
+#: A negation or a plan beside the release wording (B4).
+_NOT_RELEASED = re.compile(_DENY.pattern + "|" + _PLAN.pattern)
+
+
+def _heading_year(heading: str | None) -> int | None:
+    """The one year from 2015 to 2100 that the heading holds, when the heading holds nothing
+    else but ``HEADING_YEAR_WORDS`` (B11): "2026 plans" and "Widget 2026 edition" give none."""
+    folded = fold(heading or "")
+    if len(folded) > 4 * MAX_QUOTE_CHARS:
+        return None  # refused whole, never cut (B16)
+    k = _Known(folded)
+    years = [int(m.group()) for m in k.take_all(_YEAR)]
+    k.take_words(HEADING_YEAR_WORDS)
+    if len(years) != 1 or not 2015 <= years[0] <= 2100 or not k.whole():
+        return None
+    return years[0]
+
+
+def _days(text: str, year: int | None) -> tuple[list[tuple[int, str]], bool, bool]:
+    """The days in ``text`` as (position, ISO day); whether a day could not be read (an order
+    that cannot be told, a date that does not parse); whether a day had no year to take."""
+    from decision.verify import _parse_date
+
+    found, unreadable, yearless = [], False, False
+    for m in _ISO_DAY.finditer(text):
+        day = _parse_date(f"{m[1]}-{m[3]}-{m[4]}")
+        unreadable = unreadable or day is None
+        found += [(m.start(), day.isoformat())] if day else []
+    text = _blank(text, [m.span() for m in _ISO_DAY.finditer(text)])
+    if _AMBIGUOUS_DAY.search(text):
+        unreadable = True
+    for pattern, month_at, day_at in ((_MONTH_DAY, 1, 2), (_DAY_MONTH, 2, 1)):
+        for m in pattern.finditer(text):
+            given = int(m[3]) if m[3] else year
+            if given is None:
+                yearless = True
+                continue
+            day = _parse_date(f"{m[month_at][:3]} {int(m[day_at])}, {given}")
+            unreadable = unreadable or day is None
+            found += [(m.start(), day.isoformat())] if day else []
+        text = _blank(text, [m.span() for m in pattern.finditer(text)])
+    return found, unreadable, yearless
+
+
+def _date_about(quote: str, header_cell: str | None, spec: ProofSpec) -> bool:
+    if _convention(spec, "lab_release_date@1"):
+        return has_label(quote, spec.labels)  # R4: release wording in the quote itself
+    return has_label(quote, spec.labels) or has_label(header_cell, spec.labels)
+
+
+def _date_reading(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                  ctx: Context) -> tuple[str, JsonValue]:
+    """R4 (for a block that names it): only on the lab's own page. Exactly one distinct full
+    day, in a sentence that holds the fact's wording and no negation or plan; a month and day
+    take the one year of the bound heading (``ctx.heading``). Two days, or a day that cannot be
+    read: ``cannot_tell``. None, or a month with no day: ``no_proof``."""
+    if _convention(spec, "lab_release_date@1") and ctx.lab_source is not True:
+        return ("no_proof", None)
+    folded = _without_names(fold(text or ""), ctx)
+    found, unreadable, yearless = _days(folded, _heading_year(ctx.heading))
+    days = {day for _, day in found}
+    if unreadable or len(days) > 1 or (days and yearless):
+        return ("cannot_tell", None)
+    if not days:
+        return ("no_proof", None)
+    worded = False
+    for start, end in _sentences(folded):
+        sentence = folded[start:end]
+        if not has_label(sentence, spec.labels):
+            continue
+        if _NOT_RELEASED.search(sentence):
+            return ("cannot_tell", None)
+        worded = worded or any(start <= at < end for at, _ in found)
+    return ("value", days.pop()) if worded else ("no_proof", None)
+
+
+#: B11: the words a release text may hold besides its wording, names and its one date.
+DATE_NEUTRAL = ("the", "a", "was", "is", "on", "we", "to", "this", "it", "model", "date")
+#: B11: the words a heading may hold beside the year it gives a day.
+HEADING_YEAR_WORDS = ("updates", "changelog", "releases", "release notes", "news", "archive")
+
+
+def _date_known(text: str, value: str, spec: ProofSpec, ctx: Context, where: str) -> bool:
+    """B10, B11 for ``date@1``: exactly one date in the text (at most one in a cell), the one
+    read; the fact's wording, this model's names and the neutral words; nothing else."""
+    from decision.verify import _parse_date
+
+    if len(text) > 4 * MAX_QUOTE_CHARS:
+        return False
+    k = _Known(text, ctx)
+    year = _heading_year(ctx.heading)
+    seen = []
+    for m in k.take_all(_ISO_DAY):
+        day = _parse_date(f"{m[1]}-{m[3]}-{m[4]}")
+        seen.append(day.isoformat() if day else None)
+    for pattern, month_at, day_at in ((_MONTH_DAY, 1, 2), (_DAY_MONTH, 2, 1)):
+        for m in k.take_all(pattern):
+            given = int(m[3]) if m[3] else year
+            day = None if given is None else _parse_date(
+                f"{m[month_at][:3]} {int(m[day_at])}, {given}")
+            seen.append(day.isoformat() if day else None)
+    wanted = {"text": 1, "first": len(seen) and 1, "header": 0}[where]
+    if len(seen) != wanted or any(v != value for v in seen):
+        return False
+    k.take_words(spec.labels)
+    k.take_words(("to the api",))  # B15, 6: "api" is known only here
+    k.take_words(DATE_NEUTRAL + (HEADER_WORDS if where == "header" else ()))
+    return k.whole()
+
+
+def _date_read(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+               ctx: Context) -> tuple[str, JsonValue]:
+    """R4 (``_date_reading``), then the gate (B10, B11)."""
+    result, value = _date_reading(line, text, header_cell, spec, ctx)
+    if result != "value":
+        return (result, value)
+    if line.kind == "heading":
+        return ("no_proof", None)  # B15, 3: a heading states no value
+    if not _date_known(fold(text or ""), value, spec, ctx, "text") or any(
+            not _date_known(cell, value, spec, ctx, where)
+            for where, cell in _row_cells(line, header_cell)):
+        return ("cannot_tell", None)
+    return (result, value)
+
+
+# ── set@1 ───────────────────────────────────────────────────────────────────────────────
+
+
+def _set_about(quote: str, header_cell: str | None, spec: ProofSpec) -> bool:
+    return bool(_spans(fold(quote or ""), spec.io) or _spans(fold(header_cell or ""), spec.io))
+
+
+def _set_reading(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                 ctx: Context) -> tuple[str, JsonValue]:
+    """Value words, as whole words, in the clauses that hold an ``io`` word of this fact's
+    direction, or in the value's cell when the header cell over it or the row's first cell
+    holds one (B3). The other direction's words anywhere, a value word in a clause with a
+    negation or about the future, a value word inside a ``kind_labels`` phrase, or a value word
+    in a clause that holds no such ``io`` word: ``cannot_tell``. A list of value words is one
+    clause."""
+    import json
+
+    folded = _without_names(fold(text or ""), ctx)
+    mine = set(spec.io)
+    other = {w for d in _IO_DIRECTIONS if not d & mine for w in d} - mine
+    head, first = fold(header_cell or ""), _first_cell(line, ctx)
+    if _spans(folded, other):
+        return ("cannot_tell", None)
+    context = line.kind == "row" and (
+        bool(_spans(head, mine)) and not _spans(head, other)
+        or bool(_spans(first, mine)) and not _spans(first, other) and not _spans(head, other))
+    found, unread, read_any = set(), False, context
+    for start, end in _cuts(folded, commas="none", cells=not context):
+        clause = folded[start:end]
+        kinds = _spans(clause, spec.kind_labels, hyphen_binds=True)
+        values = {value for value, words in spec.values
+                  if _spans(_blank(clause, kinds), words, hyphen_binds=True)}
+        if any(_spans(clause[s:e], words, hyphen_binds=True)
+               for s, e, _ in kinds for _, words in spec.values):
+            return ("cannot_tell", None)  # a model-type phrase alone tells nothing
+        here = context or bool(_spans(clause, mine))
+        read_any = read_any or here
+        if not values:
+            continue
+        if _DENY.search(clause) or _FUTURE.search(clause):
+            return ("cannot_tell", None)  # a denial or the future beside a value word
+        if here:
+            found |= values
+        else:
+            unread = True
+    if not read_any:
+        return ("no_proof", None)
+    if unread:
+        return ("cannot_tell", None)
+    if not found:
+        return ("no_proof", None)
+    return ("value", sorted(found, key=lambda v: json.dumps(v, sort_keys=True)))
+
+
+#: B11: the words a modality text may hold besides io words, labels, names and value words.
+SET_NEUTRAL = ("the", "a", "an", "is", "are", "this", "it", "model", "modalities", "modality",
+               "types", "type", "supported", "supports", "support")
+#: What parts one value word from the next (B11): ",", "and", "&", "/", "+" or "or".
+_PARTED = re.compile(r"\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+|[&/+]\s*)")
+
+
+def _set_hits(text: str, spec: ProofSpec) -> list[tuple[int, int, object]]:
+    """The value words in ``text``, longest first where they overlap, in order."""
+    hits = []
+    for found, words in spec.values:
+        for phrase in words:
+            pattern = r"(?<![\w-])" + r"\s+".join(map(re.escape, fold(phrase).split())) \
+                + r"(?![\w-])"
+            hits += [(m.start(), m.end(), found) for m in re.finditer(pattern, text)]
+    chosen: list[tuple[int, int, object]] = []
+    for start, end, found in sorted(hits, key=lambda h: (h[0] - h[1], h[0])):
+        if not any(start < e and s < end for s, e, _ in chosen):
+            chosen.append((start, end, found))
+    return sorted(chosen)
+
+
+def _set_stated(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                ctx: Context) -> bool:
+    """B15, 4 as B17 words it: the list is read only from a statement of the list. (a) The
+    first ":" or cell edge in the text, or failing those the first "is" or "are", parts it in
+    two: left of it a label of this fact with only labels, ``SET_NEUTRAL`` words, this model's
+    names and marks; right of it only value words, what parts them, and marks. (b) Without a
+    parting, the value words are the whole value cell of a row whose header cell over it holds
+    a label of this fact, or whose first cell is such a left side ("Input modalities").
+    "Accepts text and image input" and "Image input modalities" state no list."""
+    parting = re.search(r"[:|]", text) or re.search(r"(?<![\w-])(?:is|are)(?![\w-])", text)
+    if parting is not None:
+        return _set_left(text[:parting.start()], spec, ctx) \
+            and _set_right(text[parting.end():], spec)
+    return _set_right(text, spec) and line.kind == "row" and (
+        bool(_spans(fold(header_cell or ""), spec.labels))
+        or bool(line.cells) and _set_left(fold(line.cells[0]), spec, ctx))
+
+
+def _set_left(text: str, spec: ProofSpec, ctx: Context) -> bool:
+    """B17: a label of this fact is there, and nothing but labels, neutral words, this model's
+    names and marks."""
+    if not _spans(text, spec.labels):
+        return False
+    k = _Known(text, ctx)
+    k.take_words(spec.io + spec.labels)
+    k.take_words(SET_NEUTRAL)
+    return k.whole()
+
+
+def _set_right(text: str, spec: ProofSpec) -> bool:
+    """B17: value words, what parts them, and marks; nothing else."""
+    chosen = _set_hits(text, spec)
+    if not chosen or _ONLY_MARKS.fullmatch(text[:chosen[0][0]]) is None \
+            or _ONLY_MARKS.fullmatch(text[chosen[-1][1]:]) is None:
+        return False
+    return all(_PARTED.fullmatch(text, a_end, b_start) is not None
+               for (_, a_end, _), (b_start, _, _) in zip(chosen, chosen[1:]))
+
+
+def _set_known(text: str, value: list, spec: ProofSpec, ctx: Context, where: str) -> bool:
+    """B10, B11 for ``set@1``: value words parted from each other, all of them values read; io
+    words of this fact's direction, its labels, names and the neutral words; nothing else."""
+    if len(text) > 4 * MAX_QUOTE_CHARS:
+        return False
+    k = _Known(text, ctx)
+    chosen = _set_hits(k.work, spec)
+    for (_, end, _), (start, _, _) in zip(chosen, chosen[1:]):
+        parted = _PARTED.fullmatch(k.work, end, start)
+        if parted is None:
+            return False  # "image embeddings": the first word describes the second
+        k.take(end, start)
+    for start, end, _ in chosen:
+        k.take(start, end)
+    seen = [found for _, _, found in chosen]
+    if where == "header" and seen:
+        return False
+    if any(v not in value for v in seen) or (where == "text" and set(map(str, seen))
+                                            != set(map(str, value))):
+        return False
+    k.take_words(spec.io + spec.labels)
+    k.take_words(SET_NEUTRAL + (HEADER_WORDS if where == "header" else ()))
+    return k.whole()
+
+
+def _set_read(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+              ctx: Context) -> tuple[str, JsonValue]:
+    """B3 (``_set_reading``), then the gate (B10, B11)."""
+    result, value = _set_reading(line, text, header_cell, spec, ctx)
+    if result != "value":
+        return (result, value)
+    if line.kind == "heading":
+        return ("no_proof", None)  # B15, 3: a heading states no value
+    if not _set_known(fold(text or ""), value, spec, ctx, "text") or any(
+            not _set_known(cell, value, spec, ctx, where)
+            for where, cell in _row_cells(line, header_cell)):
+        return ("cannot_tell", None)
+    if not _set_stated(line, fold(text or ""), header_cell, spec, ctx):
+        return ("cannot_tell", None)
+    return (result, value)
+
+
+RULES: Mapping[str, Rule] = MappingProxyType({
+    "tokens@1": Rule(about=_tokens_about, read=_tokens_read, refuses=_tokens_refuses,
+                     scale=_tokens_scale),
+    "yes_no@1": Rule(about=_yes_no_about, read=_yes_no_read, refuses=_qualified),
+    "date@1": Rule(about=_date_about, read=_date_read, refuses=_qualified),
+    "set@1": Rule(about=_set_about, read=_set_read, refuses=_qualified),
+})
+
+
+# ── the check ───────────────────────────────────────────────────────────────────────────
+
+#: The deepest nesting of a reader's value that is still an answer (A9).
+MAX_VALUE_DEPTH = 32
+
+
+def _is_json(value: object, depth: int = 0) -> bool:
+    if value is None or isinstance(value, (bool, int, str)):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if depth >= MAX_VALUE_DEPTH:
+        return False
+    if isinstance(value, list):
+        return all(_is_json(v, depth + 1) for v in value)
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _is_json(v, depth + 1) for k, v in value.items())
+    return False
+
+
+def _well_formed(answer: object) -> bool:
+    return isinstance(answer, Answer) \
+        and (answer.quote is None or isinstance(answer.quote, str)) \
+        and isinstance(answer.support, tuple) \
+        and all(isinstance(s, str) for s in answer.support) \
+        and _is_json(answer.value)
+
+
+def _shown(page: PageLines) -> list[str]:
+    """Each line's folded text as the reader was shown it: ``render`` cuts the page at
+    ``MAX_PAGE_CHARS``, so a line past the cut is empty and the line at the cut is partial."""
+    out, at = [], len(f"Title: {page.title}")
+    for line in page.lines:
+        at += 1  # the newline before the line
+        out.append(fold(line.text[:max(0, MAX_PAGE_CHARS - at)]))
+        at += len(line.text)
+    return out
+
+
+def _span_hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _span(role: str, index: int, folded: str, ctx: Context) -> Span:
+    keep = ctx.keeps_copies is True  # A21: no other value, truthy or not, keeps a hash
+    return Span(role, index + 1, len(folded), _span_hash(folded) if keep else None)
+
+
+def _table_header(page: PageLines, at: int) -> int | None:
+    """The nearest header line above line ``at`` in the same table."""
+    table = page.lines[at].table
+    if table is None:
+        return None
+    return next((i for i in range(at - 1, -1, -1)
+                 if page.lines[i].kind == "header" and page.lines[i].table == table), None)
+
+
+def _nearest_heading(page: PageLines, at: int) -> int | None:
+    return next((i for i in range(at - 1, -1, -1) if page.lines[i].kind == "heading"), None)
+
+
+def _first_row_header(page: PageLines, at: int, ctx: Context) -> int | None:
+    """In a table with no header line, its first row, when that is not line ``at`` and names a
+    model: it is read as the table's header for a comparison table (A20)."""
+    table = page.lines[at].table
+    if page.lines[at].kind != "row" or table is None:
+        return None
+    own = [i for i, line in enumerate(page.lines) if line.table == table]
+    if any(page.lines[i].kind == "header" for i in own):
+        return None
+    first = own[0]
+    return first if first != at and _names_a_model(page.lines[first].text, ctx) else None
+
+
+def _beside(line: Line, header_cell: str | None, column: int | None, wide_cells: set[int],
+            ctx: Context) -> tuple[list[str], list[str]]:
+    """The text beside a value in its row that may refuse it, model names blanked, in two
+    lists. Asked in full (A18, A24): the header cell above the value's
+    column; the row's first cell, when it is not the value's; every other cell outside the
+    wider text that holds no digit; and, on a row with no value's column (no header stands
+    over it), every cell that holds no digit, also one the quote touches. Asked for a note of
+    scale only (D10 a, E3): every other cell outside the wider text, which holds a digit."""
+    full = [] if header_cell is None else [_without_names(fold(header_cell), ctx)]
+    scale = []
+    for i, cell in enumerate(line.cells):
+        text = _without_names(fold(cell), ctx)
+        outside = i not in wide_cells
+        if (i == 0 and outside) or ((outside or column is None)
+                                    and not re.search(r"\d", text)):
+            full.append(text)
+        elif outside:
+            scale.append(text)
+    return full, scale
+
+
+def _around(page: PageLines, at: int, header: Line | None, column: int | None,
+            heading_at: int | None) -> tuple[list[str], list[str]]:
+    """D10 (b), (c): more places that may hold a note about the value, in two lists. First
+    (b): the first cell of the header over the row, when it does not stand above the value's
+    column. Then (c): the caption of the quote's table (the text line just above the table: a
+    caption is no line of its own kind); each one-cell row of that table above the quote's
+    row; and, for every kind of line, the nearest heading above. Both are asked for a note of
+    scale; the places of (c) also for a status word (E3)."""
+    line = page.lines[at]
+    first_cell = []
+    if header is not None and header.cells and column != 0:
+        first_cell.append(header.cells[0])
+    above = []
+    if line.kind == "row":
+        first = at if line.table is None else next(
+            i for i, other in enumerate(page.lines) if other.table == line.table)
+        if first > 0 and page.lines[first - 1].kind == "text":
+            above.append(page.lines[first - 1].text)
+        above += [page.lines[i].text for i in range(first, at) if len(page.lines[i].cells) == 1]
+    if heading_at is not None:
+        above.append(page.lines[heading_at].text)
+    return first_cell, above
+
+
+#: D12: a cell that holds one of these, as a whole word, denies.
+_DENIES = re.compile(r"(?<!\w)(?:no|not|none|n/a|unavailable|unsupported|disabled|never)(?!\w)")
+#: D14: the words the first cell of a header row may be made of, besides this model's names.
+#: "size" is there for ``tokens@1`` only, "parameter" and "parameters" for ``yes_no@1`` only.
+FIRST_HEADER_WORDS = SUBJECT_WORDS + ("spec", "specs", "specification", "feature", "features",
+                                      "property", "capability", "capabilities", "limit", "limits",
+                                      "the", "a", "of", "id", "ids", "api", "family", "families")
+#: D15: a header cell that is, whole, one of these heads a column that is there to qualify.
+NOTE_HEADERS = ("notes", "note", "status", "availability", "comments", "comment", "remarks",
+                "caveats", "limitations", "restrictions")
+#: D15: the words a cell of such a column may be made of.
+NOTE_WORDS = ("preview", "beta", "ga", "stable", "generally available", "available", "active",
+              "current", "latest", "new", "yes")
+#: E2: a header cell made only of these (or empty) asks whether; a "No" under it denies (D12).
+STATUS_HEADERS = NOTE_HEADERS + ("supported", "available", "enabled", "included", "access", "ga",
+                                 "public")
+#: E3: the future and the past words of ``QUALIFIERS``. A caption, a one-cell row above or the
+#: nearest heading that holds one refuses, for every rule. Not "plan" or "plans", and not the
+#: words of approximation: above a table those are the page's own matter.
+STATUS_WORDS = ("planned", "coming soon", "soon", "upcoming", "roadmap", "not yet", "future",
+                "expected", "scheduled", "tentative", "proposed", "tbd", "tba", "tbc",
+                "deprecated", "retired", "removed", "discontinued", "sunset", "legacy", "no longer",
+                "previously", "formerly", "dropped", "broken", "withdrawn", "suspended", "paused",
+                "end of life", "eol")
+
+
+#: D14: in the first cell of the header row, and nowhere else, a slash between two words is a
+#: mark ("Model / version"). It makes no word known ("Model / region").
+_SLASH_BETWEEN = re.compile(r"(?<=\w)\s*/\s*(?=\w)")
+
+
+def _first_header_known(cell: str, spec: ProofSpec, ctx: Context) -> bool:
+    """D14: the first cell of the header row is made only of ``FIRST_HEADER_WORDS``, this
+    model's names and marks, a slash between two words among them. An empty cell is."""
+    known = _Known(fold(cell), ctx)
+    known.take_words(FIRST_HEADER_WORDS
+                     + (("parameter", "parameters") if spec.rule == "yes_no@1" else ())
+                     + (("size",) if spec.rule == "tokens@1" else ()))
+    known.take_all(_SLASH_BETWEEN, known.text)
+    return known.whole()
+
+
+def _notes_refuse(line: Line, header: Line, column: int | None) -> bool:
+    """D15: a cell beside the value, under a header cell of ``NOTE_HEADERS``, holds anything but
+    ``NOTE_WORDS`` and marks."""
+    for i, (head, cell) in enumerate(zip(header.cells, line.cells)):
+        if i != column and " ".join(re.findall(r"[^\W_]+", fold(head))) in NOTE_HEADERS:
+            known = _Known(fold(cell))
+            known.take_words(NOTE_WORDS)
+            if not known.whole():
+                return True
+    return False
+
+
+class _Words(NamedTuple):
+    """The word sets one registry gives the check, built once (``_words``)."""
+    labels: tuple[str, ...]   # every fact's labels
+    after: frozenset[str]     # D19: what may follow this model's name in a place above
+    known: frozenset[str]     # D22: what a heading or a short lead-in between may be made of
+
+
+@functools.lru_cache(maxsize=8)
+def _words(reg: Registry) -> _Words:
+    """``after`` is ``AFTER_NAME``, ``NEUTRAL`` and the words of every fact's labels; ``known``
+    is that, ``BEFORE_NAME`` and "models"."""
+    labels = tuple(label for facet in reg.facets() if facet.proof is not None
+                   for label in facet.proof.labels)
+    after = frozenset(AFTER_NAME + NEUTRAL) | {word for label in labels
+                                               for word in fold(label).split()}
+    return _Words(labels, after, after | frozenset(BEFORE_NAME + ("models",)))
+
+
+def _denied(line: Line, header: Line | None, column: int | None, reg: Registry,
+            ctx: Context) -> bool:
+    """D12: a cell beside the value denies. Asked only of a cell that is not another column's
+    own value. On a row with no header: the cells after the label's and the value's (D17).
+    Under a header (E2): a cell whose header cell is empty or made only of marks and
+    ``STATUS_HEADERS``; never the value's own cell, a cell under a header cell that names a
+    model or holds a label of a fact in the registry, or the rows' subject (D1)."""
+    if header is None:
+        return any(_DENIES.search(fold(cell)) is not None for cell in line.cells[2:])
+    labels = _words(reg).labels
+    for i, (head, cell) in enumerate(zip(header.cells, line.cells)):
+        if i == column or has_label(head, labels) \
+                or (i == 0 and has_label(head, SUBJECT_WORDS)) \
+                or not all(word in STATUS_HEADERS for word in re.findall(r"[^\W_]+", fold(head))) \
+                or _names_a_model(head, ctx):
+            continue
+        if _DENIES.search(fold(cell)) is not None:
+            return True
+    return False
+
+
+def _narrowed(line: Line, header: Line, column: int | None) -> bool:
+    """D22 (a): a cell of the row, outside its first cell and the value's, stands under a
+    header cell that is, whole, one of ``NARROWING_HEADERS`` and holds more than marks and
+    ``NEUTRAL`` words: "Enterprise" under "Plan"."""
+    for i, (head, cell) in enumerate(zip(header.cells, line.cells)):
+        name = " ".join(re.findall(r"[^\W_]+", fold(head)))
+        if i in (0, column) or name not in NARROWING_HEADERS:
+            continue
+        free = NEUTRAL + (ACCESS_FREE if name == "access" else ())
+        if not all(word in free for word in re.findall(r"[^\W_]+", fold(cell))):
+            return True
+    return False
+
+
+#: D22 (b), (c): "at a glance" is known as one, under F3's condition: no letter, digit or
+#: hyphen directly after it. Neither "at" nor "glance" is a known word.
+_AT_A_GLANCE = re.compile(r"(?<![\w-])at a glance(?![\w-])")
+
+
+def _unknown_word(text: str, ctx: Context, known: frozenset[str], every: bool = False) -> bool:
+    """D22: ``text`` holds a word that is not in ``known``. Numbers, marks and this model's
+    own names count as known; with ``every`` (G2), every model's name does. So does a
+    qualified noun directly after a ``NEUTRAL`` word, the pair D7 reads and lets through
+    ("The current version"; C2, named in the tests), and so do the three words "at a glance"
+    together."""
+    folded = _AT_A_GLANCE.sub(" ", fold(text))
+    for left, right, is_own in _name_hits(folded, ctx):
+        if is_own or every:
+            folded = folded[:left] + " " * (right - left) + folded[right:]
+    words = re.findall(r"[^\W_]+", folded)
+    return any(word not in known and not word.isdigit()
+               and not (word in QUALIFIED_NOUNS and i > 0 and words[i - 1] in NEUTRAL)
+               for i, word in enumerate(words))
+
+
+def _another_models_heading(text: str | None, ctx: Context, known: frozenset[str]) -> bool:
+    """G4: a heading that names a model, does not name this one, and holds besides the names
+    no word the check does not know: the heading of another model's section ("Widget 7B Pro",
+    "The Gizmo 3"), not a pointer to it ("Compare with Widget 7B Pro"). A sibling's marker
+    and a word of ``VARIANT_WORDS`` are part of a name."""
+    if text is None or _naming(text, ctx)[0]:
+        return False
+    names = known | frozenset(VARIANT_WORDS) | frozenset(_markers(ctx))
+    return not _unknown_word(text, ctx, names, every=True)
+
+
+def _short_lead_in(text: str | None, ctx: Context) -> bool:
+    """D22 (c): a line that ends with a colon, has at most four words and names no model.
+    A word is counted as D19 reads one ("With the long-context option:" is four words). A
+    character a reader does not see after the colon is looked through."""
+    if text is None:
+        return False
+    folded = fold(text)
+    while folded and _no_mark(folded[-1]):
+        folded = folded[:-1]
+    if not folded.endswith((":", "\uff1a")) or _names_a_model(text, ctx):
+        return False
+    return _count_words(folded) <= 4
+
+
+def _ends_as_lead_in(text: str, ctx: Context) -> bool:
+    """G2: a line that ends with a colon and has at most four words besides model names. A
+    word is counted as D19 reads one, and a character a reader does not see after the colon
+    is looked through (D22 c)."""
+    folded = fold(text)
+    while folded and _no_mark(folded[-1]):
+        folded = folded[:-1]
+    return folded.endswith((":", "\uff1a")) and _count_words(_without_names(folded, ctx)) <= 4
+
+
+def _unknown_above(page: PageLines, at: int, named_here: bool, heading_at: int | None,
+                   ctx: Context, known: frozenset[str]) -> bool:
+    """G2: a place above the value holds a word the check does not know (D22's question, with
+    every model's name blanked). The places: the nearest one-cell row above the quote's row
+    in its table; and, when the quote's own line or the header cell over the value names the
+    model (``named_here``), the nearest heading above the line, and the line directly above
+    it or above its table when that line ends as a lead-in does."""
+    line = page.lines[at]
+    first = at
+    if line.kind == "row" and line.table is not None:
+        first = next(i for i, other in enumerate(page.lines) if other.table == line.table)
+        row = next((page.lines[i] for i in range(at - 1, first - 1, -1)
+                    if page.lines[i].table == line.table and len(page.lines[i].cells) == 1),
+                   None)
+        if row is not None and _unknown_word(row.text, ctx, known, every=True):
+            return True
+    if not named_here:
+        return False
+    if heading_at is not None \
+            and _unknown_word(page.lines[heading_at].text, ctx, known, every=True):
+        return True
+    lead = page.lines[first - 1] if first > 0 else None
+    return lead is not None and lead.kind != "heading" and _ends_as_lead_in(lead.text, ctx) \
+        and _unknown_word(lead.text, ctx, known, every=True)
+
+
+#: G1: a space between two digits, as ``page_lines`` sets one where a tag parts them.
+_DIGITS_APART = re.compile(r"(?<=[0-9]) (?=[0-9])")
+
+
+def _as_joined(line: Line) -> tuple[Line, ...]:
+    """G1: ``line``, and once more with every space between two digits taken out when it holds
+    one. A number that a tag parts (``256<b>000</b>``) or that is written with spaces between
+    its digits (``256 000``) is refused where it is quoted; where another row or line is read
+    for a second value (D21, D25) it is read both ways, so that it counts as one."""
+    if _DIGITS_APART.search(line.text) is None:
+        return (line,)
+    cells = tuple(_DIGITS_APART.sub("", cell) for cell in line.cells)
+    return (line, dataclasses.replace(line, text=_DIGITS_APART.sub("", line.text), cells=cells))
+
+
+def _told_twice(page: PageLines, at: int, header: Line | None, column: int,
+                header_cell: str | None, value: JsonValue, rule: Rule, spec: ProofSpec,
+                rctx: Context) -> bool:
+    """D21: another row of the quote's table is about the same model (its first cell names
+    this model and no other, or reads the same as the first cell of the quote's row: case,
+    spacing and marks apart) and the rule reads another value from its cell in the value's
+    column. A row whose first cell reads the same is read twice: as it stands, and with the
+    first cell of the quote's row in place of its own, so that a mark on that cell hides no
+    value. A row that gives the same value, and another model's row, give this model no
+    second value. The rows are read as rows that are not the quote's (``Context.other``)."""
+    line = page.lines[at]
+    if not line.cells:
+        return False
+    first = _reads_as(line.cells[0])
+    rctx = dataclasses.replace(rctx, other=True)  # the rows read here are not the quote's
+    for i, other in enumerate(page.lines):
+        if i == at or other is header or other.kind != "row" or other.table != line.table \
+                or len(other.cells) <= column:
+            continue
+        same = _reads_as(other.cells[0]) == first
+        if not same and _verdict((other.cells[0],), rctx) != "pass":
+            continue
+        rows = [other]
+        if same and column != 0 and other.cells[0] != line.cells[0]:
+            cells = (line.cells[0],) + other.cells[1:]
+            rows.append(Line(" | ".join(cells), "row", table=other.table, cells=cells))
+        for row in [read for each in rows for read in _as_joined(each)]:
+            result, told = rule.read(row, row.cells[column], header_cell, spec, rctx)
+            if result == "value" and told != value:
+                return True
+    return False
+
+
+def _reads_as(cell: str) -> tuple[str, ...]:
+    """D21 (b): a cell as it reads, case, spacing and marks apart: its words."""
+    return tuple(re.findall(r"[^\W_]+", fold(cell)))
+
+
+def _told_twice_bare(page: PageLines, at: int, value: JsonValue, rule: Rule, spec: ProofSpec,
+                     rctx: Context) -> bool:
+    """D21 (b): in a table with no header row, another row's first cell reads the same as the
+    first cell of the quote's row (case, spacing and marks apart) and the rule reads another
+    value from its cell in the value's position. That position is each cell after the first
+    that, read with the first cell as a row of two (D17), gives the value read; where no cell
+    does, the row is read whole. The other row is read twice: with its own first cell, and
+    with the first cell of the quote's row in its place, so that a mark on that cell hides no
+    value. The same value written another way is no second value. The other rows are read as
+    rows that are not the quote's (``Context.other``)."""
+    line = page.lines[at]
+    if len(line.cells) < 2:
+        return False
+
+    def told(row: Line, place: int | None, label: str | None = None,
+             ctx: Context = rctx) -> tuple[str, JsonValue]:
+        cells = row.cells if place is None else (row.cells[0], row.cells[place])
+        if label is not None:
+            cells = (label,) + cells[1:]
+        two = Line(" | ".join(cells), "row", table=row.table, cells=cells)
+        return rule.read(two, two.text, None, spec, ctx)
+
+    first = _reads_as(line.cells[0])
+    places: list[int | None] = [i for i in range(1, len(line.cells))
+                                if told(line, i) == ("value", value)]
+    another = dataclasses.replace(rctx, other=True)  # the rows read below are not the quote's
+    for i, other in enumerate(page.lines):
+        if i == at or other.kind != "row" or other.table != line.table or not other.cells \
+                or _reads_as(other.cells[0]) != first:
+            continue
+        labels = [None] if other.cells[0] == line.cells[0] else [None, line.cells[0]]
+        for place in places or [None]:
+            if place is not None and place >= len(other.cells):
+                continue
+            for label in labels:
+                for row in _as_joined(other):
+                    result, again = told(row, place, label, another)
+                    if result == "value" and again != value:
+                        return True
+    return False
+
+
+def _whole_number(value: JsonValue) -> int | None:
+    """D11: a filed value as a whole number: an int, or a float with a whole value. A bool is
+    neither."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value == int(value):
+        return int(value)
+    return None
+
+
+def _iso_day(value: JsonValue) -> date | None:
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _sanity(value: JsonValue, spec: ProofSpec, ctx: Context, reg: Registry) -> str | None:
+    """The sanity check that fails, or ``None``."""
+    kind = PROOF_TYPE_RULES.get(spec.rule)
+    if kind == "number":
+        if not isinstance(value, int) or isinstance(value, bool):
+            return "range"
+        if (spec.minimum is not None and value < spec.minimum) \
+                or (spec.maximum is not None and value > spec.maximum):
+            return "range"
+        for relation in reg.relations():
+            if relation.op != "<=":
+                continue
+            if ctx.facet == relation.left:
+                filed = ctx.related.get(relation.right)
+            elif ctx.facet == relation.right:
+                filed = ctx.related.get(relation.left)
+            else:
+                continue
+            if filed is None:
+                continue  # nothing filed: nothing to hold the value against
+            other = _whole_number(filed)
+            if other is None:
+                return "relation"  # D11: a filed value that is no whole number
+            low, high = (value, other) if ctx.facet == relation.left else (other, value)
+            if not low <= high:
+                return "relation"
+    elif kind == "date":
+        day = _iso_day(value)
+        if day is None:
+            return "range"
+        if day > ctx.today:
+            return "future"
+        if spec.not_before is not None and day < spec.not_before:
+            return "range"
+    return None
+
+
+_LINE_KINDS = frozenset({"heading", "header", "row", "text"})
+
+
+def _is_line(line: object) -> bool:
+    return isinstance(line, Line) and isinstance(line.text, str) and line.kind in _LINE_KINDS \
+        and (line.level is None or isinstance(line.level, int)) \
+        and (line.table is None or isinstance(line.table, int)) \
+        and isinstance(line.cells, tuple) and all(isinstance(c, str) for c in line.cells)
+
+
+def _callers_error(page: object, ctx: object) -> str | None:
+    """What is wrong with the shape of the context or the page, or ``None``."""
+    if not isinstance(ctx, Context):
+        return "ctx is not a Context"
+    if not isinstance(ctx.facet, str):
+        return "ctx.facet is not a string"
+    for field in ("names", "others"):
+        names = getattr(ctx, field)
+        if not isinstance(names, (tuple, list)) \
+                or not all(isinstance(name, str) and name for name in names):
+            return f"ctx.{field} is not a tuple or a list of non-empty strings"
+    if not isinstance(ctx.related, Mapping):
+        return "ctx.related is not a mapping"
+    if not isinstance(ctx.today, date) or isinstance(ctx.today, datetime):
+        return "ctx.today is not a date"
+    if not isinstance(page, PageLines) or not isinstance(page.title, str) \
+            or not isinstance(page.lines, tuple) or not all(_is_line(x) for x in page.lines):
+        return "page is not what page_lines returns"
+    return None
+
+
+def check_answer(answer: Answer, page: PageLines, ctx: Context,
+                 registry: Registry | None = None) -> Checked:
+    """Check one reader's answer against the page, in order; the first failure decides.
+
+    Raises ``ValueError`` for a caller's error, and for nothing else: a context or a page of
+    the wrong shape (``ctx.related`` no mapping, ``ctx.today`` no ``date`` or a ``datetime``,
+    ``ctx.names`` or ``ctx.others`` no tuple or list of non-empty strings, a page that
+    ``page_lines`` did not make), and a ``ctx.facet`` that is not a registered fact with a
+    proof block. Whether the block is open is the caller's to ask (``Registry.proof_open``)."""
+    wrong = _callers_error(page, ctx)
+    if wrong is not None:
+        raise ValueError(wrong)
+    reg = registry if registry is not None else _registry.default()
+    spec = reg.facet(ctx.facet).proof
+    if spec is None:
+        raise ValueError(f"{ctx.facet} has no proof block")
+    shown = _shown(page)
+    memo: dict[str, bool] = {}  # by a line's text: it names a model (``_place_above``)
+    got = _check(answer, page, ctx, reg, spec, shown, memo)
+    if got.status == "proved" and _told_elsewhere(got, page, ctx, reg, spec, shown, memo):
+        return Checked("failed", "cannot_tell", "about_model", got.rule, None, got.spans)  # D25
+    return got
+
+
+@dataclass
+class _Beside:
+    """D25, G3: what the second look keeps from one row it checks to the next: the number of
+    rows in each table (``sizes``), how many rows may still be read beside the rows it checks
+    (``left``), and whether a row it checked stands beside another row that gives its model
+    another value, or the bound on those rows was reached (``second``)."""
+    sizes: Mapping[int | None, int]
+    left: int
+    second: bool = False
+
+
+def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
+                    spec: ProofSpec, shown: list[str], memo: dict[str, bool]) -> bool:
+    """D25: another line of text or another row of a table on the page, taken as an answer
+    whose quote is that whole line, with no reader's value, is proved with a value other than
+    the one proved for the quote. A row is taken with the header line of its table as its
+    support. Each is checked where it stands on the page, as any answer is (``_check``),
+    without this rule: one that the check itself proves, with another value, refuses, and so
+    does a row that D21 refuses, for the rows of its table then give its model two values,
+    and one of them is not the quote's. G2 is asked of the quote alone: a word that the
+    check does not know above another line or row hides no second value. So are G4, G5 and
+    the two forms of B18, 3 that are about the model: another model's heading over the
+    section beside another line or row hides no second value, and the line or row is read
+    as one that is not the quote's (``Context.other``).
+    The lines and rows taken are those that may be quoted (shown whole to the reader, within
+    the length of a quote): a line of text or a row whose words are about the fact, and a row
+    that names a model under a header cell that is about the fact.
+
+    G3: at most ``MAX_OTHER_LINES`` of them are checked for one answer, and D21 reads at most
+    ``MAX_OTHER_ROWS`` rows of their tables beside the rows among them. A page that holds one
+    more is refused as a page with a second value is: when either bound is reached the answer
+    is "cannot tell".
+
+    The cheapest questions come first, and they read nothing of the page: a line of text from
+    whose words the rule reads no value cannot be proved, and one the reader was shown whole
+    is proved, if at all, with the value the rule reads from its words; a line or a row that
+    names another model is refused wherever it stands (A11)."""
+    rule = RULES[spec.rule]
+    plain = dataclasses.replace(ctx, heading=None, other=True)
+    at = got.spans[0].line - 1  # the quote's line: its span is the first
+    headers: dict[int, Line] = {}  # by table: the nearest header line above the row in hand
+    checked = 0
+    sizes: dict[int | None, int] = {}
+    for other in page.lines:
+        if other.kind == "row":
+            sizes[other.table] = sizes.get(other.table, 0) + 1
+    beside = _Beside(sizes, MAX_OTHER_ROWS)
+    for i, other in enumerate(page.lines):
+        if other.kind == "header" and other.table is not None:
+            headers[other.table] = other
+        if i == at or other.kind not in ("text", "row") or not shown[i] \
+                or len(other.text) > MAX_QUOTE_CHARS or shown[i] != fold(other.text):
+            continue
+        for n, read in enumerate(_as_joined(other)):
+            support: tuple[str, ...] = ()
+            if read.kind == "text":
+                if not rule.about(read.text, None, spec):
+                    continue
+                result, told = rule.read(read, read.text, None, spec, plain)
+                if result != "value" or told == got.value or _naming(read.text, ctx)[1]:
+                    continue
+            else:
+                header = headers.get(read.table) if read.table is not None else None
+                under = header is not None and any(rule.about("", cell, spec)
+                                                   for cell in header.cells)
+                if not under and not rule.about(read.text, None, spec):
+                    continue
+                own, another, _ = _naming(read.text, ctx)
+                if another or not (own or rule.about(read.text, None, spec)):
+                    continue
+                support = () if header is None else (header.text,)
+            if checked == MAX_OTHER_LINES:
+                return True  # G3
+            checked += 1
+            where, seen = page, shown
+            if n:  # G1: the line with its digits joined, in its own place on the page
+                where = dataclasses.replace(
+                    page, lines=page.lines[:i] + (read,) + page.lines[i + 1:])
+                seen = shown[:i] + [fold(read.text)] + shown[i + 1:]
+            again = _check(Answer(read.text, support, None), where, ctx, reg, spec, seen, memo,
+                           i, beside)
+            if beside.second or (again.status == "proved" and again.value != got.value):
+                return True
+    return False
+
+
+def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: ProofSpec,
+           shown: list[str], memo: dict[str, bool], at: int | None = None,
+           beside: _Beside | None = None) -> Checked:
+    """``check_answer`` without D25: one answer against the page, in order; the first
+    failure decides. ``shown`` is ``_shown(page)``; ``memo`` is ``_place_above``'s. With
+    ``at`` (D25), the quote is the whole of line ``at`` and is checked on that line, whatever
+    other lines hold its words. With ``beside`` (D25), the line is read whatever word stands
+    above it under G2 and whatever heading stands over the section beside it under G4, as a
+    line that is not the quote's (``Context.other``); a row that D21 refuses is marked there
+    as one that stands beside a second value, and D21 reads the rows of its table within the
+    bound kept there (G3)."""
+    spans: list[Span] = []
+
+    def failed(reason: str, check: str, rule: str | None = None) -> Checked:
+        return Checked("failed", reason, check, rule, None, tuple(spans))
+
+    # 0. The answer.
+    if not _well_formed(answer):
+        return failed("no_proof", "answer")
+    if answer.quote is None:
+        if answer.value is None and not answer.support:
+            return Checked("silent", None, None, None, None, ())
+        return failed("no_proof", "answer")
+    quote = fold(answer.quote)
+    if not quote or len(answer.quote) > MAX_QUOTE_CHARS or len(answer.support) > MAX_SUPPORT:
+        return failed("no_proof", "answer")
+
+    # 1. On the page, as the reader was shown it, in whole tokens (A4, A13).
+    if at is None:
+        hits = [i for i, text in enumerate(shown) if quote in text]
+        if not hits:
+            return failed("no_proof", "on_page")
+        if len(hits) > 1:
+            return failed("cannot_tell", "on_page")
+        at = hits[0]
+    line = page.lines[at]
+    spans.append(_span("quote", at, quote, ctx))
+    text = fold(line.text)
+    starts = [m.start() for m in re.finditer(f"(?={re.escape(quote)})", text)
+              if m.start() + len(quote) <= len(shown[at])]
+    if any(_cuts_a_token(text, s, s + len(quote)) for s in starts):
+        return failed("no_proof", "on_page")
+    # The cells the quote touches, on a row or header line whose cells can be placed.
+    bounds = _cell_bounds(line) if line.kind in ("row", "header") else None
+    touched: tuple[int, ...] | None = None
+    if bounds is not None:
+        placed = {tuple(i for i, (left, right) in enumerate(bounds)
+                        if left < s + len(quote) and s < right) for s in starts}
+        if len(placed) > 1:  # the quote stands in its line in more than one place
+            return failed("cannot_tell", "on_page")
+        touched = placed.pop()
+    support = [fold(s) for s in answer.support]
+    if support:
+        whole_lines = {t for t in shown if t}
+        if any(s not in whole_lines for s in support):
+            return failed("no_proof", "on_page")
+
+    # 2. Bound: the header line of the quote's table, the nearest heading above it.
+    header_at = _table_header(page, at) if line.kind == "row" else None
+    heading_at = _nearest_heading(page, at)
+    bound: dict[str, int] = {}  # role -> line index, in support order; at most one of each
+    unbound = False
+    for s in support:
+        if header_at is not None and "header" not in bound and s == shown[header_at]:
+            role, i = "header", header_at
+        elif heading_at is not None and "heading" not in bound and s == shown[heading_at]:
+            role, i = "heading", heading_at
+        else:  # another line, or a role given twice
+            unbound = True
+            continue
+        bound[role] = i
+        spans.append(_span(role, i, shown[i], ctx))
+    if unbound or line.kind == "header" or (header_at is not None and "header" not in bound):
+        return failed("cannot_tell", "bound")
+    # The header over the quote's row: the bound header line or, in a table with no header line,
+    # its first row when that names a model (A20, read for A7 and A15 only; no span, no support).
+    header_idx = header_at if "header" in bound else _first_row_header(page, at, ctx)
+    # The value's column under that header. In a comparison table (a header cell names a model),
+    # the one column whose header names this model and no other (A7, A15). Else, under a bound
+    # header (A12): the one header cell holding a label of this fact; or the one cell the quote
+    # touches besides the row's first; or the one cell the quote lies in.
+    own_text, wide_text = answer.quote, line.text
+    if line.kind == "row" and touched:
+        wide_text = " | ".join(line.cells[i] for i in touched)
+    wide_cells = set(touched) if line.kind == "row" and touched else set(range(len(line.cells)))
+    header: Line | None = None
+    header_cell = column = None
+    no_column = None  # the about_model failure when a comparison table has no column of ours
+    comparison = False
+    if header_idx is not None:
+        header = page.lines[header_idx]
+        if not touched or len(header.cells) != len(line.cells):
+            return failed("cannot_tell", "bound")
+        named = [_naming(cell, ctx) for cell in header.cells]
+        comparison = any(own or other for own, other, _ in named)
+        if comparison:
+            ours = [i for i, (own, other, _) in enumerate(named) if own and not other]
+            # a cell that names this model joined to more (D4) or after an owner (D18), or
+            # beside another: not ours, and with a column of ours nothing says which is meant
+            loose = [i for i, cell in enumerate(header.cells)
+                     if i not in ours and _named_before(cell, ctx)]
+            column = ours[0] if len(ours) == 1 and not loose and ours[0] in touched else None
+            no_column = "cannot_tell" if len(ours) + len(loose) > 1 else "no_proof"
+        elif header_idx == header_at:
+            labelled = [i for i, cell in enumerate(header.cells) if has_label(cell, spec.labels)]
+            beyond_first = [i for i in touched if i != 0]
+            if len(labelled) > 1:  # D16: two columns for one fact; nothing says which is meant
+                return failed("cannot_tell", "bound")
+            if len(labelled) == 1:
+                column = labelled[0]
+            elif len(beyond_first) == 1:
+                column = beyond_first[0]
+            elif len(touched) == 1:
+                column = touched[0]
+            else:
+                return failed("cannot_tell", "bound")
+        if column is not None:
+            left, right = bounds[column]
+            s = starts[0]
+            header_cell = header.cells[column]
+            own_text = text[max(s, left):min(s + len(quote), right)]
+            wide_text = line.cells[column]
+            wide_cells = {column}
+
+    # 3. About the fact: the quote's own words, or the header cell of the value's column.
+    rule = RULES.get(spec.rule)
+    if rule is None:  # not built yet: nothing can prove this fact
+        return failed("no_proof", "about_fact")
+    if not rule.about(answer.quote, header_cell, spec):
+        return failed("no_proof", "about_fact", spec.rule)
+
+    # 4. About the model (A11, A19, A20, A23): the quote's own line, read with the header cell of
+    # the value's column; when it names no model, the place above decides. The lead line and the
+    # naming place (the naming heading, else the title) are read together to refuse; only the
+    # naming place by itself names this model, for a line above is a neighbour, not a container.
+    # Another model's heading over the section beside the quote's own refuses (G4).
+    # An id of this model after an owner that is not listed is another owner's copy (D18).
+    if _copied(line.text, ctx) or (header is not None and _copied(header.text, ctx)):
+        return failed("cannot_tell", "bound", spec.rule)
+    if no_column is not None and header_cell is None:
+        return failed(no_column, "about_model", spec.rule)
+    here = (line.text, header_cell)
+    verdict = _verdict(here, ctx)
+    above = None
+    after = None  # D19: the words that may follow this model's name in a place above
+    if verdict is None:
+        skip = line.table if comparison else None
+        above = _place_above(page, at, skip, ctx, memo)
+        if _copied(above.naming, ctx):
+            return failed("cannot_tell", "bound", spec.rule)
+        after = _words(reg).after
+        verdict = _verdict((above.lead, above.naming), ctx, after) or "no_proof"
+        if verdict == "pass" and _verdict((above.naming,), ctx, after) != "pass":
+            verdict = "no_proof"  # this model is named by the lead line only
+    # D19 is part of the verdict above: in a place above, this model's name joined to a word
+    # the check does not know counts as another model's, with what follows from that (A11).
+    # The readings from D1 on are asked only of what passes so far, so each may only refuse
+    # and none changes the reason of a refusal above (C2). Another model named where this one
+    # is not named on the quote's own line is ``no_proof``; beside this model's name it is
+    # ``cannot_tell``.
+    if verdict == "pass":
+        alone = "cannot_tell" if any(_naming(t, ctx)[0] for t in here) else "no_proof"
+        if header is not None and column not in (None, 0) \
+                and has_label(header.cells[0], SUBJECT_WORDS) \
+                and not _naming(line.cells[0], ctx)[0] \
+                and not (_naming(header_cell, ctx)[0] and has_label(line.cells[0], spec.labels)):
+            # D1: the row's subject is in no list. Not where the header cell over the value
+            # names this model and the row's first cell is the fact's label (E1): the corner
+            # cell then says what the columns are.
+            verdict = alone
+        elif _unlisted_name(line.text, ctx):
+            verdict = alone  # D2
+        elif any(_referenced(t, _D5_REFERENCES) or _qualifier(t) for t in here):
+            verdict = "cannot_tell"  # D5, D7
+        elif header is not None and _narrowed(line, header, column):
+            verdict = "cannot_tell"  # D22 (a): a column that says which plan or build is meant
+        elif above is not None and (
+                any(_referenced(t, _D5_REFERENCES) or _qualifier(t)
+                    for t in (above.lead, above.naming, above.far))
+                or any(_points_away(t, ctx) for t in above.read)
+                or (above.far is not None
+                    and _verdict((above.far, above.naming), ctx, after) != "pass")):
+            verdict = "cannot_tell"  # D5, D7 in the place above; D8 (a) to (c)
+        elif above is not None and (
+                any(_unknown_word(t, ctx, _words(reg).known) for t in above.headings)
+                or (_short_lead_in(above.near, ctx)
+                    and _unknown_word(above.near or "", ctx, _words(reg).known))):
+            verdict = "cannot_tell"  # D22 (b), (c): a word the check does not know, between
+        elif _note_refuses(_line_below(page, at), ctx, _words(reg).after):
+            verdict = "cannot_tell"  # D9
+        elif beside is None and above is not None \
+                and _another_models_heading(above.side, ctx, _words(reg).known):
+            verdict = "cannot_tell"  # G4, asked of the quote: the section beside is another's
+    if verdict != "pass":
+        return failed(verdict, "about_model", spec.rule)
+
+    # 5. Read: from the quote's own words, then once more from the wider text, which may only
+    # refuse (A10); then the text beside, above and directly below the value may refuse (A18, A24,
+    # D10, E3); then a one-cell row, a heading or a lead-in above the value that holds a word the
+    # check does not know refuses (G2); then another row for the same model with another value
+    # refuses, and where no header row stands over the table, another row with the same first
+    # cell (D21). The rule is given the bound heading's text in ``ctx.heading`` and nothing
+    # else of the page above. A row with no header over it is one statement (D13): the rule
+    # reads the whole row too, and when its first cell holds the label, the value stands in
+    # the second (D17).
+    heading = page.lines[bound["heading"]].text if "heading" in bound else None
+    rctx = dataclasses.replace(ctx, heading=heading, other=beside is not None)
+    headerless = line.kind == "row" and header is None
+    result, value = rule.read(line, own_text, header_cell, spec, rctx)
+    wider = [wide_text] + ([line.text] if headerless and line.text != wide_text else [])
+    if headerless and len(line.cells) > 2 and rule.about(line.cells[0], None, spec):
+        wider.append(None)  # D17: the label and the second cell alone, as a row of two cells
+    for text in wider:
+        if result != "value":
+            break
+        if text is None:
+            two = Line(" | ".join(line.cells[:2]), "row", table=line.table, cells=line.cells[:2])
+            wide, wide_value = rule.read(two, two.text, None, spec, rctx)
+            if wide != "value" or wide_value != value:
+                result = "cannot_tell"
+            continue
+        wide, wide_value = rule.read(line, text, header_cell, spec, rctx)
+        if wide == "value" and wide_value != value:
+            result = "cannot_tell"
+        elif wide != "value":
+            result = wide
+    if result == "value":
+        full, scale = _beside(line, header_cell, column, wide_cells, ctx) \
+            if line.kind == "row" else ([], [])
+        first_cell, around = _around(page, at, header, column, heading_at)  # D10 (b), (c)
+        around = [_without_names(fold(t), ctx) for t in around]
+        scale += [_without_names(fold(t), ctx) for t in first_cell] + around
+        scale += [_without_names(fold(t), ctx)  # D10 (d): the scale question and no more
+                  for t in [_line_below(page, at), *_rows_below(page, at)] if t is not None]
+        if (rule.refuses is not None and any(rule.refuses(t, spec) for t in full)) \
+                or (rule.scale is not None and any(rule.scale(t, spec) for t in scale)) \
+                or any(_spans(t, STATUS_WORDS) for t in around):  # E3
+            result = "cannot_tell"
+    if result == "value" and line.kind == "row":
+        if header is not None and column != 0 \
+                and not _first_header_known(header.cells[0], spec, rctx):
+            result = "cannot_tell"  # D14
+        elif header is not None and _notes_refuse(line, header, column):
+            result = "cannot_tell"  # D15
+        elif _denied(line, header, column, reg, ctx):
+            result = "cannot_tell"  # D12
+    if result == "cannot_tell":
+        return failed("cannot_tell", "read", spec.rule)
+    if result != "value":
+        return failed("no_proof", "read", spec.rule)
+    if beside is None \
+            and _unknown_above(page, at, above is None, heading_at, ctx, _words(reg).known):
+        return failed("cannot_tell", "about_model", spec.rule)  # G2: asked of the quote
+    twice = False
+    if beside is not None and line.kind == "row" and (column is not None or headerless):
+        beside.left -= beside.sizes.get(line.table, 0)
+        twice = beside.left < 0  # G3: more rows than D21 may read beside the rows checked
+    if not twice and line.kind == "row" and column is not None:
+        twice = _told_twice(page, at, header, column, header_cell, value, rule, spec, rctx)  # D21
+    if not twice and headerless:
+        twice = _told_twice_bare(page, at, value, rule, spec, rctx)  # D21 (b)
+    if twice:
+        if beside is not None:
+            beside.second = True
+        return failed("cannot_tell", "about_model", spec.rule)
+
+    # 6. Sane.
+    check = _sanity(value, spec, ctx, reg)
+    if check is not None:
+        return failed("sanity", check, spec.rule)
+    return Checked("proved", None, None, spec.rule, value, tuple(spans))
