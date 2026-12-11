@@ -163,8 +163,12 @@ def _digest(args) -> int:
     try:
         with _stdout_to_stderr(), private_build(ENGINE, data, as_of=day) as built:
             config = load(ENGINE, built.registry)
-            page = digest(built, config, lines, today=day)
-            placed = placed_items(built, config, lines, today=day)
+            try:
+                page = digest(built, config, lines, today=day)
+                placed = placed_items(built, config, lines, today=day)
+            except Exception as exc:  # the message may hold private text: the type only
+                say(f"needs a person: the page could not be made ({type(exc).__name__})")
+                return NEEDS_PERSON
     except Exception as exc:
         say(f"needs a person: the data does not build ({type(exc).__name__})")
         return NEEDS_PERSON

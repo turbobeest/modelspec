@@ -29,7 +29,9 @@ from scripts.fill_loop.worklist import work_items
 
 # The facet ``decision/snapshot.py`` gives the gap of a lineup id that has no card.
 NO_CARD = "(model)"
-RUN_DAYS = 7  # the runs the page counts: those whose first line falls in the week to ``today``
+# The runs the page counts: those whose first line falls in the eight days to ``today``, so
+# that pages a week apart share a day.
+RUN_DAYS = 8
 ERROR = "error"  # the one value of ``record.STOPS`` the page names runs by
 NO_RUN_LINE = "no run line (the run was killed, or was still going when this page was written)"
 _LISTED = ("resting", "blocked")
@@ -195,9 +197,9 @@ def _first_pass(placed: Sequence[Placed], config: Config, built: Built,
 
 
 def _newest_run(lines: Sequence[dict]) -> dict | None:
-    runs = [(line["at"], position, line) for position, line in enumerate(lines)
-            if line["step"] == "run"]
-    return max(runs, key=lambda row: row[:2])[2] if runs else None
+    """The last ``run`` line in the record's order."""
+    ended = [line for line in lines if line["step"] == "run"]
+    return ended[-1] if ended else None
 
 
 def _credits(lines: Sequence[dict], today: date) -> list[str]:
@@ -218,6 +220,14 @@ def _credits(lines: Sequence[dict], today: date) -> list[str]:
         elif key in reported and reported[key] != line["charged"]:
             differ += 1
             difference += reported[key] - line["charged"]
+    final: dict[str, dict] = {}  # each run id by its last ``run`` line in the record
+    for line in lines:
+        if line["step"] == "run":
+            final[line["run"]] = line
+    compared = [r for r in final.values()
+                if r["at"].startswith(f"{month}-") and r["balance_after"] is not None]
+    moved = [r["balance_before"] - r["balance_after"] - r["charged"] for r in compared]
+    moved = [d for d in moved if d]
     last = _newest_run(lines)
     if last is None:
         balance = "none read yet"
@@ -231,7 +241,9 @@ def _credits(lines: Sequence[dict], today: date) -> list[str]:
             f"- searches whose reported credits differ from their charge: {differ}, "
             f"difference {f'{difference:+d}' if difference else '0'}",
             f"- searches cut off before their end: {cut_off}, counted at "
-            f"{_plural(cut_off_charged, 'credit')}"]
+            f"{_plural(cut_off_charged, 'credit')}",
+            f"- runs whose balance moved by other than their charge: {len(moved)} of "
+            f"{len(compared)} compared, difference {f'{sum(moved):+d}' if sum(moved) else '0'}"]
 
 
 def _runs(lines: Sequence[dict], today: date) -> list[str]:
@@ -240,18 +252,22 @@ def _runs(lines: Sequence[dict], today: date) -> list[str]:
     run with no ``run`` line was killed, or was still going when the page was written."""
     first: dict[str, str] = {}
     ended: dict[str, dict] = {}
-    searches: dict[str, int] = {}
+    searches: dict[str, set[str]] = {}
     for line in lines:
         run = line["run"]
         first.setdefault(run, line["at"])
         if line["step"] == "run":
             ended[run] = line
         elif line["step"] == "search_started":
-            searches[run] = searches.get(run, 0) + 1
+            searches.setdefault(run, set()).add(line["search"])
     since = today - timedelta(days=RUN_DAYS - 1)
     week = [run for run, at in first.items() if since <= date.fromisoformat(at[:10]) <= today]
     stops = [ended[run]["stopped"] for run in week if run in ended]
     unended = [run for run in week if run not in ended]
+    dated = {line["at"][:10] for line in lines}
+    missing = [] if not dated else [
+        day.isoformat() for day in (today - timedelta(days=n) for n in range(RUN_DAYS - 1, 0, -1))
+        if day.isoformat() >= min(dated) and day.isoformat() not in dated]
 
     def named(runs: Sequence[str]) -> str:
         return ", ".join(f"{run} ({first[run]})" for run in runs) or "none"
@@ -260,9 +276,11 @@ def _runs(lines: Sequence[dict], today: date) -> list[str]:
            f"- finished with nothing left to do: {sum(stop is None for stop in stops)}",
            *(f"- stopped by {stop}: {stops.count(stop)}" for stop in record.STOPS),
            f"- ended without a run line: {len(unended)}",
+           f"- days with no run in the record: {len(missing)}",
            "", f"Runs that ended on an error: "
                f"{named([run for run in week if run in ended and ended[run]['stopped'] == ERROR])}",
-           f"Runs that ended without a run line: {named(unended)}", ""]
+           f"Runs that ended without a run line: {named(unended)}",
+           f"Days with no run in the record: {', '.join(missing) or 'none'}", ""]
     if not first:
         return [*out, "Nothing has run yet."]
     last = next(reversed(first))
@@ -271,7 +289,7 @@ def _runs(lines: Sequence[dict], today: date) -> list[str]:
         stopped = ("finished" if ended[last]["stopped"] is None
                    else f"stopped by {ended[last]['stopped']}")
     else:
-        count, stopped = searches.get(last, 0), NO_RUN_LINE
+        count, stopped = len(searches.get(last, ())), NO_RUN_LINE
     return [*out, f"The last run: {last}, started {first[last]}, "
                   f"{_plural(count, 'search', 'searches')}, {stopped}"]
 

@@ -1292,7 +1292,7 @@ def test_the_page_reads_what_a_run_wrote(tree, state, tmp_path, capfd):
         assert f"- {name}: {count}" in text.splitlines()
     assert (f"## Credits charged in {NOW:%Y-%m}: {summary.charged} of {MAX_CREDITS_PER_MONTH}"
             in text)
-    assert f"## Runs in the 7 days to {NOW.date().isoformat()}: 1" in text
+    assert f"## Runs in the 8 days to {NOW.date().isoformat()}: 1" in text
     assert f"The last run: {summary.run}, started " in text
     assert f", {summary.searches} searches, finished" in text
 
