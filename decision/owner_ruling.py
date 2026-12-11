@@ -835,20 +835,26 @@ def retaining_ruling(fact: Mapping[str, Any]) -> bool:
 def has_internal(fact: Mapping[str, Any]) -> bool:
     """The fact claims an owner ruling, or carries a cited-change block a quarantine clearing
     made (MODEL-552: the block names its ``clearing_epoch``) or a retained-page correction made
-    (MODEL-573, ``decision.retained_correction.RULE``). Each is served without it."""
+    (MODEL-573, ``decision.retained_correction.RULE``), or a proof block (MODEL-646,
+    ``decision.proof_record.is_proof``), or a cited-change block whose ``template`` is
+    ``decision.cited_reader.TEMPLATE_V2``, whatever its rule. Each is served without it."""
+    from decision.cited_reader import TEMPLATE_V2
+    from decision.proof_record import is_proof
     from decision.retained_correction import is_correction
 
     derivation = fact.get("derivation") if isinstance(fact, Mapping) else None
     block = derivation.get("cited_change") if isinstance(derivation, Mapping) else None
     return has_ruling(fact) or (isinstance(block, Mapping) and "clearing_epoch" in block) \
-        or is_correction(fact)
+        or is_correction(fact) or is_proof(fact) \
+        or (isinstance(block, Mapping) and block.get("template") == TEMPLATE_V2)
 
 
 def served_fact(fact: Mapping[str, Any]) -> dict[str, Any]:
-    """The fact as it is published. A ruled fact, or one a quarantine clearing made, is
-    published as a cited fact filed without a derivation is: the ruling and the cited-change
-    block (previous values, reader outputs, prompt hashes, manifests, epochs) are internal.
-    Others are unchanged."""
+    """The fact as it is published. A ruled fact, one a quarantine clearing made, or one that
+    carries a proof block (``has_internal``), is published as a cited fact filed without a
+    derivation is: the ruling, the cited-change block and the proof block (previous values,
+    reader outputs, prompt hashes, manifests, epochs, and on a page we may keep the quoted
+    words) are internal. Others are unchanged."""
     if has_internal(fact):
         return {k: v for k, v in fact.items() if k != "derivation"}
     return dict(fact)

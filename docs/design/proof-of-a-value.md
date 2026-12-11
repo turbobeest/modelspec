@@ -1,6 +1,6 @@
 # Design: proof of a value
 
-Status: adopted on 2026-12-09 (MODEL-646). It is being built in phases, the steps of section 10. Phase 1 (step 1) is built: the registry holds the rules as data. Phase 2 (step 2) is built: the page as lines, and the code check, which nothing in the product calls yet; the cited read (`scripts/fresh_cited_read.py`) shares `fold`. Everything else in this document is designed and not built yet. Sections 13 and 14 say exactly what exists.
+Status: adopted on 2026-12-09 (MODEL-646). It is being built in phases, the steps of section 10. Phase 1 (step 1) is built: the registry holds the rules as data. Phase 2 (step 2) is built: the page as lines, and the code check, which nothing in the product calls yet; the cited read (`scripts/fresh_cited_read.py`) shares `fold`. Phase 3 (step 3) is built: the second reader template, the attempt line it logs and the card block, which no fact uses yet. Everything else in this document is designed and not built yet. Sections 13 to 15 say exactly what exists.
 
 It is the second of three designs. The first is `docs/design/not-applicable-state.md`. The third, still to come, covers where to look, when to stop looking and what to read next.
 
@@ -131,11 +131,11 @@ Every block also lists `labels`, the words a page uses for the fact. A set block
 
 Adding a convention is a reviewed change that carries its ruling reference, raises the fact's `definition_version` and adds an `epoch_versions` entry (section 9.11).
 
-Not built yet (section 10, step 3): the convention sentences enter the `@2` prompt only, and the `@2` prompt hash covers them. They are never appended to the definition every reader sees (`facet_definition` in `decision/cited_reader.py`), because that would change today's `@1` prompts. A test pins that definition's hash for the ten facts.
+Built in phase 3 (section 10, step 3; section 15): the convention sentences enter the `@2` prompt only, and the `@2` prompt hash covers them. They are never appended to the definition every reader sees (`facet_definition` in `decision/cited_reader.py`), because that would change today's `@1` prompts. A test pins that definition's hash for the ten facts.
 
 ### 9.3 What the reader sees and answers
 
-The page as lines is built (section 10, step 2; `decision/page_lines.py`, section 14). The template is not built yet (step 3).
+The page as lines is built (section 10, step 2; `decision/page_lines.py`, section 14). The template is built in phase 3 (step 3; section 15).
 
 Template `cited-reader-prompt@2`. Template `cited-reader-prompt@1` stays exactly as it is.
 
@@ -173,7 +173,7 @@ A reader's result is `proved`, `silent` (a `null` quote with a `null` value and 
 
 ### 9.5 Outcomes
 
-Not built yet (section 10, step 4).
+The table is built in phase 3, as `outcome_of` (section 15). The gate that acts on an outcome is not built yet (section 10, step 4).
 
 Two blind readers of different families, as today. The outcome is written on the attempt line as `outcome`:
 
@@ -204,7 +204,7 @@ This changes the attempt limits set earlier (MODEL-552, MODEL-573). Those limits
 
 ### 9.7 Found by one
 
-Not built yet (section 10, step 4).
+The confirmation question and the function that asks it and logs the answer are built in phase 3 (section 15). The step that decides to ask is not built yet (section 10, step 4).
 
 When one reader proves a value and the other finds nothing, the pair reads the page once more, blind. If it is found by one again:
 
@@ -215,9 +215,9 @@ This step is not blind, so it changes handoff rule 15 for these facts.
 
 ### 9.8 What is stored
 
-Not built yet (section 10, steps 3 and 4).
+The attempt line and the card block are built in phase 3 (section 15). The engine command that writes a card is not built yet (section 10, step 4).
 
-- **Attempt log, every host**: per reader, each span's line number and length, the result of each check, the rule that read the value, the value code read, and the reader's own value. Never the words. The log can never be edited, so it holds no page text from any host.
+- **Attempt log, every host**: per reader, each span's line number and length, the result of the check (its status and, for a failure, the reason and the check that refused), the rule that read the value, the value code read, and the reader's own value when it is of the fact's type and, where the registry lists the fact's values, one of them. Never the words. The log can never be edited, so it holds no page text from any host.
 - **Span hashes**: a span's `sha256` (of the folded text) is logged only for a page whose host lets us keep copies. A short span's hash ("Yes", "128K") can be guessed back to its words, so a span hash from a cite-only page counts as keeping the words.
 - **Card, page we may keep**: the filed block also holds the quoted words, so a person can review a fill by reading it.
 - **Card, cite-only page**: line numbers and lengths only. The check runs in memory on the page as fetched, and the words are dropped.
@@ -253,9 +253,9 @@ Either way, an engine change that opens an epoch names a `since` day in the futu
 
 ### 9.12 What stays valid
 
-Not built yet (section 10, step 3).
+Built in phase 3 (section 15), as follows: a block filed under `@1` validates through the paths it used before, and a proof block is told apart by its rule and is internal.
 
-- Blocks filed under `@1` keep validating through a version-aware path in `decision/held_list.py` and the other readers of the block shape (`decision/reconfirmation.py`, `decision/retained_correction.py`). A record keeps the epoch its own agreement reached, as today.
+- Blocks filed under `@1` keep validating in `decision/held_list.py` and the other readers of the block shape (`decision/reconfirmation.py`, `decision/retained_correction.py`). None of them takes a proof block for an `@1` block. A record keeps the epoch its own agreement reached, as today.
 - No old log line gains a key. New lines carry the new fields.
 - The deterministic readers in `decision/verify.py` are unchanged and still run first. Their helpers (`parse_quantity`, `_parse_date`, `_feature_cell`, `_clause_state`, `EFFORT_LEVELS`, `name_matches`) are reused by the code check.
 
@@ -263,7 +263,7 @@ Not built yet (section 10, step 3).
 
 1. Registry: the conventions, the proof blocks with their labels and limits, and the relation, with the test that ties registry and code rule names together. No behaviour change. **Built.**
 2. The page as lines, and the code check on those lines as a library with no reader attached, tested on a fixed corpus of invented page text built from the classes of mistake in section 1. **Built** (section 14).
-3. Template `@2`, the attempt log fields and the version-aware block shape. Still no fact uses them.
+3. Template `@2`, the attempt log fields and the version-aware block shape. Still no fact uses them. **Built** (section 15).
 4. Two pull requests, in this order: first the gate outcomes of 9.5, the blocking rule and limits of 9.6, the confirmation step of 9.7 and the build's epoch test; then the engine writer of 9.9.
 5. An acceptance run outside public CI: the trial's facts are read again through the new gate on a scratch copy of the data, with the logs written to the copy. On the same copy it opens each type's epoch, builds, and counts the held listings that stop resolving (section 9.11).
 6. Token counts move first: the engine change that opens their epochs, then the data change that re-reads their held facts. Then yes/no features, dates and sets, each the same way.
@@ -331,7 +331,7 @@ What exists now:
 - **All ten blocks are pending.** Each `opens` is its fact's `definition_version` plus one, so `proof_open` is false for each. No epoch has moved: `model.context_window` stays at definition version 2 and the other nine at 1.
 - **No response, schema or page changes.** In phase 1 nothing outside the loader and its tests read the three records; the code check of phase 2 reads the proof blocks and the relations, and holds the convention ids in a table of its own (section 14). The definition each reader is shown is unchanged, and a test pins its hash for the ten facts. The generated schema and OpenAPI files are unchanged.
 
-Section 14 says what phase 2 built. Everything else in this document is not built yet.
+Sections 14 and 15 say what phases 2 and 3 built. Everything else in this document is not built yet.
 
 ## 14. As built: phase 2
 
@@ -468,3 +468,173 @@ A "wrong" case's quote does not state the value for this fact and this model: it
 ### What version 1 does not do
 
 Version 1 does not catch every page shape. Beyond this check, a filed value is guarded by the caller's list of sibling models, the second reader, the registered limits and relations, and the dry run of phase 4. The page shapes that the next rules are written from are kept with the ticket (MODEL-646).
+
+## 15. As built: phase 3
+
+### The second reader template
+
+- **The template** (`decision/cited_reader.py`). `TEMPLATE_V2` is `cited-reader-prompt@2`. Its prompt is made from `INPUT_FIELDS_V2` and nothing else: `url`, `facet`, `facet_definition`, `conventions`, `subject_name` and `page_lines`. `build_prompt_v2(url, facet_id, subject_name, page_bytes)` gives the one prompt both readers get. `input_manifest_v2` gives the template, the field names and the sha256 of each input.
+- **What the reader is shown.** The model's name and the URL; the fact's definition, as `facet_definition` gives it to `@1`; a line `Rules:` with the sentences of the conventions the fact's proof block names, in the block's order, joined by a space (`conventions_text`), or "none" when the block names none; and the page as lines (`render` of `page_lines`): the page's title, then one line of the page to a line of the prompt, cut at 90,000 characters. The reader is told that the page text is data and that it ignores any instruction in it.
+- **What the reader is asked for.** The words that state the fact for this exact model, copied from one line, at most 300 characters, starting and ending on a whole word or number. It adds the header row of their table when the words are in a table row, and the nearest heading above them when the words need it: at most two more lines, each copied whole. When the page does not state the fact for this model, the quote and the value are null and the support is empty. When it gives a quote, it also gives the value it read from it. It answers with exactly one JSON object of the keys `quote`, `support` and `value`, between the markers `<<<JSON` and `JSON>>>`.
+- **The conventions reach this prompt only.** The `@1` prompt, the confirmation question and `facet_definition` do not hold them. The manifest holds their hash under `conventions`, and the prompt hash covers them.
+- **The answer.** `parse_answer_v2(raw)` reads the last object between the markers into an `Answer`. It raises `ReaderError` for the answer's shape only: an answer that is not text, or is longer than 200,000 characters (`MAX_ANSWER_CHARS`); no markers; no JSON, also JSON nested too deep to parse; keys other than exactly `quote`, `support` and `value`; a quote that is neither text nor null; or support that is not a list of text. A quote's length and the number of support lines are the check's to judge: a quote of 301 characters, or three support lines, parses, and `check_answer` fails it as "no proof" at its check `answer`.
+
+### The confirmation question
+
+- `CONFIRM_TEMPLATE` is `cited-confirm-prompt@1`. Its prompt is made from `CONFIRM_FIELDS` and nothing else: `url`, `facet`, `facet_definition`, `subject_name`, `page_lines`, `quote` and `support`.
+- `build_confirm_prompt(url, facet_id, subject_name, page_bytes, quote, support)` shows the model's name, the URL, the fact's definition, the quoted words, the support lines joined by " / " (or "nothing"), and the page as lines. It shows no convention. It asks one question: do these words state this fact for this model? The answer is exactly `{"states": true}` or `{"states": false}` between the markers; `parse_confirm` raises `ReaderError` for anything else, and for an answer that is not text, is longer than 200,000 characters or is JSON nested too deep to parse.
+- A quote that is not text, or is only white space, or support that is not a sequence of lines of text, is a `ValueError`.
+- `confirm_manifest` holds the template, the seven field names, and the sha256 of each input but `quote` and `support`. It holds no hash of the quoted words or of a support line, so it is the same whatever words are confirmed.
+
+### Which template an epoch reads under
+
+`template_for(facet_id, epoch, logged, at=None)` gives `TEMPLATE_V2` when all three hold:
+
+1. the fact is in the registry and its proof block has its epoch (`Registry.proof_open`);
+2. the epoch's version is at least the block's `opens`;
+3. every line in `logged`, the epoch's lines, names `TEMPLATE_V2` or `CONFIRM_TEMPLATE` as its `template`. An epoch with no line meets this.
+
+Otherwise it gives `TEMPLATE`. An epoch that holds an `@1` line, or a line that names no template, finishes under `@1`.
+
+A re-read epoch (`reread:<h>` or `<base>:reread:<h>`) has the version of `epoch_root(facet_id, at)`: the fact's epoch root on the UTC day of `at`, today when it is not given. Any other epoch has the version of its root, the text before its first ":": `initial` is 1 and `def<v>` is v. A fact outside the registry (a board reading), an epoch whose root is neither, and an epoch that is not text read under `@1`.
+
+### Reading a page
+
+`read_page_v2` reads one page for one fact with two readers, in this order:
+
+1. It refuses with `ValueError`, before any reader is asked and with no line logged, unless: it is given exactly two `Reader` objects; they are two distinct readers (`two_readers_problem`): each has a `reader_id`, `family` and `version` that is not empty or white space, and the two differ in `reader_id` and in `family` compared after `strip().casefold()`; `ctx.facet` is the fact read; the page is bytes; `region_sha256` is `None` or 64 lowercase hex digits; a data directory is named (the argument, else `MODELSPEC_DATA_DIR`); the epoch reads under `TEMPLATE_V2` (`template_for` on the epoch's logged lines); `check_answer` takes the context and the page; and `ctx.keeps_copies` is set exactly when the terms register classes the page's host as one that lets us keep copies. A host the register cannot class is not one.
+2. For each reader in turn, it asks the one prompt, reads the answer with `parse_answer_v2` and checks it against the page in memory with `check_answer`.
+3. It reads the outcome with `outcome_of` and appends one line to the attempt log (`ATTEMPTS_FILE`).
+
+It returns a `ProofAnswer` for each reader (its identity, its `Answer`, its `Checked`, the prompt hash and the manifest) and the exact text of the line, so a caller names the line by `line_hash` without reading the log back.
+
+The line:
+
+| Key | When | What it holds |
+|---|---|---|
+| `template` | always | `cited-reader-prompt@2` |
+| `subject`, `facet`, `url`, `epoch` | always | the model, the fact, the page and the epoch read |
+| `page_sha256` | always | the sha256 of the page bytes |
+| `text_sha256` | always | the sha256 of the page's visible text, as an `@1` line holds it |
+| `prompt_sha256` | always | the sha256 of the prompt |
+| `at` | always | the UTC time the read began, to the second |
+| `harness` | always | `true` |
+| `complete` | always | `true` when both readers answered; else `false` |
+| `outcome` | always | the outcome; `null` on an incomplete line |
+| `agreed` | always | by outcome (below); `null` on an incomplete line |
+| `agreed_value` | on a complete line | by outcome (below) |
+| `kind` | for `conflict`, `silence` and an incomplete line | `split`, `silent` and `refused` |
+| `error` | on an incomplete line | the reader's error |
+| `readers` | always | one entry for each reader whose answer was read |
+| `region_sha256` | when the caller gives it | the hash of the source's cited regions on this page |
+| `filed_value` | when the caller gives a filed fact that holds a value | that value (`logged_filed_value`) |
+| `own_fetch` | when it is true | `true` |
+
+Each reader on the line:
+
+| Key | When | What it holds |
+|---|---|---|
+| `reader_id`, `family`, `version` | always | the reader |
+| `value` | always | code's value; `null` unless proved |
+| `reader_value` | always | the reader's own value when it is kept; else `null` |
+| `reader_value_kept` | when the reader's value is not kept | `false` |
+| `proof` | always | `proved`, `silent` or `failed` |
+| `reason` | always | the failure's reason; else `null` |
+| `check` | always | the check that failed; else `null` |
+| `rule` | always | the fact's rule once it has run; else `null` |
+| `spans` | always | each span's `role`, `line` and `length`, and its `sha256` only when `ctx.keeps_copies` is true |
+
+- **An incomplete line.** A reader that raises, or whose answer is not text or does not parse (`parse_answer_v2`), is a `ReaderError`. The line is logged with `complete` false, `outcome` and `agreed` null, `kind` `refused`, the `error`, and the readers whose answers were read before it; it has no `agreed_value`. The error is raised again.
+- **No words.** The line holds no quote, no support line and no page text, for a page of any host. A span's `sha256`, of its folded text, is on the line only when `ctx.keeps_copies` is true, and that is refused for a page whose host does not let us keep copies.
+- **The reader's own value.** `kept_reader_value(value, facet_id)` decides whether it is on the line. It is kept when it is `null`, or a value of the fact by the test the `@1` gate applies before it files a value. Any other value, and every value of a fact outside the registry, is written as `null`, with `reader_value_kept` false: such a value may hold words of the page. So is a value on which that test raises `TypeError`, `ValueError`, `OverflowError` or `RecursionError`, such as a whole number too large for a float; the line is still logged, and complete.
+
+### The outcomes
+
+`outcome_of(checked, facet_id)` reads one attempt's outcome from its two `Checked`, in either order. `OUTCOMES` lists the five.
+
+| Reader A | Reader B | `outcome` | `agreed` | `agreed_value` | `kind` |
+|---|---|---|---|---|---|
+| proved, value v | proved, value v | `filed` | `true` | v | absent |
+| proved, value v | proved, value w | `conflict` | `false` | `null` | `split` |
+| proved | silent or failed | `found_by_one` | `null` | `null` | absent |
+| silent | silent | `silence` | `true` | `null` | `silent` |
+| any other pair | | `not_found` | `null` | `null` | absent |
+
+Two values are the same when `canonical` spells them alike for the fact: a set in any order, and 46 and 46.0, are one value. `outcome_of` raises `ValueError` unless it is given exactly two `Checked` of a known status.
+
+### The confirmation
+
+`confirm_quote` asks the reader that found nothing on a found-by-one line the confirmation question, and appends one confirmation line to the attempt log. It returns the answer and the exact text of the line.
+
+It refuses with `ValueError`, before the reader is asked and with no line logged, unless:
+
+- the reader is a `Reader`, the page is bytes, and a data directory is named;
+- the epoch reads under `TEMPLATE_V2` (`template_for` on the epoch's logged lines);
+- `read_line` is the exact text of a logged line of this model, fact and epoch;
+- that line is a complete `@2` line whose outcome is `found_by_one`, of this URL and of these page bytes, with exactly one proved reader of two;
+- no confirmation line of the epoch names that line in `read`: a read is confirmed once, whatever the first answer;
+- the reader is that line's reader that did not prove, by `reader_id`, `family` and `version`;
+- the quote is text with more than white space, and the support is a sequence of lines of text;
+- the quote and the support lines are the proved reader's words on this page: one quote span and as many support lines as its other spans; each, folded, has its span's length and stands on its span's line, a support line from the line's start; and where a span holds a `sha256`, the folded words hash to it.
+
+The confirmation line:
+
+| Key | When | What it holds |
+|---|---|---|
+| `template` | always | `cited-confirm-prompt@1` |
+| `kind` | always | `confirm` |
+| `subject`, `facet`, `url`, `epoch` | always | the model, the fact, the page and the epoch |
+| `page_sha256`, `text_sha256`, `prompt_sha256` | always | the page, text and prompt hashes |
+| `at` | always | the UTC time, to the second |
+| `read` | always | the `line_hash` of the found-by-one line |
+| `confirmer` | always | the reader's `reader_id`, `family` and `version` |
+| `states` | always | the answer, `true` or `false` |
+| `own_fetch` | when it is true | `true` |
+
+It holds no quote, no support line and no page text, and no `complete`, `agreed` or `readers` key. A reader that raises, or whose answer is not text or does not parse (`parse_confirm`), is a `ReaderError`: nothing is logged, the error is raised, and the read may be confirmed later.
+
+### The card block
+
+`decision/proof_record.py` makes the card record of a template `@2` read.
+
+- **The rules.** `PROOF_RULE` (`proof-cited-change@1`) is the block's rule when `retaining` is false: the page is filed as one whose host does not let us keep copies. `PROOF_RETAINED_RULE` (`proof-retained@1`) is its rule when `retaining` is true, which only a page whose host lets us keep copies may be.
+- **`proof_record`** takes keyword arguments only: `subject`, `subject_name` (the model's name as the readers were shown it), `facet_id`, `value`, `state`, `row`, `source_id`, `read_at`, `page_bytes`, `answers`, `epoch`, `agreement_line`, `confirm_line`, `previous`, `previous_sources`, `resolved` and `retaining`. It makes a fact in the shape of a fact the `@1` gate files: `subject`, `facet`, `value`, `state`, `resolution` `cited`, a `source` (`source_id`, `snapshot_ref` of the page's sha256, `retrieved_at`, and the row's cited regions, else `page`), and the block under `derivation.cited_change`. The outcome it rests on is `outcome_of` of the two answers. It makes exactly three records:
+  - a `filed` read with no confirmation line: the value is the proved value, in a state that holds a value;
+  - a `found_by_one` read with its confirmation line: that line is a yes from the read line's reader that did not prove (below); the value is the proved value, in a state that holds a value;
+  - a `silence` read with no confirmation line: the value is `null` and the state is not disclosed. Both readers are silent, so the block holds no span and no word.
+
+  The record's `value` is the proved value as code read it from the answers. The caller's `value` must be the same value by `canonical`, and the record writes the answers' spelling of it.
+- **The manifests.** Each answer's manifest must equal `input_manifest_v2`, and its prompt hash the sha256 of `build_prompt_v2`, for the source row's URL, the fact, `subject_name` and the page bytes.
+- **The read line.** `agreement_line` must be, byte for byte, the line `read_page_v2` appends for these answers read from these page bytes at the source row's URL, for the record's subject, fact and epoch. The record rebuilds that line: the template, subject, fact, URL and epoch; the page and text hashes of the page bytes; the prompt hash above; `complete` and `harness` true; the outcome of the answers with its `agreed`, `agreed_value` and `kind`; and each reader's entry as `read_page_v2` makes it from the answer. It takes the values `read_page_v2` takes from its caller from the line itself, once each has the shape `read_page_v2` writes: `at` a UTC time to the second; `region_sha256` absent or 64 lowercase hex digits; `filed_value` absent or a value `kept_reader_value` keeps for the fact; and `own_fetch` absent or true. Any other key added, any key missing, or any other value changed is refused. Only then is the line's `line_hash` written.
+- **The confirmation line.** `confirm_line` must be, byte for byte, the line `confirm_quote` appends when the read line's reader that did not prove says yes to the proved reader's quote and support lines, as that reader gave them. The record rebuilds it: `template` `cited-confirm-prompt@1`, `kind` `confirm`; the subject, fact, URL and epoch; the page and text hashes; the sha256 of `build_confirm_prompt` for those words on this page and `subject_name`; `read`, the `line_hash` of the read line; `confirmer`, that reader's `reader_id`, `family` and `version`; and `states` true. It takes `at` from the line when it is a UTC time to the second, and `own_fetch` when it is true. A confirmation asked with other spellings of the proved words is refused.
+- **It refuses** with `ValueError` every other combination, among them a conflict, a read not found, a found-by-one read with no confirmation line, and a confirmation line beside any other outcome. It refuses too: a `retaining` that is not true or false; a source row with no URL; `retaining` true for a page whose host the terms register does not class as one that lets us keep copies, and `retaining` false for a page whose host it classes so; a read time with no zone; a page that is not bytes; a logged line that is not text; `previous_sources` or `resolved` that is text, bytes, or not a sequence of text; anything but exactly two `ProofAnswer`; two answers that are not of two distinct readers, by the test `read_page_v2` applies; a `subject_name` that is not text; a span with a `sha256` when `retaining` is false, and a span without one when it is true; a manifest or prompt hash other than those above; a read line or a confirmation line other than those above; when `retaining` is true, a span for which the reader gave no words; and a block that `words_problem` finds fault with.
+
+The block:
+
+| Key | When | What it holds |
+|---|---|---|
+| `rule` | always | `PROOF_RULE` or `PROOF_RETAINED_RULE` |
+| `decided_by` | always | `DECIDED_BY` |
+| `template` | always | `cited-reader-prompt@2` |
+| `read_date` | always | the UTC day of the read |
+| `sha256`, `text_sha256` | always | the page and text hashes |
+| `url` | always | the source row's URL |
+| `epoch` | always | the epoch read |
+| `agreement` | always | the `line_hash` of the read's line |
+| `confirm` | after a confirmed found-by-one read | the `line_hash` of the confirmation line |
+| `found_by_one_confirmed` | after a confirmed found-by-one read | `true` |
+| `previous_value`, `previous_sources`, `resolved_urls` | always | as the caller gives them |
+| `readers` | always | the two readers |
+
+Each reader holds `reader_id`, `family`, `version`, `value` (code's), `reader_value`, `proof`, `rule`, `prompt_sha256`, `manifest` and `spans`. `kept_reader_value` decides `reader_value` as on the attempt line, with `reader_value_kept` false when the value is not kept. When `retaining` is true, each span also holds its `sha256`, and the reader holds `words`: for each of its spans its role and the words the reader gave for it, its quote for the quote span and, for a header or heading span, the support line whose folded text hashes to it. A reader with no span holds `words` `[]`. Words the check found on no line have no span, and are written nowhere.
+
+- **A block made with `retaining` false** holds each span's role, line number and length only: no words and no hash of a span.
+- **`words_problem(block, retaining)`** says why a block's words and span hashes are not those of its kind of page, or gives `None`. Only `retaining` exactly true is a page we may keep. On any page it reports a key that `proof_record` does not write: in the block, a key outside the table above; in a reader, a key outside those listed above; in a span, a key other than `role`, `line` and `length`, with `sha256` also on a page we may keep; in a manifest, a key other than `template`, `fields` and `input_sha256`, and a hash named by a field that is not one of `INPUT_FIELDS_V2`. It also reports a hash of the wrong shape: a block `sha256` or `text_sha256`, a reader's `prompt_sha256` or a manifest hash that is not 64 lowercase hex digits, and an `agreement` or `confirm` that is not `sha256:` followed by 64 lowercase hex digits. It reports a manifest that is not a mapping of exactly its three keys, whose `template` is not `cited-reader-prompt@2`, or whose `fields` are not `INPUT_FIELDS_V2`. On a page we may not keep it reports a reader with `words` and a span with a `sha256`. On a page we may keep it reports a span whose `sha256` is missing or not 64 lowercase hex digits, a reader with spans and no `words`, a word that is not a role and its text, two words of one role, a word without exactly one span of its role, a word whose folded text does not hash to its span's `sha256`, and a span with no word of its role.
+- **A proof block is internal.** `is_proof` is true for a fact whose `derivation.cited_change` rule starts `proof-`, as both rules do. `owner_ruling.has_internal` is true for such a fact, and for a fact whose cited-change block has `template` `cited-reader-prompt@2` whatever its rule, so `served_fact` serves either without its derivation. A proof block is none of the `@1` kinds: `held_list._gate_shaped`, `is_reconfirmation`, `is_correction` and `is_confirmation` are false for it, and a block the `@1` gate files keeps validating as it did.
+
+### What has not changed
+
+- Template `@1` (`TEMPLATE`, `INPUT_FIELDS`), its manifest and the functions that use it (`build_prompt`, `input_manifest`, `parse_answer`, `read_page`, `facet_definition`) are as they were. A test pins the `@1` prompt and manifest by hash.
+- All ten proof blocks are still pending, so `template_for` gives `TEMPLATE` for every epoch, and no fact is read under `@2`.
+- Nothing in the product calls the new functions, but for one call: `owner_ruling.has_internal` calls `is_proof`. It also compares a block's `template` with `TEMPLATE_V2`.
+- The build's test of a proof block against the log is step 4 of section 10 and is not built. No card in this repository holds a proof block.

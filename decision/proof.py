@@ -35,7 +35,7 @@ import hashlib
 import math
 import re
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from types import MappingProxyType
@@ -54,6 +54,8 @@ MAX_OTHER_LINES = 400
 #: G3: how many rows of their tables are read beside the rows checked that way (D21).
 MAX_OTHER_ROWS = 2000
 STATUSES = ("proved", "silent", "failed")
+#: An attempt's outcome from its two readers' results (9.5), as ``outcome_of`` gives it.
+OUTCOMES = ("filed", "conflict", "found_by_one", "silence", "not_found")
 REASONS = ("no_proof", "cannot_tell", "sanity")
 CHECKS = ("answer", "on_page", "bound", "about_fact", "about_model", "read", "range", "future",
           "relation")
@@ -2763,3 +2765,26 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     if check is not None:
         return failed("sanity", check, spec.rule)
     return Checked("proved", None, None, spec.rule, value, tuple(spans))
+
+
+def outcome_of(checked: Sequence[Checked], facet_id: str) -> str:
+    """The outcome of one attempt from its two readers' results (9.5): both proved the same
+    value, ``filed``; both proved, values that differ, ``conflict``; one proved and the other
+    silent or failed, ``found_by_one``; both silent, ``silence``; any other pair, ``not_found``.
+    Two values are the same when ``cited_reader.canonical`` spells them alike for the fact.
+    Raises ``ValueError`` unless it is given exactly two ``Checked`` of a known status."""
+    from decision.cited_reader import canonical
+
+    results = tuple(checked) if isinstance(checked, Sequence) else ()
+    if len(results) != 2 or not all(isinstance(c, Checked) and c.status in STATUSES
+                                    for c in results):
+        raise ValueError("an outcome is read from exactly two checked answers")
+    one, other = results
+    if one.status == other.status == "proved":
+        same = canonical(one.value, facet_id) == canonical(other.value, facet_id)
+        return "filed" if same else "conflict"
+    if "proved" in (one.status, other.status):
+        return "found_by_one"
+    if one.status == other.status == "silent":
+        return "silence"
+    return "not_found"
