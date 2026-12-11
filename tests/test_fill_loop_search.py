@@ -1,6 +1,6 @@
-"""MODEL-645: the fill loop's search client. A fake runner stands in for the CLI; the one test
-of ``cli_runner`` uses a stub executable on a PATH built in ``tmp_path``, so the real tool is
-never found.
+"""MODEL-645: the fill loop's search client. A fake runner stands in for the CLI; the tests of
+``cli_runner`` use a stub executable on a PATH built in ``tmp_path``, or a PATH with no tool on
+it, so the real tool is never found.
 
 Every host and address is invented, under ``.example``.
 """
@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -353,6 +354,77 @@ def _stub_path(tmp_path: Path, script: str) -> tuple[str, Path]:
     return f"{bin_dir}:/usr/bin:/bin", stub
 
 
+def _note(which: str, pidfile: Path) -> str:
+    """A line of a stub's shell script that adds the ``/proc`` stat line of one of the stub's
+    own processes to ``pidfile``: ``$$`` is the stub itself, ``$!`` the child it has just
+    started. The stub reads the line while the process is its own, so the id and the start
+    time in it name that process and no other."""
+    return f"read -r stat < /proc/{which}/stat && printf '%s\\n' \"$stat\" >> {pidfile}\n"
+
+
+def _stat(line: str) -> tuple[int, str, int]:
+    """The id, the state and the start time in a line of ``/proc/<id>/stat``. The second
+    field, the command's name in brackets, may hold spaces, so the fields after it are counted
+    from the last ``)``: the state is the first of them and the start time, in clock ticks
+    since the machine started, the twentieth."""
+    head, _, rest = line.rpartition(")")
+    fields = rest.split()
+    return int(head.split("(", 1)[0]), fields[0], int(fields[19])
+
+
+def _stub_pids(pidfile: Path) -> list[tuple[int, int]]:
+    """The processes a stub noted in ``pidfile``, each as its id and its start time. Each id
+    is checked before a test signals it: more than 1, and not this process or its parent."""
+    noted = [_stat(line) for line in pidfile.read_text().splitlines()]
+    assert all(pid > 1 and pid not in (os.getpid(), os.getppid()) for pid, _, _ in noted)
+    return [(pid, started) for pid, _, started in noted]
+
+
+def _running(pid: int, started: int) -> bool:
+    """Whether the process a stub noted with the id ``pid`` and the start time ``started``
+    still runs. It does not when no process has the id, when the process that has it started
+    at another time, so the id has passed to another process, or when it has ended and only
+    waits for its parent to collect it. Nothing is signalled to find out."""
+    try:
+        _, state, now = _stat(Path(f"/proc/{pid}/stat").read_text())
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return now == started and state != "Z"
+
+
+def _gone(pid: int, started: int) -> bool:
+    """Whether the process a stub noted with ``pid`` and ``started`` is gone within 5
+    seconds."""
+    for _ in range(50):
+        if not _running(pid, started):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _end(pidfile: Path) -> None:
+    """Kill each process the stub noted in ``pidfile`` that still runs, then show each one
+    gone, so a test leaves nothing running however it ends. No file means the stub noted
+    nothing. A process is never signalled by its id alone, which by now may name another
+    process: a descriptor of the process is opened, the process is checked to be the noted
+    one, and the signal goes through the descriptor."""
+    if not pidfile.exists():
+        return
+    noted = _stub_pids(pidfile)
+    for pid, started in noted:
+        if _running(pid, started):
+            with suppress(OSError):  # it ended meanwhile, or no descriptor: nothing is sent
+                held = os.pidfd_open(pid)
+                try:
+                    # A process that is the noted one now has had the id since before the
+                    # descriptor was opened, so the descriptor is its own.
+                    if _running(pid, started):
+                        signal.pidfd_send_signal(held, signal.SIGKILL)
+                finally:
+                    os.close(held)
+    assert all(_gone(*one) for one in noted), "a process the stub started is still running"
+
+
 def test_cli_runner_runs_in_a_fresh_directory_that_is_removed(tmp_path, monkeypatch):
     marker = tmp_path / "cwd-seen"
     script = (f"#!/bin/sh\npwd > {marker}\necho x > stray-file\necho 'text on stderr' >&2\n"
@@ -383,20 +455,18 @@ def test_cli_runner_names_a_missing_tool(tmp_path):
 
 
 def test_cli_runner_stops_a_child_that_outlives_the_timeout(tmp_path):
-    pidfile = tmp_path / "grandchild"
-    script = f"#!/bin/sh\nsleep 30 &\necho $! > {pidfile}\nsleep 30\n"
+    pidfile = tmp_path / "pids"
+    script = f"#!/bin/sh\nsleep 30 &\n{_note('$!', pidfile)}{_note('$$', pidfile)}wait\n"
     bin_dir, _ = _stub_path(tmp_path, script)
-    with pytest.raises(SearchError) as caught:
-        cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 1)
-    assert caught.value.kind == "timeout"
-    pid = int(pidfile.read_text())
-    for _ in range(50):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.1)
-    pytest.fail("the child's own child outlived the timeout")
+    try:
+        with pytest.raises(SearchError) as caught:
+            cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 1)
+        assert caught.value.kind == "timeout"
+        grandchild, tool = _stub_pids(pidfile)
+        assert _gone(*grandchild), "the child's own child outlived the timeout"
+        assert _gone(*tool)
+    finally:
+        _end(pidfile)
 
 
 def test_cli_runner_refuses_a_huge_stdout(tmp_path, monkeypatch):
@@ -407,79 +477,51 @@ def test_cli_runner_refuses_a_huge_stdout(tmp_path, monkeypatch):
     assert caught.value.kind == "output"
 
 
-def _stub_pids(pidfile: Path) -> list[int]:
-    """The process ids a stub wrote to ``pidfile``. Each is checked before a test signals it:
-    more than 1, and not this process or its parent."""
-    pids = [int(word) for word in pidfile.read_text().split()]
-    assert all(pid > 1 and pid not in (os.getpid(), os.getppid()) for pid in pids)
-    return pids
-
-
-def _gone(pid: int) -> bool:
-    """Whether the process ``pid``, one a stub started, is gone within 5 seconds."""
-    for _ in range(50):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        time.sleep(0.1)
-    return False
-
-
-def _end(pidfile: Path) -> None:
-    """Kill whatever the stub wrote to ``pidfile`` that is still there, so a test that fails
-    leaves nothing running."""
-    if not pidfile.exists():
-        return
-    for pid in _stub_pids(pidfile):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-
-
 def test_cli_runner_returns_the_output_of_a_tool_whose_own_child_holds_stdout(tmp_path):
     pidfile = tmp_path / "grandchild"
-    script = (f"#!/bin/sh\nsleep 30 &\necho $! > {pidfile}\n"
+    script = (f"#!/bin/sh\nsleep 30 &\n{_note('$!', pidfile)}"
               "printf '{\"ok\": 1}'\nexit 0\n")
     bin_dir, _ = _stub_path(tmp_path, script)
     try:
         assert cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 5) == (0, b'{"ok": 1}')
-        (pid,) = _stub_pids(pidfile)
-        assert _gone(pid)
+        (grandchild,) = _stub_pids(pidfile)
+        assert _gone(*grandchild)
     finally:
         _end(pidfile)
 
 
 def test_cli_runner_fails_as_timeout_when_stdout_is_held_from_outside_its_group(tmp_path):
-    pidfile = tmp_path / "holder"
-    # The holder leaves the tool's process group for a session of its own, then keeps the
-    # stdout it was given open.
-    holder = ("import os, sys, time; os.setsid(); "
-              'open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(30)')
-    script = (f"#!/bin/sh\n{sys.executable} -c '{holder}' {pidfile} &\n"
-              f"n=0\nwhile [ ! -s {pidfile} ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done\n"
+    pidfile, left = tmp_path / "holder", tmp_path / "holder-left"
+    # The holder notes itself while it is still in the tool's process group, leaves the group
+    # for a session of its own, says so, then keeps the stdout it was given open. The tool
+    # prints once the holder has left.
+    holder = ("import os, sys, time; from pathlib import Path; "
+              'Path(sys.argv[1]).write_text(Path("/proc/self/stat").read_text()); '
+              "os.setsid(); Path(sys.argv[2]).touch(); time.sleep(30)")
+    script = (f"#!/bin/sh\n{sys.executable} -c '{holder}' {pidfile} {left} &\n"
+              f"n=0\nwhile [ ! -e {left} ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done\n"
               "printf '{\"ok\": 1}'\nexit 0\n")
     bin_dir, _ = _stub_path(tmp_path, script)
     try:
         with pytest.raises(SearchError) as caught:
             cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 3)
         assert caught.value.kind == "timeout"
+        # The stdout was held as the test says: the holder had left the group, and still runs.
+        (holder,) = _stub_pids(pidfile)
+        assert left.exists() and _running(*holder)
     finally:
-        (pid,) = _stub_pids(pidfile)
-        os.kill(pid, signal.SIGKILL)
-        assert _gone(pid)
+        _end(pidfile)
 
 
 def test_cli_runner_kills_the_child_when_the_wait_is_interrupted(tmp_path, monkeypatch):
     pidfile = tmp_path / "pids"
-    script = f"#!/bin/sh\nsleep 30 &\necho $! $$ > {pidfile}\nwait\n"
+    script = f"#!/bin/sh\nsleep 30 &\n{_note('$!', pidfile)}{_note('$$', pidfile)}wait\n"
     bin_dir, _ = _stub_path(tmp_path, script)
 
     def interrupted(self, *args, **kwargs):
-        # The interrupt comes while the tool runs: once it has written both ids, 5 s at most.
+        # The interrupt comes while the tool runs: once it has noted both, 5 s at most.
         for _ in range(50):
-            if pidfile.exists() and len(pidfile.read_text().split()) == 2:
+            if pidfile.exists() and pidfile.read_text().count("\n") == 2:
                 break
             time.sleep(0.1)
         raise KeyboardInterrupt
@@ -489,23 +531,23 @@ def test_cli_runner_kills_the_child_when_the_wait_is_interrupted(tmp_path, monke
         with pytest.raises(KeyboardInterrupt):
             cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 10)
         monkeypatch.undo()
-        pids = _stub_pids(pidfile)
-        assert len(pids) == 2 and all(_gone(pid) for pid in pids)
+        noted = _stub_pids(pidfile)
+        assert len(noted) == 2 and all(_gone(*one) for one in noted)
     finally:
         _end(pidfile)
 
 
 def test_cli_runner_removes_its_directory_after_a_timeout(tmp_path):
     marker, pidfile = tmp_path / "cwd-seen", tmp_path / "tool"
-    script = f"#!/bin/sh\necho $$ > {pidfile}\npwd > {marker}\nexec sleep 30\n"
+    script = f"#!/bin/sh\n{_note('$$', pidfile)}pwd > {marker}\nexec sleep 30\n"
     bin_dir, _ = _stub_path(tmp_path, script)
     try:
         with pytest.raises(SearchError) as caught:
             cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 1)
         assert caught.value.kind == "timeout"
         assert not Path(marker.read_text().strip()).exists()
-        (pid,) = _stub_pids(pidfile)
-        assert _gone(pid)
+        (tool,) = _stub_pids(pidfile)
+        assert _gone(*tool)
     finally:
         _end(pidfile)
 
@@ -546,11 +588,18 @@ def test_a_failed_exit_leaves_no_trace_of_its_output_on_the_error():
 
 
 def test_a_timeout_after_partial_output_leaves_no_trace_of_it_on_the_error(tmp_path):
-    bin_dir, _ = _stub_path(tmp_path, f"#!/bin/sh\nprintf '{PLANTED}'\nsleep 30\n")
-    with pytest.raises(SearchError) as caught:
-        cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 1)
-    assert caught.value.kind == "timeout"
-    _assert_clean(caught.value)
+    pidfile = tmp_path / "tool"
+    script = f"#!/bin/sh\n{_note('$$', pidfile)}printf '{PLANTED}'\nexec sleep 30\n"
+    bin_dir, _ = _stub_path(tmp_path, script)
+    try:
+        with pytest.raises(SearchError) as caught:
+            cli_runner(["firecrawl", "search", "q"], {"PATH": bin_dir}, 1)
+        assert caught.value.kind == "timeout"
+        _assert_clean(caught.value)
+        (tool,) = _stub_pids(pidfile)
+        assert _gone(*tool)
+    finally:
+        _end(pidfile)
 
 
 def test_a_tool_that_cannot_start_leaves_no_trace_on_the_error(tmp_path):

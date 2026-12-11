@@ -248,8 +248,9 @@ def _credits(lines: Sequence[dict], today: date) -> list[str]:
 
 def _runs(lines: Sequence[dict], today: date) -> list[str]:
     """Every run id with a line in the record, in the order of its first line there: a run
-    starts at that line, whatever its ``at``, and the week holds the runs that start in it. A
-    run with no ``run`` line was killed, or was still going when the page was written."""
+    starts at that line, whatever its ``at``, and the window, the ``RUN_DAYS`` days to
+    ``today``, holds the runs that start in it. A run with no ``run`` line was killed, or was
+    still going when the page was written."""
     first: dict[str, str] = {}
     ended: dict[str, dict] = {}
     searches: dict[str, set[str]] = {}

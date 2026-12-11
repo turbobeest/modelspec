@@ -307,8 +307,8 @@ def _newest(lines: Sequence[dict], model: str, step: str, rung: str | None,
 
 
 def covered(lines: Sequence[dict], model: str, rung: str, *, today: date) -> bool:
-    """Whether a finished search of ``model`` for ``rung`` stands (no older than
-    ``SEARCH_MAX_AGE_DAYS``). A started or failed search does not cover. The rung
+    """Whether ``model`` has a finished search that covers ``rung``: one no older than
+    ``SEARCH_MAX_AGE_DAYS``. A started or failed search does not cover. The rung
     ``registered`` asks for the model's ``registered`` line."""
     if rung == "registered":
         return _newest(lines, model, "registered", None, today) is not None
