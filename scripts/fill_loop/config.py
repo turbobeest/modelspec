@@ -183,8 +183,10 @@ def parse(raw: object, registry: Registry) -> Config:
         for rung_id in ladder:
             if rung_id not in rungs:
                 errors.append(f"fact {fid}: ladder names undefined rung {rung_id}")
-            elif facet is not None and rungs[rung_id].source_kind not in facet.permitted_source_kinds:
-                errors.append(f"fact {fid}: rung {rung_id} has a source_kind the facet does not permit")
+            elif (facet is not None
+                  and rungs[rung_id].source_kind not in facet.permitted_source_kinds):
+                errors.append(
+                    f"fact {fid}: rung {rung_id} has a source_kind the facet does not permit")
         facts[fid] = FactScope(fid, searched, read, ladder)
 
     hosts: dict[str, int] = {}

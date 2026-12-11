@@ -808,7 +808,8 @@ def test_a_dry_run_writes_nothing_and_calls_no_runner(tree, state, capfd):
     assert fake.calls == [] and _files(data) == before
     assert summary.searches == summary.charged == 0 and summary.stopped is None
     err = capfd.readouterr().err
-    assert str(PER_MODEL) in err
+    assert _said(err) == [
+        f"fill loop: dry run: {PER_MODEL} searches planned for 1 models; nothing searched"]
     assert _main(["run", "--data-dir", str(data), "--state-dir", str(state), "--dry-run"],
                  fake) == 0
     assert fake.calls == [] and _files(data) == before
@@ -1546,3 +1547,81 @@ def test_a_name_that_leaves_no_room_for_one_site_term_still_skips_the_model(tree
     assert "search_started" not in steps(data)
     assert "fill loop: 1 models skipped: their search words could not be made" in _said(
         capfd.readouterr().err)
+
+
+# ── the registered line ───────────────────────────────────────────────────────────────
+
+def test_a_registered_address_with_a_fragment_is_written_without_it(tree, state):
+    rows = [_source("src-acme-docs", ACME_DOCS + "#:~:text=Widget%207B", "acme"), *SOURCES[1:]]
+    data = tree(sources=rows)
+    go(data, state, Fake())
+    first = lines(data)[0]
+    assert first["step"] == "registered"
+    assert first["addresses"] == [
+        {"address": ACME_DOCS, "host": "docs.acme.example", "classed": True,
+         "decision": "known", "reason": None, "source_id": "src-acme-docs"}]
+
+
+def test_the_registered_addresses_are_worked_out_once_for_each_model(tree, state, monkeypatch):
+    asked = []
+    real = run_module.cited_sources
+
+    def counting(built, model):
+        asked.append(model)
+        return real(built, model)
+
+    monkeypatch.setattr(run_module, "cited_sources", counting)
+    summary = go(tree(), state, Fake(), dry_run=True)
+    assert sum(summary.items.values()) > 1 and asked == [ACME]
+
+
+@pytest.mark.parametrize("stop", ["credits_month", "balance_floor", "time"])
+def test_a_run_stopped_before_its_first_search_writes_no_registered_line(stop, tree, state):
+    data = tree()
+    fake, kw = Fake(), {}
+    if stop == "credits_month":
+        seed(data, started(charged=MAX_CREDITS_PER_MONTH))
+    elif stop == "balance_floor":
+        fake = Fake(balance=MIN_BALANCE + SEARCH_CHARGE - 1)
+    else:
+        readings = iter([0.0] + [float(MAX_RUN_SECONDS)] * 100)
+        kw["clock"] = lambda: next(readings)
+    before = len(lines(data))
+    summary = go(data, state, fake, **kw)
+    assert summary.stopped == stop and fake.searches == []
+    assert [x["step"] for x in lines(data)[before:]] == ["run"]
+
+
+def test_a_run_that_is_not_stopped_makes_the_same_searches_as_it_planned(tree, state, capfd):
+    """A pin: the searches of a run, and their number, are those its plan names, with the
+    registered line written first."""
+    data = tree()
+    go(data, state, Fake(), dry_run=True)
+    planned = _said(capfd.readouterr().err)
+    fake = Fake()
+    go(data, state, fake)
+    assert planned == [
+        f"fill loop: dry run: {PER_MODEL} searches planned for 1 models; nothing searched"]
+    assert len(fake.searches) == PER_MODEL
+    assert steps(data)[0] == "registered"
+    assert steps(data).count("search_started") == PER_MODEL
+
+
+def test_a_model_whose_registered_line_is_written_is_searched_as_before(tree, state):
+    """A pin: with the registered line already in the record the run makes the same searches."""
+    data = tree()
+    first = Fake()
+    go(data, state, first)
+    again = Fake()
+    go(data, state, again)
+    assert steps(data).count("registered") == 1
+    assert len(first.searches) == PER_MODEL
+
+
+def test_a_data_tree_with_no_source_registry_exits_2_before_any_search(tree, state, capfd):
+    data = tree()
+    (data / "registry" / "sources.yaml").unlink()
+    fake = Fake()
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
+    assert fake.searches == [] and not (data / record.FILE).exists()
+    assert "needs a person: the data does not build (FileNotFoundError)" in capfd.readouterr().err

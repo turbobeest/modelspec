@@ -1,4 +1,5 @@
-"""The fill loop's limits. Constants only: nothing here is read from the environment, a file or an argument."""
+"""The fill loop's limits. Constants only: nothing here is read from the environment, a file or
+an argument."""
 
 SEARCH_CHARGE = 2  # credits one search costs
 MAX_CREDITS_PER_RUN = 40  # credits one run may spend

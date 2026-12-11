@@ -49,7 +49,7 @@ from scripts.fill_loop.worklist import Item, cited_sources, work_items
 LOCK = "fill-loop.lock"
 
 
-class Busy(Exception):  # noqa: N818  (a state the command reports, as the brief names it)
+class Busy(Exception):  # noqa: N818  (a state the command reports)
     """Another run holds the lock."""
 
 
@@ -163,7 +163,7 @@ def _registered(built: Built, model: str, lab: str) -> tuple[dict, ...]:
         row = built.sources.get(sid)
         if row is None or row.publisher != lab or row.kind not in LAB_KINDS:
             continue
-        address = str(row.url)
+        address = str(row.url).split("#", 1)[0]
         try:
             host = canonical_host(address)
         except ValueError:
@@ -182,12 +182,13 @@ def _prepare(engine: Path, data: Path, today: date) -> _Data:
             config = load(engine, built.registry)
             items = work_items(built, config)
             labs = sorted({item.lab for item in items})
+            lab_of = {item.model: item.lab for item in items}
             return _Data(
                 config=config, items=items,
                 locs={lab: locations(built.sources, lab, config) for lab in labs},
                 classified=built.classified, sources=built.sources, names=dict(built.names),
-                registered={item.model: _registered(built, item.model, item.lab)
-                            for item in items})
+                registered={model: _registered(built, model, lab)
+                            for model, lab in lab_of.items()})
     except Exception as exc:
         raise NeedsPerson(f"the data does not build ({type(exc).__name__})") from None
 
@@ -401,6 +402,14 @@ def run_once(engine: Path, data: Path, state_dir: Path, *,
 
         try:
             for m in models:
+                if stopped:
+                    break
+                # The checks made before a search, made before the registered line too: a run
+                # that no limit lets search writes no registered line.
+                if clock() - start >= MAX_RUN_SECONDS:
+                    stopped = "time"
+                    break
+                stopped = _left(balance_before, month_charged, _charged(written))[1]
                 if stopped:
                     break
                 if not record.covered(lines, m.model, "registered", today=today):

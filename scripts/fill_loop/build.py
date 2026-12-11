@@ -63,6 +63,8 @@ def private_build(engine: Path, data: Path, *, as_of: date) -> Iterator[Built]:
             raise retention.TermsRegisterUnreadable("no terms register was read")
         with tempfile.TemporaryDirectory(prefix="modelspec-fill-loop-overlay-") as tmp:
             root = overlay(Path(engine), Path(data), Path(tmp))
+            if not (root / "registry" / "sources.yaml").is_file():
+                raise FileNotFoundError("registry/sources.yaml")
             registry = load_registry(root / "registry", repo_root=root)
             inputs = collect_repo(root, private=True)
             premier = load_premier(root / PREMIER)
