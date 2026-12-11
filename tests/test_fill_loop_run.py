@@ -1608,14 +1608,19 @@ def test_a_run_that_is_not_stopped_makes_the_same_searches_as_it_planned(tree, s
 
 
 def test_a_model_whose_registered_line_is_written_is_searched_as_before(tree, state):
-    """A pin: with the registered line already in the record the run makes the same searches."""
+    """A pin: a model whose registered line is already in the record gets no second one, and
+    its searches are those a run makes for it with no such line."""
+    plain = Fake()
+    go(tree(), state, plain)
     data = tree()
-    first = Fake()
-    go(data, state, first)
-    again = Fake()
-    go(data, state, again)
+    (data / record.FILE).unlink()  # the first run's record
+    shutil.rmtree(state)
+    seed(data, line("registered", model=ACME, addresses=[]))
+    seeded = Fake()
+    go(data, state, seeded)
+    assert plain.searches and seeded.searches == plain.searches
+    assert len(seeded.searches) == PER_MODEL
     assert steps(data).count("registered") == 1
-    assert len(first.searches) == PER_MODEL
 
 
 def test_a_data_tree_with_no_source_registry_exits_2_before_any_search(tree, state, capfd):
