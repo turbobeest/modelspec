@@ -78,6 +78,8 @@ def plain_address(value: object) -> bool:
         split = urlsplit(value)
         if split.scheme not in ("http", "https") or "@" in split.netloc:
             return False
+        if split.netloc.endswith(":"):
+            return False
         if split.port is not None and not 1 <= split.port <= 65535:
             return False
         host = (split.hostname or "").removesuffix(".")
@@ -147,14 +149,15 @@ def _check_value(kind: str, value: object) -> str | None:
     if kind == "stop":
         return None if value is None or value in STOPS else "is not a stop"
     if kind == "counts":
-        ok = isinstance(value, Mapping) and all(
-            _is_text(key, _TOKEN) and _is_count(count) for key, count in value.items())
+        from scripts.fill_loop.states import STATES  # states imports this module
+        ok = isinstance(value, dict) and all(
+            key in STATES and _is_count(count) for key, count in value.items())
         return None if ok else "is not a mapping of counts"
     return "is not valid"
 
 
 def _check_entry(entry: object) -> str | None:
-    if not isinstance(entry, Mapping):
+    if not isinstance(entry, dict):
         return " is not an address entry"
     if set(entry) != _ADDRESS_KEYS:
         return " has the wrong keys"
@@ -248,6 +251,8 @@ def read(data: Path) -> tuple[dict, ...]:
     torn = pieces.pop() != b""
     lines = []
     for number, piece in enumerate(pieces, start=1):
+        if not (piece.startswith(b"{") and piece.endswith(b"}")):
+            raise RecordError(f"line {number}: not a JSON line")
         try:
             line = json.loads(piece.decode("utf-8"), object_pairs_hook=_unique)
         except RecordError as err:
@@ -302,8 +307,8 @@ def _newest(lines: Sequence[dict], model: str, step: str, rung: str | None,
 
 
 def covered(lines: Sequence[dict], model: str, rung: str, *, today: date) -> bool:
-    """Whether a finished search of ``model`` for ``rung`` stands (no older than
-    ``SEARCH_MAX_AGE_DAYS``). A started or failed search does not cover. The rung
+    """Whether ``model`` has a finished search that covers ``rung``: one no older than
+    ``SEARCH_MAX_AGE_DAYS``. A started or failed search does not cover. The rung
     ``registered`` asks for the model's ``registered`` line."""
     if rung == "registered":
         return _newest(lines, model, "registered", None, today) is not None

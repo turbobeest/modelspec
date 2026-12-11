@@ -308,3 +308,17 @@ def test_an_unread_terms_register_is_an_error_not_an_empty_set(engine_calls, mon
         with private_build(tmp_path / "engine", tmp_path / "data", as_of=AS_OF):
             pytest.fail("the build was entered")
     assert retention.DATA_DIR_ENV not in os.environ
+
+
+def test_a_build_with_no_source_registry_is_refused_before_the_audit(engine_calls, tmp_path,
+                                                                     monkeypatch):
+    def bare(public, private, out):
+        (out / "premier").mkdir()
+        (out / "premier" / "slice-1.yaml").write_text(PREMIER)
+        return out
+
+    monkeypatch.setattr(build_module, "overlay", bare)
+    with pytest.raises(FileNotFoundError):
+        with private_build(tmp_path / "engine", tmp_path / "data", as_of=AS_OF):
+            pass
+    assert "audit" not in [call[0] for call in engine_calls]

@@ -13,7 +13,7 @@ from types import MappingProxyType
 from scripts.fill_loop import record
 from scripts.fill_loop.config import Config, FactScope, Rung
 from scripts.fill_loop.hosts import Location
-from scripts.fill_loop.states import BLOCKED, STATES, Placed, place
+from scripts.fill_loop.states import BLOCKED, STATES, Placed, place, stands
 from scripts.fill_loop.worklist import ROWS, Item
 
 TODAY = date(2026, 12, 9)
@@ -38,9 +38,15 @@ def item(row="not_disclosed", facet=FACET, reason=None):
     return Item(MODEL, LAB, facet, row, reason)
 
 
-def entry(decision="candidate", reason=None, address="https://docs.acme.example/widget"):
-    return {"address": address, "host": "docs.acme.example", "classed": True,
+def entry(decision="candidate", reason=None, address="https://docs.acme.example/widget",
+          host="docs.acme.example"):
+    return {"address": address, "host": host, "classed": True,
             "decision": decision, "reason": reason, "source_id": None}
+
+
+OTHER_SKIP = entry("skipped", "host_unclassed", address="https://other.acme.example/w",
+                   host="other.acme.example")
+NOW_CLASSED = CLASSED | {"other.acme.example"}
 
 
 def stamp(day):
@@ -90,7 +96,7 @@ def test_each_case_lands_in_exactly_one_state():
         "to_search": placed(),
         "to_read": placed(lines=[registered(), done(addrs=[entry("known")])]),
         "host_unclassed_address": placed(
-            lines=[registered(), done(addrs=[entry("skipped", "host_unclassed")])]),
+            lines=[registered(), done(addrs=[OTHER_SKIP])]),
         "resting": placed(lines=[registered(), done()]),
     }
     assert {k: (v.state, v.reason) for k, v in cases.items()} == {
@@ -131,7 +137,7 @@ def test_a_started_search_alone_leaves_the_rung_missing():
 def test_place_never_returns_a_state_outside_the_set():
     lines_set = ([], [registered()], [registered(), done()],
                  [registered(), done(addrs=[entry("known")])],
-                 [registered(), done(addrs=[entry("skipped", "host_unclassed")])])
+                 [registered(), done(addrs=[OTHER_SKIP])])
     for row in ROWS:
         for locs in ((), (DOCS,), (OTHER,)):
             for cfg in (config(), config(searched=False), config(ladder=())):
@@ -206,7 +212,7 @@ def test_rule_4_reads_the_decision_not_the_reason():
 
 
 def test_a_candidate_beside_an_unclassed_skip_is_to_read():
-    lines = [registered(), done(addrs=[entry("skipped", "host_unclassed"), entry("candidate")])]
+    lines = [registered(), done(addrs=[OTHER_SKIP, entry("candidate")])]
     assert placed(lines=lines).state == "to_read"
 
 
@@ -245,7 +251,72 @@ def test_an_address_written_classed_on_a_host_not_classed_today_does_not_open_th
         assert (got.state, got.reason) == ("blocked", "host_unclassed")
     got = placed(locs=(DOCS, OTHER), classified=today,
                  lines=[registered(), done(addrs=[entry("candidate")])])
-    assert got.state != "to_read"
+    assert (got.state, got.reason) == ("blocked", "host_unclassed")
+
+
+def test_a_search_that_skipped_a_host_since_classed_no_longer_stands():
+    lines = [registered(), done(addrs=[OTHER_SKIP])]
+    assert stands(lines, MODEL, "model_page", classified=CLASSED, today=TODAY)
+    for today_classes in (NOW_CLASSED, CLASSED | {"acme.example"}):  # itself, or a parent domain
+        assert not stands(lines, MODEL, "model_page", classified=today_classes, today=TODAY)
+    assert not stands([registered()], MODEL, "model_page", classified=CLASSED, today=TODAY)
+
+
+def test_an_item_blocked_by_a_skipped_address_is_searched_again_once_its_host_is_classed():
+    lines = [registered(), done(addrs=[OTHER_SKIP])]
+    got = placed(locs=(DOCS, OTHER), lines=lines)
+    assert (got.state, got.reason) == ("blocked", "host_unclassed")
+    got = placed(locs=(DOCS, OTHER), classified=NOW_CLASSED, lines=lines)
+    assert (got.state, got.missing) == ("to_search", ("model_page",))
+
+
+def test_the_new_search_stands_and_opens_the_item():
+    found = entry("candidate", address="https://other.acme.example/w", host="other.acme.example")
+    lines = [registered(), done(addrs=[OTHER_SKIP]),
+             done(addrs=[found], day="2026-12-05", search="s2")]
+    assert stands(lines, MODEL, "model_page", classified=NOW_CLASSED, today=TODAY)
+    assert placed(locs=(DOCS, OTHER), classified=NOW_CLASSED, lines=lines).state == "to_read"
+
+
+def test_a_failed_new_search_leaves_the_rung_to_search():
+    lines = [registered(), done(addrs=[OTHER_SKIP]), started(day="2026-12-05", search="s2"),
+             failed(day="2026-12-05", search="s2")]
+    assert placed(locs=(DOCS, OTHER), classified=NOW_CLASSED, lines=lines).state == "to_search"
+
+
+def test_a_skip_in_the_discovery_search_keeps_the_item_blocked_until_that_search_is_made():
+    lines = [registered(), done(), done("discovery", [OTHER_SKIP], search="s2")]
+    got = placed(locs=(DOCS, OTHER), classified=NOW_CLASSED, lines=lines)
+    assert (got.state, got.reason, got.missing) == ("blocked", "host_unclassed", ())
+
+
+def test_no_other_address_on_a_host_classed_today_makes_a_search_not_stand():
+    """Only an address skipped as ``host_unclassed`` does. Every other verdict on that host,
+    whatever ``classed`` flag it was written with, leaves the search standing and no rung to
+    search."""
+    there = {"address": "https://other.acme.example/w", "host": "other.acme.example"}
+    kept = [[], [entry("candidate", **there)], [entry("known", **there)],
+            [{**entry("candidate", **there), "classed": False}],
+            [{**entry("known", **there), "classed": False}],
+            *([entry("skipped", reason, **there)] for reason in
+              ("excluded_source", "new_host", "not_lab_authored", "over_rung_limit"))]
+    for addrs in kept:
+        lines = [registered(), done(addrs=addrs)]
+        assert stands(lines, MODEL, "model_page", classified=NOW_CLASSED, today=TODAY)
+        assert placed(locs=(DOCS, OTHER), classified=NOW_CLASSED, lines=lines).missing == ()
+
+
+def test_only_the_newest_line_of_the_search_itself_decides_whether_it_stands():
+    """The skip on a host classed today leaves this rung's search standing when it is held by
+    an older line of the rung, by another rung's line, by another model's line, or by the
+    ``registered`` line (which a run writes with ``known`` entries only)."""
+    for lines in ([registered(), done(addrs=[OTHER_SKIP], day="2026-11-20"), done(search="s2")],
+                  [registered(), done(), done("blog_post", [OTHER_SKIP], search="s2")],
+                  [registered(), done(), done("discovery", [OTHER_SKIP], search="s2")],
+                  [registered(), done(), done(addrs=[OTHER_SKIP], model="acme/other-1b")],
+                  [registered([OTHER_SKIP]), done()]):
+        assert stands(lines, MODEL, "model_page", classified=NOW_CLASSED, today=TODAY)
+        assert placed(locs=(DOCS, OTHER), classified=NOW_CLASSED, lines=lines).missing == ()
 
 
 def test_other_skips_alone_leave_the_item_resting():

@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
@@ -29,6 +30,9 @@ Runner = Callable[[Sequence[str], Mapping[str, str], int], tuple[int, bytes]]
 
 # A search of 8 results is a few kilobytes; more than this is not one.
 MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+# The wait for the child is in steps of this long, so a child that has exited is seen even
+# while something it started holds its stdout open.
+_POLL_SECONDS = 0.2
 # The only variables the child gets from the caller. No proxy or certificate variable: a proxy
 # address can hold a password; a host that needs one changes this in a reviewed change.
 CHILD_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "XDG_CONFIG_HOME",
@@ -66,13 +70,16 @@ def child_env(environ: Mapping[str, str]) -> dict[str, str]:
 def cli_runner(argv: Sequence[str], env: Mapping[str, str], timeout: int) -> tuple[int, bytes]:
     """Run ``argv`` with ``env`` (its PATH finds the tool) in a fresh temporary directory that
     is removed afterwards, stdout in memory and stderr discarded. A child that outlives
-    ``timeout``, and anything it started, is killed."""
+    ``timeout``, and anything it started, is killed; so is the child's process group on every
+    other way out, an interrupt included."""
     tool = shutil.which(argv[0], path=env.get("PATH", ""))
     if tool is None:
         raise SearchError("missing")
     with tempfile.TemporaryDirectory(prefix="fill-loop-") as workdir:
         # SearchError is raised outside every except block: inside one, the caught exception
-        # would stay on __context__, and a TimeoutExpired holds the partial stdout.
+        # would stay on __context__, and a TimeoutExpired holds the partial stdout. A traceback
+        # keeps this frame's locals too, so the child, which holds what it read, and the
+        # output are unbound before SearchError is raised.
         child = None
         try:
             child = subprocess.Popen([tool, *argv[1:]], env=dict(env), cwd=workdir,
@@ -82,43 +89,79 @@ def cli_runner(argv: Sequence[str], env: Mapping[str, str], timeout: int) -> tup
             pass
         if child is None:
             raise SearchError("missing")
-        timed_out = False
-        stdout = b""
         try:
-            stdout, _ = child.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-        _kill_group(child)
-        if timed_out:
+            stdout = _wait(child, timeout)
+        finally:
+            if child.stdout is not None:
+                child.stdout.close()
+        code = child.returncode
+        del child
+        if stdout is None:
             raise SearchError("timeout")
     if len(stdout) > MAX_OUTPUT_BYTES:
+        del stdout
         raise SearchError("output")
-    return child.returncode, stdout
+    return code, stdout
 
 
-def _kill_group(child: subprocess.Popen) -> None:
+def _wait(child: subprocess.Popen[bytes], timeout: int) -> bytes | None:
+    """The whole stdout of ``child``, or None when it was not all read. The wait is in steps
+    of ``_POLL_SECONDS``, ``timeout`` seconds at most, and the child's process group is killed
+    once, on every way out of it, an interrupt included. A child that has exited while
+    something it started holds its stdout open is finished: with the group killed the pipe is
+    read once more, and that read ends unless the pipe is held open from outside the group."""
+    deadline = time.monotonic() + timeout
+    exited = False
+    try:
+        while not exited:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            stdout = _read(child, min(_POLL_SECONDS, left))
+            if stdout is not None:
+                return stdout
+            exited = child.poll() is not None
+    finally:
+        _kill_group(child)
+    return _read(child, _POLL_SECONDS) if exited else None
+
+
+def _read(child: subprocess.Popen[bytes], seconds: float) -> bytes | None:
+    """The child's stdout when it ends, and the child is reaped, within ``seconds``; else
+    None. A read that ran out of time keeps what it got for the next one."""
+    try:
+        return child.communicate(timeout=seconds)[0]
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def _kill_group(child: subprocess.Popen[bytes]) -> None:
+    """Kill the child and its process group, and reap the child. The caller closes the
+    child's stdout, which may hold output still to be read."""
     try:
         os.killpg(child.pid, signal.SIGKILL)
     except OSError:
         pass
     child.kill()
     child.wait()
-    if child.stdout is not None:
-        child.stdout.close()
 
 
 def _run(runner: Runner, argv: list[str], timeout: int) -> object:
     """The parsed JSON the CLI printed. Raises ``SearchError`` for anything else, saying
     nothing of the output."""
     code, stdout = runner(argv, child_env(os.environ), timeout)
+    # A traceback keeps this frame's locals: the output is unbound before SearchError is raised.
     if code != 0:
+        del stdout
         raise SearchError("exit")
     if not isinstance(stdout, bytes) or len(stdout) > MAX_OUTPUT_BYTES:
+        del stdout
         raise SearchError("output")
     try:
         return json.loads(stdout.decode("utf-8"))
     except (ValueError, RecursionError):
         pass  # raised below: the exception holds the whole output and must not become a __context__
+    del stdout
     raise SearchError("output")
 
 
@@ -142,6 +185,7 @@ def balance(runner: Runner = cli_runner) -> int:
     data = body.get("data") if isinstance(body, dict) else None
     remaining = data.get("remainingCredits") if isinstance(data, dict) else None
     if not _is_count(remaining):
+        del body, data, remaining  # what the tool printed stays out of the traceback's frames
         raise SearchError("output")
     return remaining
 
@@ -163,8 +207,11 @@ def search(query: str, runner: Runner = cli_runner) -> Found:
     data = body.get("data") if isinstance(body, dict) else None
     web = data.get("web") if isinstance(data, dict) else None
     if not isinstance(web, list):
-        raise SearchError("output", credits=body.get("creditsUsed") if isinstance(body, dict)
-                          else None)
+        # The credit figure is made a whole count first; then what the tool printed is
+        # unbound, so it stays out of the traceback's frames.
+        credits = _credits(body.get("creditsUsed")) if isinstance(body, dict) else None
+        del body, data, web
+        raise SearchError("output", credits=credits)
     addresses: list[str] = []
     dropped = 0
     for result in web[:SEARCH_RESULTS]:

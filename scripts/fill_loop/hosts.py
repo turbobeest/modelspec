@@ -31,9 +31,17 @@ _DEFAULT_PORT = {"http": 80, "https": 443}
 # Every character a search engine may read as a double quote, ASCII or typographic.
 _QUOTES = re.compile('["“”„‟″‶＂]')
 _LAB = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# A lab id that is one of these words, in any letter case, would join or negate the words
+# beside it in a query.
+_OPERATORS = frozenset({"AND", "OR", "NOT"})
 # An encoded slash or backslash: a server may read it as a separator, so the path's segments
 # are not what they seem.
 _ENCODED_SEPARATOR = re.compile("%(2f|5c)", re.IGNORECASE)
+_ESCAPE = re.compile("%([0-9A-Fa-f]{2})")
+_STRAY_PERCENT = re.compile("%(?![0-9A-Fa-f]{2})")
+# RFC 3986, 2.3: the characters whose escape names the same page as the character itself.
+_UNRESERVED = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
 
 @dataclass(frozen=True)
@@ -57,13 +65,30 @@ class _Address:
     host: str
     path: str
     default_port: bool
-    key: str  # the page, whatever the spelling of its scheme, host, fragment or last slash
+    # The page, whatever the spelling of its scheme, host, fragment or last slash, with or
+    # without an empty query, and with an unreserved character written as itself or escaped.
+    key: str
+
+
+def _unescaped(text: str) -> str:
+    """``text`` with each percent-escape of an unreserved character decoded; every other
+    escape stays as written. A text holding a ``%`` that begins no escape is returned as
+    written: decoding beside it could spell an escape the address never held."""
+    if _STRAY_PERCENT.search(text):
+        return text
+
+    def decoded(match: re.Match[str]) -> str:
+        char = chr(int(match.group(1), 16))
+        return char if char in _UNRESERVED else match.group(0)
+
+    return _ESCAPE.sub(decoded, text)
 
 
 def _read(address: object) -> _Address | None:
     """``address`` as the engine reads it; None for one that is not a plain HTTP(S) URL
     with a host and no user information, or whose host an RFC 3986 reader (``urlsplit``,
-    the excluded-source guard's) would read otherwise."""
+    the excluded-source guard's) would read otherwise. In ``key`` alone an empty query is no
+    query, and an escape of an unreserved character in the path or the query is decoded."""
     try:
         host = canonical_host(address)
         split = urlsplit(str(address))
@@ -79,9 +104,9 @@ def _read(address: object) -> _Address | None:
         return None
     path = url.path or "/"
     default = url.port == _DEFAULT_PORT[url.scheme]
-    page = path[:-1] if path.endswith("/") else path
+    page = _unescaped(path[:-1] if path.endswith("/") else path)
     key = (f"{url.scheme}://{host}{'' if default else f':{url.port}'}{page}"
-           f"{'' if url.query is None else '?' + url.query}")
+           f"{'?' + _unescaped(url.query) if url.query else ''}")
     return _Address(host, path, default, key)
 
 
@@ -129,15 +154,20 @@ def _shared_prefix(read: _Address, config: Config) -> str | None:
 def _prefix_publishers(sources: Mapping[str, Source],
                        config: Config) -> dict[tuple[str, str], dict[str, set[str]]]:
     """(shared host, lower-cased prefix) -> each spelling of the prefix -> its rows' named
-    publishers. Case is folded here because some shared hosts ignore it."""
+    publishers. The host is the shared host itself, whichever subdomain of it a row names, so
+    one prefix is one key under every spelling of the host. Case is folded here because some
+    shared hosts ignore it."""
     out: dict[tuple[str, str], dict[str, set[str]]] = {}
     for row in sources.values():
         read = _read(str(row.url))
-        if read is None or _shared(read.host, config) is None or not row.publisher:
+        if read is None or not row.publisher:
+            continue
+        shared = _shared(read.host, config)
+        if shared is None:
             continue
         prefix = _shared_prefix(read, config)
         if prefix is not None:
-            out.setdefault((read.host, prefix.lower()), {}).setdefault(
+            out.setdefault((shared, prefix.lower()), {}).setdefault(
                 prefix, set()).add(row.publisher)
     return out
 
@@ -148,7 +178,10 @@ def _unruled(spellings: Mapping[str, set[str]]) -> bool:
 
 def locations(sources: Mapping[str, Source], lab: str, config: Config) -> tuple[Location, ...]:
     """The places ``lab`` publishes, from its registered rows of a kind in ``LAB_KINDS``,
-    sorted. A host with no terms class is kept; ``classed`` leaves it out."""
+    sorted. A host with no terms class is kept; ``classed`` leaves it out. An empty ``lab``
+    has none: a row whose publisher is empty names nobody."""
+    if not lab:
+        return ()
     publishers = _publishers(sources)
     prefixes = _prefix_publishers(sources, config)
     found: set[Location] = set()
@@ -158,9 +191,10 @@ def locations(sources: Mapping[str, Source], lab: str, config: Config) -> tuple[
         read = _read(str(row.url))
         if read is None:
             continue
-        if _shared(read.host, config) is not None:
+        shared = _shared(read.host, config)
+        if shared is not None:
             prefix = _shared_prefix(read, config)
-            if prefix is not None and not _unruled(prefixes[(read.host, prefix.lower())]):
+            if prefix is not None and not _unruled(prefixes[(shared, prefix.lower())]):
                 found.add(Location(read.host, prefix))
         elif len(publishers[read.host]) == 1:
             found.add(Location(read.host, "/"))
@@ -175,7 +209,8 @@ def unruled_hosts(sources: Mapping[str, Source], config: Config) -> tuple[str, .
 
 def unruled_prefixes(sources: Mapping[str, Source], config: Config) -> tuple[Location, ...]:
     """Prefixes on a shared host that rows of more than one named publisher give, compared
-    without regard to case; each spelling is listed, sorted. They are nobody's location."""
+    without regard to case or to the subdomain of the shared host a row names; each spelling
+    of the prefix is listed under the shared host, sorted. They are nobody's location."""
     return tuple(sorted(
         (Location(host, prefix)
          for (host, _folded), spellings in _prefix_publishers(sources, config).items()
@@ -202,11 +237,14 @@ def query(template: str, *, name: str, lab: str, locs: Sequence[Location] | None
 
     The name is data: its quotes are removed, so it cannot close its phrase, and its
     whitespace and control characters are folded to single spaces. The template must quote
-    every ``{name}``, and a lab id is a plain slug, so neither can add search syntax."""
+    every ``{name}``, and a lab id is a plain slug that is not ``AND``, ``OR`` or ``NOT`` in
+    any letter case, so neither can add search syntax."""
     if "{name}" not in template or template.count("{name}") != template.count('"{name}"'):
         raise ValueError("the template quotes every {name}")
     if not _LAB.fullmatch(lab):
         raise ValueError("a lab id is letters, digits, '.', '_' and '-'")
+    if lab.upper() in _OPERATORS:
+        raise ValueError("a lab id is not AND, OR or NOT")
     phrase = " ".join("".join(ch if ch.isprintable() else " "
                               for ch in _QUOTES.sub(" ", name)).split())
     if not phrase:

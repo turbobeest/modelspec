@@ -17,8 +17,10 @@ import argparse
 import dataclasses
 import json
 import os
+import signal
 import sys
 import tempfile
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stdout, suppress
 from datetime import UTC, date, datetime
@@ -93,9 +95,30 @@ def _worklist(args) -> int:
                   "items": [dataclasses.asdict(item) for item in items]}, DONE)
 
 
+def _terminated(signum: int, frame: object) -> None:
+    raise SystemExit(NEEDS_PERSON)
+
+
+@contextmanager
+def _sigterm_raises() -> Iterator[None]:
+    """Meanwhile SIGTERM raises ``SystemExit`` where the code is, so a run that is told to end
+    still records what it charged. Only in the main thread, the one that may set a handler,
+    and only when the signal had its default action: a handler or an ignore that someone set
+    stays. The default action is put back on every way out."""
+    ours = (threading.current_thread() is threading.main_thread()
+            and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL)
+    try:
+        if ours:
+            signal.signal(signal.SIGTERM, _terminated)
+        yield
+    finally:
+        if ours:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
 def _run(args) -> int:
     try:
-        with _stdout_to_stderr():
+        with _stdout_to_stderr(), _sigterm_raises():
             summary = run_once(ENGINE, args.data_dir, args.state_dir, runner=cli_runner,
                                dry_run=args.dry_run)
     except Busy:
@@ -140,8 +163,12 @@ def _digest(args) -> int:
     try:
         with _stdout_to_stderr(), private_build(ENGINE, data, as_of=day) as built:
             config = load(ENGINE, built.registry)
-            page = digest(built, config, lines, today=day)
-            placed = placed_items(built, config, lines, today=day)
+            try:
+                page = digest(built, config, lines, today=day)
+                placed = placed_items(built, config, lines, today=day)
+            except Exception as exc:  # the message may hold private text: the type only
+                say(f"needs a person: the page could not be made ({type(exc).__name__})")
+                return NEEDS_PERSON
     except Exception as exc:
         say(f"needs a person: the data does not build ({type(exc).__name__})")
         return NEEDS_PERSON

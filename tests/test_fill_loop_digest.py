@@ -215,7 +215,7 @@ def test_the_sections_come_in_their_order(the_build):
               "Labs with no first-party page registered",
               "Hosts found for a lab and not registered for it", "Where each lab publishes",
               "Candidates by fact",
-              "The first pass", "Credits charged in", "Runs in the 7 days to"]
+              "The first pass", "Credits charged in", "Runs in the 8 days to"]
     assert len(headings) == len(starts)
     for heading, start in zip(headings, starts, strict=True):
         assert heading.startswith(f"## {start}")
@@ -375,8 +375,8 @@ def test_the_months_credits_the_last_balance_differences_and_cut_off_searches(th
 
 
 def test_runs_are_counted_by_what_stopped_them_and_errors_are_named(the_build):
-    rows = section(page(the_build), "Runs in the 7 days to")
-    assert rows[0] == "## Runs in the 7 days to 2026-12-09: 3"
+    rows = section(page(the_build), "Runs in the 8 days to")
+    assert rows[0] == "## Runs in the 8 days to 2026-12-09: 3"
     assert "- finished with nothing left to do: 1" in rows
     assert ERROR in STOPS
     counts = {"search_failed": 1, ERROR: 1}
@@ -411,7 +411,7 @@ def test_a_run_with_nothing_left_to_do_reads_as_finished(the_build):
 def test_an_empty_record_gives_a_page_that_says_nothing_has_run(the_build):
     text = page(the_build, [])
     assert "Nothing has run yet." in text
-    assert "## Runs in the 7 days to 2026-12-09: 0" in text
+    assert "## Runs in the 8 days to 2026-12-09: 0" in text
     assert "## Items by state: 8" in text
     assert "- to_search: 4" in text and "- blocked: 4" in text
     assert "## The first pass: 0 of 8 search steps done" in text
@@ -438,8 +438,8 @@ def test_a_run_killed_between_searches_is_the_last_run_and_is_counted(the_build)
               done("r7", 1, W1, "model_page", "2026-12-09T08:00:01Z")]
     text = page(the_build, killed)
     assert f"## Credits charged in 2026-12: 19 of {MAX_CREDITS_PER_MONTH}" in text
-    rows = section(text, "Runs in the 7 days to")
-    assert rows[0] == "## Runs in the 7 days to 2026-12-09: 4"
+    rows = section(text, "Runs in the 8 days to")
+    assert rows[0] == "## Runs in the 8 days to 2026-12-09: 4"
     assert "- ended without a run line: 1" in rows
     assert "- finished with nothing left to do: 1" in rows
     assert "Runs that ended without a run line: r7 (2026-12-09T08:00:00Z)" in rows
@@ -461,11 +461,65 @@ def test_a_killed_run_with_a_search_cut_off_is_counted_as_both(the_build):
 def test_a_killed_run_before_the_week_is_not_counted_but_is_still_the_last_run(the_build):
     late = [*lines(), started("r9", 1, W1, "model_page", "2026-11-25T08:00:00Z"),
             done("r9", 1, W1, "model_page", "2026-11-25T08:00:01Z")]
-    rows = section(page(the_build, late), "Runs in the 7 days to")
-    assert rows[0] == "## Runs in the 7 days to 2026-12-09: 3"
+    rows = section(page(the_build, late), "Runs in the 8 days to")
+    assert rows[0] == "## Runs in the 8 days to 2026-12-09: 3"
     assert "- ended without a run line: 0" in rows
     assert "Runs that ended without a run line: none" in rows
     assert f"The last run: r9, started 2026-11-25T08:00:00Z, 1 search, {NO_RUN_LINE}" in rows
+
+
+def test_the_months_runs_are_checked_against_the_balance_they_moved(the_build):
+    line_ = "- runs whose balance moved by other than their charge: "
+    credits = section(page(the_build), "Credits charged in")
+    assert line_ + "1 of 2 compared, difference -3" in credits
+    assert line_ + "0 of 0 compared, difference 0" in page(the_build, [])
+    r5 = run_line("r5", "2026-12-09T08:00:00Z", before=988, after=978, charged=2, searches=1,
+                  stopped=None)
+    assert line_ + "2 of 3 compared, difference +5" in page(the_build, [*lines(), r5])
+    doubled = run_line("r1", "2026-12-07T12:00:12Z", before=1000, after=990, charged=13,
+                       searches=5, stopped=None)
+    assert line_ + "1 of 2 compared, difference -3" in page(the_build, [*lines(), doubled])
+
+
+def test_days_with_no_line_in_the_record_are_named(the_build):
+    rows = section(page(the_build), "Runs in the 8 days to")
+    assert "- days with no run in the record: 5" in rows
+    assert ("Days with no run in the record: 2026-12-02, 2026-12-03, 2026-12-04, 2026-12-05, "
+            "2026-12-06") in rows
+
+
+def test_the_pages_own_day_and_the_days_before_the_record_began_are_not_missing(the_build):
+    young = [started("r6", 1, W1, "model_page", "2026-12-07T08:00:00Z")]
+    rows = section(page(the_build, young), "Runs in the 8 days to")
+    assert "- days with no run in the record: 1" in rows
+    assert "Days with no run in the record: 2026-12-08" in rows
+    empty = section(page(the_build, []), "Runs in the 8 days to")
+    assert "- days with no run in the record: 0" in empty
+    assert "Days with no run in the record: none" in empty and empty[-1] == "Nothing has run yet."
+
+
+def test_a_run_on_the_day_of_last_weeks_page_is_on_this_weeks(the_build):
+    def with_run_on(day):
+        return [*lines(), run_line("r5", f"{day}T23:00:00Z", before=988, after=988, charged=0,
+                                   searches=0, stopped=None)]
+    assert "## Runs in the 8 days to 2026-12-09: 4" in page(the_build, with_run_on("2026-12-02"))
+    assert "## Runs in the 8 days to 2026-12-09: 3" in page(the_build, with_run_on("2026-12-01"))
+
+
+def test_the_last_balance_follows_the_records_order_as_the_last_run_does(the_build):
+    merged = [run_line("rb", "2026-12-09T09:00:00Z", before=700, after=690, charged=10,
+                       searches=5, stopped=None),
+              run_line("ra", "2026-12-08T09:00:00Z", before=800, after=790, charged=10,
+                       searches=5, stopped=None)]
+    text = page(the_build, merged)
+    assert "- last balance: 790" in text
+    assert "The last run: ra, started 2026-12-08T09:00:00Z, 5 searches, finished" in text
+
+
+def test_a_started_line_the_merge_doubled_is_one_search_of_a_killed_run(the_build):
+    row = started("r6", 1, W1, "model_page", "2026-12-09T08:00:00Z")
+    assert (f"The last run: r6, started 2026-12-09T08:00:00Z, 1 search, {NO_RUN_LINE}"
+            in page(the_build, [row, row]))
 
 
 def test_the_page_never_holds_a_query_or_a_record_field_it_does_not_report(the_build):
@@ -497,7 +551,7 @@ def test_the_function_writes_no_file_and_reads_none(the_build, tmp_path, monkeyp
 def test_the_day_comes_in_as_today(the_build):
     later = page(the_build, today=date(2027, 1, 20))
     assert "## Credits charged in 2027-01: 0 of" in later
-    assert "## Runs in the 7 days to 2027-01-20: 0" in later
+    assert "## Runs in the 8 days to 2027-01-20: 0" in later
     assert "The last run: r3" in later  # the newest run, whenever it was
 
 
@@ -608,3 +662,33 @@ def test_a_page_that_cannot_be_written_exits_2(data, tmp_path, capfd):
     printed, err = capfd.readouterr()
     assert printed == "" and "could not be written" in err
     assert not out.parent.exists()
+
+
+def test_an_error_while_the_page_is_made_is_not_called_a_build_failure(data, tmp_path, capfd,
+                                                                       monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("SECRET")
+
+    monkeypatch.setattr(fill_main, "digest", broken)
+    out = tmp_path / "week.md"
+    assert fill_main.main(["digest", "--data-dir", str(data), "--out", str(out)]) == 2
+    printed, err = capfd.readouterr()
+    assert printed == "" and not out.exists()
+    assert "needs a person: the page could not be made (RuntimeError)" in err
+    assert "does not build" not in err and "SECRET" not in err
+
+
+def test_a_relative_out_is_written_under_the_working_directory(data, tmp_path, monkeypatch):
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    monkeypatch.chdir(pages)
+    assert fill_main.main(["digest", "--data-dir", str(data), "--out", "week.md",
+                           "--date", "2026-12-09"]) == 0
+    assert stat.S_IMODE((pages / "week.md").stat().st_mode) == 0o600
+    assert sorted(p.name for p in pages.iterdir()) == ["week.md"]
+
+
+def test_a_relative_out_that_lands_in_the_data_is_refused(data, monkeypatch, capfd):
+    monkeypatch.chdir(data)
+    assert fill_main.main(["digest", "--data-dir", str(data), "--out", "week.md"]) == 2
+    assert not (data / "week.md").exists() and "--out" in capfd.readouterr().err

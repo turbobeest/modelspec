@@ -216,8 +216,32 @@ def test_a_host_is_one_host_under_any_spelling_of_its_rows():
     assert unruled_hosts(rows, CONFIG) == ("docs.acme.example",)
 
 
+def test_one_prefix_under_two_spellings_of_a_shared_host_is_nobodys():
+    rows = {s.id: s for s in [source("a", "https://hub.example/acme/widget-7b"),
+                              source("b", "https://www.hub.example/acme/fork", publisher="other")]}
+    assert locations(rows, "acme", CONFIG) == () == locations(rows, "other", CONFIG)
+    assert unruled_prefixes(rows, CONFIG) == (Location("hub.example", "/acme/"),)
+    same = {**rows, "b": source("b", "https://www.hub.example/acme/fork")}
+    assert locations(same, "acme", CONFIG) == (Location("hub.example", "/acme/"),
+                                               Location("www.hub.example", "/acme/"))
+
+
+def test_an_empty_lab_id_has_no_location():
+    rows = {"a": source("a", "https://unowned.example/x", publisher="")}
+    assert locations(rows, "", CONFIG) == ()
+
+
+def test_an_empty_lab_id_has_no_location_on_a_host_one_named_publisher_uses():
+    rows = {s.id: s for s in [source("a", "https://docs.acme.example/x", publisher=""),
+                              source("b", "https://docs.acme.example/y"),
+                              source("c", "https://hub.example/acme/x", publisher=""),
+                              source("d", "https://hub.example/acme/y")]}
+    assert locations(rows, "", CONFIG) == ()
+    assert locations(rows, "acme", CONFIG) == (DOCS, Location("hub.example", "/acme/"))
+
+
 def test_an_unclassed_host_is_a_location_and_classed_leaves_it_out():
-    """Amendment 1: a location keeps a host with no class; the site-limited query does not."""
+    """A location keeps a host with no class; the site-limited query does not."""
     locs = locations(SOURCES, "acme", CONFIG)
     assert Location("acmewiki.example", "/") in locs
     assert classed(locs, CLASSIFIED) == (Location("acme.example", "/"), DOCS,
@@ -316,7 +340,8 @@ def test_a_template_with_an_unquoted_name_is_refused():
         query('"{name}" or {name}', name="Widget 7B", lab="acme", locs=[DOCS])
 
 
-@pytest.mark.parametrize("lab", ["", "-acme", "acme site:evil.example", 'acme"', "acme OR x"])
+@pytest.mark.parametrize("lab", ["", "-acme", "acme site:evil.example", 'acme"', "acme OR x",
+                                 "OR", "AND", "NOT", "or", "And"])
 def test_a_lab_id_with_search_syntax_is_refused(lab):
     with pytest.raises(ValueError):
         query(CONFIG.discovery, name="Widget 7B", lab=lab, locs=None)
@@ -452,6 +477,9 @@ def test_an_address_inside_a_location_is_a_candidate(address):
     "https://docs.acme.example/models/#tool-calling",
     "https://docs.acme.example./models",
     "https://docs.acme.example:443/models",
+    "https://docs.acme.example/models?",
+    "https://docs.acme.example/%6Dodels",
+    "https://docs.acme.example/mod%65ls/",
 ])
 def test_the_same_page_under_another_spelling_is_known(address):
     verdict = one(address)
@@ -471,6 +499,23 @@ def test_a_registered_row_with_a_trailing_slash_is_known_without_it():
 ])
 def test_another_page_is_not_known(address):
     assert one(address).decision == "candidate"
+
+
+def test_an_escape_of_a_reserved_character_is_another_page():
+    rows = {s.id: s for s in [source("a", "https://docs.acme.example/a&b"),
+                              source("q", "https://docs.acme.example/models?tab=tools")]}
+    assert one("https://docs.acme.example/a%26b", sources=rows).decision == "candidate"
+    assert one("https://docs.acme.example/models?tab%3Dtools", sources=rows).decision == "candidate"
+    assert one("https://docs.acme.example/models?tab=%74ools", sources=rows).source_id == "q"
+
+
+def test_a_percent_sign_that_begins_no_escape_leaves_the_page_as_written():
+    """Decoding ``%35`` in ``x%2%35`` would spell ``x%25``, the registered page ``x%``."""
+    rows = {s.id: s for s in [source("a", "https://docs.acme.example/x%25"),
+                              source("q", "https://docs.acme.example/models?tab=%25")]}
+    assert one("https://docs.acme.example/x%2%35", sources=rows).decision == "candidate"
+    assert one("https://docs.acme.example/models?tab=%2%35", sources=rows).decision == "candidate"
+    assert one("https://docs.acme.example/x%25", sources=rows).source_id == "a"
 
 
 def test_the_fourth_allowed_address_is_over_the_rung_limit():

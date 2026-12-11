@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,6 +22,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from decision import retention
 from decision.model import value_hash
 from scripts.fill_loop import __main__ as fill_main
 from scripts.fill_loop import record
@@ -553,7 +555,7 @@ def _done(model, rung, day):
 def test_labs_take_turns():
     placed = [_placed(m, "model_page") for m in
               ("acme/a", "acme/b", "acme/c", "other/x", "other/y", "zeta/q")]
-    got = order(placed, config=_config(), lines=(), today=NOW.date())
+    got = order(placed, config=_config(), lines=(), classified=frozenset(), today=NOW.date())
     assert [m for m, _ in got] == ["acme/a", "other/x", "zeta/q", "acme/b", "other/y", "acme/c"]
 
 
@@ -580,22 +582,99 @@ def test_inside_a_lab_the_longest_unsearched_model_comes_first():
     lines_ += [_done(m, DISCOVERY, "2026-12-01") for m in ("acme/a", "acme/b", "acme/c")]
     placed = [_placed("acme/a", "model_page"), _placed("acme/b", "model_page"),
               _placed("acme/c", "model_page")]
-    got = [m for m, _ in order(placed, config=_config(), lines=lines_, today=NOW.date())]
+    got = [m for m, _ in order(placed, config=_config(), lines=lines_, classified=frozenset(),
+                               today=NOW.date())]
     assert got == ["acme/c", "acme/b", "acme/a"]
 
 
 def test_a_models_rungs_are_the_union_in_config_order_with_discovery_last():
     placed = [_placed("acme/a", "release_post", "model_page", facet="f.one"),
               _placed("acme/a", "api_reference", "model_page", facet="f.two")]
-    assert order(placed, config=_config(), lines=(), today=NOW.date()) == (
+    assert order(placed, config=_config(), lines=(), classified=frozenset(),
+                 today=NOW.date()) == (
         ("acme/a", ("model_page", "api_reference", "release_post", DISCOVERY)),)
 
 
 def test_a_model_with_nothing_to_search_and_discovery_covered_is_left_out():
     placed = [_placed("acme/a", state_="resting"), _placed("acme/b", state_="blocked")]
     lines_ = [_done("acme/a", DISCOVERY, "2026-12-01")]
-    assert order(placed, config=_config(), lines=lines_, today=NOW.date()) == (
+    assert order(placed, config=_config(), lines=lines_, classified=frozenset(),
+                 today=NOW.date()) == (
         ("acme/b", (DISCOVERY,)),)
+
+
+BLOG_SKIP = {"address": "https://blog.acme.example/w", "host": "blog.acme.example",
+             "classed": False, "decision": "skipped", "reason": "host_unclassed",
+             "source_id": None}
+
+
+def test_a_discovery_search_that_skipped_a_host_since_classed_is_planned_again():
+    skip = {"address": "https://blog.acme.example/w", "host": "blog.acme.example",
+            "classed": False, "decision": "skipped", "reason": "host_unclassed", "source_id": None}
+    lines_ = [{**_done("acme/a", DISCOVERY, "2026-12-01"), "addresses": [skip]}]
+    placed = [_placed("acme/a", state_="blocked")]
+    assert order(placed, config=_config(), lines=lines_, classified=frozenset(),
+                 today=NOW.date()) == ()
+    assert order(placed, config=_config(), lines=lines_,
+                 classified=frozenset({"blog.acme.example"}), today=NOW.date()) == (
+        ("acme/a", (DISCOVERY,)),)
+
+
+def test_a_discovery_search_is_planned_again_for_no_other_address_and_no_other_line():
+    """On a host classed today, every verdict but ``host_unclassed`` leaves the discovery
+    search standing, and so does that skip in a line of another rung or another model."""
+    there = {**BLOG_SKIP, "reason": None}
+    held = [{**there, "decision": "candidate"}, {**there, "decision": "known"},
+            *({**there, "reason": reason} for reason in
+              ("excluded_source", "new_host", "not_lab_authored", "over_rung_limit"))]
+    placed = [_placed("acme/a", state_="blocked")]
+    for lines_ in ([{**_done("acme/a", DISCOVERY, "2026-12-01"), "addresses": held}],
+                   [_done("acme/a", DISCOVERY, "2026-12-01"),
+                    {**_done("acme/a", "model_page", "2026-12-01"), "addresses": [BLOG_SKIP]},
+                    {**_done("acme/b", DISCOVERY, "2026-12-01"), "addresses": [BLOG_SKIP]}]):
+        assert order(placed, config=_config(), lines=lines_,
+                     classified=frozenset({"blog.acme.example"}), today=NOW.date()) == ()
+
+
+def test_a_host_that_gains_a_class_is_searched_again_once(tree, state):
+    data = tree()  # its lab has a second location, blog.acme.example, with no terms class
+    blog = "https://blog.acme.example/widget-7b"
+    assert go(data, state, Fake(addresses=(blog,))).searches == PER_MODEL
+    assert {e["reason"] for x in lines(data) if x["step"] == "search_done"
+            for e in x["addresses"]} == {"host_unclassed"}
+    assert go(data, state, Fake(addresses=(blog,))).searches == 0
+    (data / "registry" / "source-terms.json").write_text(
+        json.dumps({**TERMS, "blog.acme.example": "restricts"}))
+    retention.cite_only_hosts.cache_clear()  # the register is cached for the process
+    assert go(data, state, Fake(addresses=(blog,))).searches == PER_MODEL
+    newest = [x for x in lines(data) if x["step"] == "search_done"][-PER_MODEL:]
+    assert {e["decision"] for x in newest for e in x["addresses"]} == {"candidate"}
+    assert go(data, state, Fake(addresses=(blog,))).searches == 0
+
+
+def test_a_host_that_gains_a_class_adds_no_search_when_no_search_skipped_an_address_on_it(
+        tree, state):
+    data = tree()
+    assert go(data, state, Fake()).searches == PER_MODEL  # a candidate and a new host each
+    (data / "registry" / "source-terms.json").write_text(
+        json.dumps({**TERMS, "blog.acme.example": "restricts", "elsewhere.example": "restricts"}))
+    retention.cite_only_hosts.cache_clear()  # the register is cached for the process
+    assert go(data, state, Fake()).searches == 0
+
+
+def test_only_the_rung_whose_search_skipped_the_host_is_searched_again(tree, state):
+    data = tree(terms={**TERMS, "blog.acme.example": "restricts"})
+    raw = _fill_loop_yaml()
+    ladder = sorted({rung for fact in raw["facts"] if fact["searched"] for rung in fact["ladder"]})
+    assert "model_page" in ladder
+    seed(data, line("registered", model=ACME, addresses=[]),
+         *(line("search_done", search=f"prior-{n}", model=ACME, rung=rung,
+                addresses=[BLOG_SKIP] if rung == "model_page" else [], dropped=0,
+                credits=SEARCH_CHARGE)
+           for n, rung in enumerate((*ladder, DISCOVERY), start=1)))
+    assert go(data, state, Fake()).searches == 1
+    assert [x["rung"] for x in lines(data) if x["step"] == "search_started"] == ["model_page"]
+    assert go(data, state, Fake()).searches == 0
 
 
 def test_no_rung_is_searched_twice_for_a_model_in_a_run(tree, state):
@@ -729,7 +808,8 @@ def test_a_dry_run_writes_nothing_and_calls_no_runner(tree, state, capfd):
     assert fake.calls == [] and _files(data) == before
     assert summary.searches == summary.charged == 0 and summary.stopped is None
     err = capfd.readouterr().err
-    assert str(PER_MODEL) in err
+    assert _said(err) == [
+        f"fill loop: dry run: {PER_MODEL} searches planned for 1 models; nothing searched"]
     assert _main(["run", "--data-dir", str(data), "--state-dir", str(state), "--dry-run"],
                  fake) == 0
     assert fake.calls == [] and _files(data) == before
@@ -1053,22 +1133,151 @@ def test_any_other_exit_from_inside_the_run_is_exit_2(tree, state, capfd, raised
     assert "Traceback" not in err
 
 
-def test_an_interrupt_during_a_search_prints_nothing_and_leaves_its_started_line(tree, state,
-                                                                                  capfd):
+def test_an_interrupt_during_a_search_closes_it_and_prints_the_line(tree, state, capfd):
     data = tree()
+    RUN = ["run", "--data-dir", str(data), "--state-dir", str(state)]  # noqa: N806
 
     def check():
         if fake.calls[-1][1] == "search":
             raise KeyboardInterrupt
 
     fake = Fake(check=check)
-    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
+    assert _main(RUN, fake) == 2
     out, err = capfd.readouterr()
-    assert out == ""
-    assert len(fake.searches) == 1
+    got, printed = lines(data), json.loads(out)
+    assert [x["step"] for x in got] == ["registered", "search_started", "search_failed", "run"]
+    assert (got[2]["failure"], got[2]["credits"]) == ("output", None)
+    assert (got[3]["stopped"], got[3]["searches"], got[3]["charged"]) == ("error", 1, SEARCH_CHARGE)
+    assert (printed["run"], printed["searches"], printed["charged"], printed["stopped"]) == (
+        got[3]["run"], 1, SEARCH_CHARGE, "error")
+    assert _said(err) == ["fill loop: needs a person: interrupted (KeyboardInterrupt)"]
+
+
+def _interrupted(*args, **kwargs):
+    raise KeyboardInterrupt
+
+
+def test_an_interrupt_after_the_tool_returned_keeps_what_it_reported(tree, state, capfd,
+                                                                     monkeypatch):
+    data = tree()
+    RUN = ["run", "--data-dir", str(data), "--state-dir", str(state)]  # noqa: N806
+    # The interrupt lands where the run judges the addresses: the tool has returned its count.
+    monkeypatch.setattr(run_module, "judge", _interrupted)
+    fake = Fake(credits=REPORTED_HIGH)
+    assert _main(RUN, fake) == 2
+    out, err = capfd.readouterr()
+    got = lines(data)
+    assert [x["step"] for x in got] == ["registered", "search_started", "search_failed", "run"]
+    assert (got[2]["failure"], got[2]["credits"]) == ("output", REPORTED_HIGH)
+    assert record.charged_in_month(got, got[1]["at"][:7]) == REPORTED_HIGH
+    assert got[3]["charged"] == REPORTED_HIGH == json.loads(out)["charged"]
+    assert _said(err) == ["fill loop: needs a person: interrupted (KeyboardInterrupt)"]
+
+
+def test_an_interrupt_at_the_closing_balance_read_writes_the_run_line(tree, state, capfd):
+    data = tree()
+    RUN = ["run", "--data-dir", str(data), "--state-dir", str(state)]  # noqa: N806
+
+    def check():
+        if fake.calls[-1][1] == "credit-usage" and len(fake.calls) > 1:
+            raise KeyboardInterrupt
+
+    fake = Fake(check=check)
+    assert _main(RUN, fake) == 2
+    got, printed = lines(data), json.loads(capfd.readouterr().out)
+    assert "search_failed" not in steps(data)
+    assert (got[-1]["step"], got[-1]["stopped"], got[-1]["searches"]) == ("run", "error", PER_MODEL)
+    assert (printed["searches"], printed["charged"]) == (PER_MODEL, PER_MODEL * SEARCH_CHARGE)
+
+
+def test_a_terminate_signal_during_a_search_is_recorded_like_an_interrupt(tree, state, capfd):
+    data = tree()
+    RUN = ["run", "--data-dir", str(data), "--state-dir", str(state)]  # noqa: N806
+
+    def check():
+        # The handler the command set is called as a function: no signal is sent.
+        if fake.calls[-1][1] == "search":
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+    fake = Fake(check=check)
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        assert _main(RUN, fake) == 2
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    out, err = capfd.readouterr()
+    assert steps(data) == ["registered", "search_started", "search_failed", "run"]
+    assert (json.loads(out)["searches"], json.loads(out)["stopped"]) == (1, "error")
+    assert _said(err) == ["fill loop: needs a person: interrupted (SystemExit)"]
+
+
+def test_the_terminate_handler_is_put_back_and_never_replaces_one_that_was_set(tree, state,
+                                                                               monkeypatch):
+    data = tree()
+    RUN = ["run", "--data-dir", str(data), "--state-dir", str(state)]  # noqa: N806
+    real, seen = fill_main.run_once, []
+
+    def watched(*args, **kwargs):
+        seen.append(signal.getsignal(signal.SIGTERM))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fill_main, "run_once", watched)
+    dry = [*RUN, "--dry-run"]
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        assert _main(dry, Fake()) == 0
+        assert callable(seen[0]) and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        assert _main(dry, Fake()) == 0
+        assert seen[1] is signal.SIG_IGN and signal.getsignal(signal.SIGTERM) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def test_a_failure_kind_survives_a_closing_line_written_at_the_second_try(tree, state, monkeypatch):
+    data = tree()
+    real = record.append
+    refused = []
+
+    def refuse_the_first_failed(where, line):
+        if line["step"] == "search_failed" and not refused:
+            refused.append(line)
+            raise OSError("disk full")
+        real(where, line)
+
+    monkeypatch.setattr(record, "append", refuse_the_first_failed)
+    # The first search exits 1, which is the failure kind "exit".
+    with pytest.raises(NeedsPerson, match="^the record cannot be written$"):
+        go(data, state, Fake(fail_at=0))
+    got = lines(data)
+    assert [x["step"] for x in got] == ["registered", "search_started", "search_failed", "run"]
+    assert got[2]["failure"] == "exit" and got[3]["stopped"] == "error"
+
+
+def test_an_interrupt_when_the_record_cannot_be_written_still_prints_the_charge(
+        tree, state, capfd, monkeypatch):
+    data = tree()
+    RUN = ["run", "--data-dir", str(data), "--state-dir", str(state)]  # noqa: N806
+    real = record.append
+    started_ = []
+
+    def refuse_after_start(where, line):
+        if started_:
+            raise OSError("disk full")
+        real(where, line)
+        if line["step"] == "search_started":
+            started_.append(line)
+
+    monkeypatch.setattr(record, "append", refuse_after_start)
+    monkeypatch.setattr(run_module, "judge", _interrupted)
+    assert _main(RUN, Fake(credits=REPORTED_HIGH)) == 2
+    out, err = capfd.readouterr()
+    printed = json.loads(out)
+    assert (printed["searches"], printed["charged"], printed["stopped"]) == (
+        1, REPORTED_HIGH, "error")
     assert steps(data) == ["registered", "search_started"]
-    assert record.charged_in_month(lines(data), NOW.strftime("%Y-%m")) == SEARCH_CHARGE
-    assert _said(err) == ["fill loop: needs a person: unexpected KeyboardInterrupt"]
+    assert _said(err) == ["fill loop: needs a person: interrupted (KeyboardInterrupt)"]
 
 
 def test_the_page_reads_what_a_run_wrote(tree, state, tmp_path, capfd):
@@ -1084,7 +1293,7 @@ def test_the_page_reads_what_a_run_wrote(tree, state, tmp_path, capfd):
         assert f"- {name}: {count}" in text.splitlines()
     assert (f"## Credits charged in {NOW:%Y-%m}: {summary.charged} of {MAX_CREDITS_PER_MONTH}"
             in text)
-    assert f"## Runs in the 7 days to {NOW.date().isoformat()}: 1" in text
+    assert f"## Runs in the 8 days to {NOW.date().isoformat()}: 1" in text
     assert f"The last run: {summary.run}, started " in text
     assert f", {summary.searches} searches, finished" in text
 
@@ -1286,3 +1495,138 @@ def test_the_default_runner_is_never_used(tree, state):
     with pytest.raises(AssertionError, match="the real search tool was called"):
         fill_main.cli_runner(["firecrawl"], {}, 1)
 
+
+
+# ── a lab with many locations ────────────────────────────────────────────────
+
+MANY = 40
+WIDE = {"acme.example": "restricts"}
+
+
+def _many_sources():
+    return [_source(f"src-acme-{i:02d}", f"https://docs-{i:02d}.acme.example/models", "acme")
+            for i in range(MANY)]
+
+
+def test_a_lab_with_more_site_terms_than_fit_is_searched_under_the_leading_ones(tree, state, capfd):
+    data = tree([(ACME, "Widget 7B", "src-acme-00")], sources=_many_sources(), terms=WIDE)
+    fake = Fake(addresses=(f"https://docs-{MANY - 1:02d}.acme.example/widget-7b",))
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 0
+    _out, err = capfd.readouterr()
+    started_ = [x for x in lines(data) if x["step"] == "search_started"]
+    assert len(started_) == PER_MODEL
+    for row in started_:
+        words = row["query"]
+        assert len(words) <= 500
+        if row["rung"] == DISCOVERY:
+            assert "site:" not in words
+            continue
+        held = words.count("site:")
+        assert 1 <= held < MANY
+        assert [f"site:docs-{i:02d}.acme.example" in words for i in range(MANY)] == [
+            i < held for i in range(MANY)]
+        assert len(words) + len(f" OR site:docs-{held:02d}.acme.example") > 500
+    done_ = [x for x in lines(data) if x["step"] == "search_done"]
+    assert done_[0]["addresses"][0]["decision"] == "candidate"  # on a location the query left out
+    assert ("fill loop: 1 models searched with fewer site terms than their lab has classed "
+            "locations") in _said(err)
+
+
+def test_a_lab_whose_site_terms_fit_is_searched_under_all_of_them(tree, state, capfd):
+    data = tree()
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], Fake()) == 0
+    ladder = [x["query"] for x in lines(data)
+              if x["step"] == "search_started" and x["rung"] != DISCOVERY]
+    assert ladder and all(q.endswith(" site:docs.acme.example") for q in ladder)
+    assert "fewer site terms" not in capfd.readouterr().err
+
+
+def test_a_name_that_leaves_no_room_for_one_site_term_still_skips_the_model(tree, state, capfd):
+    data = tree([(ACME, "W" * 480, "src-acme-docs")])
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], Fake()) == 2
+    assert "search_started" not in steps(data)
+    assert "fill loop: 1 models skipped: their search words could not be made" in _said(
+        capfd.readouterr().err)
+
+
+# ── the registered line ───────────────────────────────────────────────────────────────
+
+def test_a_registered_address_with_a_fragment_is_written_without_it(tree, state):
+    rows = [_source("src-acme-docs", ACME_DOCS + "#:~:text=Widget%207B", "acme"), *SOURCES[1:]]
+    data = tree(sources=rows)
+    go(data, state, Fake())
+    first = lines(data)[0]
+    assert first["step"] == "registered"
+    assert first["addresses"] == [
+        {"address": ACME_DOCS, "host": "docs.acme.example", "classed": True,
+         "decision": "known", "reason": None, "source_id": "src-acme-docs"}]
+
+
+def test_the_registered_addresses_are_worked_out_once_for_each_model(tree, state, monkeypatch):
+    asked = []
+    real = run_module.cited_sources
+
+    def counting(built, model):
+        asked.append(model)
+        return real(built, model)
+
+    monkeypatch.setattr(run_module, "cited_sources", counting)
+    summary = go(tree(), state, Fake(), dry_run=True)
+    assert sum(summary.items.values()) > 1 and asked == [ACME]
+
+
+@pytest.mark.parametrize("stop", ["credits_month", "balance_floor", "time"])
+def test_a_run_stopped_before_its_first_search_writes_no_registered_line(stop, tree, state):
+    data = tree()
+    fake, kw = Fake(), {}
+    if stop == "credits_month":
+        seed(data, started(charged=MAX_CREDITS_PER_MONTH))
+    elif stop == "balance_floor":
+        fake = Fake(balance=MIN_BALANCE + SEARCH_CHARGE - 1)
+    else:
+        readings = iter([0.0] + [float(MAX_RUN_SECONDS)] * 100)
+        kw["clock"] = lambda: next(readings)
+    before = len(lines(data))
+    summary = go(data, state, fake, **kw)
+    assert summary.stopped == stop and fake.searches == []
+    assert [x["step"] for x in lines(data)[before:]] == ["run"]
+
+
+def test_a_run_that_is_not_stopped_makes_the_same_searches_as_it_planned(tree, state, capfd):
+    """A pin: the searches of a run, and their number, are those its plan names, with the
+    registered line written first."""
+    data = tree()
+    go(data, state, Fake(), dry_run=True)
+    planned = _said(capfd.readouterr().err)
+    fake = Fake()
+    go(data, state, fake)
+    assert planned == [
+        f"fill loop: dry run: {PER_MODEL} searches planned for 1 models; nothing searched"]
+    assert len(fake.searches) == PER_MODEL
+    assert steps(data)[0] == "registered"
+    assert steps(data).count("search_started") == PER_MODEL
+
+
+def test_a_model_whose_registered_line_is_written_is_searched_as_before(tree, state):
+    """A pin: a model whose registered line is already in the record gets no second one, and
+    its searches are those a run makes for it with no such line."""
+    plain = Fake()
+    go(tree(), state, plain)
+    data = tree()
+    (data / record.FILE).unlink()  # the first run's record
+    shutil.rmtree(state)
+    seed(data, line("registered", model=ACME, addresses=[]))
+    seeded = Fake()
+    go(data, state, seeded)
+    assert plain.searches and seeded.searches == plain.searches
+    assert len(seeded.searches) == PER_MODEL
+    assert steps(data).count("registered") == 1
+
+
+def test_a_data_tree_with_no_source_registry_exits_2_before_any_search(tree, state, capfd):
+    data = tree()
+    (data / "registry" / "sources.yaml").unlink()
+    fake = Fake()
+    assert _main(["run", "--data-dir", str(data), "--state-dir", str(state)], fake) == 2
+    assert fake.searches == [] and not (data / record.FILE).exists()
+    assert "needs a person: the data does not build (FileNotFoundError)" in capfd.readouterr().err
