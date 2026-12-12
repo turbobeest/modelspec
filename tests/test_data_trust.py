@@ -1504,3 +1504,66 @@ def test_a_revision_pinned_arena_read_records_its_registered_source(tmp_path, ca
                        final_hosts=path)
     assert [(c["source"], c["new_host"]) for c in moved["final_host_changed"]] == [
         ("src-arena", "elsewhere.test")]
+
+
+# --- an owner ruling on a retaining page is dated by the retrieval of the copy it cites ---------
+
+
+@pytest.fixture
+def ruled(tmp_path, monkeypatch):
+    """Widget 7B by acme: a filed owner ruling on a retaining page, one registered retainable
+    source with a retrieval date, and a held-listing end row as its only log row."""
+    import tests.test_model603_verify_gate as base
+    from decision.held_list import end_row
+    from tests import test_model607_retained_ruling as ruling
+    from tests.test_model603_held_listing_end import bound, card_fact, listing
+
+    monkeypatch.setattr("socket.socket.connect", lambda *a: pytest.fail("Network attempted"))
+    data = base.Data(tmp_path / "data", monkeypatch)
+    data.facts = [dict(id=f"{base.SUBJECT}#{ruling.CW}", facet=ruling.CW, value=262144,
+                       state="known", sources=[dict(source_id="readme",
+                                                    snapshot_ref="sha256:" + "0" * 64,
+                                                    cited_regions=["model-spec"])])]
+    data.write()
+    data.epoch = ruling.fact_epoch(data.fact)
+    data.attempt_lines = [ruling.split_line(data.epoch)]
+    data.write()
+    ruling.file(data)
+    fact = card_fact(data, ruling.CW)
+    assert fact["derivation"]["owner_ruling"]["section"]  # a ruling on a retaining page
+    entry = listing(ruling.CW, value_hash=bound(262144, ruling.CW))
+    row = end_row(entry=entry, fact=fact, on=date.today().isoformat())
+    (data.root / "verification/log.jsonl").write_text(row.model_dump_json() + "\n")
+    return data, fact
+
+
+def audit_ruled(data, registry):
+    c = load(data.root, private=True)
+    calibrate(c, data.root, registry, date.today())
+    return c, [f for f in c.facts if f["field"] == "model.context_window"]
+
+
+def test_owner_ruling_on_a_retaining_page_is_dated_by_its_sources_retrieval(ruled, registry):
+    data, fact = ruled
+    read = fact["sources"][0]["retrieved_at"]
+    c, [served] = audit_ruled(data, registry)
+    assert served["citation"]["status"] == "cited"
+    assert served["value"] == 1000000
+    assert served["read_date"] == read[:10]
+    assert "read_date_required" not in {
+        f["rule"] for f in invariants.run(c, registry, date.today())["findings"]
+    }
+
+
+def test_owner_ruling_stays_undated_when_its_sources_give_no_retrieval_date(
+    ruled, registry, monkeypatch
+):
+    """When ``retrieved_on`` gives no date for the sources the ruling cites, the fact stays
+    undated and the invariant fires (a missing ``retrieved_at`` withholds the ruling itself)."""
+    data, _fact = ruled
+    monkeypatch.setattr("scripts.data_trust.catalogue.retrieved_on", lambda *_: None)
+    c, [served] = audit_ruled(data, registry)
+    assert served["read_date"] is None
+    assert "read_date_required" in {
+        f["rule"] for f in invariants.run(c, registry, date.today())["findings"]
+    }
