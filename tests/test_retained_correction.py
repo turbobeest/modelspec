@@ -946,6 +946,15 @@ def test_an_admitted_correction_is_dated_by_its_logged_agreement():
                          cutoff=TODAY) == date(2026, 10, 11)
 
 
+def test_a_correction_that_also_carries_a_retaining_ruling_keeps_its_agreement_date():
+    attempt = agreement()
+    row = corrected_row(attempt)
+    row["sources"][0]["retrieved_at"] = "2026-10-12T00:00:00+00:00"  # not the agreement day
+    row["derivation"]["owner_ruling"] = {"section": {"text": "a section"},
+                                         "source_ids": ["src-lab-docs"]}
+    assert _dates(row, [attempt]) == {_key(row): "2026-10-10"}
+
+
 def test_an_admitted_confirmation_is_dated_by_its_logged_agreement():
     attempt = confirming()
     row = confirmed_row(attempt)

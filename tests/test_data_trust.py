@@ -1555,9 +1555,11 @@ def test_owner_ruling_on_a_retaining_page_is_dated_by_its_sources_retrieval(rule
     }
 
 
-def test_owner_ruling_whose_source_has_no_retrieval_date_stays_undated(
+def test_owner_ruling_stays_undated_when_its_sources_give_no_retrieval_date(
     ruled, registry, monkeypatch
 ):
+    """When ``retrieved_on`` gives no date for the sources the ruling cites, the fact stays
+    undated and the invariant fires (a missing ``retrieved_at`` withholds the ruling itself)."""
     data, _fact = ruled
     monkeypatch.setattr("scripts.data_trust.catalogue.retrieved_on", lambda *_: None)
     c, [served] = audit_ruled(data, registry)
