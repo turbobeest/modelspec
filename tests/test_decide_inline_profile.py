@@ -10,9 +10,12 @@ only those offering rows and self-hosted model rows are candidates.
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
+import sys
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,17 +25,20 @@ from decision.registry import facet as facets
 from decision.resolve import resolve
 from decision.snapshot import SnapshotInputs, build_snapshot, load_built_snapshot
 from tests.snapshot_records import SOURCES, fact, model
+from tests.test_decide_worker import KEY
+from tests.test_x402 import _entry_env, _Req, entry  # noqa: F401
 
 WORKER_SRC = Path(__file__).resolve().parent.parent / "api" / "worker" / "src"
 
 #: (model, provider, input USD per 1M, output USD per 1M). At the default
-#: task_tokens (40,000 in, 4,000 out) these cost 0.60, 0.000044, 0.06 and 0.12
-#: USD a task.
+#: task_tokens (40,000 in, 4,000 out) these cost 0.60, 0.000044, 0.06, 0.12
+#: and 0.18 USD a task.
 PRICED = (
     ("lab/a", "sambanova", 10.0, 50.0),
     ("lab/a", "fireworks-ai", 0.001, 0.001),
     ("lab/b", "sambanova", 1.0, 5.0),
     ("lab/c", "nvidia-nim", 2.0, 10.0),
+    ("lab/e", "nvidia-nim", 3.0, 15.0),
 )
 
 
@@ -55,8 +61,8 @@ def _model(mid: str, context: int, weights: str) -> dict:
 
 
 @pytest.fixture(scope="module")
-def snapshot():
-    built = build_snapshot(
+def built():
+    return build_snapshot(
         SnapshotInputs(
             models=[
                 _model("lab/a", 400_000, "closed_weights"),
@@ -64,6 +70,8 @@ def snapshot():
                 _model("lab/c", 200_000, "closed_weights"),
                 # Open weights and sold by no provider: a self-hosted row.
                 _model("lab/d", 100_000, "open_weights"),
+                # Open weights and also sold: self-hosted only when named in local.
+                _model("lab/e", 50_000, "open_weights"),
             ],
             offerings=[_offering(*row) for row in PRICED],
             evidence=[],
@@ -72,6 +80,10 @@ def snapshot():
         gate=False,
         as_of=date(2026, 9, 25),
     )
+
+
+@pytest.fixture(scope="module")
+def snapshot(built):
     return load_built_snapshot(built, include_archive=True, source="inline profile test build")
 
 
@@ -188,6 +200,28 @@ def test_local_models_are_part_of_the_inventory(snapshot) -> None:
     }
 
 
+def test_a_sold_open_weights_model_named_in_local_keeps_its_self_hosted_row(snapshot) -> None:
+    decision = _decide(snapshot, _payload(profile={"local": [{"model": "lab/e"}]}))
+    assert decision.status == "answered"
+    assert {(m, p) for m, p, _ in _rows(decision.results)} == {("lab/e", None)}
+
+
+def test_a_sold_model_in_local_and_offerings_has_both_routes(snapshot) -> None:
+    decision = _decide(snapshot, _payload(profile={
+        "offerings": [{"model": "lab/e", "provider": "nvidia-nim"}],
+        "local": [{"model": "lab/e"}],
+    }))
+    assert {(m, p) for m, p, _ in _rows(decision.results)} == {
+        ("lab/e", "nvidia-nim"), ("lab/e", None),
+    }
+
+
+def test_a_closed_weights_model_in_local_has_no_self_hosted_route(snapshot) -> None:
+    decision = _decide(snapshot, _payload(profile={"local": [{"model": "lab/a"}]}))
+    assert decision.status == "no_feasible"
+    assert not decision.results
+
+
 def test_inventory_and_budget_together(snapshot) -> None:
     decision = _decide(snapshot, _payload(profile={
         "offerings": TWO_OFFERINGS, "budget": {"max_cost_per_task_usd": 0.01},
@@ -246,3 +280,26 @@ def test_the_worker_keeps_inline_rules_as_they_were(service, snapshot) -> None:
     status_where, by_where = service.decide(_payload(rule), snapshot)
     assert status == status_where == 200
     assert _worker_rows(by_profile) == _worker_rows(by_where)
+
+
+def test_the_worker_fetch_route_applies_an_inline_profile(
+    entry, monkeypatch, built,  # noqa: F811
+) -> None:
+    """POST /v1/decide through ``entry.Default.fetch``, with a signed bundled snapshot."""
+    signed = built.to_bytes(key=KEY)
+    bundle = SimpleNamespace(read=lambda path: signed
+                             if path == "/api/decision/snapshot.json.gz" else None)
+    monkeypatch.setitem(sys.modules, "bundled_data", bundle)
+    spec = importlib.util.spec_from_file_location("model_657_decide_entry", entry.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    worker = module.Default()
+    worker.env = _entry_env(MODELSPEC_SNAPSHOT_KEY=KEY.decode(), X402_ENABLED="false")
+    payload = _payload(profile={
+        "offerings": TWO_OFFERINGS, "budget": {"max_cost_per_task_usd": 0.01},
+    })
+    response = asyncio.run(worker.fetch(_Req("/v1/decide", payload)))
+    assert response.status == 200, response.body
+    assert {(m, p) for m, p, _ in _worker_rows(response.json())} == {
+        ("lab/a", "fireworks-ai"),
+    }

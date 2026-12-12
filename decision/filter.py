@@ -1045,17 +1045,23 @@ class _Run:
         inventory = _inventory(self.resolved.profile, self.index, self.ids)
         for i, cid in enumerate(self.ids):
             bit = 1 << i
+            # A model the profile names under ``local`` keeps its self-hosted
+            # row even when providers sell it (MODEL-657).
+            local = (inventory is not None and cid in inventory
+                     and self.index.kind(cid) == "model")
             if ((reach is not None and not reach.holds(cid))
                     or (inventory is not None and cid not in inventory)):
                 outside |= bit
-            elif cid in sold and (reach is None or not reach.holds_bare(cid)):
+            elif (cid in sold and not local
+                    and (reach is None or not reach.holds_bare(cid))):
                 represented |= bit
             elif self._life(cid) == "retired":
                 retired |= bit
             # A sold model is represented by its offerings, unless a self-host
-            # reach holds the bare row. A plan that names the row is not one.
-            # Unknown or closed weights are still not a self-host route.
-            self_host = _self_host_bare(reach, cid)
+            # reach or the profile's ``local`` list holds the bare row. A plan
+            # that names the row is not one. Unknown or closed weights are
+            # still not a self-host route.
+            self_host = local or _self_host_bare(reach, cid)
             if (self.index.kind(cid) == "model" and not outside & bit
                     and (cid not in sold or self_host)):
                 weights = self.index.fact(cid, "model.weights_openness")
