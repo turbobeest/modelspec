@@ -366,14 +366,20 @@ def _agreement_dates(inputs, compiler) -> dict[tuple[str, str, str], str]:
     ranked verdicts, sources and cutoff). Only a fact the build admitted is dated: the record the
     compiler kept for that subject and facet has the fact's id and value. A served correction
     carries no derivation, so the authored fact is read. A fact that fails its test is not
-    dated."""
+    dated. An admitted owner ruling on a retaining page (MODEL-607) is dated by the retrieval
+    of the copies its ruling cites: the build admits it only when the ruling stands, and no
+    verification row ever counts for it (the held-listing end row is not a verdict)."""
+    from decision.owner_ruling import retaining_ruling, ruling_block
     from decision.retained_correction import agreement_day, is_confirmation, is_correction
     from decision.snapshot import SnapshotBuildError
 
     out: dict[tuple[str, str, str], str] = {}
     for row in [*inputs.models, *inputs.offerings, *inputs.subscriptions]:
         for fact in row.get("facts") or ():
-            if not isinstance(fact, dict) or not (is_correction(fact) or is_confirmation(fact)):
+            if not isinstance(fact, dict):
+                continue
+            ruled = retaining_ruling(fact)
+            if not (ruled or is_correction(fact) or is_confirmation(fact)):
                 continue
             rid, subject = fact.get("id"), (fact.get("subject") or {}).get("id")
             if not isinstance(rid, str) or not isinstance(subject, str):
@@ -382,6 +388,12 @@ def _agreement_dates(inputs, compiler) -> dict[tuple[str, str, str], str]:
             served = compiler.records.get(admitted) if admitted == rid else None
             key = _dated_key(subject, rid, fact)
             if served is None or key is None or _dated_key(subject, rid, served) != key:
+                continue
+            if ruled:
+                ids = {str(i) for i in (ruling_block(fact) or {}).get("source_ids") or ()}
+                read = retrieved_on({"sources": fact.get("sources") or []}, ids)
+                if read is not None:
+                    out[key] = read
                 continue
             try:
                 day = agreement_day(fact, subject, log=compiler._clearing_log(),
