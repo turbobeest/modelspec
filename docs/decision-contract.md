@@ -189,6 +189,27 @@ profile:
 - `rules`: conditions applied to every decision, before `where`.
 - `budget`: optional `max_cost_per_task_usd`.
 
+How a profile constrains a decision (MODEL-657). An inline profile and a
+referenced one apply the same way.
+
+- **The inventory.** A profile that lists `offerings` or `local` is the
+  inventory: only those rows are candidates. An offering row is in it when its
+  model and provider match an `offerings` entry, and its region and tier too
+  where the entry names them. A self-hosted model row is in it when `local`
+  names its model. Rows outside the inventory are not candidates, as rows
+  outside an estate are not in `with_estate`: they are not eliminations and no
+  `relax` names them. A profile that lists neither keeps the whole catalogue.
+  With an `estate`, `with_estate` answers over the rows the estate reaches
+  inside the inventory.
+- **The budget.** `max_cost_per_task_usd` applies the condition
+  `offering.cost_per_task <= <budget>`, exactly as that condition in `where`
+  would: after `rules` and before `where`, in the funnel, the eliminations
+  and `relax`, and with the unknown rules of `offering.cost_per_task`. A
+  budget and a `where` condition on `offering.cost_per_task` both apply,
+  because conditions are ANDed: the lower bound decides. An infinite budget
+  bounds nothing and adds no condition.
+- `rules` apply as before.
+
 ## Conditions
 
 Every condition has two spellings that parse to the same thing: a compact
@@ -2297,6 +2318,13 @@ that used to be accepted is a major change; accepting more is not.
 
 ## Change log
 
+- **MODEL-657, under 3.0 without a version change:** an inventory profile's
+  `budget` and `offerings` (with `local`) now constrain the decision; they
+  were accepted and not read. The budget is the condition
+  `offering.cost_per_task <= <budget>` after the profile's `rules`; a profile
+  that lists `offerings` or `local` is the inventory. See
+  [The inventory profile](#the-inventory-profile). No field, enum value or
+  range changes, and no spec that was accepted is refused. Bounded stays 2.0.
 - **MODEL-640, under 3.0 without a version change:** the registry names its
   first ten pairs: `model.max_output_tokens`, `feature.streaming`,
   `feature.structured_output`, `feature.tool_calling` and

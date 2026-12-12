@@ -68,7 +68,7 @@ from decision.contract import (
 from decision.fact_state import does_not_apply, has_value, is_missing
 from decision.not_applicable import ELIMINATION_MARK
 from decision.regions import guarantees_countries
-from decision.resolve import Resolved
+from decision.resolve import Resolved, budget_condition
 
 Leg = Literal["pass", "fail", "unknown", "not_applicable"]
 UNVERIFIED_MAY_QUALIFY = "unverified: may qualify"
@@ -115,6 +115,36 @@ def _self_host_bare(reach, cid: str) -> bool:
     if route is not None:
         return route[0] == "device"
     return _FIT in reach.unknown.get(cid, ())
+
+
+def _inventory(profile: Any, index: Any, ids: Sequence[str]) -> frozenset[str] | None:
+    """The rows an inventory profile holds, or None when it lists no inventory.
+
+    A profile that lists ``offerings`` or ``local`` is the inventory (MODEL-657):
+    an offering row is held when its model and provider match an entry, and its
+    region and tier too where the entry names them; a self-hosted model row is
+    held when ``local`` names its model. Without either list, the whole
+    catalogue is the inventory.
+    """
+    if profile is None or not (profile.offerings or profile.local):
+        return None
+    local = {entry.model for entry in profile.local}
+    held = set()
+    for cid in ids:
+        if index.kind(cid) != "offering":
+            if index.model_of(cid) in local:
+                held.add(cid)
+            continue
+        model = index.model_of(cid)
+        identity = {part: index.fact(cid, f"offering.{part}").value
+                    for part in ("provider", "region", "tier")}
+        for entry in profile.offerings:
+            if (entry.model == model and entry.provider == identity["provider"]
+                    and entry.region in (None, identity["region"])
+                    and entry.tier in (None, identity["tier"])):
+                held.add(cid)
+                break
+    return frozenset(held)
 
 
 class _Missing:
@@ -1012,9 +1042,11 @@ class _Run:
                 if self.index.kind(cid) == "offering"}
         represented = retired = outside = no_route = 0
         reach = self.reach
+        inventory = _inventory(self.resolved.profile, self.index, self.ids)
         for i, cid in enumerate(self.ids):
             bit = 1 << i
-            if reach is not None and not reach.holds(cid):
+            if ((reach is not None and not reach.holds(cid))
+                    or (inventory is not None and cid not in inventory)):
                 outside |= bit
             elif cid in sold and (reach is None or not reach.holds_bare(cid)):
                 represented |= bit
@@ -1064,7 +1096,9 @@ class _Run:
                     unknown_facets[cid] = list(facets)
         eliminated = self.universe & ~self.lineup
         funnel: list[FunnelCount] = []
-        rules = 0 if self.resolved.profile is None else len(self.resolved.profile.rules)
+        profile = self.resolved.profile
+        rules = 0 if profile is None else len(profile.rules)
+        budget = 0 if budget_condition(profile) is None else 1
         self._cover(feasible, maybe, eliminated)
 
         # Stable: every condition without best(m) first, in the spec's order.
@@ -1073,7 +1107,8 @@ class _Run:
             if self.anchor is None and _has_best(cond):
                 self.anchor = feasible
             self.path = (f"profile.rules[{index}]" if index < rules
-                         else f"where[{index - rules}]")
+                         else "profile.budget" if index < rules + budget
+                         else f"where[{index - rules - budget}]")
             before = feasible.bit_count()
             models_before, offerings_before = self._grain_counts(feasible)
             if cond.soft is not None:

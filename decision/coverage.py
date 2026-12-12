@@ -10,6 +10,7 @@ from decision.contract import (
     AllOf, AnyOf, Compare, CoverageRefusal, InSet, InventoryProfile, NotOf, Spec,
 )
 from decision.fact_state import has_value
+from decision.resolve import profile_conditions
 
 COVERAGE_URL = "https://modelspec.dev/api/coverage.json"
 
@@ -103,7 +104,7 @@ def for_spec(spec: Spec, snapshot: Any, *, conditions: Iterable[Any] | None = No
     """Describe missing scope without changing the Spec, filtering, or ranking."""
     rules = list(conditions) if conditions is not None else list(spec.where)
     if conditions is None and isinstance(spec.profile, InventoryProfile):
-        rules = list(spec.profile.rules) + rules
+        rules = list(profile_conditions(spec.profile)) + rules
     requested = _named_classes(rules)
     domains = _domain_names(spec, rules)
     if not requested and not domains:
