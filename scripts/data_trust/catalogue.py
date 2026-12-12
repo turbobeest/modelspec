@@ -379,7 +379,7 @@ def _agreement_dates(inputs, compiler) -> dict[tuple[str, str, str], str]:
             if not isinstance(fact, dict):
                 continue
             agreed = is_correction(fact) or is_confirmation(fact)
-            ruled = retaining_ruling(fact) and not agreed  # a logged agreement dates it first
+            ruled = retaining_ruling(fact) and not agreed  # never dated by a ruling's sources
             if not (ruled or agreed):
                 continue
             rid, subject = fact.get("id"), (fact.get("subject") or {}).get("id")
