@@ -444,7 +444,8 @@ def checked(status, value=None):
 
 @pytest.mark.parametrize("a, b, outcome", [
     (checked("proved", 128000), checked("proved", 128000), "filed"),
-    (checked("proved", 128000), checked("proved", 128000.0), "filed"),
+    (checked("proved", 128000), checked("proved", 128000.0), "conflict"),
+    (checked("proved", 128000), checked("proved", 128000.0000004), "conflict"),
     (checked("proved", 128000), checked("proved", 200000), "conflict"),
     (checked("proved", 128000), checked("silent"), "found_by_one"),
     (checked("proved", 128000), checked("failed"), "found_by_one"),

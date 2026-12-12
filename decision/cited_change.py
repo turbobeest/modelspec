@@ -159,6 +159,18 @@ REFUSALS = (
     "correction_not_admitted",
     "confirmation_not_admitted",
     "reconfirmation_not_admitted",
+    # The gate entry for a proof (``decision.proof_gate``, MODEL-646), and the @1 gate's
+    # refusal of a fact whose epoch reads under template @2.
+    "proof_required",
+    "template_not_open",
+    "conflict",
+    "found_by_one",
+    "not_found",
+    "silent",
+    "page_reads_exhausted",
+    "pages_exhausted",
+    "proof_not_admitted",
+    "proof_record_refused",
 )
 #: The most attempts, complete or not, at one subject, facet and epoch (MODEL-558 review): a
 #: re-run cannot reset the retry budget to read again until two readers happen to agree.
@@ -1257,23 +1269,32 @@ def _class_served(found: Lookup, subject: str) -> bool:
                for record, unsure in verdicts)
 
 
-def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader],
-               request: Request | None, allow_unchanged: bool,
-               page: tuple[bytes, tuple[str, ...]] | None = None,
-               now: datetime | None = None, accept_not_disclosed: bool = False,
-               retaining: bool = False, epoch: str | None = None,
-               clear_quarantine: bool = False, own_page: bool = False,
-               correct: bool = False, reconfirm: bool = False) -> CitedChange:
-    """The rule-15 gate. ``epoch``, when given, only states which epoch the caller means: the gate
-    reads in the filed fact's own epoch (``fact_epoch``) and refuses (``epoch_not_current``) if
-    the two differ. A caller never chooses the epoch the gate reads in. ``clear_quarantine`` lets
-    a fresh agreement clear a held mismatch within Jamie's limits
-    (``decision.quarantine_clearing``); the fact is then read in that verdict's clearing epoch.
-    ``correct`` lets an agreement on a retaining page correct the filed value
-    (``decision.retained_correction``, MODEL-573). ``reconfirm`` files a record for an agreed
-    value and state equal to the filed ones on a fact with no cited-change block, and nothing
-    else (``decision.reconfirmation``, MODEL-572)."""
-    now = now or datetime.now(UTC)
+def _engine_veto(found: Lookup, subject: str, facet_def: Any, source_id: str, page_bytes: bytes,
+                 request: Request | None) -> CitedChange | None:
+    """Before any reader is asked: if an engine reader reads the fact from any retaining page
+    the fact cites, the verified path applies (``engine_reader_reads``). ``page_bytes`` are the
+    page of ``source_id``; every other retaining page the fact cites is fetched here."""
+    pages = {source_id: page_bytes}
+    for entry in found.fact.get("sources") or []:
+        other = entry.get("source_id")
+        other_row = found.sources.get(other) or {}
+        if other in pages or cite_only_status(other_row.get("url")) is not False:
+            continue  # a cite-only page is not read by the engine and is not fetched here
+        got = _fetch(other_row["url"], request or _http_once, retaining=True)
+        if isinstance(got, CitedChange):
+            return _refuse("engine_reader_reads",
+                           f"{other} could not be read for the engine check ({got.reason})")
+        pages[other] = got[0]
+    method = _engine_reads(found, subject, facet_def, pages)
+    if method is not None:
+        return _refuse("engine_reader_reads",
+                       f"{method} reads this fact; the verified path applies")
+    return None
+
+
+def _preamble(*, subject: str, facet: str) -> tuple[Any, Lookup] | CitedChange:
+    """``(facet, lookup)`` for a fact gate, or its refusal: the facet is registered and of the
+    subject's kind, the registry lookup reads, and the fact applies to the model's class."""
     facet_def = _facet(facet)
     if facet_def is None:
         return _refuse("unknown_facet", facet)
@@ -1295,6 +1316,30 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
                            found.model_type)
         if facet in default().not_applicable_facts(klass) and _class_served(found, subject):
             return _refuse("not_applicable", facet)
+    return facet_def, found
+
+
+def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader],
+               request: Request | None, allow_unchanged: bool,
+               page: tuple[bytes, tuple[str, ...]] | None = None,
+               now: datetime | None = None, accept_not_disclosed: bool = False,
+               retaining: bool = False, epoch: str | None = None,
+               clear_quarantine: bool = False, own_page: bool = False,
+               correct: bool = False, reconfirm: bool = False) -> CitedChange:
+    """The rule-15 gate. ``epoch``, when given, only states which epoch the caller means: the gate
+    reads in the filed fact's own epoch (``fact_epoch``) and refuses (``epoch_not_current``) if
+    the two differ. A caller never chooses the epoch the gate reads in. ``clear_quarantine`` lets
+    a fresh agreement clear a held mismatch within Jamie's limits
+    (``decision.quarantine_clearing``); the fact is then read in that verdict's clearing epoch.
+    ``correct`` lets an agreement on a retaining page correct the filed value
+    (``decision.retained_correction``, MODEL-573). ``reconfirm`` files a record for an agreed
+    value and state equal to the filed ones on a fact with no cited-change block, and nothing
+    else (``decision.reconfirmation``, MODEL-572)."""
+    now = now or datetime.now(UTC)
+    got = _preamble(subject=subject, facet=facet)
+    if isinstance(got, CitedChange):
+        return got
+    facet_def, found = got
     # Up front, before any read or attempt: an unresolved verdict on this fact is not lifted here,
     # unless the caller asks for a clearing and the verdict may be cleared (MODEL-552).
     try:
@@ -1408,6 +1453,17 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
         return _refuse("epoch_not_current",
                        "the named epoch is not the filed fact's; the gate reads only in that one")
     epoch = current
+    if clearing is None:
+        # MODEL-646: an epoch that reads under template @2, or holds a line of it, is read only by
+        # the gate entry for a proof (``decision.proof_gate``), so no @1 line enters it. A
+        # clearing epoch is read under @1 and the proof gate never reads there.
+        from decision.cited_reader import CONFIRM_TEMPLATE, TEMPLATE_V2, template_for
+
+        in_epoch = attempts(subject, facet, epoch)
+        if template_for(facet, epoch, in_epoch, at=now) == TEMPLATE_V2 or any(
+                line.get("template") in (TEMPLATE_V2, CONFIRM_TEMPLATE) for line in in_epoch):
+            return _refuse("proof_required",
+                           "the fact's epoch reads under template @2; the proof gate reads it")
 
     def recorded() -> list[dict]:
         """Every attempt counted for disagreement: this epoch's, and the fact's when clearing."""
@@ -1454,23 +1510,9 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
         if refusal is not None:
             return refusal
     if retaining:
-        # Before any reader is asked: if an engine reader reads the fact from any retaining page
-        # the fact cites, the verified path applies.
-        pages = {source_id: page_bytes}
-        for entry in found.fact.get("sources") or []:
-            other = entry.get("source_id")
-            other_row = found.sources.get(other) or {}
-            if other in pages or cite_only_status(other_row.get("url")) is not False:
-                continue  # a cite-only page is not read by the engine and is not fetched here
-            got = _fetch(other_row["url"], request or _http_once, retaining=True)
-            if isinstance(got, CitedChange):
-                return _refuse("engine_reader_reads",
-                               f"{other} could not be read for the engine check ({got.reason})")
-            pages[other] = got[0]
-        method = _engine_reads(found, subject, facet_def, pages)
-        if method is not None:
-            return _refuse("engine_reader_reads",
-                           f"{method} reads this fact; the verified path applies")
+        refusal = _engine_veto(found, subject, facet_def, source_id, page_bytes, request)
+        if refusal is not None:
+            return refusal
     # The bytes are the gate's own fetch, with its own transport (MODEL-573): never a caller's.
     own_fetch = request is None and (gate_fetched or own_page)
     answers: list[ReaderAnswer] = []

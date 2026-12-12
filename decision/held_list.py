@@ -419,6 +419,8 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
     - a retained-page confirmation, a confirmed absence included
       (``retained_correction.confirmation_problem``);
     - a cite-only reconfirmation (``reconfirmation.reconfirmation_problem``);
+    - a proof (MODEL-646, ``proof_record.proof_problem``): the time of its confirmation line when
+      it has one, else of its agreement line;
     - a cite-only gate filing (rule ``cited_change.RULE``): the first logged complete harness
       agreement by two distinct known families on the filed value, on a cite-only page, whose
       page, text, prompt, readers and copy are the block's (``quarantine_clearing._block_is``);
@@ -428,6 +430,7 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
     """
     from decision import cited_change
     from decision.owner_ruling import has_ruling
+    from decision.proof_record import claims_proof, proof_problem
     from decision.quarantine_clearing import _at as at_of
     from decision.reconfirmation import is_reconfirmation, reconfirmation_problem
     from decision.retained_correction import (
@@ -458,7 +461,11 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
     index: int | None = None
     try:
         hold = release_block(fact)
-        if hold is not None:
+        if claims_proof(fact):
+            if proof_problem(fact, subject, **common) is not None:
+                return None
+            index = _first_index(log, block.get("confirm") or block.get("agreement"))
+        elif hold is not None:
             inputs = getattr(verdicts, "release_inputs", None)
             if not isinstance(inputs, ReleaseInputs):
                 return None

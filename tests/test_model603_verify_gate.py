@@ -23,7 +23,7 @@ from decision.cited_change import (
     retained_agreement,
     stating_private,
 )
-from decision.cited_reader import ATTEMPTS_FILE, Reader
+from decision.cited_reader import ATTEMPTS_FILE, TEMPLATE_V2, Reader
 from decision.model import (
     SourceRef,
     TargetRef,
@@ -646,3 +646,58 @@ def test_a_release_block_for_another_fact_holds_this_one(held):
     other["facet"] = "model.lifecycle"
     with stating_private(True):
         assert len(quarantine_rows((f"{SUBJECT}#model.lifecycle",), other, held.root)) == 1
+
+
+# --- MODEL-646: under template @2 only a conflict takes a release out ----------------------------
+
+_RESULTS = {"filed": ("proved", "proved"), "conflict": ("proved", "proved"),
+            "found_by_one": ("proved", "silent"), "not_found": ("failed", "failed")}
+
+
+def proof_line(outcome, values=(VALUE, VALUE), *, at="2026-12-04T01:00:00+00:00"):
+    """A complete template @2 read of the release's source, as ``read_page_v2`` logs it."""
+    entry = json.loads(agreement_line(at=at, value=values[0], other=values[1]))
+    entry.update(template=TEMPLATE_V2, outcome=outcome,
+                 agreed={"filed": True, "conflict": False}.get(outcome),
+                 agreed_value=values[0] if outcome == "filed" else None)
+    if outcome == "conflict":
+        entry["kind"] = "split"
+    for reader, result in zip(entry["readers"], _RESULTS[outcome], strict=True):
+        reader["proof"] = result
+        if result != "proved":
+            reader["value"] = None
+    return json.dumps(entry, sort_keys=True)
+
+
+@pytest.mark.parametrize("outcome, values", [("found_by_one", (VALUE, None)),
+                                             ("not_found", ("2026-05-01", None))])
+def test_a_template_2_read_since_the_hold_that_is_no_conflict_keeps_the_release(held, outcome,
+                                                                               values):
+    held.attempt_lines = [agreement_line(), proof_line(outcome, values)]
+    held.write()
+    out = prepared(held)
+    assert out.problem is None, out.problem
+
+
+def test_a_template_2_read_since_the_hold_proving_another_value_takes_the_release_out(held):
+    held.attempt_lines = [agreement_line(), proof_line("found_by_one", ("2026-05-01", None))]
+    held.write()
+    assert prepared(held).problem == "a proof since the verdict is of another value"
+
+
+def test_a_template_2_conflict_since_the_hold_takes_the_release_out(held):
+    held.attempt_lines = [agreement_line(), proof_line("conflict", (VALUE, "2026-05-01"))]
+    held.write()
+    assert prepared(held).problem == "a conflict since the verdict"
+
+
+def test_the_writer_takes_no_template_2_read_as_the_agreement(held):
+    held.attempt_lines = [proof_line("filed")]
+    held.write()
+    assert prepared(held).problem == "no logged two-family agreement on a value read this source"
+    held.attempt_lines = [agreement_line(), proof_line("filed")]
+    held.write()
+    out = prepared(held)
+    assert out.problem is None, out.problem
+    assert out.fact["derivation"]["cited_change"]["hold_release"]["agreement"] \
+        == line_hash(agreement_line())

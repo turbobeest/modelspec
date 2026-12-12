@@ -57,8 +57,10 @@ from tests.test_reader_template_v2 import (
     ctx,
     fake_check,
     open_facet,
-    read,
     terms,
+)
+from tests.test_reader_template_v2 import (
+    read as read_v2,
 )
 
 
@@ -111,6 +113,24 @@ def record(data, got, line, host="cite_only", **changes):
 
 def block_of(fact):
     return fact["derivation"]["cited_change"]
+
+
+#: The cited regions of both fixture rows: the whole page.
+PAGE_REGIONS = {"normaliser": "text-default",
+                "cited_regions": [{"id": "page", "locator": {"kind": "page", "value": ""}}]}
+
+
+def region(page=READ_PAGE):
+    """The hash of the source row's cited regions on the page read: both rows cite the page."""
+    from decision.ruling_reread import region_sha256
+
+    return region_sha256(PAGE_REGIONS, page)
+
+
+def read(readers, *, page=READ_PAGE, **more):
+    """A template @2 read that logs the page's region hash, as the gate entry always does."""
+    more.setdefault("region_sha256", region(page))
+    return read_v2(readers, page=page, **more)
 
 
 def test_a_cite_only_block_holds_no_words(data, opened):
@@ -320,7 +340,7 @@ def test_a_confirmed_found_by_one(data, opened):
 def test_a_confirmation_line_must_say_yes_to_the_agreement_line(data, opened):
     one = read([answering("reader-a", PROVED), answering("reader-b", SILENT)])
     other = read([answering("reader-a", PROVED), answering("reader-b", SILENT)],
-                 region_sha256="b" * 64)  # a line of its own text, so a read of its own
+                 own_fetch=True)  # a line of its own text, so a read of its own
     _, says_no = confirm(answering("reader-b", {"states": False}), one[1])
     _, says_yes = confirm(answering("reader-b", {"states": True}), other[1])
     block = block_of(record(data, *other, confirm_line=says_yes))
@@ -431,8 +451,11 @@ def test_proof_record_refuses_a_callers_mistake(data, opened, change):
 def test_the_record_writes_the_proved_value(data, opened):
     answers, line = a_read(data)
     assert json.dumps(answers[0].checked.value) == "128000"
-    fact = record(data, answers, line, value=128000.0)
+    fact = record(data, answers, line, value=128000)
     assert json.dumps(fact["value"]) == "128000"
+    for value in (128000.0, 128000.0000004, "128000"):
+        with pytest.raises(ValueError, match="not the proved value"):
+            record(data, answers, line, value=value)
 
 
 @pytest.mark.parametrize("change", [
@@ -676,11 +699,29 @@ def test_the_agreement_line_is_a_line_read_page_v2_writes(data, opened, forge):
         record(data, answers, line, agreement_line=forge(line))
 
 
+def test_a_proof_needs_its_region_hash(data, opened):
+    readers = [answering("reader-a", PROVED), answering("reader-b", PROVED)]
+    answers, line = read(readers)
+    assert json.loads(line)["region_sha256"] == region()
+    assert block_of(record(data, answers, line))["agreement"] == line_hash(line)
+    answers, line = read(readers, region_sha256=None)
+    assert "region_sha256" not in json.loads(line)
+    with pytest.raises(ValueError, match="region hash"):  # a line with none
+        record(data, answers, line)
+    answers, line = read(readers, region_sha256="b" * 64)
+    with pytest.raises(ValueError, match="region hash"):  # one the page does not have
+        record(data, answers, line)
+    answers, line = read(readers)
+    unreadable = {**data.sources[0], "cited_regions": []}
+    with pytest.raises(ValueError, match="region hash"):  # a row whose regions cannot be read
+        record(data, answers, line, row=unreadable)
+
+
 @pytest.mark.parametrize("host", ["cite_only", "retaining"])
 def test_a_line_with_every_key_read_page_v2_may_write_is_taken(data, opened, host):
     url, keeps = (CITE_ONLY_URL, False) if host == "cite_only" else (RETAINING_URL, True)
     answers, line = read([answering("reader-a", PROVED), answering("reader-b", PROVED)],
-                         url=url, context=ctx(keeps), region_sha256="b" * 64, own_fetch=True,
+                         url=url, context=ctx(keeps), own_fetch=True,
                          filed={"state": "known", "value": FILED})
     assert {"region_sha256", "own_fetch", "filed_value"} <= set(json.loads(line))
     assert block_of(record(data, answers, line, host))["agreement"] == line_hash(line)

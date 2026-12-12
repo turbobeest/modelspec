@@ -161,7 +161,12 @@ def split_set_aside(split: Mapping[str, Any], pair: frozenset[tuple[str, str, st
     did not agree, and ``pair`` is not the pair that split: a reader's id, family or version
     changed since. A malformed or incomplete line, a look-alike (``agreed`` not ``False``), a
     seeded split whose blindness was never proven (``harness`` not ``True``), or a split by the
-    very same readers is never set aside: the same readers re-asked are a retry, not a re-read."""
+    very same readers is never set aside: the same readers re-asked are a retry, not a re-read.
+    A template @2 line (``decision.proof.is_v2``) is never set aside."""
+    from decision.proof import is_v2
+
+    if is_v2(split):
+        return False
     if not (isinstance(split, Mapping) and split.get("complete") is True
             and split.get("agreed") is False and split.get("harness") is True):
         return False
@@ -199,17 +204,22 @@ def stale_splits(entries: Sequence[Mapping[str, Any]],
     before it (``split_set_aside`` of each); ``setter``, when given, must also accept it. A pair
     that split once never sets a split aside, so alternating between two pairs re-reads nothing.
     That later attempt still counts on its own: a split by the new pair blocks, and so does an
-    agreement on another value."""
+    agreement on another value. A template @2 line (``decision.proof.is_v2``) is no split here
+    and sets none aside."""
+    from decision.proof import is_v2
+
     out: set[int] = set()
     seen: set[str] = set()
     for m, later in enumerate(entries):
         spelled = _json(later) if isinstance(later, Mapping) else ""
         copy = spelled in seen  # a copy of an earlier line is that reading, not a re-read
         seen.add(spelled)
-        if copy or not _harness_attempt(later) or (setter is not None and not setter(later)):
+        if copy or is_v2(later) or not _harness_attempt(later) \
+                or (setter is not None and not setter(later)):
             continue
         pair = reader_pair(later.get("readers"))
         before = [n for n in range(m) if isinstance(entries[n], Mapping)
+                  and not is_v2(entries[n])
                   and entries[n].get("complete") and not entries[n].get("agreed")]
         if pair is None or any(reader_pair(entries[n].get("readers")) == pair for n in before):
             continue
@@ -221,11 +231,24 @@ def epoch_problem(entries: Sequence[Mapping[str, Any]], value: Any, facet_id: st
     """A disagreement recorded among ``entries``: a complete attempt that did not agree, or any
     recorded answer (agreed, or inside an incomplete attempt) that is not ``value``. A split a
     later complete attempt by a changed reader pair set aside (``stale_splits``, MODEL-603) is
-    no disagreement; that later attempt counts as any other."""
+    no disagreement; that later attempt counts as any other.
+
+    A template @2 line (``decision.proof.is_v2``) disagrees only when it proves a value that is
+    not ``value`` (``decision.proof.proved_values``), and not when a stale line among
+    ``entries`` names it (``decision.proof.stale_lines``, by the ``line_hash`` of the line as
+    ``read_page_v2`` writes it, ``_written``)."""
+    from decision.proof import is_v2, proved_values, stale_lines
+
     want = _canonical(value, facet_id)
     stale = stale_splits(entries)
+    named = stale_lines(entries)
     for n, entry in enumerate(entries):
         if n in stale:
+            continue
+        if is_v2(entry):
+            if any(v != want for v in proved_values(entry, facet_id)) \
+                    and (not named or line_hash(_written(entry)) not in named):
+                return "a proof in the epoch is of another value"
             continue
         if entry.get("complete"):
             if entry.get("agreed") is not True:
@@ -241,11 +264,16 @@ def epoch_problem(entries: Sequence[Mapping[str, Any]], value: Any, facet_id: st
 
 
 def agreement_problem(attempt: Mapping[str, Any], value: Any, facet_id: str) -> str | None:
-    """Why ``attempt`` is not a two-reader agreement on ``value`` made through the harness."""
+    """Why ``attempt`` is not a two-reader agreement on ``value`` made through the harness. A
+    template @2 read (``decision.proof.is_v2``) is not one: a proof block names it, and
+    ``decision.proof_record.proof_problem`` is its test."""
     from types import SimpleNamespace
 
     from decision.cited_change import _check_identities
+    from decision.proof import is_v2
 
+    if is_v2(attempt):
+        return "the agreement is a template @2 read, which only a proof block names"
     readers = attempt.get("readers")
     if not (attempt.get("complete") is True and attempt.get("agreed") is True
             and attempt.get("harness") is True
@@ -271,6 +299,12 @@ def line_hash(raw: str) -> str:
     """An attempt's id for a clearing: the sha256 of its line in the attempt log, byte for byte
     (without the newline). A row rebuilt with the same fields in another spelling is not it."""
     return "sha256:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _written(entry: Mapping[str, Any]) -> str:
+    """The line ``cited_reader.read_page_v2`` writes for ``entry``. A line logged in another
+    spelling has another hash, so no stale line names it by this one."""
+    return json.dumps(entry, sort_keys=True, ensure_ascii=False)
 
 
 class AttemptLog:
@@ -445,7 +479,11 @@ def verdict_epoch(verdict: Mapping[str, Any], *, history: Sequence[Mapping[str, 
     epoch by the end of the verdict's day is in ``first`` (``never_left_first``, MODEL-491).
     ``first`` is returned only when no disqualifier applies (``first_epoch_disqualified``), for
     a paired ordinary claim too: a later value by the end of the day, a rule-15, ruling, retired
-    or undated claim, or an attempt."""
+    or undated claim, or an attempt.
+    Only a template @1 line sets the epoch: a template @2 line (``decision.proof.is_v2``) never
+    does."""
+    from decision.proof import is_v2
+
     # A fact's first epoch is its facet's (``cited_reader.epoch_root``, MODEL-491 E6): the epoch a
     # record that never left it is in, by the pinned registry, never by a data line.
     if first == "initial" and settings is None:
@@ -480,6 +518,7 @@ def verdict_epoch(verdict: Mapping[str, Any], *, history: Sequence[Mapping[str, 
         at = _at(entry.get("at"))
         epoch = str(entry.get("epoch") or "")
         if (entry.get("subject"), entry.get("facet")) == (subject, facet) \
+                and not is_v2(entry) \
                 and entry.get("complete") is True and entry.get("agreed") is True \
                 and entry.get("harness") is True and at is not None and filed_at is not None \
                 and checked_at is not None and at <= filed_at and at < checked_at \

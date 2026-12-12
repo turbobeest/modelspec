@@ -39,7 +39,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from pydantic import JsonValue
 
@@ -2767,24 +2767,144 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     return Checked("proved", None, None, spec.rule, value, tuple(spans))
 
 
+def value_key(value: JsonValue, facet_id: str) -> str:
+    """A template @2 value in one exact spelling, the key every comparison of two @2 values
+    reads: its JSON spelling, so its type and every member alike (``128000``, ``128000.0`` and
+    ``"128000"`` are three values), with no rounding; a set fact's list of members as the
+    unordered set of their exact spellings. ``cited_reader.canonical`` stays the spelling of
+    every @1 comparison, and of an @2 value against a value filed under @1."""
+    import json
+
+    def spelled(item: object) -> str:
+        return json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+    try:
+        kind = _registry.default().facet(facet_id).value_type.kind
+    except KeyError:
+        kind = None
+    if isinstance(value, list) and kind in {"set", "string_set"}:
+        return "set:" + spelled(sorted({spelled(member) for member in value}))
+    return spelled(value)
+
+
 def outcome_of(checked: Sequence[Checked], facet_id: str) -> str:
     """The outcome of one attempt from its two readers' results (9.5): both proved the same
     value, ``filed``; both proved, values that differ, ``conflict``; one proved and the other
     silent or failed, ``found_by_one``; both silent, ``silence``; any other pair, ``not_found``.
-    Two values are the same when ``cited_reader.canonical`` spells them alike for the fact.
+    Two values are the same when their ``value_key`` is one.
     Raises ``ValueError`` unless it is given exactly two ``Checked`` of a known status."""
-    from decision.cited_reader import canonical
-
     results = tuple(checked) if isinstance(checked, Sequence) else ()
     if len(results) != 2 or not all(isinstance(c, Checked) and c.status in STATUSES
                                     for c in results):
         raise ValueError("an outcome is read from exactly two checked answers")
     one, other = results
     if one.status == other.status == "proved":
-        same = canonical(one.value, facet_id) == canonical(other.value, facet_id)
+        same = value_key(one.value, facet_id) == value_key(other.value, facet_id)
         return "filed" if same else "conflict"
     if "proved" in (one.status, other.status):
         return "found_by_one"
     if one.status == other.status == "silent":
         return "silence"
     return "not_found"
+
+
+# ── what blocks: only a conflict (9.6) ─────────────────────────────────────────────────────
+
+#: The ``kind`` of the line the gate writes, under template @2, when a line of a conflict is no
+#: longer on the page (9.10): ``stale`` lists the ``quarantine_clearing.line_hash`` of each
+#: attempt line it names.
+STALE_KIND = "stale"
+_LINE_HASH = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def is_v2(entry: Mapping[str, Any]) -> bool:
+    """Whether an attempt line was written under ``cited_reader.TEMPLATE_V2``: a read, or a stale
+    line. A confirmation line names ``CONFIRM_TEMPLATE`` and is not one."""
+    from decision.cited_reader import TEMPLATE_V2
+
+    return isinstance(entry, Mapping) and entry.get("template") == TEMPLATE_V2
+
+
+def _counted(entry: Mapping[str, Any]) -> bool:
+    """A template @2 read that counts toward a conflict: complete, with an outcome of
+    ``OUTCOMES``, written by the harness, by two readers of two distinct known families (the
+    @1 gate's ``cited_change._check_identities``). A stale line, an incomplete line and a
+    confirmation line do not count."""
+    from types import SimpleNamespace
+
+    from decision.cited_change import _check_identities
+
+    if not (is_v2(entry) and entry.get("kind") != STALE_KIND and entry.get("complete") is True
+            and entry.get("harness") is True and entry.get("outcome") in OUTCOMES):
+        return False
+    readers = entry.get("readers")
+    if not isinstance(readers, list) or len(readers) != 2 \
+            or not all(isinstance(r, Mapping) for r in readers):
+        return False
+    return _check_identities([SimpleNamespace(**{k: r.get(k) for k in
+                                                 ("reader_id", "family", "version")})
+                              for r in readers]) is None
+
+
+def proved_values(entry: Mapping[str, Any], facet_id: str, *, exact: bool = False
+                  ) -> tuple[str, ...]:
+    """The values code proved on a template @2 read, one per reader whose ``proof`` is
+    ``proved``, each spelled by ``cited_reader.canonical`` (to be compared with a value filed
+    under template @1), or with ``exact`` by ``value_key`` (to be compared with another @2
+    value). ``()`` for a line that does not count toward a conflict (``_counted``)."""
+    from decision.cited_reader import canonical
+
+    if not _counted(entry):
+        return ()
+    spell = value_key if exact else canonical
+    return tuple(spell(reader.get("value"), facet_id) for reader in entry["readers"]
+                 if reader.get("proof") == "proved")
+
+
+def stale_lines(entries: Sequence[Mapping[str, Any]]) -> frozenset[str]:
+    """The line hashes the stale lines among ``entries`` name: each a template @2 line written by
+    the harness from the gate's own fetch (``own_fetch`` true), of ``kind`` ``STALE_KIND``, whose
+    ``stale`` lists hashes of the form ``sha256:`` and 64 lowercase hex digits. Any other entry,
+    and any other item of ``stale``, names nothing: bytes a caller supplies, or reads through its
+    own transport, never take a read out."""
+    out: set[str] = set()
+    for entry in entries:
+        if not (is_v2(entry) and entry.get("kind") == STALE_KIND
+                and entry.get("harness") is True and entry.get("own_fetch") is True):
+            continue
+        named = entry.get("stale")
+        if isinstance(named, list):
+            out.update(h for h in named if isinstance(h, str) and _LINE_HASH.fullmatch(h))
+    return frozenset(out)
+
+
+def conflict(entries: Sequence[Mapping[str, Any]], facet_id: str, *,
+             raws: Sequence[str]) -> tuple[str, ...] | None:
+    """The line hashes (``quarantine_clearing.line_hash``, in log order, each once) of the
+    template @2 reads among ``entries`` that prove a value, when they prove more than one value
+    between them, in one line or across lines and pages, by ``value_key``; ``None`` when they
+    prove at most one. Only a read that counts (``_counted``) and that no stale line among
+    ``entries`` names (``stale_lines``) proves a value here. ``raws[i]`` is the exact log line
+    of ``entries[i]``, both from one ``quarantine_clearing.AttemptLog``; ``ValueError`` when
+    they are not of one length or a line does not read as its entry."""
+    import json
+
+    from decision.quarantine_clearing import line_hash
+
+    if isinstance(raws, (str, bytes)) or len(raws) != len(entries):
+        raise ValueError("raws are the exact log lines of entries, one for each")
+    stale = stale_lines(entries)
+    values: set[str] = set()
+    named: list[str] = []
+    for entry, raw in zip(entries, raws, strict=True):
+        if not is_v2(entry):
+            continue
+        if not isinstance(raw, str) or json.loads(raw) != entry:
+            raise ValueError("a raw line does not read as its entry")
+        digest = line_hash(raw)
+        proved = proved_values(entry, facet_id, exact=True) if digest not in stale else ()
+        if proved:
+            values.update(proved)
+            if digest not in named:
+                named.append(digest)
+    return tuple(named) if len(values) > 1 else None
