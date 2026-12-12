@@ -21,6 +21,10 @@ fact is served without it. Its rule is none of the @1 rules, and ``held_list._ga
 ``reconfirmation.is_reconfirmation``, ``retained_correction.is_correction`` and
 ``retained_correction.is_confirmation`` do not take it for one of their blocks.
 
+``proof_problem`` is the one test the build (``decision.snapshot``), the site loader
+(``pipeline.load``) and the held list (``held_list.refiled_at``) ask of a fact that claims a
+proof (``claims_proof``): it binds the block to its logged line and refuses any other.
+
 Nothing in ``decision/`` or ``pipeline/`` imports this module at module scope.
 """
 
@@ -28,7 +32,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import JsonValue
@@ -337,13 +341,13 @@ def _callers_error(subject: str, subject_name: str, facet_id: str, value: JsonVa
     from decision.cited_reader import (
         ProofAnswer,
         build_prompt_v2,
-        canonical,
         input_manifest_v2,
         sha256,
         two_readers_problem,
     )
     from decision.fact_state import has_value, is_state
-    from decision.proof import Span, outcome_of
+    from decision.proof import Span, outcome_of, value_key
+    from decision.ruling_reread import region_sha256
 
     if not isinstance(retaining, bool):
         return "retaining is not true or false"
@@ -400,11 +404,16 @@ def _callers_error(subject: str, subject_name: str, facet_id: str, value: JsonVa
     outcome = outcome_of([a.checked for a in answers], facet_id)
     read = dict(subject=subject, facet_id=facet_id, url=row["url"], epoch=epoch,
                 page_bytes=page_bytes)
-    wrong = _agreement_problem(agreement_line, _logged(agreement_line), **read,
+    agreement = _logged(agreement_line)
+    wrong = _agreement_problem(agreement_line, agreement, **read,
                                prompt_sha=prompt_sha, answers=answers, outcome=outcome,
                                keeps=retaining)
     if wrong is not None:
         return wrong
+    region = region_sha256(row, page_bytes)
+    if region is None or agreement.get("region_sha256") != region:
+        return "the agreement line holds no region hash, or not that of the source's cited" \
+            " regions on this page"
     if confirm_line is not None:
         if outcome != "found_by_one":
             return f"a read whose outcome is {outcome!r} has no confirmation"
@@ -420,7 +429,7 @@ def _callers_error(subject: str, subject_name: str, facet_id: str, value: JsonVa
         return None
     elif outcome != "filed":
         return f"a read whose outcome is {outcome!r} files nothing without a confirmation"
-    if canonical(value, facet_id) != canonical(_proved(answers), facet_id):
+    if value_key(value, facet_id) != value_key(_proved(answers), facet_id):
         return "the value is not the proved value"
     if not has_value(state):
         return "a proved value is filed only in a state that holds a value"
@@ -463,7 +472,9 @@ def proof_record(*, subject: str, subject_name: str, facet_id: str, value: JsonV
     these answers read from these bytes at ``row["url"]`` for ``subject``, ``facet_id`` and
     ``epoch``: its reader entries are those ``cited_reader._proof_reader`` makes from the
     answers, and of the values ``read_page_v2`` takes from its caller, ``at`` is a UTC time to
-    the second, ``region_sha256`` is absent or 64 lowercase hex digits, ``filed_value`` is
+    the second, ``region_sha256`` is the hash of ``row``'s cited regions on ``page_bytes``
+    (``ruling_reread.region_sha256``; a row whose regions cannot be read files no proof),
+    ``filed_value`` is
     absent or a value ``cited_reader.kept_reader_value`` keeps for the fact, and ``own_fetch``
     is absent or true; and the record is one of exactly three:
 
@@ -524,3 +535,294 @@ def proof_record(*, subject: str, subject_name: str, facet_id: str, value: JsonV
         },
         "derivation": {"cited_change": block},
     }
+
+
+def claims_proof(fact: Mapping[str, Any]) -> bool:
+    """The fact's cited-change block claims a proof: its rule is a proof rule (``is_proof``) or
+    its ``template`` is ``cited_reader.TEMPLATE_V2``. The build, the site loader and the held
+    list take either only through ``proof_problem``; no block filed under template @1 names a
+    template."""
+    from decision.cited_reader import TEMPLATE_V2
+
+    block = _block(fact)
+    return block is not None and (is_proof(fact) or block.get("template") == TEMPLATE_V2)
+
+
+#: A re-read epoch (``cited_change.fact_epoch`` of a fact that carries a cited-change block).
+_REREAD = re.compile(r"reread:[0-9a-f]{64}")
+#: A reader's keys on the block that its line does not hold, and its line's keys that the block
+#: does not hold.
+_BLOCK_ONLY = frozenset({"prompt_sha256", "manifest", "words"})
+_LINE_ONLY = frozenset({"reason", "check"})
+
+
+def _first(log: Any, digest: str) -> int | None:
+    """The position of the first line of ``log`` whose ``line_hash`` is ``digest``."""
+    from decision.quarantine_clearing import line_hash
+
+    return next((n for n, raw in enumerate(log.lines) if line_hash(raw) == digest), None)
+
+
+def _readers_problem(block: Mapping[str, Any], line: Mapping[str, Any], facet: str) -> str | None:
+    """Why the block's readers are not the line's, in the line's order: each reader's id,
+    family, version, value, reader value (kept or not), result, rule and spans (role, line,
+    length, and ``sha256`` exactly where the line holds one) are its line entry's, its prompt
+    hash is the line's, and both were shown one manifest of the line's URL and fact."""
+    from decision.cited_reader import sha256
+
+    readers, logged = block.get("readers"), line.get("readers")
+    if not isinstance(readers, list) or not isinstance(logged, list) \
+            or len(readers) != 2 or len(logged) != 2 \
+            or not all(isinstance(r, Mapping) for r in (*readers, *logged)):
+        return "the block's readers are not the line's two readers"
+    for reader, entry in zip(readers, logged, strict=True):
+        own = {k: v for k, v in reader.items() if k not in _BLOCK_ONLY}
+        if own != {k: v for k, v in entry.items() if k not in _LINE_ONLY}:
+            return "a reader on the block is not its reader on the line"
+        if reader.get("prompt_sha256") != line.get("prompt_sha256"):
+            return "a reader's prompt hash is not the line's"
+    manifests = [reader.get("manifest") for reader in readers]
+    hashes = manifests[0].get("input_sha256") if isinstance(manifests[0], Mapping) else None
+    if manifests[0] != manifests[1] or not isinstance(hashes, Mapping) \
+            or hashes.get("url") != sha256(str(line.get("url"))) \
+            or hashes.get("facet") != sha256(facet):
+        return "the readers were not shown one manifest of the line's page address and fact"
+    return None
+
+
+def _outcome_problem(fact: Mapping[str, Any], block: Mapping[str, Any], line: Mapping[str, Any],
+                     index: int, log: Any, facet: str, cutoff: Any) -> str | None:
+    """Why the fact is not what the line's outcome files: a ``filed`` line's agreed value, both
+    readers proving it; a ``found_by_one`` line's one proved value with the confirmation the
+    block names; or a ``silence`` line's not-disclosed state with no value. Each value is the
+    line's exactly (``proof.value_key``)."""
+    from decision.fact_state import has_value, is_state
+    from decision.proof import value_key
+
+    outcome, value, state = line.get("outcome"), fact.get("value"), fact.get("state")
+    readers = line["readers"]
+    proved = [r for r in readers if r.get("proof") == "proved"]
+    if outcome in ("filed", "silence") and ("confirm" in block
+                                            or "found_by_one_confirmed" in block):
+        return f"a read whose outcome is {outcome!r} has no confirmation"
+    if outcome == "silence":
+        if line.get("agreed") is not True \
+                or not all(r.get("proof") == "silent" for r in readers):
+            return "the line is not an agreed silence"
+        if value is not None or not is_state(state, "not_disclosed"):
+            return "an agreed silence files only the not-disclosed state, with no value"
+        return None
+    if not has_value(state) or value is None:
+        return "a proved value is filed only in a state that holds a value"
+    want = value_key(value, facet)
+    if outcome == "filed":
+        if line.get("agreed") is not True or len(proved) != 2 \
+                or value_key(line.get("agreed_value"), facet) != want \
+                or any(value_key(r.get("value"), facet) != want for r in proved):
+            return "the value is not the value both readers proved on the line"
+        return None
+    if outcome != "found_by_one":
+        return f"a line whose outcome is {outcome!r} files nothing"
+    if len(proved) != 1 or value_key(proved[0].get("value"), facet) != want:
+        return "the value is not the value one reader proved on the line"
+    return _confirmation_problem_at(block, line, index, log, cutoff)
+
+
+def _confirmation_problem_at(block: Mapping[str, Any], line: Mapping[str, Any], index: int,
+                             log: Any, cutoff: Any) -> str | None:
+    """Why the block names no confirmation of the found-by-one ``line`` (at ``index`` in
+    ``log``): the first confirmation line that names the line in ``read``, logged after it and
+    within ``held_list.FILING_WINDOW`` of it, on or before ``cutoff``, of its subject, fact, page
+    address, page and text hashes and epoch, by the reader that did not prove, saying yes."""
+    from decision.cited_reader import CONFIRM_TEMPLATE
+    from decision.held_list import FILING_WINDOW
+    from decision.quarantine_clearing import _at, line_hash
+
+    digest = block.get("confirm")
+    if block.get("found_by_one_confirmed") is not True or not isinstance(digest, str):
+        return "a found-by-one value is filed only with its confirmation"
+    agreement = block["agreement"]
+    first = next((n for n, entry in enumerate(log.entries)
+                  if entry.get("template") == CONFIRM_TEMPLATE
+                  and entry.get("read") == agreement), None)
+    if first is None or line_hash(log.lines[first]) != digest:
+        return "the confirmation is not the first confirmation line of the read"
+    entry = log.entries[first]
+    missed = next(r for r in line["readers"] if r.get("proof") != "proved")
+    keys = ("subject", "facet", "url", "page_sha256", "text_sha256", "epoch")
+    if entry.get("kind") != "confirm" or entry.get("states") is not True \
+            or any(entry.get(k) != line.get(k) for k in keys) \
+            or entry.get("confirmer") != {k: missed.get(k)
+                                          for k in ("reader_id", "family", "version")}:
+        return "the confirmation is not a yes to the read by the reader that did not prove"
+    read_at, confirmed_at = _at(line.get("at")), _at(entry.get("at"))
+    if first <= index or read_at is None or confirmed_at is None \
+            or not read_at <= confirmed_at <= read_at + FILING_WINDOW:
+        return "the confirmation is not logged after the read, within the filing window"
+    if confirmed_at.astimezone(UTC).date() > cutoff:
+        return "the confirmation is after this build's cutoff"
+    return None
+
+
+def proof_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
+                  verdicts: Mapping[tuple[str, str, str], Any], sources: Mapping[str, str],
+                  cutoff: date, ids: Sequence[str] = ()) -> str | None:
+    """Why ``fact`` is not a proof the build serves as cited, or ``None``; the first that fails.
+
+    ``log`` is the attempt log (``quarantine_clearing.AttemptLog``), ``verdicts`` the
+    verification log ranked by the build's own rule, ``sources`` the source registry's URLs,
+    ``cutoff`` the last day the caller may know, ``ids`` further identities the fact may carry
+    in the verification log. Every date it judges is a logged line's ``at``, never today.
+
+    1. The block is a proof block (``is_proof``) with ``template`` ``TEMPLATE_V2``, the fact
+       carries no other ``derivation``, the rule is exactly ``PROOF_RETAINED_RULE`` on a page
+       whose host lets us keep copies (``cited_change._classed_retaining`` true) and
+       ``PROOF_RULE`` on any other, and ``words_problem`` finds nothing for that kind of page.
+    2. No verdict holds the fact (``retained_correction.unresolved_holds``).
+    3. ``agreement`` is the ``line_hash`` of a line of the log (its first occurrence) of this
+       subject and fact, in the block's ``epoch``: a complete template @2 read made through the
+       harness by two readers of distinct known families (``proof._counted``), with a zoned
+       time; the epoch is ``epoch_root`` of the fact on the line's day, or a re-read epoch; and
+       it reads under template @2 on that day (``template_for``).
+    4. The fact is what the line's outcome files, its value exactly the line's
+       (``proof.value_key``):
+       ``filed``, the value both readers proved;
+       ``found_by_one``, the value one proved, with the confirmation line ``confirm`` names (the
+       read's first, logged after it within ``held_list.FILING_WINDOW`` and on or before
+       ``cutoff``, of its page address, page and text hashes and epoch, by the reader that did
+       not prove, saying yes); ``silence``, no value in the not-disclosed state.
+    5. The block is the line's: its page and text hashes and page address, its ``decided_by``
+       (the line's, or ``DECIDED_BY`` where the line holds none), each reader (by
+       ``_readers_problem``), a region hash of the line that is a sha256; the fact cites exactly
+       that copy (``snapshot_ref``) under the registered source of that address, retrieved on
+       the line's day, which is the block's ``read_date``.
+    6. Among the lines of the block's epoch and of the fact's own epoch
+       (``cited_change.fact_epoch``) logged on or before ``cutoff``, every line names template
+       @2 or the confirmation template, no stale line of either epoch names the agreement or
+       the confirmation (``proof.stale_lines``), and no two proved values differ
+       (``proof.conflict``).
+    7. The line is on or before ``cutoff``, and no attempt of the fact in an epoch other than
+       those two is logged after it.
+
+    A fact or line this test cannot read fails it."""
+    try:
+        return _proof_problem(fact, subject, log=log, verdicts=verdicts, sources=sources,
+                              cutoff=cutoff, ids=ids)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return "the fact or its logged lines cannot be read"
+
+
+def _proof_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
+                   verdicts: Mapping[tuple[str, str, str], Any], sources: Mapping[str, str],
+                   cutoff: date, ids: Sequence[str]) -> str | None:
+    from decision.cited_change import _classed_retaining, fact_epoch
+    from decision.cited_reader import CONFIRM_TEMPLATE, TEMPLATE_V2, epoch_root, template_for
+    from decision.proof import _counted, conflict, stale_lines
+    from decision.quarantine_clearing import _at, line_hash
+    from decision.retained_correction import unresolved_holds
+
+    if not isinstance(cutoff, date):
+        return "no cutoff day is given"
+    block = _block(fact)
+    if block is None or not is_proof(fact) or block.get("template") != TEMPLATE_V2:
+        return "the block is not a proof block of template @2"
+    if set(fact["derivation"]) != {"cited_change"}:
+        return "a proof carries no owner's ruling or other derivation"
+    retaining = _classed_retaining(block.get("url")) is True
+    if block.get("rule") != (PROOF_RETAINED_RULE if retaining else PROOF_RULE):
+        return "the proof rule is not the rule of its kind of page"
+    problem = words_problem(block, retaining)
+    if problem is not None:
+        return problem
+    facet = fact.get("facet")
+    if not isinstance(facet, str):
+        return "the fact names no facet"
+
+    try:
+        held = unresolved_holds(fact, subject, verdicts=verdicts, log=log, ids=ids)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return "the fact's verification record cannot be read"
+    if held:
+        return f"{len(held)} value(s) of the fact hold an unresolved verdict"
+
+    epoch, agreement = block.get("epoch"), block.get("agreement")
+    if not isinstance(epoch, str) or not isinstance(agreement, str):
+        return "the block names no agreement and epoch"
+    index = _first(log, agreement)
+    if index is None:
+        return "the agreement is not a line of the attempt log"
+    line = log.entries[index]
+    if (line.get("subject"), line.get("facet"), line.get("epoch")) != (subject, facet, epoch):
+        return "the agreement is not this fact's, in the epoch the block names"
+    if not _counted(line):
+        return "the agreement is not a complete template @2 harness read by two distinct " \
+            "known families"
+    at = _at(line.get("at"))
+    if at is None:
+        return "the agreement has no zoned time"
+    if epoch != epoch_root(facet, line["at"]) and not _REREAD.fullmatch(epoch):
+        return "the agreement's epoch is not the fact's epoch on the line's day"
+    if template_for(facet, epoch, [line], at=line["at"]) != TEMPLATE_V2:
+        return "the agreement's epoch does not read under template @2 on the line's day"
+
+    problem = _outcome_problem(fact, block, line, index, log, facet, cutoff)
+    if problem is not None:
+        return problem
+
+    url, page = line.get("url"), line.get("page_sha256")
+    if (block.get("sha256"), block.get("text_sha256"), block.get("url")) \
+            != (page, line.get("text_sha256"), url) or not isinstance(url, str):
+        return "the block's page is not the line's"
+    if "decided_by" not in block \
+            or block["decided_by"] != (line["decided_by"] if "decided_by" in line else DECIDED_BY):
+        return "the block's decided_by is not the line's, or the record writer's"
+    problem = _readers_problem(block, line, facet)
+    if problem is not None:
+        return problem
+    if not _hex(line.get("region_sha256")):
+        return "the agreement holds no region hash"
+    day = at.astimezone(UTC).date()
+    refs = fact.get("sources")
+    ref = refs[0] if isinstance(refs, list) and len(refs) == 1 else None
+    retrieved = _at(ref.get("retrieved_at")) if isinstance(ref, Mapping) else None
+    if ref is None or ref.get("snapshot_ref") != f"sha256:{page}" \
+            or sources.get(str(ref.get("source_id"))) != url \
+            or retrieved is None or retrieved.astimezone(UTC).date() != day \
+            or block.get("read_date") != day.isoformat():
+        return "the fact cites the one page read, on the day the agreement was logged"
+
+    own = fact_epoch(fact)
+    pairs = [(raw, entry) for raw, entry in zip(log.lines, log.entries, strict=True)
+             if (entry.get("subject"), entry.get("facet")) == (subject, facet)
+             and entry.get("epoch") in {epoch, own}]
+    known = []
+    for raw, entry in pairs:
+        logged = _at(entry.get("at"))
+        if logged is None or logged.astimezone(UTC).date() <= cutoff:
+            known.append((raw, entry))
+    if any(entry.get("template") not in (TEMPLATE_V2, CONFIRM_TEMPLATE) for _, entry in known):
+        return "a template @1 line is in the fact's epoch"
+    # A read whose quote has left its page (``proof.STALE_KIND``) proves nothing now, so the
+    # value it filed is not served, whether or not a later read stands.
+    named = stale_lines([entry for _, entry in known])
+    if agreement in named or block.get("confirm") in named:
+        return "a stale line names the agreement or its confirmation"
+    try:
+        named = conflict([e for _, e in known], facet, raws=[raw for raw, _ in known])
+    except ValueError:
+        return "the fact's epoch cannot be read"
+    if named:
+        return f"{len(named)} lines of the fact's epoch prove values that differ"
+
+    if day > cutoff:
+        return "the agreement is after this build's cutoff"
+    seen = {line_hash(raw) for raw in log.lines[:index + 1]}
+    for raw, later in zip(log.lines[index + 1:], log.entries[index + 1:], strict=True):
+        digest = line_hash(raw)
+        if digest in seen:
+            continue
+        seen.add(digest)
+        if (later.get("subject"), later.get("facet")) == (subject, facet) \
+                and later.get("epoch") not in {epoch, own}:
+            return "an attempt in another epoch was logged after the agreement"
+    return None

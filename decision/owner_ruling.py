@@ -114,11 +114,17 @@ def split_status(entry: Any, facet_id: str) -> str | None:
     hash and the gate's own fetch (``own_fetch``, required since ``OWN_FETCH_SINCE``;
     ``decision.cited_reader.read_page``), or a seeded line marked ``seeded`` with ``harness``
     false. ``"malformed"``: any other line that looks complete and not agreed. The
-    gate fails closed and blocks on it as on a split, but no ruling can resolve it."""
+    gate fails closed and blocks on it as on a split, but no ruling can resolve it.
+
+    A template @2 line (``decision.proof.is_v2``) is ``"split"`` only when it is a conflict
+    the harness wrote (``_proof_split``), and ``None`` otherwise."""
     from types import SimpleNamespace
 
     from decision.cited_change import _check_identities
+    from decision.proof import is_v2
 
+    if is_v2(entry):
+        return "split" if _proof_split(entry, facet_id) else None
     if not isinstance(entry, Mapping) or not entry.get("complete") or entry.get("agreed"):
         return None
     readers = entry.get("readers")
@@ -154,9 +160,42 @@ def _gate_fetched(entry: Mapping[str, Any]) -> bool:
     return at is not None and (entry.get("own_fetch") is True or at < OWN_FETCH_SINCE)
 
 
+def _proof_split(entry: Mapping[str, Any], facet_id: str) -> bool:
+    """A template @2 conflict the owner may rule past: ``outcome`` ``conflict``, ``complete``
+    true, written by the harness and not seeded, with its prompt, page and text hashes, a zoned
+    read time and the gate's own fetch (``own_fetch`` true), and exactly two readers of two
+    distinct known lineages (``_check_identities``), both ``proved``, whose values differ by
+    ``decision.proof.value_key``, the key every comparison of two @2 values reads."""
+    from types import SimpleNamespace
+
+    from decision.cited_change import _check_identities
+    from decision.proof import value_key
+
+    readers = entry.get("readers")
+    if not (entry.get("outcome") == "conflict" and entry.get("complete") is True
+            and entry.get("harness") is True and entry.get("seeded") is not True
+            and all(_HEX.fullmatch(str(entry.get(k) or ""))
+                    for k in ("prompt_sha256", "page_sha256", "text_sha256"))
+            and _at(entry) is not None and entry.get("own_fetch") is True
+            and isinstance(readers, list) and len(readers) == 2
+            and all(isinstance(r, Mapping) and r.get("proof") == "proved" and "value" in r
+                    for r in readers)):
+        return False
+    pair = [SimpleNamespace(**{k: r.get(k) for k in ("reader_id", "family", "version")})
+            for r in readers]
+    return _check_identities(pair) is None \
+        and value_key(readers[0]["value"], facet_id) != value_key(readers[1]["value"], facet_id)
+
+
 def blocks_rule_15(entry: Any) -> bool:
     """Whether the gate refuses on ``entry`` (``prior_attempt_disagreed``): a split or a malformed
-    look-alike (``split_status``; the gate fails closed). The facet is not needed to block."""
+    look-alike (``split_status``; the gate fails closed). The facet is not needed to block. A
+    template @2 line (``decision.proof.is_v2``) blocks only when its ``outcome`` is
+    ``conflict``."""
+    from decision.proof import is_v2
+
+    if is_v2(entry):
+        return entry.get("outcome") == "conflict"
     return isinstance(entry, Mapping) and bool(entry.get("complete")) and not entry.get("agreed")
 
 
@@ -504,9 +543,11 @@ def ruling_problem(ruling: Any, *, attempts: Sequence[Mapping[str, Any]],
     beyond the pages its resolved attempts read (none, by default). ``legacy`` names the untagged
     legacy splits a fact ruling may rest on; ``None`` takes them from ``attempts`` itself, when it
     is the attempt log as ``read_lines`` read it (its ``legacy``, from the same bytes), as the
-    owner-rulings check calls it, and none otherwise."""
+    owner-rulings check calls it, and none otherwise. A ruling that resolves a template @2 line
+    (``decision.proof.is_v2``) is refused as ``proof_conflict``."""
     from decision.board_ruling import is_board_facet, value_problem
     from decision.cited_change import _facet, _value_fits
+    from decision.proof import is_v2
     from decision.retention import cite_only_status
 
     if not isinstance(ruling, Mapping) or set(ruling) not in (set(FIELDS),
@@ -556,6 +597,9 @@ def ruling_problem(ruling: Any, *, attempts: Sequence[Mapping[str, Any]],
     for entry in found.values():
         if (entry.get("subject"), entry.get("facet"), entry.get("epoch")) != key:
             return "no_disagreement", "a resolved attempt is for another subject, facet or epoch"
+        if is_v2(entry):
+            return "proof_conflict", "a resolved attempt is a template @2 line, which this " \
+                "ruling does not resolve"
         # A fact's split is what the fact gate counts (MODEL-491); a board reading keeps the
         # harness-only test of MODEL-569.
         split = disagreed(entry, ruling["facet"]) if is_board_facet(ruling["facet"]) \

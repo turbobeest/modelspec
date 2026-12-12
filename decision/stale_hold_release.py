@@ -155,17 +155,44 @@ def _source_problem(fact: Mapping[str, Any], subject: str, attempt: Mapping[str,
 def since_problem(log: Any, subject: str, facet: str, day: date, value: Any,
                   ) -> str | None:
     """Condition 4: a disagreement logged for ``subject`` and ``facet`` on or after ``day``, in
-    any epoch, or ``None``. An entry whose time cannot be read counts as after."""
-    from decision.quarantine_clearing import _at, _canonical, stale_splits
+    any epoch, or ``None``. An entry whose time cannot be read counts as after.
+
+    Of the template @2 lines (``decision.proof.is_v2``), taken epoch by epoch, two proved values
+    that differ, in one line or across lines and pages (``decision.proof.conflict``), are a
+    conflict, and a value proved other than ``value`` (``decision.proof.proved_values``) is a
+    disagreement; a line a stale line of its epoch names (``decision.proof.stale_lines``) proves
+    nothing. A line's ``outcome`` label alone counts for nothing."""
+    import json
+
+    from decision.proof import conflict, is_v2, proved_values, stale_lines
+    from decision.quarantine_clearing import _at, _canonical, line_hash, stale_splits
 
     want = _canonical(value, facet)
-    entries = []
-    for entry in log.entries:
+    entries, raws = [], []
+    for raw, entry in zip(log.lines, log.entries, strict=True):
         if (entry.get("subject"), entry.get("facet")) != (subject, facet):
             continue
         at = _at(entry.get("at"))
         if at is None or at.astimezone(UTC).date() >= day:
             entries.append(entry)
+            raws.append(raw)
+    proofs: dict[str, list[tuple[str, Mapping[str, Any]]]] = {}
+    for raw, entry in zip(raws, entries, strict=True):
+        if is_v2(entry):
+            proofs.setdefault(json.dumps(entry.get("epoch")), []).append((raw, entry))
+    for pairs in proofs.values():
+        in_epoch = [entry for _, entry in pairs]
+        try:
+            if conflict(in_epoch, facet, raws=[raw for raw, _ in pairs]):
+                return "a conflict since the verdict"
+        except ValueError:
+            return "the attempt log since the verdict cannot be read"
+        named = stale_lines(in_epoch)
+        for raw, entry in pairs:
+            if line_hash(raw) not in named and any(v != want
+                                                   for v in proved_values(entry, facet)):
+                return "a proof since the verdict is of another value"
+    entries = [entry for entry in entries if not is_v2(entry)]
     # A split is set aside only by a later re-read that agreed on the released value: an agreed
     # absence, which is no reading here, never erases a disagreement.
     stale = stale_splits(entries, lambda later: later.get("agreed") is True
@@ -422,13 +449,15 @@ class Release:
 def prepare(*, subject: str, facet: str, source_id: str, data_dir: str | Path,
             now: datetime | None = None) -> Release:
     """The fact (with its release block) and release row for the one held mismatch on the fact,
-    on the latest logged agreement read from ``source_id``, or the problem. Reads only; asks no
-    reader and fetches nothing. The caller writes the fact, its claim and the row."""
+    on the latest logged template @1 agreement read from ``source_id``, or the problem. Reads
+    only; asks no reader and fetches nothing. The caller writes the fact, its claim and the
+    row."""
     import json
     import os
 
     from decision import cited_change
     from decision.cited_change import LookupFailed, lookup, quarantine_rows, stating_private
+    from decision.proof import is_v2
     from decision.quarantine_clearing import agreement_problem, line_hash, verdict_sha256
     from decision.retained_correction import filed_fact
 
@@ -466,7 +495,8 @@ def prepare(*, subject: str, facet: str, source_id: str, data_dir: str | Path,
     for n in range(len(log.entries) - 1, -1, -1):
         entry = log.entries[n]
         if (entry.get("subject"), entry.get("facet"), entry.get("url")) \
-                == (subject, facet, row["url"]) and entry.get("agreed") is True \
+                == (subject, facet, row["url"]) and not is_v2(entry) \
+                and entry.get("agreed") is True \
                 and entry.get("agreed_value") is not None \
                 and agreement_problem(entry, entry["agreed_value"], facet) is None:
             found_at = n

@@ -1690,6 +1690,7 @@ class _Compiler:
     def _add_facts(self, sid: str, kind: str, facts: Iterable[Any]) -> None:
         from decision.citation import citation_of
         from decision.owner_ruling import retaining_ruling
+        from decision.proof_record import claims_proof, proof_problem
         from decision.reconfirmation import is_reconfirmation, reconfirmation_problem
         from decision.retained_correction import is_confirmation, is_correction
 
@@ -1748,9 +1749,21 @@ class _Compiler:
                 # reader edited under it, or a later unresolved verdict, keeps the fact out.
                 self._reject((sid, facet_id), "quarantined (reconfirmation)", source_ids)
                 continue
+            if claims_proof(f) and proof_problem(
+                    f, sid, log=self._clearing_log(), verdicts=self.log, sources=self.sources,
+                    cutoff=self._clearing_cutoff()) is not None:
+                # A proof block (MODEL-646) stands only on its logged line: one that names no
+                # logged read, or whose words, values or spans are not the line's, keeps the
+                # fact out, on both kinds of page.
+                self._reject((sid, facet_id), "quarantined (proof)", source_ids)
+                continue
             measurement = self._measurement(sid, facet_id, f.get("measurement"))
             try:
-                if is_correction(f):
+                if claims_proof(f):
+                    # A proof is served as cited through its block alone, on both kinds of page,
+                    # as a correction is (``retained_correction.correction_citation``).
+                    citation = citation_of(f, self.sources)
+                elif is_correction(f):
                     # A retained-page correction (MODEL-573) is served, as cited, only through
                     # the gate's own test, whatever its references are; one that fails it stays
                     # out, even beside a cite-only reference or a verified verdict.
@@ -2967,12 +2980,13 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
     clearing_history: dict[str, list[dict[str, Any]]] = {}
     from decision.held_list import HELD_FILE
     from decision.held_list import read as read_held
+    from decision.proof_record import claims_proof
     from decision.reconfirmation import is_reconfirmation
     from decision.retained_correction import is_confirmation, is_correction
 
     # A retained-page correction (MODEL-573), a confirmation (MODEL-491 E1), a reconfirmation
-    # (MODEL-572) or a held listing (MODEL-491) is checked against its line in the attempt log,
-    # so the log is read whenever the data carries one.
+    # (MODEL-572), a proof (MODEL-646) or a held listing (MODEL-491) is checked against its line
+    # in the attempt log, so the log is read whenever the data carries one.
 
     # The held list is MODEL-491's: read only when the caller states the data is private. With
     # the flag off, the build is main's, and ``held.jsonl`` is not read at all.
@@ -3003,7 +3017,7 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
         except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
             raise SnapshotBuildError(f"source registry: {type(exc).__name__}") from None
     corrections = bool(held) or releases or any(
-        is_correction(f) or is_confirmation(f) or is_reconfirmation(f)
+        is_correction(f) or is_confirmation(f) or is_reconfirmation(f) or claims_proof(f)
         for row in [*models, *offerings, *subscriptions]
         for f in row.get("facts") or [] if isinstance(f, Mapping))
     if corrections and not quarantine_clearings:

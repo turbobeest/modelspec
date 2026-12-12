@@ -270,6 +270,7 @@ def load_models(root: Path | None = None, *, as_of: date | None = None,
         ruling_refused,
         served_fact,
     )
+    from decision.proof_record import claims_proof
     from decision.reconfirmation import is_reconfirmation, reconfirmation_problem
     from decision.retained_correction import is_confirmation, is_correction
     from decision.sources import configured_copy_store, load_sources
@@ -346,7 +347,17 @@ def load_models(root: Path | None = None, *, as_of: date | None = None,
                 logger.warning("%s: a fact's reconfirmation does not stand; withheld", model_id)
                 withheld.append(str(fact.get("facet")))
                 continue
-            if is_correction(fact):
+            if claims_proof(fact):
+                # A proof (MODEL-646) is shown, as cited, only when the snapshot's own test binds
+                # its block to its logged line, on both kinds of page; otherwise it is withheld.
+                if corrections is None:
+                    corrections = _correction_inputs(root, as_of, private)
+                citation = _proof_citation(fact, str(model_id), corrections, sources)
+                if citation is None:
+                    logger.warning("%s: a fact's proof does not stand; withheld", model_id)
+                    withheld.append(str(fact.get("facet")))
+                    continue
+            elif is_correction(fact):
                 # A retained-page correction (MODEL-573) is shown, as cited, only when the
                 # snapshot's own test admits it, whatever its references are; otherwise it is
                 # withheld.
@@ -501,6 +512,23 @@ def _corrected_citation(fact: dict[str, Any], model_id: str, inputs: tuple[Any, 
         return None
     try:
         return correction_citation(fact, sources)
+    except ValueError:
+        return None
+
+
+def _proof_citation(fact: dict[str, Any], model_id: str, inputs: tuple[Any, Any, date],
+                    sources: dict[str, str]) -> dict[str, Any] | None:
+    """The snapshot's citation for a proof its test admits (``proof_record.proof_problem``), or
+    ``None``."""
+    from decision.citation import citation_of
+    from decision.proof_record import proof_problem
+
+    log, verdicts, cutoff = inputs
+    if proof_problem(fact, model_id, log=log, verdicts=verdicts, sources=sources,
+                     cutoff=cutoff) is not None:
+        return None
+    try:
+        return citation_of(fact, sources)
     except ValueError:
         return None
 
