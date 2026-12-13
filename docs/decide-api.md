@@ -5,6 +5,11 @@ Spec. It runs `decision.engine.decide` against the signed decision Snapshot
 embedded in the Worker deployment when `DATA_SPLIT_ENABLED` is on. Main
 Worker deploys build these exports from the private `modelspec-data` repository.
 
+An [inventory profile](decision-contract.md#the-inventory-profile) in the Spec,
+inline or referenced, applies its `rules`, then its `budget` as the condition
+`offering.cost_per_task <= <budget>`; when it lists `offerings` or `local`
+models, only those rows are candidates (MODEL-657).
+
 The installed `modelspec-dev` CLI is a thin HTTP client. `modelspec decide`
 sends a keyed request to this endpoint; it does not download a catalogue or
 run the engine locally.

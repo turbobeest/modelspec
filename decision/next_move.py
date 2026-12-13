@@ -29,7 +29,7 @@ from decision.contract import (
 )
 from decision.optimise import NO_APPLICABLE_OBJECTIVE, gap_facts
 from decision.reading import HARDWARE_FIT
-from decision.resolve import resolve
+from decision.resolve import profile_conditions, resolve
 from decision.wording import join_names
 
 CANDIDATE_CAP = 8
@@ -205,7 +205,7 @@ def _missing_values(dimensions: Iterable[str], candidates: str, *, all_missing: 
 def applied_conditions(
     spec: Spec | None, profiles: Mapping[str, InventoryProfile] | None = None,
 ) -> tuple[Condition, ...]:
-    """Profile rules, then the user's where list, in the engine's order."""
+    """Profile rules and budget, then the user's where list, in the engine's order."""
     if spec is None:
         return ()
     try:
@@ -214,7 +214,7 @@ def applied_conditions(
         profile = spec.profile
         if isinstance(profile, str):
             profile = None if profiles is None else profiles.get(profile)
-        rules = tuple(profile.rules) if isinstance(profile, InventoryProfile) else ()
+        rules = profile_conditions(profile) if isinstance(profile, InventoryProfile) else ()
         return rules + tuple(spec.where)
 
 
