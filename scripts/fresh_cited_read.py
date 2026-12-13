@@ -84,7 +84,7 @@ from decision.cited_change import (
 from decision.cited_reader import normalised_text, sha256
 from decision.log_segments import LogChangedError, append_planned, log_lock, read_log_bytes
 from decision.model import DETERMINISTIC, SourceRef, TargetRef, VerificationActor
-from decision.page_lines import BLOCK_TAGS, SKIP_TAGS, VOID_TAGS, fold, is_hidden
+from decision.page_lines import BLOCK_TAGS, SKIP_TAGS, VOID_TAGS, fold, is_hidden, page_lines
 from decision.retention import cite_only_status, using_data_dir
 from decision.verify import Claim, Queue, Result, verify
 from scripts.file_owner_ruling import Refused as _OwnerRefused
@@ -215,7 +215,12 @@ class _Visible(HTMLParser):
 
 def visible_text(page: bytes, *, hidden_too: bool = False) -> str:
     """The page's shown text (with ``hidden_too``, hidden elements' text as well; never a
-    script's or a style's), inline words kept whole, in memory only."""
+    script's or a style's), inline words kept whole, in memory only. The shown text is the
+    proof check's own reading (``decision.page_lines``): its lines in order, a row's cells
+    apart by a space (MODEL-655)."""
+    if not hidden_too:
+        return "\n".join(" ".join(line.cells) if line.cells else line.text
+                         for line in page_lines(page).lines)
     parser = _Visible(hidden_too=hidden_too)
     parser.feed(page.decode("utf-8", "replace"))
     parser.close()

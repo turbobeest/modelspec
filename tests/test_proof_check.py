@@ -2691,3 +2691,83 @@ def test_g1_the_same_number_parted_by_a_tag_is_no_second_value() -> None:
     for quote in ("Context window: 128 000 tokens", "Context window: 128000 tokens",
                   "Context window: 128"):
         assert checked(body, quote, title=own).status == "failed", quote
+
+
+# ── MODEL-655: a caller's mistakes, and a cost that grows with the page ─────────────────
+
+
+def _a_callers_error(call: Any) -> None:
+    """``call`` raises ``ValueError`` itself: no subclass of it, such as a ``UnicodeError``."""
+    with pytest.raises(ValueError) as raised:
+        call()
+    assert type(raised.value) is ValueError, repr(raised.value)
+
+
+def test_more_caller_mistakes_are_value_errors() -> None:
+    shown = page(f"<p>{WINDOW}</p>")
+    good = ctx()
+    assert proves(check_answer(ans(WINDOW), shown, good), 128000)
+    # a page made by hand whose text no hash can be taken of, where copies are kept
+    lone = "Context window: 128,000 tokens \ud800"
+    made = PageLines(shown.title, (Line(lone, "text"),), False)
+    _a_callers_error(lambda: check_answer(ans(WINDOW), made, good))
+    _a_callers_error(lambda: check_answer(ans(lone), made, good))  # whatever the answer is
+    kept_none = check_answer(ans(WINDOW), made, ctx(keeps_copies=False))
+    assert kept_none.status == "failed" and all(s.sha256 is None for s in kept_none.spans)
+    # a registry of the wrong kind
+    for registry in ("registry", object(), {}, default):
+        _a_callers_error(lambda: check_answer(ans(WINDOW), shown, good, registry=registry))
+    assert proves(check_answer(ans(WINDOW), shown, good, registry=default()), 128000)
+    # a name made only of white space or joining marks, and a page cut of the wrong type
+    for names in ((" ",), ("Widget 7B", " "), ("\t\n",), ("-",), ("Widget 7B", "._-")):
+        for field in ("names", "others"):
+            wrong = dataclasses.replace(good, **{field: names})
+            _a_callers_error(lambda: check_answer(ans(WINDOW), shown, wrong))
+    for truncated in (None, 0, 1, "no", "False"):
+        cut = dataclasses.replace(shown, truncated=truncated)
+        _a_callers_error(lambda: check_answer(ans(WINDOW), cut, good))
+    assert check_answer(ans(WINDOW), dataclasses.replace(shown, truncated=True), good).status \
+        == "proved"
+
+
+def _timed(answer: Answer, shown: PageLines, model: Context) -> tuple[float, Checked]:
+    check_answer(ans(WINDOW), page(f"<p>{WINDOW}</p>"), model)  # the registry, read once
+    began = time.perf_counter()
+    got = check_answer(answer, shown, model)
+    return time.perf_counter() - began, got
+
+
+@pytest.mark.perf
+def test_a_line_beside_many_one_row_tables_is_checked_in_bounded_time() -> None:
+    own = "Widget 7B - docs.acme.example"
+    for row, expected in ((["Notes"], ("proved", None, None)),
+                          (["Context window", "128,000"], ABOUT_BOTH)):
+        tables = table(row) * 20000
+        shown = page(f"<h1>Widget 7B</h1><p>{WINDOW}</p>{tables}", title=own)
+        assert len(shown.lines) == 20002
+        took, got = _timed(ans(WINDOW), shown, ctx())
+        assert took < 1, (row, took)
+        assert outcome(got) == expected, row
+
+
+@pytest.mark.perf
+def test_a_row_quoted_in_a_table_of_many_rows_is_checked_in_bounded_time() -> None:
+    rows = table(["Widget 7B", "128,000"], *([f"Gizmo {n}", f"{n + 1},000"] for n in range(8000)),
+                 header=["Model", "Context window"])
+    shown = page(rows, title=MODELS)
+    took, got = _timed(ans("Widget 7B | 128,000", "Model | Context window"), shown, ctx())
+    assert took < 1, took
+    assert proves(got, 128000)
+
+
+@pytest.mark.perf
+def test_a_line_that_names_the_model_many_times_is_checked_in_bounded_time() -> None:
+    many = "Widget 7B " * 2000
+    for body, quote, expected in (
+            (f"<h1>Widget 7B</h1><p>{many}context window: 128,000 tokens</p>",
+             "context window: 128,000 tokens", READ),
+            (f"<p>{WINDOW} {'Widget 7B, ' * 2000}</p>", WINDOW, READ),
+            (f"<h1>{many}</h1><p>{WINDOW}</p>", WINDOW, ABOUT_OTHER)):
+        took, got = _timed(ans(quote), page(body), ctx())
+        assert took < 1, (quote, took)
+        assert outcome(got) == expected, quote

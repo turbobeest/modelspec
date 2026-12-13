@@ -344,6 +344,7 @@
   "tests/test_proof_gate.py": 1.5,
   "tests/test_proof_record.py": 0.54,
   "tests/test_proof_registry.py": 10.48,
+  "tests/test_proof_rule_table.py": 0.03,
   "tests/test_proof_rules.py": 11.652,
   "tests/test_proof_tools.py": 1.41,
   "tests/test_prove_fact.py": 1.34,
