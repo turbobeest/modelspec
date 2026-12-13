@@ -133,6 +133,20 @@ the vocabulary lookup for that facet in the section that lists it: `facets`,
 `benchmarks` or `domains`
 (`https://api.modelspec.dev/v1/vocabulary?section=facets&id=<facet>`).
 
+**Size limits** (MODEL-661). So that every spec is answered in bounded time,
+a spec is refused with `invalid_spec`, naming the path, when:
+
+- `where` and an inline profile's `rules` together hold more than 64
+  conditions, each condition inside `any`, `all` and `not` counted once;
+- conditions nest more than 8 levels deep (a top-level condition is level 1);
+- its `in` and `not in` sets hold more than 256 values together;
+- a lexicographic objective has more than 64 steps;
+- a `task_tokens` count is larger than a float can hold.
+
+Should a spec inside these limits still be too large to evaluate, it is
+refused with `invalid_spec` too, never a server error. A cost per task too
+large to compute is unknown, like a cost with no listed price.
+
 ### Cost per task
 
 The design's unit of cost is one task. `task_tokens` says how many input and
@@ -2344,6 +2358,14 @@ that used to be accepted is a major change; accepting more is not.
 
 ## Change log
 
+- **MODEL-661, under 3.0 without a version change:** a spec past the size
+  limits in [Size limits](#the-spec) is refused with `invalid_spec`, naming the
+  path: conditions nested more than 8 levels deep, more than 64 conditions,
+  more than 256 set values, more than 64 lexicographic steps, or a
+  `task_tokens` count larger than a float can hold. Before, such a spec
+  answered. Jamie accepted this as an exception to the MODEL-59 rule on
+  2026-12-12, as he accepted MODEL-318's; it is recorded in
+  `docs/cli-contract.md`. No field, enum value, error code or range changes.
 - **MODEL-662, under 3.0 without a version change:** an inventory profile
   that leaves no candidate gives `no_feasible` with the one `relax` entry
   `the inventory profile holds no candidate: no row its offerings or local name is in the lineup`;
