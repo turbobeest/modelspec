@@ -179,7 +179,9 @@ reading)", and the clause-5 rule then reads "Among the cheapest candidates in
 its class with admitted benchmark evidence whose prices are verified, or cited
 and matching their last verified reading". A seat with verified prices keeps
 the approved wording. The switch is `CITE_ONLY_PRICES_COUNT_AS_VERIFIED` in
-`scripts/premier_live.py`.
+`scripts/premier_live.py`. It only adds: every price the approved rule
+admitted still counts with it on, and with it off every clause-5 path is the
+approved rule, except that a boolean is never a price.
 The legacy rank path continues to exclude them from verified counts and
 discloses their citation status. Ranking floors, class boundaries, and
 cost-to-correct policy do not change.

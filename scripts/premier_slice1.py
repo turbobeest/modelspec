@@ -639,11 +639,19 @@ CLAUSE5_CITED_RULE = (
 )
 
 
+def _cited_prices_count() -> bool:
+    """``premier_live.CITE_ONLY_PRICES_COUNT_AS_VERIFIED``, read when called (it imports this)."""
+    from scripts import premier_live
+
+    return bool(premier_live.CITE_ONLY_PRICES_COUNT_AS_VERIFIED)
+
+
 def select_budget_candidates(candidates: list[dict], *, quota_per_class: int) -> list[dict]:
     """Select the cheapest eligible candidates in each class."""
     by_class: dict[str, list[dict]] = {}
     for candidate in candidates:
-        priced = candidate.get("prices_verified") or candidate.get("prices_cited")
+        priced = candidate.get("prices_verified") or (
+            _cited_prices_count() and candidate.get("prices_cited"))
         if not priced or not candidate.get("has_admitted_evidence"):
             continue
         by_class.setdefault(str(candidate["class"]), []).append(candidate)
@@ -712,28 +720,35 @@ def local_candidate_universe(candidates: list[dict], root: Path = ROOT, *,
 
 def _price_fact_reading(fact: dict, *, verifications: dict, source_urls: dict[str, str],
                         log_rows: dict) -> dict | None:
-    """How one filed price counts for clause 5, or None: the same rule as the live path
-    (``premier_live.price_reading``). An uncited price needs its exact-value verification; a
-    cited one counts through ``premier_live.cited_price_reading`` (MODEL-673)."""
+    """How one filed price counts for clause 5, or None.
+
+    The approved rule admits any price, cited or not, whose exact value the log verifies; a
+    boolean is never a price. With ``premier_live.CITE_ONLY_PRICES_COUNT_AS_VERIFIED`` that rule
+    stays, so nothing it admitted stops counting, and a cited price also counts through
+    ``premier_live.cited_price_reading``, as on the live path (MODEL-673). Off, it is exactly
+    the approved rule."""
     from decision.citation import fact_citation
-    from scripts.premier_live import cited_price_reading
+    from scripts import premier_live
 
     value = fact.get("value")
     if (
         fact.get("state") != "known"
         or isinstance(value, bool)
         or not isinstance(value, int | float)
-        or not _sources_admitted(fact, kind="fact", source_urls=source_urls)
     ):
         return None
-    try:
-        cited = fact_citation(fact, source_urls) is not None
-    except ValueError:
-        return None
-    if cited:
-        return cited_price_reading(str(fact["id"]), value, log_rows)
-    if not _record_is_admitted(fact, kind="fact", value_field="value",
-                               verifications=verifications, source_urls=source_urls):
+    approved = _record_is_admitted(fact, kind="fact", value_field="value",
+                                   verifications=verifications, source_urls=source_urls)
+    if premier_live.CITE_ONLY_PRICES_COUNT_AS_VERIFIED and _sources_admitted(
+            fact, kind="fact", source_urls=source_urls):
+        try:
+            cited = fact_citation(fact, source_urls) is not None
+        except ValueError:
+            cited = False
+        reading = cited and premier_live.cited_price_reading(str(fact["id"]), value, log_rows)
+        if reading:
+            return reading
+    if not approved:
         return None
     return {"cited": False, "date": fact.get("verified_at") or "2026-09-26"}
 

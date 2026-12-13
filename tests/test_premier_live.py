@@ -758,13 +758,14 @@ def test_the_default_universe_ranks_a_cited_matching_price_with_the_verified_one
     assert seat["model_id"] == "lab/cheap-cited"
 
 
-def test_the_default_universe_drops_cited_prices_with_the_switch_off(tmp_path, monkeypatch):
+def test_the_default_universe_with_the_switch_off_is_the_approved_one(tmp_path, monkeypatch):
+    """Off, no price is labelled cited: the approved rule admits the cited price by its exact
+    verified reading and calls it verified, as origin/main did."""
     root = _default_universe_catalogue(tmp_path)
     monkeypatch.setattr(premier_live, "CITE_ONLY_PRICES_COUNT_AS_VERIFIED", False)
     universe = premier_slice1.budget_candidate_universe(premier_slice1.load_cards(root), root)
-    assert [row["model_id"] for row in universe] == ["lab/dear-verified"]
-    [seat] = premier_slice1.select_budget_candidates(universe, quota_per_class=1)
-    assert seat["model_id"] == "lab/dear-verified"
+    assert sorted(row["model_id"] for row in universe) == ["lab/cheap-cited", "lab/dear-verified"]
+    assert all(row["prices_verified"] is True and "prices_cited" not in row for row in universe)
 
 
 def test_the_default_universe_never_counts_a_boolean_price(tmp_path):
@@ -779,6 +780,82 @@ def test_the_default_universe_never_counts_a_boolean_price(tmp_path):
         for kind in ("input", "output")]
     (root / "verification/log.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
     assert premier_slice1.budget_candidate_universe(premier_slice1.load_cards(root), root) == []
+
+
+def _equivalence_catalogue(tmp_path):
+    """Four benchmarked cards: a verified price, a cited price whose last verified reading
+    matches, a cited price with an exact verified reading a later reading of another value
+    superseded, and a cited price with an exact verified reading a later mismatch spelled as
+    an equal integer follows. The log holds every reading the default build reads."""
+    from tests.snapshot_records import verification
+
+    root = cited_price_catalogue(tmp_path)
+    lines = []
+    plan = {
+        "lab/p-verified": ("src-lab-docs", 1.0, [("2026-09-21", 1.0, "verified")]),
+        "lab/p-cited-match": ("src-cite", 0.5, [("2026-09-21", 0.5, "verified")]),
+        "lab/p-cited-old": ("src-cite", 0.25, [("2026-09-10", 0.25, "verified"),
+                                               ("2026-09-21", 0.3, "verified")]),
+        "lab/p-cited-spelled": ("src-cite", 2.0, [("2026-09-10", 2.0, "verified"),
+                                                  ("2026-09-21", 2, "mismatch")]),
+    }
+    for mid, (source, price, readings) in plan.items():
+        oid = write_priced_model(root, mid, source=source,
+                                 prices={"input": price, "output": price})
+        row = evidence(mid, BENCH, 80, day="2025-01-01")
+        lines.append(verification("evidence", row["id"], value=row["score"]))
+        for day, value, outcome in readings:
+            for kind in ("input", "output"):
+                lines.append(verification("fact", f"{oid}#offering.price.{kind}", outcome,
+                                          day, value=value))
+    path = root / "verification/log.jsonl"
+    path.write_text(path.read_text() + "".join(json.dumps(line) + "\n" for line in lines))
+    return root, {mid: price for mid, (_, price, _) in plan.items()}
+
+
+def _approved_row(mid, price, read_date):
+    """A clause-5 candidate exactly as origin/main's builders wrote one (frozen)."""
+    return {
+        "model_id": mid, "class": "text-generator",
+        "input_price_per_million": price, "output_price_per_million": price,
+        "benchmark_id": BENCH, "source_url": SOURCES["src-lab-docs"] if mid == "lab/p-verified"
+        else CITE_PRICE_URL, "read_date": read_date,
+        "prices_verified": True, "has_admitted_evidence": True,
+    }
+
+
+def _universes(root):
+    default = premier_slice1.budget_candidate_universe(premier_slice1.load_cards(root), root)
+    return ({row["model_id"]: row for row in default},
+            {row["model_id"]: row for row in budget_rows(root)})
+
+
+def test_with_the_switch_off_every_clause_5_path_is_the_approved_one(tmp_path, monkeypatch):
+    root, prices = _equivalence_catalogue(tmp_path)
+    monkeypatch.setattr(premier_live, "CITE_ONLY_PRICES_COUNT_AS_VERIFIED", False)
+    default, live = _universes(root)
+    # origin/main's default universe admits any price whose exact value the log verifies,
+    # cited or not, and labels it verified; its live path admits only an uncited verified one.
+    assert default == {mid: _approved_row(mid, price, "2026-09-26")
+                       for mid, price in prices.items()}
+    assert live == {"lab/p-verified": _approved_row("lab/p-verified", 1.0, "2026-09-21")}
+    labelled = {**_approved_row("lab/p-cited-match", 0.5, "2026-09-21"),
+                "prices_verified": False, "prices_cited": True}
+    assert premier_slice1.select_budget_candidates([labelled], quota_per_class=3) == []
+
+
+def test_with_the_switch_on_nothing_the_approved_rule_admitted_stops_counting(tmp_path):
+    root, prices = _equivalence_catalogue(tmp_path)
+    default, live = _universes(root)
+    assert set(default) == set(prices)
+    for mid in ("lab/p-verified", "lab/p-cited-old", "lab/p-cited-spelled"):
+        assert default[mid] == _approved_row(mid, prices[mid], "2026-09-26")
+    assert default["lab/p-cited-match"] == {
+        **_approved_row("lab/p-cited-match", 0.5, "2026-09-21"),
+        "prices_verified": False, "prices_cited": True}
+    assert set(live) == {"lab/p-verified", "lab/p-cited-match"}
+    assert live["lab/p-verified"] == _approved_row("lab/p-verified", 1.0, "2026-09-21")
+    assert live["lab/p-cited-match"]["prices_cited"] is True
 
 
 def test_a_cited_price_seat_says_so_and_a_verified_one_keeps_the_approved_text(tmp_path):
