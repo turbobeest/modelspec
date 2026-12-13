@@ -91,7 +91,14 @@ from decision.cited_change import (
     subject_kind,
 )
 from decision.cited_reader import normalised_text, sha256
-from decision.firecrawl import FirecrawlFetcher, firecrawl_allowed
+import httpx
+
+from decision.firecrawl import (
+    FIRECRAWL_ENDPOINT,
+    MAX_FIRECRAWL_RESPONSE_BYTES,
+    FirecrawlFetcher,
+    firecrawl_allowed,
+)
 from decision.log_segments import LogChangedError, append_planned, log_lock, read_log_bytes
 from decision.model import DETERMINISTIC, SourceRef, TargetRef, VerificationActor
 from decision.normalise import canonical_url
@@ -187,11 +194,85 @@ def _plain_host_only(request: Callable[[str], tuple[int, str | None, bytes]]):
     return guarded
 
 
+def _raw_hops(content: bytes) -> int | None:
+    """The redirects a Firecrawl scrape response names, counted before any de-duplication:
+    every origin of its metadata in order (``sourceURL``, ``url``, ``resolved_urls``,
+    ``final_url``), a repeat of the origin just before it dropped, less the first. None when
+    the response does not parse."""
+    try:
+        metadata = json.loads(content)["data"]["metadata"]
+        resolved = metadata.get("resolved_urls", [])
+        if not isinstance(resolved, list) or not all(isinstance(u, str) for u in resolved):
+            return None
+        chain: list[str] = []
+        for origin in (metadata.get("sourceURL"), metadata.get("url"), *resolved,
+                       metadata.get("final_url")):
+            if isinstance(origin, str) and origin and (not chain or chain[-1] != origin):
+                chain.append(origin)
+        return max(len(chain) - 1, 0)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None
+
+
+class _CountHops(httpx.BaseTransport):
+    """Passes Firecrawl's requests through and, for the scrape, reads the response (decoded,
+    bounded as ``FirecrawlFetcher`` bounds it) to count its raw redirect chain, which
+    ``FirecrawlFetcher`` reports de-duplicated. The bytes stay in memory."""
+
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self.inner = inner
+        self.raw_hops: int | None = None
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        response = self.inner.handle_request(request)
+        if request.method != "POST" or str(request.url) != FIRECRAWL_ENDPOINT:
+            return response
+        self.raw_hops = None
+        content = bytearray()
+        try:
+            for chunk in response.iter_bytes():
+                content.extend(chunk)
+                if len(content) > MAX_FIRECRAWL_RESPONSE_BYTES:
+                    break  # FirecrawlFetcher refuses an oversize response
+        finally:
+            response.close()
+        if len(content) <= MAX_FIRECRAWL_RESPONSE_BYTES:
+            self.raw_hops = _raw_hops(bytes(content))
+        headers = [(k, v) for k, v in response.headers.raw
+                   if k.lower() not in {b"content-encoding", b"content-length",
+                                        b"transfer-encoding"}]
+        return httpx.Response(response.status_code, headers=headers, content=bytes(content),
+                              request=request)
+
+    def close(self) -> None:
+        self.inner.close()
+
+
+class FirecrawlRender:
+    """Rendered reads through the engine's capped path: one ``FirecrawlFetcher`` (its host
+    allow-list, its team-balance floor, an ``allowance`` of ``RENDER_CREDITS``), whose scrape
+    response's raw redirect chain is held to ``MAX_HOPS``. The page comes back in memory;
+    nothing is written. ``transport`` is for tests."""
+
+    def __init__(self, *, allowance: int = RENDER_CREDITS,
+                 transport: httpx.BaseTransport | None = None) -> None:
+        self.hops = _CountHops(transport or httpx.HTTPTransport(trust_env=False))
+        self.fetcher = FirecrawlFetcher(allowance=allowance, transport=self.hops)
+
+    def __call__(self, url: str) -> FetchResult:
+        self.hops.raw_hops = None
+        result = self.fetcher.fetch(url)
+        if result.outcome == "ok":
+            if self.hops.raw_hops is None:
+                return FetchResult("unreachable", error="redirect chain unreadable")
+            if self.hops.raw_hops > MAX_HOPS:
+                raise Refused("page_unreadable", "the rendered page took too many redirects")
+        return result
+
+
 def firecrawl_render(url: str) -> FetchResult:
-    """One rendered read through the engine's capped path: ``FirecrawlFetcher`` with its host
-    allow-list, its team-balance floor and a ``RENDER_CREDITS`` allowance. The page comes back
-    in memory; nothing is written."""
-    return FirecrawlFetcher(allowance=RENDER_CREDITS).fetch(url)
+    """One rendered read, with a fresh ``FirecrawlRender`` (one credit)."""
+    return FirecrawlRender()(url)
 
 
 def _rendered(url: str, render: Callable[[str], FetchResult]) -> tuple[bytes, tuple[str, ...]]:
@@ -201,6 +282,8 @@ def _rendered(url: str, render: Callable[[str], FetchResult]) -> tuple[bytes, tu
     host allow-list, as the requested URL must."""
     try:
         result = render(url)
+    except Refused:
+        raise
     except Exception as error:  # noqa: BLE001  a failed render reads no page
         raise Refused("page_too_short", "the plain page is too short and the rendered read "
                       f"failed ({type(error).__name__})") from None

@@ -640,11 +640,7 @@ def firecrawl(monkeypatch):
             "rawHtml": pages["html"].decode(), "metadata": metadata}})
 
     def make(allowance=1):
-        fetcher = fc.FirecrawlFetcher(allowance=allowance, transport=httpx.MockTransport(handler))
-        def render(url):
-            return fetcher.fetch(url)
-        render.fetcher = fetcher
-        return render
+        return tool.FirecrawlRender(allowance=allowance, transport=httpx.MockTransport(handler))
     make.calls, make.pages = calls, pages
     return make
 
@@ -749,3 +745,21 @@ def test_a_rendered_chain_longer_than_the_plain_limit_is_refused(data, firecrawl
                                   "final_url": hops[-1]}
     caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
     assert "too many redirects" in caught.detail
+
+
+def test_repeated_rendered_hops_count_before_deduplication(data, firecrawl, monkeypatch):
+    # A -> B -> A -> B -> A: four redirects, which Firecrawl's de-duplicated origins hide.
+    from decision import firecrawl as fc
+
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS",
+                        frozenset({"terms.cite.example", "other.cite.example"}))
+    data.facts[1]["sources"].append(ref("moved", "5"))
+    data.write()
+    firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": [LOOP, URL, LOOP],
+                                  "final_url": URL}
+    caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
+    assert "too many redirects" in caught.detail
+    # Three redirects (the plain fetch's limit) still read.
+    firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": [LOOP, URL],
+                                  "final_url": LOOP}
+    assert run(data, request=serve({URL: SHELL}), render=firecrawl()).fetch == "rendered"
