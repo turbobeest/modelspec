@@ -573,7 +573,7 @@ def sweep(script, data, body, days, dry_run=True):
     report = script.Report("x", dry_run)
     script.cited_change_rereads(data.root, script.load_terms(data.root), report,
                                 request=serve({URL: body}), pacer=script.Pacer(0, sleep=lambda s: None),
-                                observed_at=date.today() + timedelta(days=days), dry_run=dry_run)
+                                observed_at=datetime.now(UTC).date() + timedelta(days=days), dry_run=dry_run)
     return report
 
 
