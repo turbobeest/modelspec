@@ -9,6 +9,18 @@
     "subfolder": "mcp"
   },
   "websiteUrl": "https://modelspec.dev",
+  "icons": [
+    {
+      "src": "https://modelspec.dev/icon-512.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    },
+    {
+      "src": "https://modelspec.dev/icon-192.png",
+      "mimeType": "image/png",
+      "sizes": ["192x192"]
+    }
+  ],
   "version": "c9b625605750f29ede73ade4d7020eb2714b1513",
   "remotes": [
     {
