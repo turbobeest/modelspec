@@ -200,7 +200,12 @@ referenced one apply the same way.
   outside an estate are not in `with_estate`: they are not eliminations and no
   `relax` names them. A profile that lists neither keeps the whole catalogue.
   With an `estate`, `with_estate` answers over the rows the estate reaches
-  inside the inventory.
+  inside the inventory. When no row of the inventory is a candidate (it names
+  rows the snapshot does not list, or only closed-weights models under
+  `local`), the decision is `no_feasible` and `relax` is the one entry
+  `the inventory profile holds no candidate: no row its offerings or local name is in the lineup`
+  (MODEL-662). With an `access` reach also in force, that entry is used only
+  when the inventory holds no row at all.
 - **The budget.** `max_cost_per_task_usd` applies the condition
   `offering.cost_per_task <= <budget>`, exactly as that condition in `where`
   would: after `rules` and before `where`, in the funnel, the eliminations
@@ -2318,6 +2323,12 @@ that used to be accepted is a major change; accepting more is not.
 
 ## Change log
 
+- **MODEL-662, under 3.0 without a version change:** an inventory profile
+  that leaves no candidate gives `no_feasible` with the one `relax` entry
+  `the inventory profile holds no candidate: no row its offerings or local name is in the lineup`;
+  before, `relax` named an unrelated optimiser reason. `relax` is a list of
+  strings, so no field, enum value or range changes. See
+  [The inventory profile](#the-inventory-profile).
 - **MODEL-657, under 3.0 without a version change:** an inventory profile's
   `budget` and `offerings` (with `local`) now constrain the decision; they
   were accepted and not read. The budget is the condition

@@ -39,7 +39,7 @@ from decision.contract import (
     spec_hash,
 )
 from decision.fact_state import has_value
-from decision.filter import FilterResult, apply
+from decision.filter import NO_INVENTORY_CANDIDATE, FilterResult, apply
 from decision.not_applicable import (
     applies_to_none,
     objective_cannot_rank,
@@ -974,10 +974,14 @@ def _decide(
     relax, relax_to, relax_task_tokens = [], [], None
     relax_single = None
     if ordered.status == "no_feasible":
+        # An inventory profile that leaves no candidate is the cause: no
+        # condition's removal admits a row it does not hold (MODEL-662).
+        if filtered.inventory_holds_no_candidate:
+            relax = [NO_INVENTORY_CANDIDATE]
         # Never the class or a requested domain: that would change the question.
         # fewest() reruns the filter without the reach, so a reach keeps the
         # condition that actually emptied this lineup.
-        if not filtered.feasible and _reach is None:
+        elif not filtered.feasible and _reach is None:
             relax = fewest(resolved, snapshot, requested)
             relax_to = smallest_changes(resolved, snapshot, requested)
             relax_task_tokens = task_tokens_hint(resolved, relax, relax_to, spec.task_tokens)
