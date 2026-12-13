@@ -9,6 +9,15 @@ A membership test names regions or countries (MODEL-659). A registered region
 name compares the stored name, exactly as ``=`` and ``!=`` do. An ISO 3166-1
 alpha-2 code asks where inference runs. Any other value is refused when the
 spec is checked.
+
+A stored value may also be a list of alpha-2 codes, a known country set
+(``countries_of``; MODEL-326), the empty set included. Against a set
+(MODEL-671), a requested code passes ``in`` on overlap and ``not in`` on none,
+as on any set facet. A requested name is never admitted on what the set does not
+prove: the set is that name only when it is non-empty and inside the countries
+the name guarantees, is not that name when it misses them all (the empty set
+included), and is unknown when it only partly overlaps them. A name that
+guarantees no country, such as ``global``, is never a country set.
 """
 
 from __future__ import annotations
@@ -95,6 +104,86 @@ def countries_of(value: object) -> frozenset[str] | None:
     return None
 
 
+def stored_region_error(value: object) -> str | None:
+    """Why a known stored ``offering.region`` value is malformed, or ``None``.
+
+    A stored value is a region name (a string, checked against the registered
+    names elsewhere) or a list of ISO 3166-1 alpha-2 codes (MODEL-326). Anything
+    else, ``None`` included, is malformed (MODEL-671).
+    """
+    if isinstance(value, str):
+        return None
+    if isinstance(value, list | tuple):
+        if all(isinstance(item, str) and is_alpha2(item) for item in value):
+            return None
+        return "a country set must list only ISO 3166-1 alpha-2 codes"
+    return f"must be a region name or a list of ISO 3166-1 alpha-2 codes, not {type(value).__name__}"
+
+
+def set_is_region(countries: frozenset[str], value: str) -> bool | None:
+    """Whether a stored country set is the requested name or code (MODEL-671).
+
+    True only when the set proves it: non-empty and inside what ``value``
+    guarantees. False when the set misses those countries entirely, the empty
+    set included. Unknown when it only partly overlaps them. A name that
+    guarantees no country is never a country set.
+    """
+    guaranteed = countries_of(value)
+    if guaranteed is None:
+        return False
+    if countries and countries <= guaranteed:
+        return True
+    if not countries & guaranteed:
+        return False
+    return None
+
+
+def region_equals(stored: object, value: object) -> bool | None:
+    """``stored = value`` on ``offering.region``, or ``None`` when unknown.
+
+    A stored name compares the name (MODEL-659). A stored country set reads as
+    ``set_is_region``.
+    """
+    if isinstance(stored, str):
+        return stored == value
+    countries = countries_of(stored)
+    if countries is None or not isinstance(value, str):
+        return None
+    return set_is_region(countries, value)
+
+
+def _any3(results: Iterable[bool | None]) -> bool | None:
+    results = list(results)
+    if True in results:
+        return True
+    return None if None in results else False
+
+
+def _all3(results: Iterable[bool | None]) -> bool | None:
+    results = list(results)
+    if False in results:
+        return False
+    return None if None in results else True
+
+
+def _set_matches(countries: frozenset[str] | None, op: str, arg: object) -> bool | None:
+    """``region_matches`` for a stored country set (MODEL-671)."""
+    if countries is None:
+        return None
+    if op == "contains" and not isinstance(arg, str):
+        return False
+    wanted = _wanted(arg)
+    names = sorted(value for value in wanted if value in PROVIDER_REGIONS)
+    codes = wanted - set(names)
+    by_name = [set_is_region(countries, name) for name in names]
+    if op in ("contains_all", "contains"):
+        return _all3([*by_name, codes <= countries])
+    hit = _any3([*by_name, bool(countries & codes)])
+    if op == "not_in":
+        return None if hit is None else not hit
+    return hit
+
+
 def guarantees_countries(value: object) -> bool:
     return countries_of(value) is not None
 
@@ -115,13 +204,15 @@ def region_matches(stored: object, countries: frozenset[str] | None, op: str,
                    arg: object) -> bool | None:
     """Whether a stored region satisfies a membership test, or ``None`` when unknown.
 
-    ``stored`` is the offering's region name and ``countries`` what it guarantees
-    (``countries_of``). A requested region name matches the stored name, as ``=``
+    ``stored`` is the offering's region name, or a country set (MODEL-326), and
+    ``countries`` what it guarantees (``countries_of``). A requested region name matches the stored name, as ``=``
     does. A requested country code matches the guaranteed countries; a name that
     guarantees none cannot settle a code, so that test is unknown.
     """
     if op not in _MEMBERSHIP:
         raise ValueError(f"not a region membership operator: {op!r}")
+    if not isinstance(stored, str):
+        return _set_matches(countries, op, arg)
     wanted = _wanted(arg)
     names = frozenset(value for value in wanted if value in PROVIDER_REGIONS)
     codes = wanted - names

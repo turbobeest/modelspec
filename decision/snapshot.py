@@ -640,26 +640,26 @@ def check_identity_region(region: str) -> None:
         raise SnapshotError(str(exc)) from exc
 
 
-def region_value_error(oid: str, value: Any) -> str | None:
-    """Why a known ``offering.region`` value is refused, or ``None`` for a string.
+def check_stored_region(oid: str, value: Any, error: type[SnapshotError] = SnapshotError) -> None:
+    """Refuse a known ``offering.region`` value that is neither a registered name
+    nor a country set (MODEL-326, MODEL-671), naming the offering and the facet."""
+    from decision.regions import stored_region_error
 
-    The stored value is the provider's region name (MODEL-671). The engine
-    expands that name to its countries for ``in`` and ``not in``; a stored list
-    would replace the name and cannot be compared with one.
-    """
+    reason = stored_region_error(value)
+    if reason is not None:
+        raise error(f"offering {oid}: offering.region {reason}")
     if isinstance(value, str):
-        return None
-    return (f"offering {oid}: offering.region must be a region name string, "
-            f"such as 'singapore', not a {type(value).__name__}")
+        check_identity_region(value)
 
 
 def check_snapshot_offering_regions(content: Mapping[str, Any]) -> None:
     """Refuse a snapshot whose offering identity region is not registered.
 
     Lineup and archive are both checked, so a load that skips the archive
-    still refuses a bad region stored there. A known fact is checked too: it
-    must be a region name string (MODEL-671), and the identity name and a
-    sourced region name must each be registered.
+    still refuses a bad region stored there. A known string fact is checked
+    too: the identity name and a sourced region name must each be registered.
+    A list of alpha-2 codes is a country set, not an identity name (MODEL-326).
+    Any other known value is malformed and refused (MODEL-671).
     """
     from decision.regions import identity_region
 
@@ -680,9 +680,7 @@ def check_snapshot_offering_regions(content: Mapping[str, Any]) -> None:
             check_identity_region(identity_region(oid))
             stored = by_local.get(local)
             if stored is not None and has_value(stored[0]):
-                if (reason := region_value_error(oid, stored[1])) is not None:
-                    raise SnapshotError(reason)
-                check_identity_region(stored[1])
+                check_stored_region(oid, stored[1])
 
 
 # ── canonical form, hash and signature ─────────────────────────────────────
@@ -2090,9 +2088,7 @@ class _Compiler:
             row.setdefault(facet_id, ["known", value, []])
         stored = row.get("offering.region")
         if stored is not None and has_value(stored[0]):
-            if (reason := region_value_error(oid, stored[1])) is not None:
-                raise SnapshotBuildError(reason)
-            check_identity_region(stored[1])
+            check_stored_region(oid, stored[1], SnapshotBuildError)
 
     def _check_identity(self, oid: str, facet_id: str, value: str) -> None:
         if self.registry is None:
@@ -3662,13 +3658,16 @@ class LoadedSnapshot:
         the stored name, as ``=`` does, and a requested country code with the
         countries the stored name guarantees. A name that guarantees none is
         unknown on a code, not a fail. ``known``, ``=`` and ``!=`` compare the
-        identity name.
+        identity name. A stored country set reads as ``decision.regions`` says
+        (MODEL-326, MODEL-671).
         """
         if facet_id == "offering.region":
             from decision.regions import is_membership_op
 
             if is_membership_op(op):
                 return self._region_membership(op, arg)
+            if op in ("=", "!="):
+                return self._region_equality(op, arg)
         column = self._facet_bits.get(facet_id)
         known = 0 if column is None else column.known
         not_applicable = self._not_applicable.get(facet_id, 0)
@@ -3690,6 +3689,29 @@ class LoadedSnapshot:
                              & ~passing & ~not_applicable)
             unknown |= indeterminate
             failing &= ~indeterminate
+        return Bitset3(passing, failing, unknown, not_applicable)
+
+    def _region_equality(self, op: str, arg: Any) -> Bitset3:
+        """``=`` or ``!=`` on ``offering.region``: a stored name compares the name; a
+        stored country set is the name only when it proves it, and is unknown when it
+        only partly overlaps what the name guarantees (MODEL-671)."""
+        from decision.regions import region_equals
+
+        column = self._facet_bits.get("offering.region")
+        known = 0 if column is None else column.known
+        not_applicable = self._not_applicable.get("offering.region", 0)
+        by_row = self._facts.get("offering.region", {})
+        passing = failing = undecided = 0
+        for row in self._rows(known):
+            bit = 1 << row
+            equal = region_equals(by_row[row].value, arg)
+            if equal is None:
+                undecided |= bit
+            elif equal is (op == "="):
+                passing |= bit
+            else:
+                failing |= bit
+        unknown = (self._all & ~known & ~not_applicable) | undecided
         return Bitset3(passing, failing, unknown, not_applicable)
 
     def _region_membership(self, op: str, arg: Any) -> Bitset3:
