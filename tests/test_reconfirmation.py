@@ -275,7 +275,8 @@ def test_the_build_and_the_site_serve_a_reconfirmation_and_withhold_an_edited_on
 
 
 def test_the_writer_files_a_card_reconfirmation_and_its_claim(data):
-    from scripts.cited_offering import WriteRefused, apply
+    from decision.model import DETERMINISTIC
+    from scripts.cited_offering import AGENT, RULE, WriteRefused, apply
 
     out = run()
     before = (data.root / "models/xai/grok-x.md").read_text()
@@ -290,6 +291,8 @@ def test_the_writer_files_a_card_reconfirmation_and_its_claim(data):
     assert [e["event"] for e in events] == ["collected", "checked"]
     assert events[0]["claim"]["target"]["id"] == f"{SUBJECT}#{FACET}"
     assert events[0]["claim"]["sources"] == fact["sources"]
+    assert events[0]["claim"]["collector"] == {"agent": AGENT, "model_family": DETERMINISTIC,
+                                               "method": RULE}
     # A plain change to a card fact is not written here.
     data.fact.clear()
     data.fact.update(dict(facet=FACET, value=FILED, state="known", checked_sources=[],
