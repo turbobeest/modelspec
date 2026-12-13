@@ -165,6 +165,24 @@ def test_clause_5_lapse_names_a_price_that_is_not_verified(tmp_path):
         "not among the cheapest verified, benchmarked candidates in its class")
 
 
+def test_clause_5_lapse_text_follows_how_the_seat_was_priced(tmp_path):
+    root = cited_catalogue(tmp_path)
+    write_card(root, "lab/kept", rows=[cited_row("lab/kept", 80)])
+    for mid in ("lab/was-cited", "lab/was-verified"):
+        write_card(root, mid, rows=[evidence(mid, BENCH, 70, day="2025-01-01")])
+    cited_note = ("Within the cheapest priced, benchmarked candidates in its class "
+                  "(price cited; matches its last verified reading).")
+    verified_note = "Within the cheapest verified, benchmarked candidates in its class."
+    rows = removed(tmp_path, root, {"models": [
+        {"model_id": "lab/was-cited", "clauses": [{"clause": 5, "note": cited_note}]},
+        {"model_id": "lab/was-verified", "clauses": [{"clause": 5, "note": verified_note}]},
+    ]})
+    assert rows["lab/was-cited"]["clauses"][0]["now"] == (
+        "not among the cheapest priced, benchmarked candidates in its class")
+    assert rows["lab/was-verified"]["clauses"][0]["now"] == (
+        "not among the cheapest verified, benchmarked candidates in its class")
+
+
 def test_the_generic_reason_stays_only_when_nothing_specific_is_known(tmp_path):
     root = cited_catalogue(tmp_path)
     write_card(root, "lab/kept", rows=[cited_row("lab/kept", 80)])

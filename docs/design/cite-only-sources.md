@@ -166,11 +166,19 @@ and `citation.status: cited`; they contribute to ranking and capability fits.
 
 MODEL-673 lets lineup clause 5 count a cited `offering.price.input` or
 `offering.price.output` only while the verification log's latest counting
-`verified` reading of that fact has the same value (an integer and a float of
-one value match); a cited price the log never verified, or whose latest
-verified reading differs, does not count. The candidate then carries
-`prices_verified: false` and `prices_cited: true`, and its `read_date` is that
-reading's date. The switch is `CITE_ONLY_PRICES_COUNT_AS_VERIFIED` in
+`verified` reading of that fact has the same value, and no later counting
+verdict on that value overturns it. Equal numbers are one value however they
+are spelled (an integer and an exactly equal float, and every zero); a boolean
+never counts. A cited price the log never verified, or whose latest verified
+reading differs, does not count. Clause 5 ranks verified and cited-matching
+prices together, in the approved build and the live proposal alike. Such a
+candidate carries `prices_verified: false` and `prices_cited: true`, and its
+`read_date` is that reading's date. Its seat says "Within the cheapest priced,
+benchmarked candidates in its class (price cited; matches its last verified
+reading)", and the clause-5 rule then reads "Among the cheapest candidates in
+its class with admitted benchmark evidence whose prices are verified, or cited
+and matching their last verified reading". A seat with verified prices keeps
+the approved wording. The switch is `CITE_ONLY_PRICES_COUNT_AS_VERIFIED` in
 `scripts/premier_live.py`.
 The legacy rank path continues to exclude them from verified counts and
 discloses their citation status. Ranking floors, class boundaries, and

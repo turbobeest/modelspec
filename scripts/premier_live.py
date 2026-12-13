@@ -69,45 +69,70 @@ def _cited_or_verified(index: LoadedSnapshot, record_id: str | None) -> bool:
     return (record.get("verification") or {}).get("outcome") == "verified"
 
 
-def _value_hashes(value) -> set[str]:
-    """The hashes a logged reading of this number may carry: one value whether JSON spells it as
-    an integer or a float, exactly, never rounded (MODEL-656). A boolean is never a number."""
-    hashes = {value_hash(value)}
-    if isinstance(value, bool):
-        return hashes
+def price_spellings(value) -> frozenset[str]:
+    """Every ``value_hash`` a logged reading of this number may carry, so the log's readings of
+    one number are one value however JSON spells it: an integer and an exactly equal float
+    (also past 2**53), and ``0``, ``0.0`` and ``-0.0`` as one zero. Exact, never rounded
+    (MODEL-656). A boolean, a non-number and a non-finite float have none: they never match."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return frozenset()
+    if isinstance(value, float) and not math.isfinite(value):
+        return frozenset()
+    forms: list = [value]  # a list: a set would fold 1 and 1.0, or 0.0 and -0.0, into one
     if isinstance(value, float) and value.is_integer():
-        hashes.add(value_hash(int(value)))
-    elif isinstance(value, int) and abs(value) <= 2 ** 53:
-        hashes.add(value_hash(float(value)))
-    return hashes
+        forms.append(int(value))
+    if isinstance(value, int):
+        try:
+            spelled = float(value)
+        except OverflowError:
+            spelled = None
+        if spelled is not None and int(spelled) == value:
+            forms.append(spelled)
+    if value == 0:
+        forms.extend((0, 0.0, -0.0))
+    return frozenset(value_hash(form) for form in forms)
 
 
-def _price_reading(index: LoadedSnapshot, price, last_verified: dict,
-                   verifications: dict) -> dict | None:
+def cited_price_reading(fact_id: str, value, log_rows: dict) -> dict | None:
+    """The reading a cited price counts through for clause 5, or None (MODEL-673).
+
+    It counts while ``CITE_ONLY_PRICES_COUNT_AS_VERIFIED`` is on, the latest counting
+    ``verified`` row on the fact (date, then line order) read this value, and the latest
+    counting row of any outcome on this value (in any of its ``price_spellings``) is that
+    ``verified`` one: a later mismatch or other verdict on the same number revokes it.
+    ``log_rows`` is ``premier_slice1.log_rows_by_target``. Both clause-5 paths call this.
+    """
+    spellings = price_spellings(value)
+    if not CITE_ONLY_PRICES_COUNT_AS_VERIFIED or not spellings:
+        return None
+    rows = log_rows.get(("fact", str(fact_id))) or ()
+    verified = [row for row in rows if row[2].get("outcome") == "verified"]
+    if not verified:
+        return None
+    last = max(verified, key=lambda row: row[:2])
+    if str(last[2]["target"]["value_hash"]) not in spellings:
+        return None
+    latest = max((row for row in rows if str(row[2]["target"]["value_hash"]) in spellings),
+                 key=lambda row: row[:2])
+    if latest[2].get("outcome") != "verified":
+        return None
+    return {"cited": True, "date": last[2]["date"]}
+
+
+def price_reading(index: LoadedSnapshot, price, log_rows: dict) -> dict | None:
     """How one known price counts for clause 5, or None when it does not.
 
-    A price counts through its own ``verified`` record, as before. With
-    ``CITE_ONLY_PRICES_COUNT_AS_VERIFIED``, a cited record also counts when the
-    log's latest counting ``verified`` reading of that fact read the same value,
-    and no later verdict on that value overturns it (MODEL-673).
+    A price counts through its own ``verified`` record, as before, or through a cited record
+    that ``cited_price_reading`` admits (MODEL-673).
     """
-    if price.record_id is None:
+    if price.record_id is None or isinstance(price.value, bool):
         return None
     record = index.record(price.record_id)
     if _verified_record(index, price.record_id):
         return {"cited": False, "date": record["verification"]["date"]}
-    if (
-        not CITE_ONLY_PRICES_COUNT_AS_VERIFIED
-        or (record.get("citation") or {}).get("status") != "cited"
-    ):
+    if (record.get("citation") or {}).get("status") != "cited":
         return None
-    reading = last_verified.get(("fact", str(price.record_id)))
-    if reading is None or str(reading["target"]["value_hash"]) not in _value_hashes(price.value):
-        return None
-    latest = verifications.get(("fact", str(price.record_id), str(reading["target"]["value_hash"])))
-    if latest is None or latest["outcome"] != "verified":
-        return None
-    return {"cited": True, "date": reading["date"]}
+    return cited_price_reading(str(price.record_id), price.value, log_rows)
 
 
 def _guaranteed_verified(
@@ -146,11 +171,10 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
     from scripts.premier_slice1 import (
         MAJOR_PLATFORMS,
         SLICE_CLASSES,
-        _last_verified_index,
-        _verification_index,
         leaderboards,
         load_cards,
         local_candidate_universe,
+        log_rows_by_target,
         slice1_board_id,
     )
 
@@ -302,8 +326,7 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
     cheapest = {}
     # MODEL-673: models with a known price that does not count, for the clause-5 lapse reason.
     unverified_prices = set()
-    last_verified = _last_verified_index(root, private=private)
-    verifications = _verification_index(root, private=private)
+    log_rows = log_rows_by_target(root, private=private)
     for offering in inputs.offerings:
         model_id = offering["model"]
         if model_id not in evidence_by_model:
@@ -320,8 +343,7 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
             for price in prices
         ):
             continue
-        readings = [_price_reading(index, price, last_verified, verifications)
-                    for price in prices]
+        readings = [price_reading(index, price, log_rows) for price in prices]
         if not all(readings):
             unverified_prices.add(model_id)
             continue
