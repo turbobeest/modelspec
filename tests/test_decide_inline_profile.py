@@ -382,3 +382,24 @@ def test_the_worker_fetch_route_names_an_inventory_with_no_candidate(
     body = response.json()
     assert body["status"] == "no_feasible"
     assert body["relax"] == [NO_INVENTORY_RELAX]
+
+
+# ── recorded, not applied (MODEL-662) ────────────────────────────────────────
+
+
+def test_runtime_hardware_and_harnesses_do_not_change_the_answer(snapshot) -> None:
+    """The contract records these fields with the profile; they constrain nothing."""
+    base = {"offerings": TWO_OFFERINGS, "local": [{"model": "lab/d"}]}
+    recorded = {
+        "offerings": TWO_OFFERINGS,
+        "local": [{"model": "lab/d", "runtime": "vllm",
+                   "hardware": {"class": "nvidia-dgx-spark", "count": 2, "memory_gb": 256}}],
+        "harnesses": ["claude-code@2.1"],
+    }
+    without = _decide(snapshot, _payload(profile=base))
+    with_fields = _decide(snapshot, _payload(profile=recorded))
+    assert with_fields.status == without.status == "answered"
+    assert _rows(with_fields.results) == _rows(without.results)
+    assert with_fields.relax == without.relax
+    assert ([(s.condition, s.before, s.after) for s in with_fields.eliminated.funnel]
+            == [(s.condition, s.before, s.after) for s in without.eliminated.funnel])

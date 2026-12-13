@@ -214,6 +214,13 @@ referenced one apply the same way.
   because conditions are ANDed: the lower bound decides. An infinite budget
   bounds nothing and adds no condition.
 - `rules` apply as before.
+- **Recorded, not applied.** `local[].runtime`, `local[].hardware` and
+  `harnesses` are recorded with the profile and do not constrain a decision:
+  a profile with them gives the same answer as one without them (MODEL-662).
+  Runtime is not a compatibility gate
+  ([`docs/design/hardware-fit.md`](design/hardware-fit.md)). Reading
+  `hardware` as a device or `harnesses` as evidence qualifiers would be a
+  later change.
 
 ## Conditions
 
@@ -2327,7 +2334,9 @@ that used to be accepted is a major change; accepting more is not.
   that leaves no candidate gives `no_feasible` with the one `relax` entry
   `the inventory profile holds no candidate: no row its offerings or local name is in the lineup`;
   before, `relax` named an unrelated optimiser reason. `relax` is a list of
-  strings, so no field, enum value or range changes. See
+  strings, so no field, enum value or range changes. The contract now states
+  that `local[].runtime`, `local[].hardware` and `harnesses` are recorded
+  with the profile and do not constrain a decision. See
   [The inventory profile](#the-inventory-profile).
 - **MODEL-657, under 3.0 without a version change:** an inventory profile's
   `budget` and `offerings` (with `local`) now constrain the decision; they
