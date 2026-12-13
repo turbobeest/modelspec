@@ -1,7 +1,22 @@
-"""File one card fact as a rule-14 citation of a fresh read of a cite-only page (MODEL-586).
+"""File one card or offering fact as a rule-14 citation of a fresh read of a cite-only page
+(MODEL-586).
 
-``python -m scripts.fresh_cited_read --data-dir <data checkout> --subject <model id>
+``python -m scripts.fresh_cited_read --data-dir <data checkout> --subject <model or offering id>
 --facet <facet> --source <source id> --spans <file, or - for stdin> [--region ID] [--write]``
+
+An offering fact (MODEL-668: ``--subject`` an offering id, ``<provider>/<lab>/<model>/<region>/
+<tier>`` or ``<provider>/subscription/<plan>``, and an ``offering.*`` facet) takes the card
+fact's path below unchanged, and is written into the one offering file the loader allows it in
+(``decision.cited_change.lookup``): the block of that fact in the row whose own identity is the
+subject is replaced, every other byte kept, and its claim is filed under the fact's stored
+``id``. It is refused, before any request, when no offering file has a row for the subject
+(``unknown_offering``) or the facet is not an offering facet (``not_an_offering_facet``);
+when the stored id is absent (``fact_id_missing``), is not the location id
+``<offering id>#<facet>`` with the offering as stored subject (``fact_id_not_location``), or
+is carried by another offering fact in any offering file (``fact_id_reused``); and when its
+filed value is not one of the facet's (``value_not_of_facet``: a ``known`` fact needs a value
+of the facet's type, any other state none). The value still never changes; a scope comment
+stays the writer's to add.
 
 Handoff rule 14 files a fact whose only stating page is on a cite-only host as a cited fact,
 with the page and the time it was read, and no machine verification. A fact cited from a
@@ -36,15 +51,16 @@ undated (MODEL-411). This tool makes the read that dates it:
   source it cited or checked before stays in ``checked_sources``, so the rule-15 gate still
   counts it as registered;
 - the engine's ``decision.verify.verify`` must answer ``cited`` for the claim (no bytes read);
-- with ``--write`` the card's one fact block is replaced (every other byte kept) and the claim
-  is appended to the queue (the month's segment of ``verification/queue/events.jsonl``,
-  MODEL-599) under the fact's own id (its stored
+- with ``--write`` the card's (or offering's) one fact block is replaced (every other byte
+  kept) and the claim is appended to the queue (the month's segment of
+  ``verification/queue/events.jsonl``, MODEL-599) under the fact's own id (its stored
   ``id``, else ``<model_id>#<facet>``): ``collected``, then ``checked`` with outcome ``cited``.
   The claim's collector ``method`` names the fetch: ``METHOD`` for a plain read,
   ``RENDERED_METHOD`` for a rendered one.
   Under a lock on the queue file the claim is appended first (a failed append is cut back),
   then the card is replaced; a card that then fails to write is ``half_done``, and
-  ``--finish`` writes it from the filed claim, with no new read. A card with carriage
+  ``--finish`` writes it from the filed claim, with no new read, only when that claim's
+  subject and field are the fact's own (``claim_not_for_fact`` otherwise). A card with carriage
   returns, or a comment by the fact's block, is refused.
   Nothing is written to the verification log; there is no verification record.
 
@@ -82,13 +98,19 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import yaml
+
 from decision.cited_change import (
+    _OFFERING,
+    _SUBSCRIPTION,
     MAX_HOPS,
     MIN_SILENT_TEXT,
     CitedChange,
+    Lookup,
     LookupFailed,
     _fetch,
     _http_once,
+    _row_id,
     lookup,
     subject_kind,
 )
@@ -131,7 +153,8 @@ REFUSALS = (
     "region_not_registered", "host_unreadable", "host_not_cite_only",
     "redirect_to_retaining_host", "redirect_not_citable", "page_unreadable", "page_too_short",
     "nothing_to_check", "quote_not_found", "absent_phrase_found", "not_cited", "queue_ahead",
-    "changed_since_planning",
+    "changed_since_planning", "unknown_offering", "not_an_offering_facet", "value_not_of_facet",
+    "fact_id_missing", "fact_id_not_location", "fact_id_reused", "claim_not_for_fact",
 )
 
 
@@ -441,6 +464,127 @@ def _allowlisted(data_dir: Path, fact_id: str) -> bool:
     return any(isinstance(e, dict) and e.get("id") == fact_id for e in entries)
 
 
+def _offering_path(data_dir: Path, subject: str) -> Path:
+    """The one file the loader allows the offering's facts in (``cited_change.lookup``'s)."""
+    if match := _SUBSCRIPTION.fullmatch(subject):
+        return data_dir / "offerings" / "subscriptions" / f"{match.group(1)}.yaml"
+    match = _OFFERING.fullmatch(subject)
+    return data_dir / "offerings" / match.group(1) / match.group(2) / f"{match.group(3)}.yaml"
+
+
+def _check_offering(data_dir: Path, subject: str) -> None:
+    """The offering exists: its file has a row whose own identity is ``subject``."""
+    path = _offering_path(data_dir, subject)
+    if not path.is_file():
+        raise Refused("unknown_offering", "no offering file holds the subject")
+    try:
+        rows = load_yaml(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        raise Refused("registry_lookup_failed", "the offering file does not parse") from None
+    if not isinstance(rows, list) or not any(
+            isinstance(row, dict) and _row_id(row) == subject for row in rows):
+        raise Refused("unknown_offering", "the offering file has no row for the subject")
+
+
+def _facet_def(facet: str, kind: str):
+    """The registered facet; an offering's must be an offering facet."""
+    from decision.registry import default
+
+    try:
+        facet_def = default().facet(facet)
+    except KeyError:
+        raise Refused("unknown_facet", "the facet is not registered") from None
+    if kind == "offering" and getattr(facet_def, "subject", None) != "offering":
+        raise Refused("not_an_offering_facet", "the facet is not an offering facet")
+    return facet_def
+
+
+def _value_problem(fact: Mapping[str, Any], facet_def: Any) -> str | None:
+    """Why the fact's filed value is not one of the facet's (as ``decision.model.Fact`` reads
+    it: a ``known`` fact has a value of the facet's type, any other state has none), or None."""
+    from decision import registry
+    from decision.fact_state import has_value
+    from decision.model import _check_value
+
+    value = fact.get("value")
+    if not has_value(fact.get("state")):
+        return None if value is None else "only a known fact may have a value"
+    if value is None:
+        return "a known fact needs a value"
+    try:
+        _check_value(value, facet_def, registry)
+    except (ValueError, TypeError) as error:
+        return str(error)
+    return None
+
+
+#: Why an offering fact the tool cannot identify for sure is refused, and where it goes.
+UNIDENTIFIED = ("; it cannot be identified for a safe write; file it by the hand route in "
+                "rule 14")
+
+
+def _check_unique(data_dir: Path, fact_id: str) -> None:
+    """No other offering fact, in any offering file, carries ``fact_id``: every file is parsed
+    and its facts' parsed ids compared, so no quoting or escaping hides a duplicate."""
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    count = 0
+    for path in sorted((data_dir / "offerings").rglob("*.yaml")):
+        try:
+            rows = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)  # noqa: S506
+            count += sum(1 for row in rows or [] if isinstance(row, dict)
+                         for fact in row.get("facts") or []
+                         if isinstance(fact, dict) and fact.get("id") == fact_id)
+        except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
+            raise Refused("registry_lookup_failed", "an offering file does not parse") from None
+    if count != 1:
+        raise Refused("fact_id_reused",
+                      "another offering fact carries the fact's stored id" + UNIDENTIFIED)
+
+
+def _fact_id(found: Lookup, data: bytes, subject: str, facet: str, data_dir: Path) -> str:
+    """The id the build and the card-claim check key the fact by. A card fact's is its stored
+    ``id``, else ``<model_id>#<facet>``. An offering fact's is its stored ``id``, which must be
+    its location id, ``<offering id>#<facet>``, with its stored subject the offering, and no
+    other offering fact's: a claim filed under it can then be for no other fact."""
+    stored = found.fact.get("id")
+    if found.kind == "offering":
+        if not isinstance(stored, str) or not stored:
+            raise Refused("fact_id_missing", "the offering fact has no stored id" + UNIDENTIFIED)
+        if stored != f"{subject}#{facet}" \
+                or found.fact.get("subject") != {"kind": "offering", "id": subject}:
+            raise Refused("fact_id_not_location",
+                          "the stored id or subject is not the fact's own location"
+                          + UNIDENTIFIED)
+        _check_unique(data_dir, stored)
+        fact_id = stored
+    else:
+        try:
+            front = load_yaml(_front(data.decode("utf-8"))[0])
+            fact_id = stored or f"{front.get('model_id') or subject}#{facet}"
+        except (ValueError, TypeError, AttributeError, yaml.YAMLError, _OwnerRefused):
+            raise Refused("registry_lookup_failed", "the card does not parse") from None
+    if not isinstance(fact_id, str) or not fact_id:
+        raise Refused("registry_lookup_failed", "the fact has no usable id")
+    return fact_id
+
+
+def _replace(found: Lookup, data: bytes, subject: str, facet: str, fact: dict[str, Any],
+             old: dict[str, Any]) -> str:
+    """The fact file with the one fact's block replaced: the card's front matter, or the
+    offering row whose own identity is ``subject``."""
+    text = data.decode("utf-8")
+    offering = found.kind == "offering"
+    try:
+        new_text = replace_fact(text, card=not offering, row_id=subject if offering else None,
+                                facet=facet, fact=fact, expect=old)
+    except _OwnerRefused as error:
+        # A file the edit cannot make (aliases, a flow-style fact) keeps its own reason.
+        reason = error.reason if error.reason in REFUSALS else "changed_since_planning"
+        raise Refused(reason, error.detail) from None
+    _check_only_the_block(text, new_text)
+    return new_text
+
+
 def plan(*, data_dir: str | Path, subject: str, facet: str, source_id: str,
          quotes: Sequence[str] = (), absent: Sequence[str] = (), region: str | None = None,
          request: Callable[[str], tuple[int, str | None, bytes]] = _http_once,
@@ -456,14 +600,17 @@ def plan(*, data_dir: str | Path, subject: str, facet: str, source_id: str,
 
 def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, render,
           now) -> Plan:
-    from decision.registry import default
-
-    if subject_kind(subject) != "model":
-        raise Refused("not_a_card_fact", "the subject is not a model id")
+    kind = subject_kind(subject)
+    if kind is None:
+        raise Refused("not_a_card_fact", "the subject is not a model or offering id")
     checks = [fold(q) for q in quotes], [fold(a) for a in absent]
     if not checks[0] or not all(all(c) for c in checks):
         raise Refused("nothing_to_check",
                       "give at least one quote (an absent phrase alone proves no reading)")
+    if kind == "offering":
+        # An offering fact (MODEL-668): an offering facet, on an offering that exists.
+        _facet_def(facet, kind)
+        _check_offering(data_dir, subject)
     try:
         found = lookup(subject, facet, data_dir)
     except LookupFailed as error:
@@ -471,21 +618,16 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
     old = dict(found.fact)
     if "derivation" in old:
         raise Refused("fact_has_derivation", "a derived fact keeps its own re-read path")
-    card = Snapshot.read(found.path)
+    card = Snapshot.read(found.path)  # the card, or the offering file
     if b"\r" in (card.data or b""):
-        raise Refused("card_not_plain", "the card has carriage returns; it is not edited here")
-    try:
-        front = load_yaml(_front(card.data.decode("utf-8"))[0])
-    except (ValueError, TypeError, AttributeError):
-        raise Refused("registry_lookup_failed", "the card does not parse") from None
-    # The id the build and the card-claim check key the fact by.
-    fact_id = old.get("id") or f"{front.get('model_id') or subject}#{facet}"
-    if not isinstance(fact_id, str) or _allowlisted(data_dir, fact_id):
+        raise Refused("card_not_plain",
+                      "the fact's file has carriage returns; it is not edited here")
+    fact_id = _fact_id(found, card.data, subject, facet, data_dir)
+    if _allowlisted(data_dir, fact_id):
         raise Refused("fact_allowlisted", "the card-claim allow-list holds this fact apart")
-    try:
-        facet_def = default().facet(facet)
-    except KeyError:
-        raise Refused("unknown_facet", "the facet is not registered") from None
+    facet_def = _facet_def(facet, kind)
+    if kind == "offering" and (problem := _value_problem(old, facet_def)) is not None:
+        raise Refused("value_not_of_facet", problem)
     row = found.sources.get(source_id)
     if not isinstance(row, dict) or not row.get("url"):
         raise Refused("source_not_registered", "the source id is not in the registry")
@@ -559,12 +701,7 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
     queue = Snapshot.read_log(data_dir / QUEUE)
     _check_queue(queue, fact_id, read_at)
     fact = new_fact(old, ref)
-    try:
-        new_text = replace_fact(card.data.decode("utf-8"), card=True, row_id=None, facet=facet,
-                                fact=fact, expect=old)
-    except _OwnerRefused as error:
-        raise Refused("changed_since_planning", error.detail) from None
-    _check_only_the_block(card.data.decode("utf-8"), new_text)
+    new_text = _replace(found, card.data, subject, facet, fact, old)
     lines = _queue_lines(claim, Result(target, "cited", reason=result.reason), read_at)
     return Plan(subject, facet, fact_id, ref, fact, claim, card, queue,
                 new_text.encode("utf-8"), lines, len(checks[0]), len(checks[1]), how)
@@ -587,7 +724,8 @@ def apply(result: Plan) -> Path:
                 raise OSError("the card changed")
             write_atomic(result.card.path, result.new_text)
         except OSError:
-            raise Refused("half_done", "the claim is filed but the card is not; run --finish") \
+            raise Refused("half_done",
+                          "the claim is filed but the fact's file is not; run --finish") \
                 from None
     return result.card.path
 
@@ -629,11 +767,11 @@ def finish(*, data_dir: str | Path, subject: str, facet: str) -> Path:
         except LookupFailed as error:
             raise Refused("registry_lookup_failed", str(error)) from None
         old = dict(found.fact)
-        card = Snapshot.read(found.path)
+        card = Snapshot.read(found.path)  # the card, or the offering file
         if b"\r" in (card.data or b""):
-            raise Refused("card_not_plain", "the card has carriage returns; it is not edited here")
-        front = load_yaml(_front(card.data.decode("utf-8"))[0])
-        fact_id = old.get("id") or f"{front.get('model_id') or subject}#{facet}"
+            raise Refused("card_not_plain",
+                          "the fact's file has carriage returns; it is not edited here")
+        fact_id = _fact_id(found, card.data, subject, facet, data_dir)
         queue = Snapshot.read_log(data_dir / QUEUE)
         latest = None
         try:
@@ -644,6 +782,10 @@ def finish(*, data_dir: str | Path, subject: str, facet: str) -> Path:
                     latest = Claim.from_dict(event["claim"])
         except (KeyError, TypeError, ValueError, AttributeError):
             raise Refused("registry_lookup_failed", "the queue does not parse") from None
+        if latest is not None and (latest.subject != subject or latest.field != facet):
+            # A claim under the same id for another subject or facet is not this fact's.
+            raise Refused("claim_not_for_fact",
+                          "the latest claim under the fact's id is for another subject or facet")
         if latest is None or latest.collector.agent != AGENT \
                 or latest.collector.method not in {METHOD, RENDERED_METHOD} \
                 or len(latest.sources) != 1 or "derivation" in old \
@@ -655,12 +797,7 @@ def finish(*, data_dir: str | Path, subject: str, facet: str) -> Path:
         if json.dumps(fact, sort_keys=True, default=str) == \
                 json.dumps(old, sort_keys=True, default=str):
             return found.path  # already finished
-        try:
-            new_text = replace_fact(card.data.decode("utf-8"), card=True, row_id=None,
-                                    facet=facet, fact=fact, expect=old)
-        except _OwnerRefused as error:
-            raise Refused("changed_since_planning", error.detail) from None
-        _check_only_the_block(card.data.decode("utf-8"), new_text)
+        new_text = _replace(found, card.data, subject, facet, fact, old)
         with log_lock(queue.path):
             if not queue.same() or not card.same():
                 raise Refused("changed_since_planning", "the queue or the card changed")
@@ -693,13 +830,15 @@ class _Parser(argparse.ArgumentParser):
 def main(argv: list[str] | None = None, *, request=_http_once, render=firecrawl_render) -> int:
     ap = _Parser(description=__doc__.splitlines()[0])
     ap.add_argument("--data-dir", required=True, type=Path)
-    ap.add_argument("--subject", required=True, help="the model id")
+    ap.add_argument("--subject", required=True,
+                    help="the model id, or the offering id for an offering.* fact")
     ap.add_argument("--facet", required=True)
     ap.add_argument("--source", help="the registered cite-only source id to read")
     ap.add_argument("--spans",
                     help='a JSON file (or - for stdin): {"quote": [...], "absent": [...]}')
     ap.add_argument("--region", help="one of the source's whole-page region ids (default: all)")
-    ap.add_argument("--write", action="store_true", help="write the card and the queue")
+    ap.add_argument("--write", action="store_true",
+                    help="write the card (or offering file) and the queue")
     ap.add_argument("--finish", action="store_true",
                     help="finish a half_done filing from its filed claim (no read)")
     args = ap.parse_args(argv)
