@@ -134,7 +134,10 @@ Learned expensively during 2026-09-09/10.
     path with `--subject` its offering id, and is written into its offering file
     instead of the card (MODEL-668); the tool refuses an offering that does not
     exist, a facet that is not an offering facet, and a filed value not of the
-    facet's type, so such facts are not filed by hand. Lifecycle facts are mostly
+    facet's type, so such facts are not filed by hand. It also refuses an offering
+    fact it cannot identify for sure (no stored id or subject, an id that is not
+    `<offering id>#<facet>`, or one another offering fact carries); such a fact
+    is filed by the hand route of this rule. Lifecycle facts are mostly
     cited from labs' deprecations pages, so the weekly rolling re-read
     (`scripts/evidence_reread.py`, `WATCHED_FACETS`) reads every page a
     `model.lifecycle` fact cites, keeps only the hash of its visible text

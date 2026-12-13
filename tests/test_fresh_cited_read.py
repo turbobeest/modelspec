@@ -1108,3 +1108,28 @@ def _flow_fact(front):
         lines.append("- " + dumped[0])
         lines.extend("  " + line for line in dumped[1:])
     return "\n".join(lines) + "\n"
+
+
+def test_an_escaped_duplicate_id_in_another_offering_file_is_refused(data, offerings):
+    # The duplicate's bytes differ from the id's (an escaped "/" in a double-quoted scalar);
+    # its parsed value is the same id, so it is a reuse.
+    other = "other-cloud/example/model-1/global/standard"
+    elsewhere = data.root / "offerings/other-cloud/example/model-1.yaml"
+    elsewhere.parent.mkdir(parents=True)
+    text = yaml.safe_dump([{
+        "model": SUBJECT, "provider": "other-cloud", "region": "global", "tier": "standard",
+        "facts": [{**offering_fact(other, ZDR, False), "id": "PLACEHOLDER"}]}], sort_keys=False)
+    escaped = '"' + f"{OFFERING}#{ZDR}".replace("/", "\\x2F", 1) + '"'
+    elsewhere.write_text(text.replace("PLACEHOLDER", escaped))
+    assert f"{OFFERING}#{ZDR}".encode() not in elsewhere.read_bytes()
+    assert yaml.safe_load(elsewhere.read_text())[0]["facts"][0]["id"] == f"{OFFERING}#{ZDR}"
+    error = refused(data, "fact_id_reused", subject=OFFERING, facet=ZDR)
+    assert "hand route in rule 14" in error.detail
+
+
+def test_an_unidentifiable_offering_fact_points_to_the_hand_route(data, offerings):
+    del offerings.rows[0]["facts"][0]["id"]
+    offerings.write()
+    error = refused(data, "fact_id_missing", subject=OFFERING, facet=ZDR)
+    assert "cannot be identified for a safe write" in error.detail
+    assert "hand route in rule 14" in error.detail

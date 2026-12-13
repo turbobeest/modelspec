@@ -518,20 +518,27 @@ def _value_problem(fact: Mapping[str, Any], facet_def: Any) -> str | None:
     return None
 
 
+#: Why an offering fact the tool cannot identify for sure is refused, and where it goes.
+UNIDENTIFIED = ("; it cannot be identified for a safe write; file it by the hand route in "
+                "rule 14")
+
+
 def _check_unique(data_dir: Path, fact_id: str) -> None:
-    """No other offering fact, in any offering file, carries ``fact_id``."""
-    count, needle = 0, fact_id.encode("utf-8")
+    """No other offering fact, in any offering file, carries ``fact_id``: every file is parsed
+    and its facts' parsed ids compared, so no quoting or escaping hides a duplicate."""
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    count = 0
     for path in sorted((data_dir / "offerings").rglob("*.yaml")):
         try:
-            if needle not in path.read_bytes():
-                continue
-            rows = load_yaml(path.read_text(encoding="utf-8"))
-            count += sum(1 for row in rows or [] for fact in row.get("facts") or []
+            rows = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)  # noqa: S506
+            count += sum(1 for row in rows or [] if isinstance(row, dict)
+                         for fact in row.get("facts") or []
                          if isinstance(fact, dict) and fact.get("id") == fact_id)
         except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
             raise Refused("registry_lookup_failed", "an offering file does not parse") from None
     if count != 1:
-        raise Refused("fact_id_reused", "another offering fact carries the fact's stored id")
+        raise Refused("fact_id_reused",
+                      "another offering fact carries the fact's stored id" + UNIDENTIFIED)
 
 
 def _fact_id(found: Lookup, data: bytes, subject: str, facet: str, data_dir: Path) -> str:
@@ -542,11 +549,12 @@ def _fact_id(found: Lookup, data: bytes, subject: str, facet: str, data_dir: Pat
     stored = found.fact.get("id")
     if found.kind == "offering":
         if not isinstance(stored, str) or not stored:
-            raise Refused("fact_id_missing", "the offering fact has no stored id")
+            raise Refused("fact_id_missing", "the offering fact has no stored id" + UNIDENTIFIED)
         if stored != f"{subject}#{facet}" \
                 or found.fact.get("subject") != {"kind": "offering", "id": subject}:
             raise Refused("fact_id_not_location",
-                          "the stored id or subject is not the fact's own location")
+                          "the stored id or subject is not the fact's own location"
+                          + UNIDENTIFIED)
         _check_unique(data_dir, stored)
         fact_id = stored
     else:
