@@ -561,6 +561,24 @@ def test_contains_all_reads_a_stored_country_set(arg, passing) -> None:
     assert set(index.ids(bits.passing)) == {_set_oid(slug) for slug in passing}
 
 
+@pytest.mark.parametrize("arg,passing,unknown", [
+    (["SG"], {"sg", "mix"}, set()),
+    (["DE", "IT"], {"eu", "mix"}, set()),
+    (["singapore"], {"sg"}, {"mix"}),
+    (["singapore", "DE"], {"sg", "eu", "mix"}, set()),
+    (["global"], set(), set()),
+    (["US"], set(), set()),
+])
+def test_contains_any_reads_a_stored_country_set(arg, passing, unknown) -> None:
+    index = _set_index()
+    bits = index.ids_where("offering.region", "contains_any", arg)
+    assert set(index.ids(bits.passing)) == {_set_oid(slug) for slug in passing}
+    offerings = {_set_oid(slug) for slug in SETS}
+    assert set(index.ids(bits.unknown)) & offerings == {_set_oid(slug) for slug in unknown}
+    assert set(index.ids(bits.failing)) == offerings - {
+        _set_oid(slug) for slug in passing | unknown}
+
+
 def test_decide_over_stored_country_sets_reports_the_identity_name() -> None:
     index = _set_index()
     for where in ("offering.region in {SG}", "offering.region = singapore",
@@ -584,7 +602,7 @@ MALFORMED = [
 ]
 
 
-@pytest.mark.parametrize("value", MALFORMED)
+@pytest.mark.parametrize("value", [*MALFORMED, None])
 def test_a_malformed_region_value_is_refused_at_build(value) -> None:
     with pytest.raises(SnapshotError) as caught:
         build_snapshot(_set_inputs({"sg": value}), gate=False)

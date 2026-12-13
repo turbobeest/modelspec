@@ -281,8 +281,17 @@ not(licence.commercial_use = prohibited)
   do: `in {singapore}` passes what `= singapore` passes. A country code asks
   which countries the offering's region name guarantees: `in {SG}` passes a
   `singapore` offering. A name that guarantees no country, such as `global`,
-  is unknown against a code, never a pass or a fail. `=` and `!=` always
-  compare the name (MODEL-659).
+  is unknown against a code, never a pass or a fail. Where the stored region
+  is a name, as it normally is, `=` and `!=` compare the name (MODEL-659).
+  Where a country set is stored instead, a list of ISO 3166-1 alpha-2 codes,
+  a requested name or code matches only when the set is non-empty and inside
+  the countries the name guarantees: `= singapore` passes `{SG}`. A set that
+  misses those countries, the empty set included, does not match. A set that
+  only partly overlaps them, such as `{SG, DE}` against `singapore`, is
+  unknown and never admitted, under `=`, `!=`, `in` and `not in` alike.
+  `global` and the other names that guarantee no country never match a set.
+  A country code in `in {…}` passes a set that overlaps the listed codes, and
+  in `not in {…}` passes a set with no overlap (MODEL-671).
 - **Existence:** `known(facet)` passes when the value is known. It is never
   unknown itself, so it takes no unknown policy.
 - **Relative:** `facet op model(<model ID>)` compares against another model's
@@ -2358,6 +2367,17 @@ that used to be accepted is a major change; accepting more is not.
 
 ## Change log
 
+- **MODEL-671, under 3.0 without a version change:** On `offering.region`, a
+  stored country set (a list of ISO 3166-1 alpha-2 codes, the empty list
+  included) used to crash the region filters. It is now read as the Regions
+  note in [The compact form](#the-compact-form) states: a name or code
+  matches only a non-empty set inside what the name guarantees, partial
+  overlap is unknown and never admitted, `global` never matches a set, and
+  codes in `in {…}` and `not in {…}` test overlap. A decision still
+  reports the offering's region name. A stored region value that is neither
+  a name nor such a list, such as null, a number or a list holding anything
+  else, is refused when the snapshot is built or loaded, naming the offering
+  and the facet. No field, enum value or range changes.
 - **MODEL-661, under 3.0 without a version change:** a spec past the size
   limits in [Size limits](#the-spec) is refused with `invalid_spec`, naming the
   path: conditions nested more than 8 levels deep, more than 64 conditions,
