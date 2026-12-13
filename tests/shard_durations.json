@@ -325,6 +325,7 @@
   "tests/test_policy_shape.py": 98.949,
   "tests/test_policy_store_state.py": 0.018,
   "tests/test_premier_cite_only.py": 0.006,
+  "tests/test_premier_lapse.py": 0.36,
   "tests/test_premier_live.py": 23.048,
   "tests/test_premier_missing_cards.py": 25.828,
   "tests/test_premier_slice1.py": 154.275,

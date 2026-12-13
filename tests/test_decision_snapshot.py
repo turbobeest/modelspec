@@ -53,6 +53,9 @@ AS_OF = date(2026, 9, 24)
 KEY = b"test-key-not-a-secret"
 
 
+pytestmark = pytest.mark.usefixtures("private_mode_register")
+
+
 def ed25519_keys(key_id: str = "test-2026-09"):
     private = Ed25519PrivateKey.generate()
     private_raw = private.private_bytes(

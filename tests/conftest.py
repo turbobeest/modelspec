@@ -31,6 +31,21 @@ def _clear_modelspec_data_dir_env(monkeypatch: pytest.MonkeyPatch):
     os.environ.pop("MODELSPEC_DATA_DIR", None)
 
 
+@pytest.fixture
+def private_mode_register(monkeypatch: pytest.MonkeyPatch, tmp_path_factory, _clear_modelspec_data_dir_env):
+    """A held listing in a private build needs the terms register (MODEL-669). The private data
+    checkout and the private recall job are in private mode by environment, so a test that reads
+    held listings opts in: with ``private_data()`` true and no data directory named, it names a
+    synthetic one that holds an empty register. Public mode is untouched."""
+    from schema import private_data
+
+    if private_data() and not os.environ.get("MODELSPEC_DATA_DIR"):
+        root = tmp_path_factory.mktemp("terms-register")
+        (root / "registry").mkdir()
+        (root / "registry" / "source-terms.json").write_text("{}")
+        monkeypatch.setenv("MODELSPEC_DATA_DIR", str(root))
+
+
 @pytest.fixture(autouse=True)
 def _no_live_cite_only_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """The refresh reads a cite-only board in memory (MODEL-482); a test never reaches the net.

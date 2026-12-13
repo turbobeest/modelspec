@@ -28,6 +28,9 @@ AT = datetime(2026, 11, 27, 9, tzinfo=UTC)
 VALUE = 262144
 
 
+pytestmark = pytest.mark.usefixtures("private_mode_register")
+
+
 def attempt(*, facet=FACET, kind="split", values=(VALUE, 131072), filed=VALUE,
             families=("openai", "anthropic")):
     from decision.cited_change import fact_epoch
@@ -249,10 +252,10 @@ def test_the_latest_listing_decides():
     assert listed == {(MID, FACET)} and problems == []
 
 
-def test_the_site_loader_withholds_a_standing_listing(tmp_path):
+def held_data_root(tmp_path, register=True):
+    """A synthetic data root with one held listing; ``register`` adds the terms register."""
     import yaml
     from decision.cited_reader import ATTEMPTS_FILE
-    from pipeline.load import load_models
 
     from tests.test_retained_agreement import source
 
@@ -269,11 +272,99 @@ def test_the_site_loader_withholds_a_standing_listing(tmp_path):
     split = attempt()
     (root / ATTEMPTS_FILE).write_text(raw(split) + "\n")
     (root / HELD_FILE).write_text(json.dumps(listing(split), sort_keys=True) + "\n")
+    if register:
+        (root / "registry/source-terms.json").write_text("{}")
+    return root, split
+
+
+def test_the_site_loader_withholds_a_standing_listing(tmp_path, monkeypatch):
+    from pipeline.load import load_models
+
+    root, split = held_data_root(tmp_path)
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(root))
     (card_,) = load_models(root, private=True)
     assert card_.cited_facts == [] and card_.withheld_facets == (FACET,)
     (public,) = load_models(root)  # with the flag off, held.jsonl is not read at all
     assert public.withheld_facets == ()
     assert line_hash(raw(split)) == listing(split)["line"]
+
+
+def test_a_private_load_without_the_terms_register_refuses(tmp_path, monkeypatch):
+    """MODEL-669: no register is a refusal naming the variable and path, not a problem count."""
+    from pipeline.load import LoadError, load_models
+
+    root, _ = held_data_root(tmp_path, register=False)
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(root))  # an overlay root without the register
+    with pytest.raises(LoadError) as caught:
+        load_models(root, private=True)
+    assert "MODELSPEC_DATA_DIR" in str(caught.value)
+    assert str(root / "registry" / "source-terms.json") in str(caught.value)
+    assert "do not resolve" not in str(caught.value)
+    monkeypatch.delenv("MODELSPEC_DATA_DIR")
+    with pytest.raises(LoadError, match="MODELSPEC_DATA_DIR is not set"):
+        load_models(root, private=True)
+    (public,) = load_models(root)  # a public load is as before
+    assert public.withheld_facets == ()
+
+
+def test_the_private_export_refuses_without_the_register_and_passes_with_it(tmp_path, monkeypatch):
+    """MODEL-669 at the entry point: ``vendor.export_data(private=True)`` on a synthetic root."""
+    import importlib.util
+    from pathlib import Path
+
+    from decision import retention
+    from pipeline.load import LoadError
+
+    path = Path(__file__).resolve().parents[1] / "api/worker/vendor.py"
+    spec = importlib.util.spec_from_file_location("vendor_under_test", path)
+    vendor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vendor)
+
+    class Reached(Exception):
+        pass
+
+    def stop(*_a, **_k):
+        raise Reached  # past the loader: the register check passed
+
+    from decision import registry
+
+    monkeypatch.setattr(registry, "REPO_ROOT", registry.REPO_ROOT)  # restored after use_root
+    monkeypatch.setattr(registry, "REGISTRY_DIR", registry.REGISTRY_DIR)
+    monkeypatch.setattr("schema.card.ModelCard.from_yaml_file", stop)  # the step after the load
+    monkeypatch.setattr(vendor, "_show_coverage_log", lambda: None)
+    root, _ = held_data_root(tmp_path / "bare", register=False)
+    (root / "benchmarks").mkdir()
+    (root / "registry/sources.yaml").write_text("schema_version: 1\nsources: []\n")
+    monkeypatch.setattr("decision.held_list.standing", lambda *a, **k: (set(), []))
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(root))
+    with pytest.raises(LoadError, match="MODELSPEC_DATA_DIR"):
+        vendor.export_data(tmp_path / "out", root, private=True)
+    (root / "registry/source-terms.json").write_text("{}")
+    retention.cite_only_hosts.cache_clear()
+    try:
+        with pytest.raises(Reached):
+            vendor.export_data(tmp_path / "out", root, private=True)
+    finally:
+        registry.default.cache_clear()
+
+
+def test_the_snapshot_refuses_a_private_build_without_the_terms_register(tmp_path, monkeypatch):
+    from decision import retention
+    from decision.snapshot import SnapshotBuildError, _Compiler
+
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(tmp_path))
+    retention.cite_only_hosts.cache_clear()
+    held = [{"subject": MID, "facet": FACET}]
+    compiler = _Compiler.__new__(_Compiler)
+    compiler._held_listed = None
+    compiler.inputs = type("I", (), {"held": held})()
+    with pytest.raises(SnapshotBuildError, match="MODELSPEC_DATA_DIR"):
+        compiler.held_listed()
+    (tmp_path / "registry").mkdir()
+    (tmp_path / "registry/source-terms.json").write_text("{}")
+    retention.cite_only_hosts.cache_clear()
+    with pytest.raises(AttributeError):  # past the register check, on to the (stubbed) inputs
+        compiler.held_listed()
 
 
 # --- #1206: a legacy read, a refusal before any read, the fact's epoch ---------------------------
