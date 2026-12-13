@@ -88,8 +88,14 @@ class TemplatePreview:
         return f"Best now: {names}{more}{tied}"
 
 
-def build_template_previews(root: Path, as_of: date) -> list[TemplatePreview]:
-    """Use the same public template availability and leading group as Decide."""
+def build_template_previews(root: Path, as_of: date,
+                            withdrawn_on: date | None = None) -> list[TemplatePreview]:
+    """Use the same public template availability and leading group as Decide.
+
+    ``withdrawn_on`` is the build day for provider lifecycle notices (MODEL-629, MODEL-634): the
+    offerings a notice withdraws then never lead a card. Without one, today's UTC date.
+    """
+    from decision import lifecycle_notices
     from decision.contract import parse_spec
     from decision.engine import decide
     from decision.registry import load
@@ -99,7 +105,9 @@ def build_template_previews(root: Path, as_of: date) -> list[TemplatePreview]:
 
     registry = load(root / "registry", repo_root=root)
     snapshot = load_built_snapshot(
-        build_from_repo(root, premier=None, as_of=as_of, registry=registry, gate=False),
+        build_from_repo(root, premier=None, as_of=as_of, registry=registry, gate=False,
+                        prepare=lifecycle_notices.public_filter(
+                            root, withdrawn_on or lifecycle_notices.today())),
         source="template-preview build",
     )
     names = {model.model_id: model.display_name for model in load_models(root)}

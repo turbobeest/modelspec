@@ -2687,6 +2687,17 @@ def _value_issue(info: Any, kind: str, value: Any, registered: frozenset[Any] | 
             return None
         return Issue(condition, facet_id, unknown_region_reason(_clip(value), facet_id), path,
                      value=_clip(value), value_type=kind, allowed_values=None)
+    if (isinstance(value, str)
+            and getattr(getattr(info, "value_type", None), "values_from", None)
+            == "iso_3166_1_alpha_2"):
+        # A known code list, unenumerated (MODEL-663): the build keeps any stored value
+        # that is not a code out, so `us` or `USA` would gate silently to no_feasible.
+        from decision.regions import is_country_code, unknown_country_reason
+
+        if is_country_code(value):
+            return None
+        return Issue(condition, facet_id, unknown_country_reason(_clip(value), facet_id), path,
+                     value=_clip(value), value_type=kind, allowed_values=None)
     if kind in {"enum", "set"}:
         if isinstance(value, str) and (registered is None or value in registered):
             return None

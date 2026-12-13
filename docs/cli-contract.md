@@ -342,7 +342,9 @@ the exception below on 2026-10-04 at 11:21 ET, when the contract was at 2.13:
   to be accepted is a major change. Every sourced snapshot fact is checked
   against the registry when the snapshot is built, so an unregistered value
   matches no model. Offering identity facets (provider, region, tier) are the
-  one gap, and a follow-up closes it; MODEL-659 closes it for region. `=` and `in` with such a value matched nothing, `!=`
+  one gap, and a follow-up closes it; MODEL-659 closes it for region. The
+  ISO 3166-1 alpha-2 origin facets were a second gap, as the build did not
+  check their codes; MODEL-663 closes it. `=` and `in` with such a value matched nothing, `!=`
   and `not in` matched every model and so constrained nothing, and a
   non-number on a number facet raised a server error. A client that sent one
   got an answer that ignored or misread its requirement. The vocabulary always
