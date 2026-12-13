@@ -21,7 +21,7 @@ WORKER_SRC = WORKER_ROOT / "src"
 sys.path.insert(0, str(REPO_ROOT))
 
 from cli.modelspec import legacy as cli_mod  # noqa: E402
-from decision.contract import CONTRACT_VERSION  # noqa: E402
+from decision.contract import CONTRACT_VERSION, MAX_CONDITIONS  # noqa: E402
 from decision.excluded import excluded_sources  # noqa: E402
 from decision.registry import default as default_registry  # noqa: E402
 from decision.snapshot import (  # noqa: E402
@@ -415,13 +415,14 @@ def test_recovery_path_preserves_a_signed_weight_key(service, snapshot):
     assert body["error"]["recovery"][0]["path"] == 'optimize.weights["-model.weights_openness"]'
 
 
-def test_recovery_work_and_size_are_bounded_for_2000_unknown_facets(
+def test_recovery_work_and_size_are_bounded_for_many_unknown_facets(
     monkeypatch, service, snapshot,
 ):
     from unittest.mock import patch
     from decision import recovery
 
-    payload = _payload() | {"where": [{"known": f"bad_{i}"} for i in range(2000)]}
+    # As many unknown facets as the size limit admits (MODEL-661), each its own issue.
+    payload = _payload() | {"where": [{"known": f"bad_{i}"} for i in range(MAX_CONDITIONS)]}
     assert len(json.dumps(payload).encode()) < 64 * 1024
 
     def measured_hints(*args, **kwargs):
@@ -440,9 +441,9 @@ def test_recovery_work_and_size_are_bounded_for_2000_unknown_facets(
     status, body = service.decide(payload, snapshot)
     assert status == 400
     error = body["error"]
-    assert len(error["issues"]) == 2000
+    assert len(error["issues"]) == MAX_CONDITIONS
     assert len(error["recovery"]) == 5
-    assert error["recovery_omitted"] == 1995
+    assert error["recovery_omitted"] == MAX_CONDITIONS - 5
     assert [hint["path"] for hint in error["recovery"]] == [f"where[{i}]" for i in range(5)]
     assert len(json.dumps(error["recovery"]).encode()) < 8 * 1024
 
@@ -920,6 +921,31 @@ def test_worker_refuses_a_region_value_the_vocabulary_does_not_know(
     assert "allowed_values" not in issue
     assert issue["next"].endswith("?section=facets&id=offering.region")
     assert repr(value) in issue["reason"]
+
+
+@pytest.mark.parametrize("facet_id", [
+    "origin.lab_jurisdiction", "origin.base_lineage", "origin.weights_hosting"])
+def test_worker_refuses_an_origin_value_that_is_not_a_country_code(
+    entry, monkeypatch, snapshot_bytes, facet_id,  # noqa: F811
+):
+    """MODEL-663: `{us}` is refused with a hint, not answered no_feasible; `{US}` is answered."""
+    worker = _cold_worker(entry, monkeypatch, snapshot_bytes, "origin_refusal_entry")
+    response = asyncio.run(worker.fetch(_Req("/v1/decide",
+                                             _region_payload(f"{facet_id} in {{us}}"))))
+    assert response.status == 400, response.body
+    error = response.json()["error"]
+    assert error["code"] == "invalid_spec"
+    [issue] = error["issues"]
+    assert issue["field"] == facet_id
+    assert issue["path"] == "where[1]"
+    assert issue["value"] == "us"
+    assert issue["value_type"] == "set"
+    assert "allowed_values" not in issue
+    assert issue["next"].endswith(f"?section=facets&id={facet_id}")
+    assert issue["reason"].endswith("did you mean 'US'?")
+    known = asyncio.run(worker.fetch(_Req("/v1/decide",
+                                          _region_payload(f"{facet_id} in {{US}}"))))
+    assert known.status == 200, known.body
 
 
 @pytest.mark.parametrize("key", [None, "", b"", "wrong-key"])

@@ -476,8 +476,12 @@ def conditions_for(row):
     if "operators" not in row:  # a benchmark: a number of evidence
         return [f"{row['id']} >= 1", f"{row['id']} >= 1 @independent", f"{row['id']} in [1, 2]"]
     kind, values = row["value_type"], [v["value"] for v in row.get("values", [])]
+    # An unlisted placeholder must still fit the facet: a country code list takes a code
+    # (MODEL-663).
+    placeholder = ("US" if getattr(registry_facet(row["id"]).value_type, "values_from", None)
+                   == "iso_3166_1_alpha_2" else "x")
     sample = {"number": (row.get("range") or {}).get("min", 1), "date": "2026-01-01",
-              "boolean": "true"}.get(kind, (row.get("allowed_values") or values or ["x"])[0])
+              "boolean": "true"}.get(kind, (row.get("allowed_values") or values or [placeholder])[0])
     if isinstance(sample, bool):
         sample = "true" if sample else "false"
     out = []

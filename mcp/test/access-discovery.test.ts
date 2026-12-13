@@ -20,6 +20,9 @@ const toolResult = z.object({ result: z.object({
 const envelope = z.object({ status: z.number(), body: z.unknown() });
 const tool = z.object({
   name: z.string(), description: z.string(), inputSchema: z.record(z.string(), z.unknown()),
+  // MODEL-642: kept in the parse, so the card's annotations are compared with tools/list.
+  annotations: z.object({ title: z.string(), readOnlyHint: z.boolean(), openWorldHint: z.boolean() })
+    .catchall(z.unknown()),
 });
 const serverInfo = z.object({ name: z.string(), version: z.string() });
 const initializeParams = {

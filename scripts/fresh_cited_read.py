@@ -14,7 +14,12 @@ undated (MODEL-411). This tool makes the read that dates it:
   gate's own fetch (``decision.cited_change._fetch``: redirects off, every hop on a cite-only
   host, plain-ASCII hosts only); no byte is written anywhere. A redirect hop is kept only when
   it is the URL of a page the fact cites. The page must show at least ``MIN_SILENT_TEXT``
-  characters, so a script shell proves nothing;
+  characters, so a script shell proves nothing. A page whose plain fetch shows fewer (one
+  rendered by JavaScript) is rendered once through the engine's capped Firecrawl path
+  (``decision.firecrawl.FirecrawlFetcher``: its host allow-list, its team-balance floor, and
+  a one-credit allowance for the run, MODEL-664). The rendered page is held in memory only,
+  takes the same checks (every hop on a plain-ASCII cite-only host, kept only when the fact
+  cites it), and must itself show ``MIN_SILENT_TEXT`` characters; it is then the page read;
 - the spans file is JSON, ``{"quote": [...], "absent": [...]}``, with at least one quote (an
   absence alone proves no reading). Each quote (a span the operator read on the page) must
   occur in the page's shown text (not in a script or a hidden element), within one line as
@@ -25,7 +30,8 @@ undated (MODEL-411). This tool makes the read that dates it:
   the page text are ever written or printed;
 - the fact keeps its value and state. Its ``sources`` become the one reference this read
   makes, with the fields ``SourceRef`` has: ``source_id``, ``snapshot_ref`` (the sha256 of
-  the page bytes), ``cited_regions`` (the source's registered whole-page region ids),
+  the page bytes read, the rendered page's when rendered), ``cited_regions`` (the source's
+  registered whole-page region ids),
   ``retrieved_at`` (the fetch time, UTC) and ``resolved_urls`` (the redirect hops). Every
   source it cited or checked before stays in ``checked_sources``, so the rule-15 gate still
   counts it as registered;
@@ -34,6 +40,8 @@ undated (MODEL-411). This tool makes the read that dates it:
   is appended to the queue (the month's segment of ``verification/queue/events.jsonl``,
   MODEL-599) under the fact's own id (its stored
   ``id``, else ``<model_id>#<facet>``): ``collected``, then ``checked`` with outcome ``cited``.
+  The claim's collector ``method`` names the fetch: ``METHOD`` for a plain read,
+  ``RENDERED_METHOD`` for a rendered one.
   Under a lock on the queue file the claim is appended first (a failed append is cut back),
   then the card is replaced; a card that then fails to write is ``half_done``, and
   ``--finish`` writes it from the filed claim, with no new read. A card with carriage
@@ -55,7 +63,7 @@ It never changes a value (that is the rule-15 gate's work, ``scripts/cited_offer
 and it refuses a fact that carries a ``derivation`` (a cited change, a reconfirmation or an
 owner ruling keeps its own re-read path) or that the card-claim allow-list names. Without
 ``--write`` it writes nothing. The output is one JSON line: the outcome, the refusal reason,
-counts, the snapshot ref and the read time.
+counts, the fetch used (``plain`` or ``rendered``), the snapshot ref and the read time.
 """
 
 from __future__ import annotations
@@ -75,6 +83,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from decision.cited_change import (
+    MAX_HOPS,
     MIN_SILENT_TEXT,
     CitedChange,
     LookupFailed,
@@ -84,10 +93,20 @@ from decision.cited_change import (
     subject_kind,
 )
 from decision.cited_reader import normalised_text, sha256
+import httpx
+
+from decision.firecrawl import (
+    FIRECRAWL_ENDPOINT,
+    MAX_FIRECRAWL_RESPONSE_BYTES,
+    FirecrawlFetcher,
+    firecrawl_allowed,
+)
 from decision.log_segments import LogChangedError, append_planned, log_lock, read_log_bytes
 from decision.model import DETERMINISTIC, SourceRef, TargetRef, VerificationActor
+from decision.normalise import canonical_url
 from decision.page_lines import BLOCK_TAGS, SKIP_TAGS, VOID_TAGS, fold, is_hidden, page_lines
 from decision.retention import cite_only_status, using_data_dir
+from decision.sources import FetchResult
 from decision.verify import Claim, Queue, Result, verify
 from scripts.file_owner_ruling import Refused as _OwnerRefused
 from scripts.file_owner_ruling import Snapshot, _front, load_yaml, replace_fact
@@ -95,6 +114,12 @@ from scripts.refile_mixed_citations import QUEUE, event_target, event_time, writ
 
 AGENT = "fresh-cited-read"
 METHOD = "rule-14-fresh-cited-read@1"
+#: The method of a read whose plain fetch was too short, so the page was rendered (MODEL-664).
+RENDERED_METHOD = "rule-14-fresh-cited-read-rendered@1"
+#: Firecrawl credits one run may spend: one rendered read (``FirecrawlFetcher``'s own cap).
+RENDER_CREDITS = 1
+#: The plain fetch's own size limit, kept for a rendered page.
+MAX_PAGE_BYTES = 8 * 1024 * 1024
 #: The data repository's card-claim allow-list: a fact it names is held apart on purpose.
 ALLOWLIST = Path(".github/scripts/card_claim_sources_allowlist.json")
 
@@ -133,6 +158,7 @@ class Plan:
     queue_lines: bytes
     quotes: int
     absent: int
+    fetch: str = "plain"
 
 
 class _Urls:
@@ -168,6 +194,123 @@ def _plain_host_only(request: Callable[[str], tuple[int, str | None, bytes]]):
             raise ValueError("a host that is not plain ASCII is not requested")
         return request(url)
     return guarded
+
+
+def _raw_hops(content: bytes) -> int | None:
+    """The redirects a Firecrawl scrape response names, counted before any de-duplication:
+    every entry of its ``resolved_urls`` (a self-redirect, A to A, counts each time), plus
+    one when the page landed (``final_url``, else ``url``) somewhere other than the last
+    origin before it (the last redirect, else ``sourceURL``). None when the response does not
+    parse."""
+    try:
+        metadata = json.loads(content)["data"]["metadata"]
+        resolved = metadata.get("resolved_urls", [])
+        if not isinstance(resolved, list) or not all(isinstance(u, str) for u in resolved):
+            return None
+        landed = metadata.get("final_url") or metadata.get("url")
+        before = resolved[-1] if resolved else metadata.get("sourceURL")
+        landing = isinstance(landed, str) and isinstance(before, str) and landed != before
+        return len(resolved) + int(landing)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None
+
+
+class _CountHops(httpx.BaseTransport):
+    """Passes Firecrawl's requests through and, for the scrape, reads the response (decoded,
+    bounded as ``FirecrawlFetcher`` bounds it) to count its raw redirect chain, which
+    ``FirecrawlFetcher`` reports de-duplicated. The bytes stay in memory."""
+
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self.inner = inner
+        self.raw_hops: int | None = None
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        response = self.inner.handle_request(request)
+        if request.method != "POST" or str(request.url) != FIRECRAWL_ENDPOINT:
+            return response
+        self.raw_hops = None
+        content = bytearray()
+        try:
+            for chunk in response.iter_bytes():
+                content.extend(chunk)
+                if len(content) > MAX_FIRECRAWL_RESPONSE_BYTES:
+                    break  # FirecrawlFetcher refuses an oversize response
+        finally:
+            response.close()
+        if len(content) <= MAX_FIRECRAWL_RESPONSE_BYTES:
+            self.raw_hops = _raw_hops(bytes(content))
+        headers = [(k, v) for k, v in response.headers.raw
+                   if k.lower() not in {b"content-encoding", b"content-length",
+                                        b"transfer-encoding"}]
+        return httpx.Response(response.status_code, headers=headers, content=bytes(content),
+                              request=request)
+
+    def close(self) -> None:
+        self.inner.close()
+
+
+class FirecrawlRender:
+    """Rendered reads through the engine's capped path: one ``FirecrawlFetcher`` (its host
+    allow-list, its team-balance floor, an ``allowance`` of ``RENDER_CREDITS``), whose scrape
+    response's raw redirect chain is held to ``MAX_HOPS``. The page comes back in memory;
+    nothing is written. ``transport`` is for tests."""
+
+    def __init__(self, *, allowance: int = RENDER_CREDITS,
+                 transport: httpx.BaseTransport | None = None) -> None:
+        self.hops = _CountHops(transport or httpx.HTTPTransport(trust_env=False))
+        self.fetcher = FirecrawlFetcher(allowance=allowance, transport=self.hops)
+
+    def __call__(self, url: str) -> FetchResult:
+        self.hops.raw_hops = None
+        result = self.fetcher.fetch(url)
+        if result.outcome == "ok":
+            if self.hops.raw_hops is None:
+                return FetchResult("unreachable", error="redirect chain unreadable")
+            if self.hops.raw_hops > MAX_HOPS:
+                raise Refused("page_unreadable", "the rendered page took too many redirects")
+        return result
+
+
+def firecrawl_render(url: str) -> FetchResult:
+    """One rendered read, with a fresh ``FirecrawlRender`` (one credit)."""
+    return FirecrawlRender()(url)
+
+
+def _rendered(url: str, render: Callable[[str], FetchResult]) -> tuple[bytes, tuple[str, ...]]:
+    """The rendered page and its redirect hops (the requested URL left out, as the plain fetch
+    leaves it out), or ``Refused``. Every hop is checked as the plain fetch checks one, the
+    chain is held to the plain fetch's ``MAX_HOPS``, and every hop must be on the Firecrawl
+    host allow-list, as the requested URL must."""
+    try:
+        result = render(url)
+    except Refused:
+        raise
+    except Exception as error:  # noqa: BLE001  a failed render reads no page
+        raise Refused("page_too_short", "the plain page is too short and the rendered read "
+                      f"failed ({type(error).__name__})") from None
+    if result.outcome != "ok" or not result.body:
+        raise Refused("page_too_short", "the plain page is too short and the rendered read was "
+                      f"refused ({result.error or 'no page'})")
+    if len(result.body) > MAX_PAGE_BYTES:
+        raise Refused("page_unreadable", "the rendered page is over the size limit")
+    asked = {url, canonical_url(url)}
+    chain = [str(u) for u in result.resolved_urls if str(u) not in asked]
+    if len(chain) > MAX_HOPS:
+        raise Refused("page_unreadable", "the rendered page took too many redirects")
+    hops = tuple(dict.fromkeys(chain))
+    for hop in hops:
+        if not _ascii_host(hop):
+            raise Refused("page_unreadable", "a rendered redirect host is not plain ASCII")
+        status = cite_only_status(hop)
+        if status is None:
+            raise Refused("host_unreadable", "a rendered redirect target does not parse")
+        if not status:
+            raise Refused("redirect_to_retaining_host",
+                          "the rendered page redirects to a host that retains copies")
+        if not firecrawl_allowed(hop):
+            raise Refused("page_unreadable",
+                          "the rendered page redirects off the Firecrawl host allow-list")
+    return result.body, hops
 
 
 class _Visible(HTMLParser):
@@ -301,15 +444,18 @@ def _allowlisted(data_dir: Path, fact_id: str) -> bool:
 def plan(*, data_dir: str | Path, subject: str, facet: str, source_id: str,
          quotes: Sequence[str] = (), absent: Sequence[str] = (), region: str | None = None,
          request: Callable[[str], tuple[int, str | None, bytes]] = _http_once,
+         render: Callable[[str], FetchResult] = firecrawl_render,
          now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> Plan:
     """Read the page in memory and plan the filing, or raise ``Refused``. Writes nothing.
-    Host classes come from ``data_dir``'s own terms register."""
+    Host classes come from ``data_dir``'s own terms register. ``render`` is asked only when
+    the plain page shows too little text."""
     with using_data_dir(Path(data_dir)):
         return _plan(Path(data_dir), subject, facet, source_id, quotes, absent, region,
-                     request, now)
+                     request, render, now)
 
 
-def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, now) -> Plan:
+def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, render,
+          now) -> Plan:
     from decision.registry import default
 
     if subject_kind(subject) != "model":
@@ -370,8 +516,18 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
         # A hop is kept as citation metadata only when it is a page the fact already cites.
         raise Refused("redirect_not_citable", "a redirect hop is not a page the fact cites")
     shown = fold(visible_text(page))
+    how = "plain"
     if len(shown) < MIN_SILENT_TEXT:
-        raise Refused("page_too_short", "the page has too little visible text to be read")
+        # A page rendered by JavaScript: one rendered read, through the capped path (MODEL-664).
+        page, resolved = _rendered(row["url"], render)
+        read_at = now().astimezone(UTC).replace(microsecond=0)
+        if not all(url in own for url in resolved):
+            raise Refused("redirect_not_citable", "a redirect hop is not a page the fact cites")
+        shown = fold(visible_text(page))
+        if len(shown) < MIN_SILENT_TEXT:
+            raise Refused("page_too_short",
+                          "the rendered page has too little visible text to be read")
+        how = "rendered"
     lines = quote_lines(page)
     missing = sum(1 for q in checks[0] if not any(q in line for line in lines))
     if missing:
@@ -391,8 +547,9 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
     target = TargetRef(kind="fact", id=fact_id)
     claim = Claim(target=target, subject=subject, names=found.names, field=facet,
                   value=old.get("value"),
-                  collector=VerificationActor(agent=AGENT, model_family=DETERMINISTIC,
-                                              method=METHOD),
+                  collector=VerificationActor(
+                      agent=AGENT, model_family=DETERMINISTIC,
+                      method=RENDERED_METHOD if how == "rendered" else METHOD),
                   sources=(ref,), unit=facet_def.unit, label=facet_def.label,
                   state=old.get("state"))
     result = verify(claim, _Urls(found.sources), [], today=read_at.date())
@@ -410,7 +567,7 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
     _check_only_the_block(card.data.decode("utf-8"), new_text)
     lines = _queue_lines(claim, Result(target, "cited", reason=result.reason), read_at)
     return Plan(subject, facet, fact_id, ref, fact, claim, card, queue,
-                new_text.encode("utf-8"), lines, len(checks[0]), len(checks[1]))
+                new_text.encode("utf-8"), lines, len(checks[0]), len(checks[1]), how)
 
 
 def apply(result: Plan) -> Path:
@@ -487,7 +644,8 @@ def finish(*, data_dir: str | Path, subject: str, facet: str) -> Path:
                     latest = Claim.from_dict(event["claim"])
         except (KeyError, TypeError, ValueError, AttributeError):
             raise Refused("registry_lookup_failed", "the queue does not parse") from None
-        if latest is None or latest.collector.agent != AGENT or latest.collector.method != METHOD \
+        if latest is None or latest.collector.agent != AGENT \
+                or latest.collector.method not in {METHOD, RENDERED_METHOD} \
                 or len(latest.sources) != 1 or "derivation" in old \
                 or json.dumps(latest.value) != json.dumps(old.get("value")) \
                 or latest.state != old.get("state"):
@@ -532,7 +690,7 @@ class _Parser(argparse.ArgumentParser):
         self.exit(2, "fresh_cited_read: bad arguments (see --help)\n")
 
 
-def main(argv: list[str] | None = None, *, request=_http_once) -> int:
+def main(argv: list[str] | None = None, *, request=_http_once, render=firecrawl_render) -> int:
     ap = _Parser(description=__doc__.splitlines()[0])
     ap.add_argument("--data-dir", required=True, type=Path)
     ap.add_argument("--subject", required=True, help="the model id")
@@ -562,14 +720,15 @@ def main(argv: list[str] | None = None, *, request=_http_once) -> int:
         quotes, absent = read_spans(args.spans)
         planned = plan(data_dir=args.data_dir, subject=args.subject, facet=args.facet,
                        source_id=args.source, quotes=quotes, absent=absent,
-                       region=args.region, request=request)
+                       region=args.region, request=request, render=render)
         written = str(apply(planned).relative_to(args.data_dir)) if args.write else None
     except Refused as refusal:
         out.update(outcome="refused", reason=refusal.reason, detail=refusal.detail)
         print(json.dumps(out))
         return 1
     out.update(outcome="cited", fact_id=planned.fact_id, quotes_found=planned.quotes,
-               absent_checked=planned.absent, snapshot_ref=planned.ref.snapshot_ref,
+               absent_checked=planned.absent, fetch=planned.fetch,
+               snapshot_ref=planned.ref.snapshot_ref,
                retrieved_at=planned.ref.retrieved_at.isoformat(),
                resolved_urls=[str(u) for u in planned.ref.resolved_urls], written=written)
     print(json.dumps(out))

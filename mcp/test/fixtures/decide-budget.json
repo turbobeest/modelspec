@@ -20,8 +20,8 @@
     "representation": "bounded",
     "bounded_version": "2.0",
     "projects_contract": "3.0",
-    "decision_id": "dec_f5cb662ca4510b0305d2a517",
-    "snapshot": "snap_697a0215e634e5d7",
+    "decision_id": "dec_079c93153f4de938eb240720",
+    "snapshot": "snap_03f6b491ab0cb5a0",
     "signature_verified": true,
     "spec_hash": "sha256:f5c9c985f23a5bf06c3b6252825be21990d9eeebbd0470652bfff5a6572ba587",
     "explain": "none",
@@ -49,7 +49,9 @@
       ]
     },
     "pick": null,
-    "warnings": [],
+    "warnings": [
+      "cite_only_not_machine_verified"
+    ],
     "truncated": {
       "offerings": 31,
       "models": 24
@@ -94,7 +96,7 @@
             "effort": null
           }
         ],
-        "p_best": 0.23046875,
+        "p_best": 0.2155,
         "warnings": [
           "not_separable"
         ]
@@ -122,7 +124,7 @@
             "effort": null
           }
         ],
-        "p_best": 0.23046875,
+        "p_best": 0.2155,
         "warnings": [
           "not_separable"
         ]
@@ -150,7 +152,7 @@
             "effort": null
           }
         ],
-        "p_best": 0.23046875,
+        "p_best": 0.2155,
         "warnings": [
           "not_separable"
         ]
@@ -178,7 +180,7 @@
             "effort": null
           }
         ],
-        "p_best": 0.140625,
+        "p_best": 0.1258,
         "warnings": [
           "not_separable"
         ]
@@ -206,7 +208,7 @@
             "effort": null
           }
         ],
-        "p_best": 0.140625,
+        "p_best": 0.1258,
         "warnings": [
           "not_separable"
         ]
@@ -234,7 +236,7 @@
             "effort": null
           }
         ],
-        "p_best": 0.140625,
+        "p_best": 0.1258,
         "warnings": [
           "not_separable"
         ]
@@ -262,7 +264,7 @@
             "effort": null
           }
         ],
-        "p_best": 0.03515625,
+        "p_best": 0.0277,
         "warnings": [
           "not_separable"
         ]
@@ -290,7 +292,7 @@
             "effort": null
           }
         ],
-        "p_best": 0.03515625,
+        "p_best": 0.0277,
         "warnings": [
           "not_separable"
         ]
@@ -318,7 +320,7 @@
             "effort": null
           }
         ],
-        "p_best": 0.02734375,
+        "p_best": 0.0339,
         "warnings": [
           "not_separable"
         ]
@@ -346,7 +348,7 @@
             "effort": null
           }
         ],
-        "p_best": 0.02734375,
+        "p_best": 0.0339,
         "warnings": [
           "not_separable"
         ]
@@ -496,23 +498,24 @@
         "blend": 1,
         "may_qualify": 2,
         "bands": 28,
-        "answer.tie_breakers": 2
+        "answer.tie_breakers": 2,
+        "results.warnings.cite_only_not_machine_verified": 10
       },
       "note": "Projected rows are incomplete; omissions are not eliminations or absent evidence.",
       "fetch": "explanation.omitted counts records removed from this bounded answer. Resend this spec with evidence_for: anthropic/claude-opus-5-5 for one model's evidence; narrow fields or lower limit; or POST /v1/decide without fields for the complete Decision."
     },
-    "summary_for_user": "ModelSpec's answer is incomplete, so it names no pick. What is missing: software_engineering. 12 more models may qualify, but ModelSpec lacks their values for these requirements. Requirements applied: software_engineering is required. anthropic/claude-opus-5-5, anthropic/claude-sonnet-5-5, openai/gpt-6-astra, and anthropic/claude-opus-4-7 are tied; this is not a recommendation of any one of them. No model class was required, so results span every class. anthropic/claude-opus-5-5's position on software_engineering is estimated from 3 records, 2 of them proxies. anthropic/claude-sonnet-5-5's position on software_engineering is estimated from 2 records, 1 of them a proxy. ModelSpec compared only the models in its lineup; 1,328 active catalogue models are outside it. Some values are estimates, not measurements. ModelSpec checked only the stated requirements; other needs were not checked. and 2 more. Next step: ModelSpec lacks software_engineering values for some candidates, so decide by testing these 40 candidates on your own work.",
+    "summary_for_user": "ModelSpec's answer is incomplete, so it names no pick. This answer uses cited facts and benchmark scores. Cited, not machine-verified: some facts or benchmark scores retain a source URL and content hash, without a page copy. What is missing: software_engineering. 12 more models may qualify, but ModelSpec lacks their values for these requirements. Requirements applied: software_engineering is required. anthropic/claude-opus-5-5, anthropic/claude-sonnet-5-5, openai/gpt-6-astra, and anthropic/claude-opus-4-7 are tied; this is not a recommendation of any one of them. No model class was required, so results span every class. anthropic/claude-opus-5-5's position on software_engineering is estimated from 3 records, 2 of them proxies. ModelSpec compared only the models in its lineup; 1,328 active catalogue models are outside it. Some values are estimates, not measurements. ModelSpec checked only the stated requirements; other needs were not checked. and 2 more. Next step: ModelSpec lacks software_engineering values for some candidates, so decide by testing these 40 candidates on your own work.",
     "must_mention": [
+      "This answer uses cited facts and benchmark scores. Cited, not machine-verified: some facts or benchmark scores retain a source URL and content hash, without a page copy.",
       "anthropic/claude-opus-5-5, anthropic/claude-sonnet-5-5, openai/gpt-6-astra, and anthropic/claude-opus-4-7 are tied; this is not a recommendation of any one of them.",
       "No model is established as the best fit: software_engineering is unknown for deepseek/deepseek-flash, google/gemma-4-26b-a4b-it, and google/gemma-4-31b-it, and 9 more in may_qualify.",
       "No model class was required, so results span every class.",
       "anthropic/claude-opus-5-5's position on software_engineering is estimated from 3 records, 2 of them proxies.",
       "anthropic/claude-sonnet-5-5's position on software_engineering is estimated from 2 records, 1 of them a proxy.",
-      "openai/gpt-6-astra's position on software_engineering is estimated from 7 records, 5 of them proxies.",
-      "anthropic/claude-opus-4-7's position on software_engineering is estimated from 5 records, 3 of them proxies.",
       "ModelSpec compared only the models in its lineup; 1,328 active catalogue models are outside it.",
       "Some values are estimates, not measurements.",
-      "ModelSpec checked only the stated requirements; other needs were not checked."
+      "ModelSpec checked only the stated requirements; other needs were not checked.",
+      "and 2 more."
     ],
     "next_move": {
       "kind": "decide_by_testing",
@@ -542,8 +545,8 @@
     "representation": "bounded",
     "bounded_version": "2.0",
     "projects_contract": "3.0",
-    "decision_id": "dec_f5cb662ca4510b0305d2a517",
-    "snapshot": "snap_697a0215e634e5d7",
+    "decision_id": "dec_079c93153f4de938eb240720",
+    "snapshot": "snap_03f6b491ab0cb5a0",
     "signature_verified": true,
     "spec_hash": "sha256:f5c9c985f23a5bf06c3b6252825be21990d9eeebbd0470652bfff5a6572ba587",
     "explain": "none",
@@ -571,7 +574,9 @@
       ]
     },
     "pick": null,
-    "warnings": [],
+    "warnings": [
+      "cite_only_not_machine_verified"
+    ],
     "truncated": {
       "offerings": 31,
       "models": 24
@@ -669,21 +674,22 @@
       "unknown": [],
       "reasons": [],
       "warnings": [
+        "cite_only_not_machine_verified",
         "not_separable"
       ]
     },
-    "summary_for_user": "ModelSpec's answer is incomplete, so it names no pick. What is missing: software_engineering. 12 more models may qualify, but ModelSpec lacks their values for these requirements. Requirements applied: software_engineering is required. anthropic/claude-opus-5-5, anthropic/claude-sonnet-5-5, openai/gpt-6-astra, and anthropic/claude-opus-4-7 are tied; this is not a recommendation of any one of them. No model class was required, so results span every class. anthropic/claude-opus-5-5's position on software_engineering is estimated from 3 records, 2 of them proxies. anthropic/claude-sonnet-5-5's position on software_engineering is estimated from 2 records, 1 of them a proxy. ModelSpec compared only the models in its lineup; 1,328 active catalogue models are outside it. Some values are estimates, not measurements. ModelSpec checked only the stated requirements; other needs were not checked. and 2 more. Next step: ModelSpec lacks software_engineering values for some candidates, so decide by testing these 40 candidates on your own work.",
+    "summary_for_user": "ModelSpec's answer is incomplete, so it names no pick. This answer uses cited facts and benchmark scores. Cited, not machine-verified: some facts or benchmark scores retain a source URL and content hash, without a page copy. What is missing: software_engineering. 12 more models may qualify, but ModelSpec lacks their values for these requirements. Requirements applied: software_engineering is required. anthropic/claude-opus-5-5, anthropic/claude-sonnet-5-5, openai/gpt-6-astra, and anthropic/claude-opus-4-7 are tied; this is not a recommendation of any one of them. No model class was required, so results span every class. anthropic/claude-opus-5-5's position on software_engineering is estimated from 3 records, 2 of them proxies. ModelSpec compared only the models in its lineup; 1,328 active catalogue models are outside it. Some values are estimates, not measurements. ModelSpec checked only the stated requirements; other needs were not checked. and 2 more. Next step: ModelSpec lacks software_engineering values for some candidates, so decide by testing these 40 candidates on your own work.",
     "must_mention": [
+      "This answer uses cited facts and benchmark scores. Cited, not machine-verified: some facts or benchmark scores retain a source URL and content hash, without a page copy.",
       "anthropic/claude-opus-5-5, anthropic/claude-sonnet-5-5, openai/gpt-6-astra, and anthropic/claude-opus-4-7 are tied; this is not a recommendation of any one of them.",
       "No model is established as the best fit: software_engineering is unknown for deepseek/deepseek-flash, google/gemma-4-26b-a4b-it, and google/gemma-4-31b-it, and 9 more in may_qualify.",
       "No model class was required, so results span every class.",
       "anthropic/claude-opus-5-5's position on software_engineering is estimated from 3 records, 2 of them proxies.",
       "anthropic/claude-sonnet-5-5's position on software_engineering is estimated from 2 records, 1 of them a proxy.",
-      "openai/gpt-6-astra's position on software_engineering is estimated from 7 records, 5 of them proxies.",
-      "anthropic/claude-opus-4-7's position on software_engineering is estimated from 5 records, 3 of them proxies.",
       "ModelSpec compared only the models in its lineup; 1,328 active catalogue models are outside it.",
       "Some values are estimates, not measurements.",
-      "ModelSpec checked only the stated requirements; other needs were not checked."
+      "ModelSpec checked only the stated requirements; other needs were not checked.",
+      "and 2 more."
     ],
     "next_move": {
       "kind": "decide_by_testing",
@@ -730,8 +736,8 @@
     "representation": "bounded",
     "bounded_version": "2.0",
     "projects_contract": "3.0",
-    "decision_id": "dec_cb4f57a2a25a956519406ebc",
-    "snapshot": "snap_697a0215e634e5d7",
+    "decision_id": "dec_e75542dc350a28750d740a39",
+    "snapshot": "snap_03f6b491ab0cb5a0",
     "signature_verified": true,
     "spec_hash": "sha256:c8366abe7134cc3b9b60ca4e08abb0b7e3a22dbedc06a1867f14548e86f5c38b",
     "explain": "none",
@@ -767,7 +773,7 @@
       "kind": "out_of_coverage",
       "message": "The decision board cannot decide transcriber from this snapshot. Covered classes: decider (1 models), orderer (2 models), text-generator (35 models), vectoriser (6 models). Catalogue presence is not decision coverage.",
       "url": "https://modelspec.dev/api/coverage.json",
-      "snapshot": "snap_697a0215e634e5d7",
+      "snapshot": "snap_03f6b491ab0cb5a0",
       "as_of": "2026-10-02",
       "classes": [
         {
