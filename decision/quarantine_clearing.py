@@ -135,12 +135,47 @@ def later_than(verdict: Mapping[str, Any], at: datetime) -> bool:
 
 def _canonical(value: Any, facet_id: str) -> str:
     """A value in the one exact spelling every check that binds a block to its logged agreement
-    compares (MODEL-656): the proof path's ``decision.proof.value_key``, so the same JSON type
-    and the same value, with no rounding (``128000``, ``128000.0`` and ``128000.0000004`` are
-    three values), and a set member by member in any order."""
+    compares (MODEL-656): a number by its exact value, never rounded, whether JSON spells it as
+    an integer or a float, so ``128000`` and ``128000.0`` are one value and ``128000.0000004``
+    is another; a boolean never as a number (``true`` is not ``1``); a string exactly; a set
+    member by member in any order (``decision.proof.value_key`` on the number-folded value).
+
+    Why integer and float are one here, unlike on the proof path (``value_key``, which keeps its
+    own rule): the @1 readers' JSON answers keep their number type, and the @1 parser takes
+    either, so two readers that answer ``128000.0`` for a card filed as ``128000`` log an
+    agreement on the filed value. Telling the types apart would refuse that true agreement;
+    rounding would admit a card edited by a hair. The owner's ruling (J9): exact, but not by
+    type."""
     from decision.proof import value_key
 
-    return value_key(value, facet_id)
+    return value_key(_folded(value), facet_id)
+
+
+def _folded(value: Any) -> Any:
+    """``value`` with every float that is a whole number written as that integer (``128000.0``
+    as ``128000``), exactly (``float.is_integer``, then ``int``: no rounding), in lists and
+    mappings too. A boolean, a fractional or non-finite float and any other value is as given."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else value
+    if isinstance(value, list):
+        return [_folded(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _folded(item) for key, item in value.items()}
+    return value
+
+
+def proved_spellings(entry: Mapping[str, Any], facet_id: str) -> tuple[str, ...]:
+    """The values code proved on a template @2 read (``decision.proof.proved_values``: one per
+    reader whose ``proof`` is ``proved``, ``()`` for a line that does not count), each in the
+    binding checks' spelling (``_canonical``), to be compared with a value filed under @1."""
+    from decision.proof import _counted
+
+    if not _counted(entry):
+        return ()
+    return tuple(_canonical(reader.get("value"), facet_id) for reader in entry["readers"]
+                 if reader.get("proof") == "proved")
 
 
 def reader_pair(items: Any) -> frozenset[tuple[str, str, str]] | None:
@@ -238,10 +273,10 @@ def epoch_problem(entries: Sequence[Mapping[str, Any]], value: Any, facet_id: st
     no disagreement; that later attempt counts as any other.
 
     A template @2 line (``decision.proof.is_v2``) disagrees only when it proves a value that is
-    not ``value`` (``decision.proof.proved_values``, exactly), and not when a stale line among
+    not ``value`` (``proved_spellings``), and not when a stale line among
     ``entries`` names it (``decision.proof.stale_lines``, by the ``line_hash`` of the line as
     ``read_page_v2`` writes it, ``_written``)."""
-    from decision.proof import is_v2, proved_values, stale_lines
+    from decision.proof import is_v2, stale_lines
 
     want = _canonical(value, facet_id)
     stale = stale_splits(entries)
@@ -250,7 +285,7 @@ def epoch_problem(entries: Sequence[Mapping[str, Any]], value: Any, facet_id: st
         if n in stale:
             continue
         if is_v2(entry):
-            if any(v != want for v in proved_values(entry, facet_id, exact=True)) \
+            if any(v != want for v in proved_spellings(entry, facet_id)) \
                     and (not named or line_hash(_written(entry)) not in named):
                 return "a proof in the epoch is of another value"
             continue
