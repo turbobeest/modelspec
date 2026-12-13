@@ -196,20 +196,19 @@ def _plain_host_only(request: Callable[[str], tuple[int, str | None, bytes]]):
 
 def _raw_hops(content: bytes) -> int | None:
     """The redirects a Firecrawl scrape response names, counted before any de-duplication:
-    every origin of its metadata in order (``sourceURL``, ``url``, ``resolved_urls``,
-    ``final_url``), a repeat of the origin just before it dropped, less the first. None when
-    the response does not parse."""
+    every entry of its ``resolved_urls`` (a self-redirect, A to A, counts each time), plus
+    one when the page landed (``final_url``, else ``url``) somewhere other than the last
+    origin before it (the last redirect, else ``sourceURL``). None when the response does not
+    parse."""
     try:
         metadata = json.loads(content)["data"]["metadata"]
         resolved = metadata.get("resolved_urls", [])
         if not isinstance(resolved, list) or not all(isinstance(u, str) for u in resolved):
             return None
-        chain: list[str] = []
-        for origin in (metadata.get("sourceURL"), metadata.get("url"), *resolved,
-                       metadata.get("final_url")):
-            if isinstance(origin, str) and origin and (not chain or chain[-1] != origin):
-                chain.append(origin)
-        return max(len(chain) - 1, 0)
+        landed = metadata.get("final_url") or metadata.get("url")
+        before = resolved[-1] if resolved else metadata.get("sourceURL")
+        landing = isinstance(landed, str) and isinstance(before, str) and landed != before
+        return len(resolved) + int(landing)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
 

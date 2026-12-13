@@ -763,3 +763,11 @@ def test_repeated_rendered_hops_count_before_deduplication(data, firecrawl, monk
     firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": [LOOP, URL],
                                   "final_url": LOOP}
     assert run(data, request=serve({URL: SHELL}), render=firecrawl()).fetch == "rendered"
+
+
+def test_repeated_rendered_self_redirects_are_each_counted(data, firecrawl):
+    # A -> A -> A -> A -> A: four self-redirects, each one a hop.
+    firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": [URL] * 4,
+                                  "final_url": URL}
+    caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
+    assert "too many redirects" in caught.detail
