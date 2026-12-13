@@ -160,3 +160,26 @@ def test_parse_refuses_an_excluded_publisher(monkeypatch):
     monkeypatch.setattr(excluded, "PUBLISHER_NAMES", ("aistudio",))
     with pytest.raises(ln.NoticeError, match="excluded publisher"):
         ln.parse({"notices": [ROW]})
+
+
+def test_template_previews_apply_the_notices_on_the_build_day(monkeypatch):
+    """MODEL-634: a template card's "Best now" is built from the same filtered offerings."""
+    from decision import snapshot
+    from pipeline import social_cards
+
+    day = date(2026, 12, 5)
+    gone = {(n.provider, n.model) for n in ln.load(ROOT) if n.in_effect(day)}
+    assert gone
+    seen = []
+    real = snapshot.build_snapshot
+
+    def spy(inputs, **kwargs):
+        seen.append({(o["provider"], o["model"]) for o in inputs.offerings})
+        return real(inputs, **kwargs)
+
+    monkeypatch.setattr(snapshot, "build_snapshot", spy)
+    social_cards.build_template_previews(ROOT, date(2026, 9, 23), withdrawn_on=day)
+    social_cards.build_template_previews(ROOT, date(2026, 9, 23), withdrawn_on=date(2026, 11, 1))
+    filtered, unfiltered = seen
+    assert not gone & filtered
+    assert gone <= unfiltered

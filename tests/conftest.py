@@ -3,9 +3,37 @@
 from __future__ import annotations
 
 import os
+from datetime import date
 from pathlib import Path
 
 import pytest
+
+
+#: The site-build day every test sees (MODEL-634). Provider lifecycle notices
+#: (registry/lifecycle-notices.yaml) drop offerings by date, so page and sitemap
+#: counts move with the real date; the next notice takes effect on 2027-01-28.
+BUILD_DAY = date(2026, 12, 12)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _pinned_build_day():
+    """Pin the build day for lifecycle notices, for module-scoped site builds too.
+
+    ``lifecycle_notices.today`` serves the standalone builders; ``make_build`` stamps the
+    site build, whose day (``build_day``) is the one ``build_site`` hands them. Raise the
+    day only together with the counts that depend on it.
+    """
+    from dataclasses import replace
+
+    from decision import lifecycle_notices
+    from pipeline import export
+
+    make_build = export.make_build
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lifecycle_notices, "today", lambda: BUILD_DAY)
+        patch.setattr(export, "make_build", lambda *args, **kwargs: replace(
+            make_build(*args, **kwargs), built_at=f"{BUILD_DAY.isoformat()}T12:00:00+00:00"))
+        yield
 
 
 @pytest.fixture(autouse=True)
