@@ -81,6 +81,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from decision.cited_change import (
+    MAX_HOPS,
     MIN_SILENT_TEXT,
     CitedChange,
     LookupFailed,
@@ -90,7 +91,7 @@ from decision.cited_change import (
     subject_kind,
 )
 from decision.cited_reader import normalised_text, sha256
-from decision.firecrawl import FirecrawlFetcher
+from decision.firecrawl import FirecrawlFetcher, firecrawl_allowed
 from decision.log_segments import LogChangedError, append_planned, log_lock, read_log_bytes
 from decision.model import DETERMINISTIC, SourceRef, TargetRef, VerificationActor
 from decision.normalise import canonical_url
@@ -195,7 +196,9 @@ def firecrawl_render(url: str) -> FetchResult:
 
 def _rendered(url: str, render: Callable[[str], FetchResult]) -> tuple[bytes, tuple[str, ...]]:
     """The rendered page and its redirect hops (the requested URL left out, as the plain fetch
-    leaves it out), or ``Refused``. Every hop is checked as the plain fetch checks one."""
+    leaves it out), or ``Refused``. Every hop is checked as the plain fetch checks one, the
+    chain is held to the plain fetch's ``MAX_HOPS``, and every hop must be on the Firecrawl
+    host allow-list, as the requested URL must."""
     try:
         result = render(url)
     except Exception as error:  # noqa: BLE001  a failed render reads no page
@@ -207,7 +210,10 @@ def _rendered(url: str, render: Callable[[str], FetchResult]) -> tuple[bytes, tu
     if len(result.body) > MAX_PAGE_BYTES:
         raise Refused("page_unreadable", "the rendered page is over the size limit")
     asked = {url, canonical_url(url)}
-    hops = tuple(dict.fromkeys(str(u) for u in result.resolved_urls if str(u) not in asked))
+    chain = [str(u) for u in result.resolved_urls if str(u) not in asked]
+    if len(chain) > MAX_HOPS:
+        raise Refused("page_unreadable", "the rendered page took too many redirects")
+    hops = tuple(dict.fromkeys(chain))
     for hop in hops:
         if not _ascii_host(hop):
             raise Refused("page_unreadable", "a rendered redirect host is not plain ASCII")
@@ -217,6 +223,9 @@ def _rendered(url: str, render: Callable[[str], FetchResult]) -> tuple[bytes, tu
         if not status:
             raise Refused("redirect_to_retaining_host",
                           "the rendered page redirects to a host that retains copies")
+        if not firecrawl_allowed(hop):
+            raise Refused("page_unreadable",
+                          "the rendered page redirects off the Firecrawl host allow-list")
     return result.body, hops
 
 

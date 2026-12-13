@@ -705,8 +705,47 @@ def test_the_default_render_is_firecrawl_with_its_host_list(data, monkeypatch):
     assert "host is not allowed" in caught.detail
 
 
-def test_a_rendered_redirect_is_checked_as_a_plain_one(data, firecrawl):
+def test_a_rendered_redirect_is_checked_as_a_plain_one(data, firecrawl, monkeypatch):
+    from decision import firecrawl as fc
+
     firecrawl.pages["origins"] = {"sourceURL": URL, "final_url": KEEP}
     refused(data, "redirect_to_retaining_host", request=serve({URL: SHELL}), render=firecrawl())
+    # On the allow-list but not cited by the fact: not kept, as on the plain path.
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS",
+                        frozenset({"terms.cite.example", "other.cite.example"}))
     firecrawl.pages["origins"] = {"sourceURL": URL, "final_url": LOOP}
     refused(data, "redirect_not_citable", request=serve({URL: SHELL}), render=firecrawl())
+
+
+def test_a_rendered_redirect_off_the_allow_list_is_refused(data, firecrawl):
+    # LOOP is cite-only and cited by the fact, but its host is not on the allow-list.
+    data.facts[1]["sources"].append(ref("moved", "5"))
+    data.write()
+    firecrawl.pages["origins"] = {"sourceURL": URL, "final_url": LOOP}
+    caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
+    assert "allow-list" in caught.detail
+
+
+def test_an_allowed_rendered_redirect_is_read_and_recorded(data, firecrawl, monkeypatch):
+    from decision import firecrawl as fc
+
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS",
+                        frozenset({"terms.cite.example", "other.cite.example"}))
+    data.facts[1]["sources"].append(ref("moved", "5"))
+    data.write()
+    firecrawl.pages["origins"] = {"sourceURL": URL, "final_url": LOOP}
+    tool.apply(planned := run(data, request=serve({URL: SHELL}), render=firecrawl()))
+    assert planned.fetch == "rendered"
+    assert data.fact()["sources"][0]["resolved_urls"] == [LOOP]
+
+
+def test_a_rendered_chain_longer_than_the_plain_limit_is_refused(data, firecrawl, monkeypatch):
+    from decision import firecrawl as fc
+    from decision.cited_change import MAX_HOPS
+
+    hops = [f"https://terms.cite.example/hop-{i}" for i in range(MAX_HOPS + 1)]
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS", frozenset({"terms.cite.example"}))
+    firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": hops[:-1],
+                                  "final_url": hops[-1]}
+    caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
+    assert "too many redirects" in caught.detail
