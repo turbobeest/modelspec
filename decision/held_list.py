@@ -97,10 +97,10 @@ def _at(value: Any) -> datetime | None:
 def _spelled(attempt: Mapping[str, Any], value: Any, facet: str) -> str:
     """A value of an attempt line in the spelling its comparisons read: ``proof.value_key`` for a
     template @2 line (``proof.is_v2``), ``cited_reader.canonical`` for any other."""
+    from decision.cited_reader import canonical
     from decision.proof import is_v2, value_key
-    from decision.quarantine_clearing import _canonical
 
-    return value_key(value, facet) if is_v2(attempt) else _canonical(value, facet)
+    return value_key(value, facet) if is_v2(attempt) else canonical(value, facet)
 
 
 def entry_problem(entry: Mapping[str, Any], *, fact: Mapping[str, Any] | None, log: Any,

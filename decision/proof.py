@@ -2771,8 +2771,10 @@ def value_key(value: JsonValue, facet_id: str) -> str:
     """A template @2 value in one exact spelling, the key every comparison of two @2 values
     reads: its JSON spelling, so its type and every member alike (``128000``, ``128000.0`` and
     ``"128000"`` are three values), with no rounding; a set fact's list of members as the
-    unordered set of their exact spellings. ``cited_reader.canonical`` stays the spelling of
-    every @1 comparison, and of an @2 value against a value filed under @1."""
+    unordered set of their exact spellings. Every check that binds an @1 block to its logged
+    agreement compares by it too (MODEL-656, ``quarantine_clearing._canonical``);
+    ``cited_reader.canonical`` stays the spelling of an @2 value re-read against a value filed
+    under @1."""
     import json
 
     def spelled(item: object) -> str:
@@ -2849,9 +2851,10 @@ def _counted(entry: Mapping[str, Any]) -> bool:
 def proved_values(entry: Mapping[str, Any], facet_id: str, *, exact: bool = False
                   ) -> tuple[str, ...]:
     """The values code proved on a template @2 read, one per reader whose ``proof`` is
-    ``proved``, each spelled by ``cited_reader.canonical`` (to be compared with a value filed
-    under template @1), or with ``exact`` by ``value_key`` (to be compared with another @2
-    value). ``()`` for a line that does not count toward a conflict (``_counted``)."""
+    ``proved``, each spelled by ``cited_reader.canonical``, or with ``exact`` by ``value_key``
+    (to be compared with another @2 value, or by a check that binds an @1 block to its logged
+    agreement, MODEL-656). ``()`` for a line that does not count toward a conflict
+    (``_counted``)."""
     from decision.cited_reader import canonical
 
     if not _counted(entry):

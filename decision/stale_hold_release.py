@@ -159,9 +159,9 @@ def since_problem(log: Any, subject: str, facet: str, day: date, value: Any,
 
     Of the template @2 lines (``decision.proof.is_v2``), taken epoch by epoch, two proved values
     that differ, in one line or across lines and pages (``decision.proof.conflict``), are a
-    conflict, and a value proved other than ``value`` (``decision.proof.proved_values``) is a
-    disagreement; a line a stale line of its epoch names (``decision.proof.stale_lines``) proves
-    nothing. A line's ``outcome`` label alone counts for nothing."""
+    conflict, and a value proved other than ``value`` (``decision.proof.proved_values``, exactly)
+    is a disagreement; a line a stale line of its epoch names (``decision.proof.stale_lines``)
+    proves nothing. A line's ``outcome`` label alone counts for nothing."""
     import json
 
     from decision.proof import conflict, is_v2, proved_values, stale_lines
@@ -190,7 +190,8 @@ def since_problem(log: Any, subject: str, facet: str, day: date, value: Any,
         named = stale_lines(in_epoch)
         for raw, entry in pairs:
             if line_hash(raw) not in named and any(v != want
-                                                   for v in proved_values(entry, facet)):
+                                                   for v in proved_values(entry, facet,
+                                                                          exact=True)):
                 return "a proof since the verdict is of another value"
     entries = [entry for entry in entries if not is_v2(entry)]
     # A split is set aside only by a later re-read that agreed on the released value: an agreed

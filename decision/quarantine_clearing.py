@@ -134,9 +134,13 @@ def later_than(verdict: Mapping[str, Any], at: datetime) -> bool:
 
 
 def _canonical(value: Any, facet_id: str) -> str:
-    from decision.cited_reader import canonical
+    """A value in the one exact spelling every check that binds a block to its logged agreement
+    compares (MODEL-656): the proof path's ``decision.proof.value_key``, so the same JSON type
+    and the same value, with no rounding (``128000``, ``128000.0`` and ``128000.0000004`` are
+    three values), and a set member by member in any order."""
+    from decision.proof import value_key
 
-    return canonical(value, facet_id)
+    return value_key(value, facet_id)
 
 
 def reader_pair(items: Any) -> frozenset[tuple[str, str, str]] | None:
@@ -234,7 +238,7 @@ def epoch_problem(entries: Sequence[Mapping[str, Any]], value: Any, facet_id: st
     no disagreement; that later attempt counts as any other.
 
     A template @2 line (``decision.proof.is_v2``) disagrees only when it proves a value that is
-    not ``value`` (``decision.proof.proved_values``), and not when a stale line among
+    not ``value`` (``decision.proof.proved_values``, exactly), and not when a stale line among
     ``entries`` names it (``decision.proof.stale_lines``, by the ``line_hash`` of the line as
     ``read_page_v2`` writes it, ``_written``)."""
     from decision.proof import is_v2, proved_values, stale_lines
@@ -246,7 +250,7 @@ def epoch_problem(entries: Sequence[Mapping[str, Any]], value: Any, facet_id: st
         if n in stale:
             continue
         if is_v2(entry):
-            if any(v != want for v in proved_values(entry, facet_id)) \
+            if any(v != want for v in proved_values(entry, facet_id, exact=True)) \
                     and (not named or line_hash(_written(entry)) not in named):
                 return "a proof in the epoch is of another value"
             continue
