@@ -1308,7 +1308,12 @@ Later `lexicographic` steps place such a model last on that step, and `pareto`
 places it worst on that dimension. A `weights` term on such a fact contributes
 0 for either direction: the row keeps a real score, with no
 `missing_objective_value` warning. A row that has no value stays out of the
-term's min–max range. When no feasible row has a value, `normalisation` reads
+term's min–max range. The range of every term is taken over the ranked rows
+only: a row in `may_qualify` for a missing objective value, or one the
+objective removed, sets no term's range, even where it has a value for that
+term. So a condition that every ranked row meets and that removes no ranked
+row changes no score and no order (MODEL-658). When no ranked row has a value
+for a term, its range is every feasible row's value, as before. When no feasible row has a value, `normalisation` reads
 `feasible min-max; {direction}; no feasible candidate has a value, so there is no range`.
 
 **Contributions and preferences.** A contribution on a fact that does not
