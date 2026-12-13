@@ -561,12 +561,31 @@ full tracebacks. Site filtering only moves graph assets and removes bulk
 routes. It never rewrites file contents; discovery links change at their source,
 and policy JSON and neutrality strings remain intact.
 
-`rank-api.yml` schedules an enabled main deployment every six hours, at minute
-17. Each scheduled deployment checks out the latest modelspec-data revision.
-Private writer merges therefore reach production within six hours without
-publishing a bundle artifact. Jamie must leave scheduled Actions enabled in
-this repository and configure `MODELSPEC_DATA_TOKEN`; no dispatch token is
-needed in the private writers under `.github/private-writers/`.
+`rank-api.yml` deploys an enabled main build on a `repository_dispatch` of
+type `data-merged` (MODEL-690), and on its six-hour cron at minute 17 as the
+safety net. Each such deployment checks out the latest modelspec-data
+revision, so a private merge reaches production within minutes, without
+publishing a bundle artifact. The dispatch comes from
+`.github/private-writers/notify-engine-deploy.yml` on every push to the private
+main that touches more than `.engine-pin`, `.github/` or the README. It sends
+the event type alone: no payload, so no private SHA or path reaches a public
+run, and `rank-api.yml` reads none. The event joins the same concurrency group
+as push and the cron, so a burst of merges coalesces into one running and one
+pending deploy and never cancels one. Jamie must leave scheduled Actions
+enabled in this repository, configure `MODELSPEC_DATA_TOKEN`, and store a
+fine-grained token scoped to `turbobeest/modelspec` as
+`MODELSPEC_ENGINE_DISPATCH_TOKEN` in the private repository. Without that
+token the notifier fails loudly and the cron still ships the data within six
+hours.
+
+The writers compose the engine and the data one way: the verified engine
+checkout, with the `DATA_PATHS` symlinked in from the data checkout and only
+the engine on the import path (MODEL-363). `scripts/prepare_data_writer.py`
+copies engine code into the data checkout instead, and only the recall check
+and local writer checkouts use it; `tests/test_writer_isolation.py` refuses it
+in a writer. The two split the tree by the same `is_data_path` rule and keep
+the same scratch files out of a pull request, and `tests/test_ci_workflows.py`
+holds them equal (MODEL-690).
 
 The sentinel tests inject a non-retired private model into the premier lineup
 with a unique price and score, complete admitted facts and verification records. They crawl full, holding and live outputs, decompress gzip files, and

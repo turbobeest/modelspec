@@ -1,0 +1,153 @@
+# The official lab X accounts Grok Bot 1 watches (MODEL-697). See docs/grok-bot-signals.md.
+#
+# Rules every entry obeys; release_signals/watchlist.py refuses a file that breaks one, and
+# tests/test_grok_bot_watchlist.py runs it on every pull request:
+# - A lab's own account only. No reporters, leakers, aggregators, benchmark or leaderboard
+#   publishers, model platforms, product bots, or anyone's personal account.
+# - The excluded publishers in decision/excluded.py are never here (S1).
+# - `official_page` is a page the lab itself publishes (its site, or its own GitHub or Hugging
+#   Face organisation) that links this account. It was read on `verified`. Never an X URL.
+#   `python -m release_signals.watchlist verify` reads every page again.
+# - `lab` is a provider the release watcher already names in registry/release-watch.yaml,
+#   so the pipeline's identity step can place what the account announces.
+# - `names` are the ways a signal may spell that lab. A post from a listed account whose
+#   stated provider is not one of them is still processed, in the standard lane.
+# - An X post is a trigger, never evidence (A6). Nothing in this file reaches a card,
+#   an offering, a source registry or an evidence row.
+#
+# Bump `revision` with every change to the list.
+schema_version: 1
+revision: 2026-12-13
+
+labs:
+# ── frontier labs (closed weights) ──────────────────────────────────────────
+- lab: openai
+  tier: frontier
+  names: [OpenAI]
+  accounts:
+  - {handle: OpenAI, official_page: 'https://openai.com/', verified: 2026-12-13}
+- lab: anthropic
+  tier: frontier
+  names: [Anthropic]
+  accounts:
+  - {handle: AnthropicAI, official_page: 'https://www.anthropic.com/', verified: 2026-12-13}
+- lab: google
+  tier: frontier
+  names: [Google, Google DeepMind, DeepMind, Google AI]
+  accounts:
+  - {handle: GoogleDeepMind, official_page: 'https://deepmind.google/about/', verified: 2026-12-13}
+  - {handle: GoogleAI, official_page: 'https://ai.google.dev/', verified: 2026-12-13}
+- lab: xai
+  tier: frontier
+  names: [xAI, X.AI, SpaceXSI]
+  accounts:
+  - {handle: SpaceXSI, official_page: 'https://github.com/xai-org', verified: 2026-12-13}
+- lab: thinkingmachines
+  tier: frontier
+  names: [Thinking Machines, Thinking Machines Lab]
+  accounts:
+  - {handle: thinkymachines, official_page: 'https://thinkingmachines.ai/', verified: 2026-12-13}
+- lab: reka
+  tier: frontier
+  names: [Reka, Reka AI]
+  accounts:
+  - {handle: RekaAILabs, official_page: 'https://reka.ai/', verified: 2026-12-13}
+- lab: inception
+  tier: frontier
+  names: [Inception, Inception Labs]
+  accounts:
+  - {handle: _inception_ai, official_page: 'https://www.inceptionlabs.ai/', verified: 2026-12-13}
+
+# ── open-weight labs ────────────────────────────────────────────────────────
+- lab: meta
+  tier: open-weight
+  names: [Meta, Meta AI]
+  accounts:
+  - {handle: AIatMeta, official_page: 'https://www.llama.com/', verified: 2026-12-13}
+- lab: mistral
+  tier: open-weight
+  names: [Mistral, Mistral AI]
+  accounts:
+  - {handle: MistralAI, official_page: 'https://mistral.ai/', verified: 2026-12-13}
+- lab: deepseek
+  tier: open-weight
+  names: [DeepSeek, DeepSeek AI]
+  accounts:
+  - {handle: deepseek_ai, official_page: 'https://www.deepseek.com/', verified: 2026-12-13}
+- lab: Alibaba / Qwen Team
+  tier: open-weight
+  names: [Qwen, Alibaba, Alibaba Qwen, Alibaba Cloud]
+  accounts:
+  - {handle: Alibaba_Qwen, official_page: 'https://huggingface.co/Qwen', verified: 2026-12-13}
+- lab: moonshot
+  tier: open-weight
+  names: [Moonshot AI, Moonshot, Kimi]
+  accounts:
+  - {handle: Kimi_Moonshot, official_page: 'https://www.moonshot.ai/', verified: 2026-12-13}
+- lab: zhipu
+  tier: open-weight
+  names: [Z.ai, Zhipu AI, Zhipu]
+  accounts:
+  - {handle: Zai_org, official_page: 'https://github.com/zai-org', verified: 2026-12-13}
+- lab: minimax
+  tier: open-weight
+  names: [MiniMax]
+  accounts:
+  - {handle: MiniMax_AI, official_page: 'https://www.minimax.io/', verified: 2026-12-13}
+- lab: stepfun
+  tier: open-weight
+  names: [StepFun]
+  accounts:
+  - {handle: StepFun_ai, official_page: 'https://stepfun.ai/', verified: 2026-12-13}
+- lab: xiaomi
+  tier: open-weight
+  names: [Xiaomi, Xiaomi MiMo]
+  accounts:
+  - {handle: XiaomiMiMo, official_page: 'https://github.com/XiaomiMiMo', verified: 2026-12-13}
+- lab: cohere
+  tier: open-weight
+  names: [Cohere]
+  accounts:
+  - {handle: cohere, official_page: 'https://cohere.com/', verified: 2026-12-13}
+- lab: nvidia
+  tier: open-weight
+  names: [NVIDIA]
+  accounts:
+  - handle: NVIDIAAI
+    official_page: 'https://www.nvidia.com/en-us/ai-data-science/foundation-models/nemotron/'
+    verified: 2026-12-13
+- lab: allen-ai
+  tier: open-weight
+  names: [Ai2, Allen AI, Allen Institute for AI]
+  accounts:
+  - {handle: allen_ai, official_page: 'https://allenai.org/', verified: 2026-12-13}
+- lab: liquid
+  tier: open-weight
+  names: [Liquid AI, Liquid]
+  accounts:
+  - {handle: liquidai, official_page: 'https://www.liquid.ai/', verified: 2026-12-13}
+- lab: black-forest-labs
+  tier: open-weight
+  names: [Black Forest Labs, BFL]
+  accounts:
+  - {handle: bfl_ai, official_page: 'https://bfl.ai/', verified: 2026-12-13}
+- lab: stability
+  tier: open-weight
+  names: [Stability AI, Stability]
+  accounts:
+  - {handle: StabilityAI, official_page: 'https://stability.ai/', verified: 2026-12-13}
+- lab: ai21
+  tier: open-weight
+  names: [AI21, AI21 Labs]
+  accounts:
+  - {handle: AI21Labs, official_page: 'https://docs.ai21.com/', verified: 2026-12-13}
+- lab: nous-research
+  tier: open-weight
+  names: [Nous Research, Nous]
+  accounts:
+  - {handle: NousResearch, official_page: 'https://nousresearch.com/', verified: 2026-12-13}
+- lab: upstage
+  tier: open-weight
+  names: [Upstage]
+  accounts:
+  - {handle: upstageai, official_page: 'https://www.upstage.ai/', verified: 2026-12-13}

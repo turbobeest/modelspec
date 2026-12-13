@@ -53,6 +53,9 @@ HEX40 = re.compile(r"^[0-9a-fA-F]{40}$")
 CONFIRM = "Confirm the engine checkout is the verified pin"
 DOWNGRADE = "Refuse an engine pin older than the base branch pin"
 DESCEND = "Refuse an engine pin that does not descend from the default branch pin"
+#: MODEL-690: writers that run no code at all, so there is no engine to pin. Each is exempt
+#: only while ``_runs_no_code`` holds for it; the file name alone exempts nothing.
+NO_CODE_WRITERS = frozenset({"notify-engine-deploy.yml"})
 
 
 class LocalEngine(NamedTuple):
@@ -101,6 +104,17 @@ def _index(steps: list[dict], predicate) -> int:
 def _pin_step(name: str = NAMES[0]) -> dict:
     steps = _engine_job(_document(name))["steps"]
     return steps[_index(steps, lambda step: step.get("id") == "engine_pin")]
+
+
+def _runs_no_code(document: dict) -> bool:
+    """No action of any kind (so no checkout of either repository) and no Python anywhere."""
+    for job in (document.get("jobs") or {}).values():
+        if "uses" in job:
+            return False
+        for step in job.get("steps") or []:
+            if "uses" in step or re.search(r"\bpython3?\b|\bpip3?\b", str(step.get("run", ""))):
+                return False
+    return True
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -217,6 +231,8 @@ def test_the_engine_pin_step_is_identical_in_every_writer() -> None:
 )
 def test_every_discovered_writer_checks_out_the_verified_engine_pin(path: Path) -> None:
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if path.name in NO_CODE_WRITERS and _runs_no_code(document):
+        return
     producers = (_pin_step("recall-private"), _pin_step("release-coverage"))
     engine_checkouts = 0
     for job_name, job in document["jobs"].items():
@@ -945,3 +961,28 @@ def test_model_week_completes_main_history_without_moving_the_pin(
         assert _git(engine, "rev-parse", "--is-shallow-repository") == "false"
         assert _git(engine, "rev-parse", "refs/remotes/origin/main") == local_engine.tip
         assert _git(engine, "rev-list", "--count", "refs/remotes/origin/main") == "3"
+
+
+@pytest.mark.parametrize("change", ["none", "filename", "checkout", "python", "job-uses"])
+def test_the_engine_deploy_notifier_is_exempt_only_while_it_runs_no_code(
+    tmp_path: Path, change: str,
+) -> None:
+    """MODEL-690: the data-merge notifier sends one API call and checks out nothing."""
+    name = "notify-engine-deploy.yml"
+    document = _document("notify-engine-deploy")
+    steps = document["jobs"]["dispatch"]["steps"]
+    if change == "filename":
+        name = "another-writer.yml"
+    elif change == "checkout":
+        steps.insert(0, {"uses": "actions/checkout@v4", "with": {"path": "data"}})
+    elif change == "python":
+        steps.append({"name": "Run something", "run": "python -I -m scripts.anything"})
+    elif change == "job-uses":
+        document["jobs"]["reuse"] = {"uses": "turbobeest/modelspec/.github/workflows/x.yml@main"}
+    path = tmp_path / name
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    if change == "none":
+        test_every_discovered_writer_checks_out_the_verified_engine_pin(path)
+    else:
+        with pytest.raises(AssertionError):
+            test_every_discovered_writer_checks_out_the_verified_engine_pin(path)

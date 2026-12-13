@@ -49,6 +49,7 @@ from release_signals.watch import (  # noqa: E402
     run_all,
     write_baseline,
 )
+from release_signals.watchlist import dispatch  # noqa: E402
 from scripts.release_watch_filter import (  # noqa: E402
     canonical_signal_id,
     compare_card_additions,
@@ -231,6 +232,9 @@ def report(runs: Sequence[SourceRun], signals: Sequence[ReleaseSignal],
             for run in runs
         ],
         "discoveries": [signal.to_dict() for signal in signals],
+        # MODEL-697: routing metadata only. Every watcher discovery is the standard lane.
+        "dispatch": [{"signal_id": signal.signal_id, **dispatch(signal).to_dict()}
+                     for signal in signals],
         "posted": list(posted) if posted is not None else None,
         **({key: filtered[key] for key in ("groups", "rejected", "observations")}
            if filtered is not None else {}),

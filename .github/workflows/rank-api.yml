@@ -14,12 +14,24 @@ name: Rank API
 # isolated staging environment to workers.dev. PR runs reach neither job nor
 # their secrets.
 # This is not a required check; `Run pytest` and `Build both sites` are.
+#
+# MODEL-690: a merge to modelspec-data main sends `repository_dispatch`
+# `data-merged` (.github/private-writers/notify-engine-deploy.yml), so the
+# Worker redeploys with the fresh private data within minutes instead of at the
+# next six-hour cron. The event runs on the default branch, joins the same
+# concurrency group as push and schedule (a burst of merges coalesces into one
+# running and one pending deploy, never a cancelled one), and deploys only when
+# DATA_SPLIT_ENABLED is true, exactly like the cron. The cron stays as the
+# safety net. Nothing reads `github.event.client_payload`: the sender is
+# trusted to say "data changed" and nothing else.
 
 on:
   pull_request: {}
   push:
     branches: [main]
   workflow_dispatch: {}
+  repository_dispatch:
+    types: [data-merged]
   schedule:
     - cron: "17 */6 * * *"
 
@@ -108,7 +120,7 @@ jobs:
           fi
           NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs "$RUNNER_TEMP/memory-bundle" --successor --limit-mib 115 "${successor_baseline[@]}" --output "$RUNNER_TEMP/memory-pr-successor.json"
   bundle:
-    if: github.event_name != 'schedule' || vars.DATA_SPLIT_ENABLED == 'true'
+    if: (github.event_name != 'schedule' && github.event_name != 'repository_dispatch') || vars.DATA_SPLIT_ENABLED == 'true'
     name: Rank Worker bundle
     runs-on: ubuntu-latest
     steps:
@@ -243,7 +255,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Require the private checkout credential
-        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'repository_dispatch')
         env:
           DATA_TOKEN: ${{ secrets.MODELSPEC_DATA_TOKEN }}
         run: test -n "$DATA_TOKEN"
@@ -253,7 +265,7 @@ jobs:
       # the output. No shared composite action exists; the deploy job repeats this.
       # A non-zero fetch fails the step (set -euo pipefail), before any deploy.
       - name: Read the private data
-        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'repository_dispatch')
         env:
           DATA_TOKEN: ${{ secrets.MODELSPEC_DATA_TOKEN }}
           GIT_TERMINAL_PROMPT: "0"
@@ -339,7 +351,7 @@ jobs:
     # privileged: deploys the production Worker (MODEL-584, tests/test_runner_routing.py)
     name: Deploy the rank Worker
     needs: bundle
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || vars.DATA_SPLIT_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || vars.DATA_SPLIT_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'repository_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     permissions:
@@ -358,7 +370,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Require the private checkout credential
-        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'repository_dispatch')
         env:
           DATA_TOKEN: ${{ secrets.MODELSPEC_DATA_TOKEN }}
         run: test -n "$DATA_TOKEN"
@@ -368,7 +380,7 @@ jobs:
       # the output. No shared composite action exists; deploy-staging repeats this.
       # A non-zero fetch fails the step (set -euo pipefail), before any deploy.
       - name: Read the private data
-        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'repository_dispatch')
         env:
           DATA_TOKEN: ${{ secrets.MODELSPEC_DATA_TOKEN }}
           GIT_TERMINAL_PROMPT: "0"

@@ -802,6 +802,12 @@ def test_closed_unmerged_new_card_pr_stops_before_redrafting(tmp_path: Path) -> 
         "recheck_due": "2026-09-27",
         "pr_url": pr_url,
         "reason": "the original new-model PR was closed without merge",
+        # MODEL-697: @acme is not on the official lab watchlist.
+        "dispatch": {
+            "channel": "grok-bot", "lane": "standard", "lab": None, "account": None,
+            "reason": "the post is not from an account on the official lab watchlist",
+            "trigger_only": True,
+        },
     }
     assert not (tmp_path / "models" / "acme" / "orbit-2.md").exists()
 
