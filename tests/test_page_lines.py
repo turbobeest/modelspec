@@ -240,3 +240,19 @@ def test_the_fresh_read_and_page_lines_read_a_page_alike() -> None:
         shown = fold(fresh_cited_read.visible_text(raw))
         assert shown == " ".join(lines), body
         assert all(line in shown for line in lines), body
+
+
+def test_the_fresh_read_takes_a_quote_where_the_proof_check_does_on_a_long_page() -> None:
+    # MODEL-655: the read looks for a quote in the proof check's own lines, cut where the
+    # reader's text is cut, so a page longer than the cut is read alike
+    from decision import proof
+
+    lines = "".join(f"<p>Line {n}: Context window 128,000 tokens.</p>" for n in range(4000))
+    raw = _page(lines + "<table><tr><td>Context window</td><td>128,000</td></tr></table>")
+    parsed = page_lines(raw)
+    assert parsed.truncated
+    taken = fresh_cited_read.quote_lines(raw)
+    assert taken == proof.shown_lines(parsed) and taken[-1] == ""
+    for body in SAME_PAGES:
+        assert fresh_cited_read.quote_lines(_page(body)) == proof.shown_lines(
+            page_lines(_page(body))), body

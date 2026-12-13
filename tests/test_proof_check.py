@@ -2771,3 +2771,133 @@ def test_a_line_that_names_the_model_many_times_is_checked_in_bounded_time() -> 
         took, got = _timed(ans(quote), page(body), ctx())
         assert took < 1, (quote, took)
         assert outcome(got) == expected, quote
+
+
+# The readings as they were written before MODEL-655 made them linear, word for word: the
+# check must place every name, and read every place, as they did.
+
+
+def _hits_before(folded: str, model: Context) -> list[tuple[int, int, str]]:
+    from decision.verify import name_matches
+
+    ranked = sorted([(n, True) for n in model.names] + [(n, False) for n in model.others],
+                    key=lambda pair: (-len(pair[0]), not pair[1]))
+    hits: list[tuple[int, int, str]] = []
+    for name, is_own in ranked:
+        for match in name_matches(folded, name):
+            if not any(left < match.end() and match.start() < right for left, right, _ in hits):
+                tagged = is_own and re.search(r"[^\W_][:@]$", folded[:match.start()]) is not None
+                hits.append((match.start(), match.end(),
+                             "joined" if tagged else "own" if is_own else "other"))
+    for name, is_own in ranked:
+        pattern = r"[-_.\s]+".join(re.escape(part) for part in proof._segments(name))
+        if not pattern:
+            continue
+        for match in re.finditer(pattern, folded, re.I):
+            start, end = match.span()
+            if any(left <= start and end <= right for left, right, _ in hits):
+                continue
+            if not is_own and folded[end - 1:end].isalpha() and folded[end:end + 1].isalpha():
+                continue
+            whole_right = re.match(r"[\w-]|\.\w", folded[end:]) is None
+            before = folded[start - 1:start]
+            if whole_right and re.match(r"[\w./-]", before) is None:
+                continue
+            copy = is_own and whole_right and before == "/"
+            hits.append((start, end, "copy" if copy else "other"))
+    return hits
+
+
+def _unlisted_before(text: str, model: Context) -> bool:
+    raw = text.translate(proof._DASHES)
+    hits = _hits_before(raw, model)
+    for m in proof._NAME_LIKE.finditer(raw):
+        word = m[1]
+        if not word[0].isupper() or word.casefold() in proof._NO_NAMES \
+                or re.fullmatch(proof._MONTH, word, re.I) is not None \
+                or re.match(rf"\s+(?:{proof._MONTH})\.?(?![^\W\d_])", raw[m.end():], re.I):
+            continue
+        if not any(left < m.end() and m.start() < right for left, right, _ in hits):
+            return True
+    return False
+
+
+def _contrasted_before(before: str) -> bool:
+    words = re.findall(r"\w+", before)
+    for phrase in proof.CONTRAST_WORDS:
+        parts = phrase.split()
+        for i in range(max(0, len(words) - 3 - len(parts) + 1), len(words) - len(parts) + 1):
+            if words[i:i + len(parts)] == parts and i + len(parts) > len(words) - 3:
+                return True
+    return False
+
+
+def _begins_lower_before(text: str, folded: str, at: int) -> bool:
+    cased = re.sub(r"\s+", " ", text).strip()
+    widths = [len(char.casefold()) for char in cased]
+    if sum(widths) != len(folded):
+        return False
+    for char, width in zip(cased, widths):
+        if at < width:
+            return at == 0 and char.islower()
+        at -= width
+    return False
+
+
+def _naming_before(text: str, model: Context, after) -> tuple[bool, bool, bool]:
+    folded = fold(text)
+    markers = proof._markers(model)
+    own = other = contrast = False
+    hits = [(left, right, kind == "own") for left, right, kind in _hits_before(folded, model)]
+    ours = frozenset((left, right) for left, right, is_own in hits if is_own)
+    for left, right, is_own in hits:
+        if not is_own or proof._runs_on(folded[right:], markers):
+            other = True
+            continue
+        if _contrasted_before(folded[:left]):
+            contrast = True
+        elif after is not None and not proof._stands_free(text, folded, left, right, after, ours):
+            other = True
+            continue
+        own = True
+    for marker in markers:
+        for m in re.finditer(rf"(?<!\w){re.escape(marker)}(?!\w)", text, re.I):
+            if m[0][:1].isupper() or proof._noun_follows(text[m.end():]):
+                other = True
+    return own, other, contrast
+
+
+#: Names that overlap one another, and lines that repeat them, join them and run them on.
+_OVERLAPPING = (
+    (("Widget 7B", "widget-7b", "acme/widget-7b"), ("Widget 7B Pro", "Widget 7B Pro Max",
+                                                    "7B Pro", "Pro Max", "Gizmo 3")),
+    (("Widget 7B", "Widget", "7B"), ("Widget 7B Pro", "Widget 7", "B Pro")),
+    (("Widget 7B",), ()),
+)
+_REPEATED = (
+    "Widget 7B Widget 7B widget-7b Widget 7B Pro Widget 7B Pro Max widget 7b pro max",
+    "acme/widget-7b, tinker:widget-7b, widget-7b@lab, xwidget-7b, widget-7b-mini, widget-7bx",
+    "Unlike Widget 7B Pro, Widget 7B is fast; compared to the Widget 7B, Gizmo 3 is not.",
+    "Widget 7B Pro Max Pro Max 7B Pro 7B Pro Widget 7 B Pro Widget 7B.2 Widget 7B_mini",
+    "Gizmo 3 and Gizmo 3-Mini and Super-Gizmo 3 and acme/gizmo-3 and Gizmo 3 Pro2",
+    "In contrast to the newer Widget 7B, instead of Widget 7B: Widget 7B (Preview) Widget 7B+",
+    "Released 5 March 2026: Widget 7B, Gizmo 3, Table 4, Model 9X, Widget 7B Widget 7B",
+    "ß Widget 7B İstanbul widget-7b ﬁne Widget 7B​ Widget 7B™ Widget 7B",
+)
+
+
+@pytest.mark.parametrize("names, others", _OVERLAPPING)
+def test_names_are_placed_as_they_were_before_the_linear_rewrite(names, others) -> None:
+    model = ctx(names=names, others=others)
+    for line in _REPEATED:
+        for text in (line, line * 3, fold(line), fold(line) * 5):
+            assert proof._hits(text, model) == _hits_before(text, model), text
+            assert proof._unlisted_name(text, model) == _unlisted_before(text, model), text
+            for after in (None, frozenset(proof.AFTER_NAME)):
+                assert proof._naming(text, model, after) == _naming_before(text, model, after)
+            folded = fold(text)
+            for left in range(len(folded) + 1):
+                tail = re.findall(r"\w+", folded[:left])[-5:]
+                assert proof._contrasted(tail) == _contrasted_before(folded[:left]), (text, left)
+                assert proof._begins_lower(text, folded, left) == \
+                    _begins_lower_before(text, folded, left), (text, left)

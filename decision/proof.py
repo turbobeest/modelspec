@@ -2145,15 +2145,20 @@ def _well_formed(answer: object) -> bool:
         and _is_json(answer.value)
 
 
-def _shown(page: PageLines) -> list[str]:
+def shown_lines(page: PageLines) -> list[str]:
     """Each line's folded text as the reader was shown it: ``render`` cuts the page at
-    ``MAX_PAGE_CHARS``, so a line past the cut is empty and the line at the cut is partial."""
+    ``MAX_PAGE_CHARS``, so a line past the cut is empty and the line at the cut is partial.
+    A quote is on the page only within one of these (step 1); the fresh cited read
+    (``scripts/fresh_cited_read.py``) takes a quote only there too."""
     out, at = [], len(f"Title: {page.title}")
     for line in page.lines:
         at += 1  # the newline before the line
         out.append(fold(line.text[:max(0, MAX_PAGE_CHARS - at)]))
         at += len(line.text)
     return out
+
+
+_shown = shown_lines
 
 
 def _span_hash(text: str) -> str:
