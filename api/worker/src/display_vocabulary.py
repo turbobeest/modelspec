@@ -21,7 +21,8 @@ SEARCH_SECTIONS = ("facets", "domains", "refinements", "benchmarks", "templates"
                    "estate", "providers", "vendors", "models", "template_categories", "template_tiers")
 
 FACET_FIELDS = ("id", "label", "definition", "subject", "value_type", "unit", "unit_definition",
-                "operators", "objective", "preference", "better", "risk", "computed_by", "literals")
+                "operators", "objective", "preference", "better", "risk", "computed_by", "literals",
+                "not_applicable_to")
 BENCHMARK_FIELDS = ("id", "name", "unit", "higher_is_better", "domains")
 DOMAIN_FIELDS = ("id", "name", "proxy_only", "default_basis", "default_benchmark", "benchmarks")
 TEMPLATE_FIELDS = ("id", "category", "tier", "tradeoff", "canvas", "name", "purpose", "where",
@@ -99,7 +100,8 @@ def starter_ids(vocabulary):
 
 def compact(row, section):
     if section in {"facets", "starter"}:
-        result = pick(row, ("id", "label", "definition", "value_type", "better", "literals"))
+        result = pick(row, ("id", "label", "definition", "value_type", "better", "literals",
+                            "not_applicable_to"))
         if isinstance(result.get("definition"), str):
             result["definition"] = re.split(r"\.\s", " ".join(result["definition"].split()))[0].rstrip(".") + "."
         if "allowed_values" in row:

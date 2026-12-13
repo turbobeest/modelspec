@@ -274,8 +274,10 @@ def test_a_derived_fact_keeps_its_own_path(data):
     refused(data, "fact_has_derivation", facet="licence.fine_tuning")
 
 
-def test_only_card_facts(data):
-    refused(data, "not_a_card_fact", subject="openai/openai/gpt-x/global/standard")
+def test_only_card_and_offering_facts(data):
+    refused(data, "not_a_card_fact", subject="not a subject")
+    refused(data, "unknown_offering", subject="openai/openai/gpt-x/global/standard",
+            facet="offering.data.zero_retention")
     refused(data, "registry_lookup_failed", subject="example/missing")
     refused(data, "registry_lookup_failed", facet="licence.patent_grant")
 
@@ -615,3 +617,519 @@ def test_a_noscript_inline_word_is_not_absent(data):
             f"</body></html>").encode()
     refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
             absent=["username"], request=serve({URL: page}))
+
+
+def _proof_on_page(page: bytes, quote: str) -> bool:
+    """Whether the proof check finds ``quote`` on ``page`` (its step 1)."""
+    from decision.page_lines import page_lines
+    from decision.proof import Answer, Context, check_answer
+
+    model = Context(facet="model.context_window", names=("Example Model 1", "model-1"),
+                    others=(), lab_source=True, related={}, today=date(2026, 12, 1),
+                    keeps_copies=False)
+    got = check_answer(Answer(quote, (), None), page_lines(page), model)
+    return (got.reason, got.check) != ("no_proof", "on_page")
+
+
+def test_a_quote_is_taken_where_the_proof_check_takes_it(data):
+    # MODEL-655: within one line of the page, before the cut of the reader's text
+    page = f"<html><body><p>{FILLER}</p><p>{QUOTE}</p></body></html>".encode()
+    run(data, request=serve({URL: page}))
+    assert _proof_on_page(page, QUOTE)
+
+
+def test_a_quote_past_the_cut_is_refused_by_the_read_and_the_proof_check(data):
+    long = "".join(f"<p>{FILLER} {n}</p>" for n in range(200))
+    page = f"<html><body>{long}<p>{QUOTE}</p></body></html>".encode()
+    assert len(tool.visible_text(page)) > 90000
+    refused(data, "quote_not_found", request=serve({URL: page}))
+    assert not _proof_on_page(page, QUOTE)
+
+
+def test_a_quote_across_two_lines_is_refused_by_the_read_and_the_proof_check(data):
+    first, second = QUOTE.split(" in paid ")
+    for parted in (f"<p>{first} in paid</p><p>{second}</p>",
+                   f"<table><tr><td>{first} in paid</td><td>{second}</td></tr></table>"):
+        page = f"<html><body><p>{FILLER}</p>{parted}</body></html>".encode()
+        refused(data, "quote_not_found", request=serve({URL: page}))
+        assert not _proof_on_page(page, QUOTE), parted
+# MODEL-664: a page rendered by JavaScript is read through the capped Firecrawl path.
+SHELL = f"<html><body><div id='app'></div><script>{FILLER * 3}</script></body></html>".encode()
+
+
+@pytest.fixture
+def firecrawl(monkeypatch):
+    """``FirecrawlFetcher`` itself over a stub transport: no network, no key from the host."""
+    import httpx
+    from decision import firecrawl as fc
+
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "test-key-not-real")
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS", frozenset({"terms.cite.example"}))
+    calls, pages = [], {"html": PAGE, "origins": {"sourceURL": URL}}
+
+    def handler(request):
+        calls.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(200, json={"success": True, "data": {"remainingCredits": 500}})
+        metadata = {"statusCode": 200, **pages["origins"]}
+        return httpx.Response(200, json={"success": True, "data": {
+            "rawHtml": pages["html"].decode(), "metadata": metadata}})
+
+    def make(allowance=1):
+        return tool.FirecrawlRender(allowance=allowance, transport=httpx.MockTransport(handler))
+    make.calls, make.pages = calls, pages
+    return make
+
+
+def test_a_short_plain_page_is_rendered_and_read(data, firecrawl):
+    render = firecrawl()
+    tool.apply(planned := run(data, request=serve({URL: SHELL}), render=render))
+    assert planned.fetch == "rendered" and firecrawl.calls == ["GET", "POST"]
+    assert render.fetcher.credits_spent == 1
+    (source,) = data.fact()["sources"]
+    # The hash is of the rendered page the quotes were read from.
+    assert source["snapshot_ref"] == f"sha256:{sha256(PAGE)}" != f"sha256:{sha256(SHELL)}"
+    assert "resolved_urls" not in source
+    collected = data.events()[-2]
+    assert collected["claim"]["collector"]["method"] == tool.RENDERED_METHOD
+
+
+def test_a_plain_page_long_enough_is_never_rendered(data):
+    def render(url):
+        pytest.fail("rendered a page the plain fetch could read")
+    assert run(data, render=render).fetch == "plain"
+
+
+def test_a_rendered_page_still_too_short_is_refused(data, firecrawl):
+    firecrawl.pages["html"] = SHELL
+    refused(data, "page_too_short", request=serve({URL: SHELL}), render=firecrawl())
+    assert firecrawl.calls == ["GET", "POST"]
+
+
+def test_a_cite_only_rendered_page_is_written_nowhere(data, firecrawl, tmp_path, capsys):
+    argv = ["--data-dir", str(data.root), "--subject", SUBJECT, "--facet", FACET,
+            "--source", "terms", "--spans", spans(tmp_path), "--write"]
+    assert tool.main(argv, request=serve({URL: SHELL}), render=firecrawl()) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["fetch"] == "rendered"
+    for text in (printed.out, printed.err):
+        assert MARKER not in text and "widget in paid" not in text
+    for path in tmp_path.rglob("*"):  # the data checkout and the operator's spans file
+        if path.is_file():
+            assert MARKER.encode() not in path.read_bytes(), path
+    for name, blob in data.files().items():
+        assert b"widget in paid" not in blob, name
+
+
+def test_the_render_cap_is_honoured(data, firecrawl):
+    spent = firecrawl(allowance=0)
+    caught = refused(data, "page_too_short", request=serve({URL: SHELL}), render=spent)
+    assert "allowance exhausted" in caught.detail and firecrawl.calls == []
+    once = firecrawl()  # one credit: the second read in the run is refused, not sent
+    run(data, request=serve({URL: SHELL}), render=once)
+    caught = refused(data, "page_too_short", request=serve({URL: SHELL}), render=once)
+    assert "allowance exhausted" in caught.detail and firecrawl.calls == ["GET", "POST"]
+
+
+def test_the_default_render_is_firecrawl_with_its_host_list(data, monkeypatch):
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "test-key-not-real")
+    caught = refused(data, "page_too_short", request=serve({URL: SHELL}))
+    assert "host is not allowed" in caught.detail
+
+
+def test_a_rendered_redirect_is_checked_as_a_plain_one(data, firecrawl, monkeypatch):
+    from decision import firecrawl as fc
+
+    firecrawl.pages["origins"] = {"sourceURL": URL, "final_url": KEEP}
+    refused(data, "redirect_to_retaining_host", request=serve({URL: SHELL}), render=firecrawl())
+    # On the allow-list but not cited by the fact: not kept, as on the plain path.
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS",
+                        frozenset({"terms.cite.example", "other.cite.example"}))
+    firecrawl.pages["origins"] = {"sourceURL": URL, "final_url": LOOP}
+    refused(data, "redirect_not_citable", request=serve({URL: SHELL}), render=firecrawl())
+
+
+def test_a_rendered_redirect_off_the_allow_list_is_refused(data, firecrawl):
+    # LOOP is cite-only and cited by the fact, but its host is not on the allow-list.
+    data.facts[1]["sources"].append(ref("moved", "5"))
+    data.write()
+    firecrawl.pages["origins"] = {"sourceURL": URL, "final_url": LOOP}
+    caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
+    assert "allow-list" in caught.detail
+
+
+def test_an_allowed_rendered_redirect_is_read_and_recorded(data, firecrawl, monkeypatch):
+    from decision import firecrawl as fc
+
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS",
+                        frozenset({"terms.cite.example", "other.cite.example"}))
+    data.facts[1]["sources"].append(ref("moved", "5"))
+    data.write()
+    firecrawl.pages["origins"] = {"sourceURL": URL, "final_url": LOOP}
+    tool.apply(planned := run(data, request=serve({URL: SHELL}), render=firecrawl()))
+    assert planned.fetch == "rendered"
+    assert data.fact()["sources"][0]["resolved_urls"] == [LOOP]
+
+
+def test_a_rendered_chain_longer_than_the_plain_limit_is_refused(data, firecrawl, monkeypatch):
+    from decision import firecrawl as fc
+    from decision.cited_change import MAX_HOPS
+
+    hops = [f"https://terms.cite.example/hop-{i}" for i in range(MAX_HOPS + 1)]
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS", frozenset({"terms.cite.example"}))
+    firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": hops[:-1],
+                                  "final_url": hops[-1]}
+    caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
+    assert "too many redirects" in caught.detail
+
+
+def test_repeated_rendered_hops_count_before_deduplication(data, firecrawl, monkeypatch):
+    # A -> B -> A -> B -> A: four redirects, which Firecrawl's de-duplicated origins hide.
+    from decision import firecrawl as fc
+
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS",
+                        frozenset({"terms.cite.example", "other.cite.example"}))
+    data.facts[1]["sources"].append(ref("moved", "5"))
+    data.write()
+    firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": [LOOP, URL, LOOP],
+                                  "final_url": URL}
+    caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
+    assert "too many redirects" in caught.detail
+    # Three redirects (the plain fetch's limit) still read.
+    firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": [LOOP, URL],
+                                  "final_url": LOOP}
+    assert run(data, request=serve({URL: SHELL}), render=firecrawl()).fetch == "rendered"
+
+
+def test_repeated_rendered_self_redirects_are_each_counted(data, firecrawl):
+    # A -> A -> A -> A -> A: four self-redirects, each one a hop.
+    firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": [URL] * 4,
+                                  "final_url": URL}
+    caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
+    assert "too many redirects" in caught.detail
+
+
+# MODEL-668: an offering fact takes the card fact's path and is written into its offering file.
+OFFERING = "example-cloud/example/model-1/global/standard"
+ZDR = "offering.data.zero_retention"
+RETENTION = "offering.data.retention"
+HEAD = "# Scope: a note in the writer's own words, kept above the rows.\n"
+
+
+def offering_fact(subject, facet, value, state="known"):
+    return {"id": f"{subject}#{facet}", "subject": {"kind": "offering", "id": subject},
+            "facet": facet, "value": value, "state": state, "sources": [ref("terms", "4")],
+            "checked_sources": ["old-page"]}
+
+
+class Offerings:
+    def __init__(self, data):
+        self.data = data
+        (data.root / "registry/providers.yaml").write_text(yaml.safe_dump(
+            {"providers": [{"id": "example-cloud", "name": "Example Cloud"}]}))
+        other = OFFERING.replace("/global/", "/eu/")
+        self.rows = [
+            {"model": SUBJECT, "provider": "example-cloud", "region": "global",
+             "tier": "standard", "facts": [offering_fact(OFFERING, ZDR, False),
+                                           offering_fact(OFFERING, RETENTION, "thirty days")]},
+            {"model": SUBJECT, "provider": "example-cloud", "region": "eu", "tier": "standard",
+             "facts": [offering_fact(other, ZDR, False)]},
+        ]
+        self.write()
+
+    @property
+    def path(self):
+        return self.data.root / "offerings/example-cloud/example/model-1.yaml"
+
+    def write(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(HEAD + yaml.safe_dump(self.rows, sort_keys=False))
+
+    def fact(self, facet=ZDR, region="global"):
+        (row,) = [r for r in yaml.safe_load(self.path.read_text()) if r["region"] == region]
+        return next(f for f in row["facts"] if f["facet"] == facet)
+
+
+@pytest.fixture
+def offerings(data):
+    return Offerings(data)
+
+
+def run_offering(data, **kw):
+    return run(data, **{"subject": OFFERING, "facet": ZDR, **kw})
+
+
+def test_an_offering_fact_is_filed_with_the_same_events_as_a_card_fact(data, offerings):
+    before, card = offerings.path.read_text(), data.card.read_bytes()
+    planned = run_offering(data)
+    assert offerings.path.read_text() == before  # planning writes nothing
+    assert tool.apply(planned) == offerings.path
+    assert data.card.read_bytes() == card
+
+    fact = offerings.fact()
+    assert fact["value"] is False and fact["state"] == "known"
+    assert fact["id"] == f"{OFFERING}#{ZDR}"
+    assert fact["subject"] == {"kind": "offering", "id": OFFERING}
+    (source,) = fact["sources"]
+    assert source == {"source_id": "terms", "snapshot_ref": f"sha256:{sha256(PAGE)}",
+                      "cited_regions": ["audit"], "retrieved_at": "2026-12-01T15:30:45Z"}
+    assert fact["checked_sources"] == ["terms", "old-page"]
+    # The head comment, the fact's siblings and the other row are kept byte for byte.
+    after = offerings.path.read_text()
+    assert after.startswith(HEAD + before[len(HEAD):before.index(f"- id: {OFFERING}#{ZDR}")])
+    assert after.endswith(before[before.index(f"  - id: {OFFERING}#{RETENTION}"):])
+    assert offerings.fact(region="eu") == offerings.rows[1]["facts"][0]
+
+    collected, checked = data.events()[-2:]
+    assert len(data.events()) == 3
+    claim = collected["claim"]
+    assert claim["target"] == checked["target"] == {"kind": "fact", "id": f"{OFFERING}#{ZDR}"}
+    assert claim["subject"] == OFFERING and claim["field"] == ZDR
+    assert claim["names"] == ["Example Model 1"]
+    assert claim["value"] is False and claim["state"] == "known"
+    assert claim["label"] == "Zero retention available"
+    assert claim["collector"] == {"agent": tool.AGENT, "model_family": "deterministic",
+                                  "method": tool.METHOD}
+    (claimed,) = claim["sources"]
+    assert claimed["snapshot_ref"] == source["snapshot_ref"]
+    assert checked["outcome"] == "cited" and checked["diff"] == []
+    assert not (data.root / "verification/log.jsonl").exists()
+
+    # A card fact's filing makes the same two events, in the same shape.
+    tool.apply(run(data))
+    card_collected, card_checked = data.events()[-2:]
+    assert [e["event"] for e in data.events()[-4:]] == ["collected", "checked"] * 2
+    assert set(card_collected) == set(collected) and set(card_checked) == set(checked)
+    assert set(card_collected["claim"]) == set(claim)
+    assert card_collected["claim"]["collector"] == claim["collector"]
+
+
+def test_the_offering_command_writes_the_offering_file(data, offerings, tmp_path, capsys):
+    argv = ["--data-dir", str(data.root), "--subject", OFFERING, "--facet", ZDR,
+            "--source", "terms", "--spans", spans(tmp_path), "--write"]
+    assert tool.main(argv, request=serve()) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["outcome"] == "cited" and out["fact_id"] == f"{OFFERING}#{ZDR}"
+    assert out["written"] == "offerings/example-cloud/example/model-1.yaml"
+
+
+def test_a_half_done_offering_filing_is_finished_without_a_read(data, offerings, monkeypatch):
+    planned = run_offering(data)
+    monkeypatch.setattr(tool, "write_atomic", lambda *a: (_ for _ in ()).throw(OSError("ro")))
+    with pytest.raises(tool.Refused) as caught:
+        tool.apply(planned)
+    assert caught.value.reason == "half_done"
+    monkeypatch.undo()
+    monkeypatch.delenv("MODELSPEC_DATA_DIR", raising=False)
+    assert tool.finish(data_dir=data.root, subject=OFFERING, facet=ZDR) == offerings.path
+    assert offerings.fact()["sources"][0]["snapshot_ref"] == f"sha256:{sha256(PAGE)}"
+
+
+def test_an_unknown_offering_is_refused_before_any_request(data, offerings):
+    request = serve()
+    error = refused(data, "unknown_offering", subject=OFFERING.replace("/global/", "/us/"),
+                    facet=ZDR, request=request)
+    assert "row" in error.detail
+    refused(data, "unknown_offering", subject="nowhere/example/model-1/global/standard",
+            facet=ZDR, request=request)
+    refused(data, "unknown_offering", subject="example-cloud/subscription/pro", facet=ZDR,
+            request=request)
+    assert request.calls == []
+
+
+def test_a_card_facet_on_an_offering_is_refused(data, offerings):
+    request = serve()
+    refused(data, "not_an_offering_facet", subject=OFFERING, facet=FACET, request=request)
+    refused(data, "unknown_facet", subject=OFFERING, facet="offering.no_such_facet",
+            request=request)
+    assert request.calls == []
+
+
+def test_an_offering_facet_not_filed_on_the_offering_is_refused(data, offerings):
+    refused(data, "registry_lookup_failed", subject=OFFERING, facet="offering.price.input",
+            source_id="guide")
+
+
+def test_a_value_not_of_the_facets_type_is_refused(data, offerings):
+    request = serve()
+    refused(data, "value_not_of_facet", subject=OFFERING, facet=RETENTION, request=request)
+    offerings.rows[0]["facts"][0].update(value=None, state="known")
+    offerings.write()
+    refused(data, "value_not_of_facet", subject=OFFERING, facet=ZDR, request=request)
+    offerings.rows[0]["facts"][0].update(value=True, state="not_disclosed")
+    offerings.write()
+    refused(data, "value_not_of_facet", subject=OFFERING, facet=ZDR, request=request)
+    assert request.calls == []
+    offerings.rows[0]["facts"][0].update(value=None, state="not_disclosed")
+    offerings.write()
+    tool.apply(run_offering(data))
+    assert offerings.fact()["state"] == "not_disclosed" and offerings.fact()["value"] is None
+
+
+def test_a_cite_only_offering_page_keeps_no_bytes(data, offerings, firecrawl, tmp_path,
+                                                  capsys):
+    argv = ["--data-dir", str(data.root), "--subject", OFFERING, "--facet", ZDR,
+            "--source", "terms", "--spans", spans(tmp_path), "--write"]
+    assert tool.main(argv, request=serve({URL: SHELL}), render=firecrawl()) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["fetch"] == "rendered"
+    assert offerings.fact()["sources"][0]["snapshot_ref"] == f"sha256:{sha256(PAGE)}"
+    for text in (printed.out, printed.err):
+        assert MARKER not in text and "widget in paid" not in text
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert MARKER.encode() not in path.read_bytes(), path
+    for name, blob in data.files().items():
+        assert b"widget in paid" not in blob, name
+
+
+def test_an_offering_fact_with_a_derivation_or_comment_is_refused(data, offerings):
+    text = offerings.path.read_text()
+    offerings.path.write_text(text.replace(f"  - id: {OFFERING}#{RETENTION}",
+                                           f"  # a note\n  - id: {OFFERING}#{RETENTION}"))
+    refused(data, "card_not_plain", subject=OFFERING, facet=ZDR)
+    offerings.rows[0]["facts"][0]["derivation"] = {"owner_ruling": {"ruled_by": "someone"}}
+    offerings.write()
+    refused(data, "fact_has_derivation", subject=OFFERING, facet=ZDR)
+
+
+def test_an_offering_file_with_yaml_aliases_is_not_edited(data, offerings):
+    text = offerings.path.read_text()
+    assert "region: eu\n" in text
+    offerings.path.write_text(text.replace("region: eu\n", "region: &r eu\n  zone: *r\n"))
+    error = refused(data, "registry_lookup_failed", subject=OFFERING, facet=ZDR)
+    assert "aliases" in error.detail
+
+
+# Review (MODEL-668): --finish takes only a claim for the fact's own subject and facet, and an
+# offering fact is filed only under its own, unique location id.
+def half_done(data, monkeypatch, **kw):
+    planned = run(data, **kw)
+    monkeypatch.setattr(tool, "write_atomic", lambda *a: (_ for _ in ()).throw(OSError("ro")))
+    with pytest.raises(tool.Refused) as caught:
+        tool.apply(planned)
+    assert caught.value.reason == "half_done"
+    monkeypatch.undo()
+    monkeypatch.delenv("MODELSPEC_DATA_DIR", raising=False)
+
+
+def edit_claim(data, **changes):
+    segment = segment_for_write(data.queue)
+    lines = segment.read_text().splitlines(keepends=True)
+    event = json.loads(lines[-2])
+    assert event["event"] == "collected"
+    event["claim"].update(changes)
+    lines[-2] = json.dumps(event, sort_keys=True) + "\n"
+    segment.write_text("".join(lines))
+
+
+def finish_refused(data, reason, **kw):
+    before = data.files()
+    with pytest.raises(tool.Refused) as caught:
+        tool.finish(data_dir=data.root, **kw)
+    assert caught.value.reason == reason, (caught.value.reason, caught.value.detail)
+    assert data.files() == before
+
+
+def test_finish_refuses_a_claim_for_another_subject(data, monkeypatch):
+    half_done(data, monkeypatch)
+    edit_claim(data, subject="example/model-2")
+    finish_refused(data, "claim_not_for_fact", subject=SUBJECT, facet=FACET)
+
+
+def test_finish_refuses_a_claim_for_another_facet(data, monkeypatch):
+    half_done(data, monkeypatch)
+    edit_claim(data, field="licence.user_cap")
+    finish_refused(data, "claim_not_for_fact", subject=SUBJECT, facet=FACET)
+
+
+def test_finish_refuses_an_offering_claim_for_another_offering(data, offerings, monkeypatch):
+    half_done(data, monkeypatch, subject=OFFERING, facet=ZDR)
+    edit_claim(data, subject=OFFERING.replace("/global/", "/eu/"))
+    finish_refused(data, "claim_not_for_fact", subject=OFFERING, facet=ZDR)
+
+
+def test_an_offering_fact_without_a_stored_id_is_refused(data, offerings):
+    del offerings.rows[0]["facts"][0]["id"]
+    offerings.write()
+    refused(data, "fact_id_missing", subject=OFFERING, facet=ZDR)
+
+
+def test_an_offering_fact_id_not_its_location_is_refused(data, offerings):
+    offerings.rows[0]["facts"][0]["id"] = f"{OFFERING}#offering.data.renamed"
+    offerings.write()
+    refused(data, "fact_id_not_location", subject=OFFERING, facet=ZDR)
+
+
+def test_an_offering_fact_id_reused_by_another_offering_is_refused(data, offerings):
+    offerings.rows[1]["facts"][0]["id"] = f"{OFFERING}#{ZDR}"
+    offerings.write()
+    refused(data, "fact_id_reused", subject=OFFERING, facet=ZDR)
+    # Another provider's file counts too.
+    offerings.rows[1]["facts"][0]["id"] = OFFERING.replace("/global/", "/eu/") + f"#{ZDR}"
+    offerings.write()
+    elsewhere = data.root / "offerings/other-cloud/example/model-1.yaml"
+    elsewhere.parent.mkdir(parents=True)
+    other = "other-cloud/example/model-1/global/standard"
+    elsewhere.write_text(yaml.safe_dump([{
+        "model": SUBJECT, "provider": "other-cloud", "region": "global", "tier": "standard",
+        "facts": [{**offering_fact(other, ZDR, False), "id": f"{OFFERING}#{ZDR}"}]}],
+        sort_keys=False))
+    refused(data, "fact_id_reused", subject=OFFERING, facet=ZDR)
+
+
+def test_an_offering_file_in_flow_style_is_refused(data, offerings):
+    offerings.path.write_text(yaml.safe_dump(offerings.rows, default_flow_style=True,
+                                             width=10**6))
+    error = refused(data, "registry_lookup_failed", subject=OFFERING, facet=ZDR)
+    assert "block style" in error.detail
+
+
+def test_card_alias_and_flow_style_refusals_name_the_lookup(data):
+    text = data.card.read_text()
+    data.card.write_text(text.replace("display_name: Example Model 1",
+                                      "display_name: &n Example Model 1\nalso: *n"))
+    error = refused(data, "registry_lookup_failed")
+    assert "aliases" in error.detail
+    data.card.write_text(text)
+    data.card.write_text("---\n" + _flow_fact(data.front()) + "---\n" + BODY)
+    error = refused(data, "registry_lookup_failed")
+    assert "block style" in error.detail
+
+
+def _flow_fact(front):
+    """The front matter with the commercial-use fact written in flow style."""
+    facts = front["facts"]
+    lines = [f"model_id: {front['model_id']}", f"display_name: {front['display_name']}",
+             "facts:"]
+    for fact in facts:
+        dumped = yaml.safe_dump(fact, sort_keys=False, default_flow_style=fact["facet"] == FACET,
+                                width=10**6).rstrip("\n").splitlines()
+        lines.append("- " + dumped[0])
+        lines.extend("  " + line for line in dumped[1:])
+    return "\n".join(lines) + "\n"
+
+
+def test_an_escaped_duplicate_id_in_another_offering_file_is_refused(data, offerings):
+    # The duplicate's bytes differ from the id's (an escaped "/" in a double-quoted scalar);
+    # its parsed value is the same id, so it is a reuse.
+    other = "other-cloud/example/model-1/global/standard"
+    elsewhere = data.root / "offerings/other-cloud/example/model-1.yaml"
+    elsewhere.parent.mkdir(parents=True)
+    text = yaml.safe_dump([{
+        "model": SUBJECT, "provider": "other-cloud", "region": "global", "tier": "standard",
+        "facts": [{**offering_fact(other, ZDR, False), "id": "PLACEHOLDER"}]}], sort_keys=False)
+    escaped = '"' + f"{OFFERING}#{ZDR}".replace("/", "\\x2F", 1) + '"'
+    elsewhere.write_text(text.replace("PLACEHOLDER", escaped))
+    assert f"{OFFERING}#{ZDR}".encode() not in elsewhere.read_bytes()
+    assert yaml.safe_load(elsewhere.read_text())[0]["facts"][0]["id"] == f"{OFFERING}#{ZDR}"
+    error = refused(data, "fact_id_reused", subject=OFFERING, facet=ZDR)
+    assert "hand route in rule 14" in error.detail
+
+
+def test_an_unidentifiable_offering_fact_points_to_the_hand_route(data, offerings):
+    del offerings.rows[0]["facts"][0]["id"]
+    offerings.write()
+    error = refused(data, "fact_id_missing", subject=OFFERING, facet=ZDR)
+    assert "cannot be identified for a safe write" in error.detail
+    assert "hand route in rule 14" in error.detail

@@ -2365,7 +2365,7 @@
     ],
     "gap": {
      "same_answer": false,
-     "summary": "What you hold reaches no model that qualifies. Unrestricted, the best is other/huge.",
+     "summary": "What you hold reaches no model that qualifies. Unrestricted, the best is other/huge. ModelSpec has no data yet that settles offering.subscription.models_covered for the candidates that could qualify, so it cannot evaluate that requirement and does not guess.",
      "unreachable_models": [
       "other/huge",
       "anthropic/claude-opus-5-5",
@@ -2405,7 +2405,10 @@
     "truncated": {
      "models": 0,
      "offerings": 0
-    }
+    },
+    "warnings": [
+     "data_not_collected"
+    ]
    }
   },
   {

@@ -19,10 +19,14 @@ so every model was priced as a 40,000-token task (MODEL-316).
 remaining condition and the same reach kept, admits a model (MODEL-356).
 The class and a requested domain are never gates. `question_admits` records
 when removing one of those alone would admit a model.
+
+A row the objective cannot rank (its ranking fact does not apply to the row,
+MODEL-639) is never counted as admitted: dropping a condition for it gives no answer.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
 from itertools import combinations
@@ -43,7 +47,9 @@ from decision.contract import (
     render_condition,
 )
 from decision.explain import facet_unit
+from decision.fact_state import has_value
 from decision.filter import _has_best, _Run, apply
+from decision.not_applicable import objective_cannot_rank
 from decision.resolve import asks_for_retired, without
 
 #: Facets that say what kind of model the question is about.
@@ -93,20 +99,46 @@ def _relaxable(resolved, domains: frozenset[str]) -> list[int]:
     ]
 
 
-def binding_constraint(funnel, domains: frozenset[str]) -> str | None:
+def binding_constraint(funnel, domains: frozenset[str],
+                       admits: Callable[[Any], bool] | None = None) -> str | None:
     """The condition that first emptied the lineup, when dropping it would not
     change the question. ``None`` when that condition is the class or a
-    requested capability domain, or when nothing with candidates went to zero."""
+    requested capability domain, when nothing with candidates went to zero, or
+    when ``admits`` refuses that condition."""
     for step in funnel:
         if step.before > 0 and step.after == 0 and not _changes_the_question(
             step._condition, domains,
         ):
+            if admits is not None and not admits(step._condition):
+                return None
             return step.condition
     return None
 
 
-def _distinct_models(snapshot, candidate_ids) -> int:
-    return len({snapshot.model_of(cid) for cid in candidate_ids})
+def admits_rankable(resolved, snapshot, reach, unrankable: frozenset[str], condition) -> bool:
+    """False only when dropping ``condition``, with the same ``reach``, admits rows
+    and the objective can rank none of them.
+
+    True when the drop admits a row the objective can rank, and true when it
+    admits no row: another condition still empties the lineup, and the objective
+    plays no part. A step that is not one of the spec's conditions is not dropped
+    here, so it is not refused."""
+    index = next(
+        (i for i, cond in enumerate(resolved.conditions) if cond is condition), None,
+    )
+    if index is None:
+        return True
+    feasible = apply(without(resolved, (index,)), snapshot, reach).feasible
+    return not feasible or _answers(feasible, unrankable)
+
+
+def _distinct_models(snapshot, candidate_ids, unrankable=frozenset()) -> int:
+    return len({snapshot.model_of(cid) for cid in candidate_ids if cid not in unrankable})
+
+
+def _answers(feasible, unrankable) -> bool:
+    """True when the objective can rank any of ``feasible``."""
+    return any(cid not in unrankable for cid in feasible)
 
 
 def single_gates(resolved, snapshot, domains: frozenset[str], reach=None) -> RelaxSingle:
@@ -124,10 +156,11 @@ def single_gates(resolved, snapshot, domains: frozenset[str], reach=None) -> Rel
     """
     conditions = resolved.conditions
     relaxable = _relaxable(resolved, domains)
+    unrankable = objective_cannot_rank(snapshot, resolved.spec.optimize)
 
     def admits_without(index: int) -> int:
         trial = without(resolved, (index,))
-        return _distinct_models(snapshot, apply(trial, snapshot, reach).feasible)
+        return _distinct_models(snapshot, apply(trial, snapshot, reach).feasible, unrankable)
 
     found: list[tuple[int, int, str]] = []
     for index in relaxable:
@@ -140,7 +173,7 @@ def single_gates(resolved, snapshot, domains: frozenset[str], reach=None) -> Rel
     together = 0
     if relaxable:
         trial = without(resolved, relaxable)
-        together = _distinct_models(snapshot, apply(trial, snapshot, reach).feasible)
+        together = _distinct_models(snapshot, apply(trial, snapshot, reach).feasible, unrankable)
     question_admits = any(
         admits_without(index) >= 1
         for index, cond in enumerate(conditions)
@@ -202,13 +235,14 @@ def _lazy_drops(conditions, hard: list[int]):
                     yield combo
 
 
-def _search_indexes(budget: _FilterBudget, resolved, snapshot, conditions, hard: list[int]):
+def _search_indexes(budget: _FilterBudget, resolved, snapshot, conditions, hard: list[int],
+                    unrankable=frozenset()):
     """The first drop that confirms, or None when the filter budget is spent."""
     for dropped in _lazy_drops(conditions, hard):
         trial = budget.apply(without(resolved, dropped), snapshot)
         if trial is None:
             return None
-        if trial.feasible:
+        if _answers(trial.feasible, unrankable):
             return _render(conditions, dropped)
     return []
 
@@ -230,24 +264,33 @@ def _excluded_bits(run: _Run) -> tuple[int, int]:
             retired |= bit
         if index.kind(cid) == "model" and cid not in sold:
             weights = index.fact(cid, "model.weights_openness")
-            if weights.state != "known" or weights.value != "open_weights":
+            if not has_value(weights.state) or weights.value != "open_weights":
                 structural |= bit
     return retired, structural
 
 
 def _blocked_bits(run: _Run, cond) -> int:
-    """Candidates this hard condition keeps out of ``feasible``."""
+    """Candidates this hard condition keeps out of ``feasible``.
+
+    A fact that does not apply is not unknown: no ``unknown`` policy admits its row.
+    """
     raw = run._eval(cond)
-    unknown = run.universe & ~raw.passing & ~raw.failing
+    unknown = run.universe & ~raw.passing & ~raw.failing & ~raw.not_applicable
     as_pass, _, _ = run._unknown_disposition(cond, unknown)
     return run.universe & ~(raw.passing | as_pass)
 
 
 def _candidate_blocks(resolved, snapshot, conditions, hard: list[int],
-                      groups: list[tuple[int, ...]]) -> list[tuple[tuple[int, ...], int]]:
-    """Each eligible candidate and the gate groups that keep it out."""
+                      groups: list[tuple[int, ...]],
+                      unrankable=frozenset()) -> list[tuple[tuple[int, ...], int]]:
+    """Each eligible candidate and the gate groups that keep it out.
+
+    A candidate the objective cannot rank is never eligible.
+    """
     run = _Run(resolved, snapshot)
     retired, structural = _excluded_bits(run)
+    for cid in unrankable:
+        structural |= 1 << run.pos[cid]
     hard_set = set(hard)
     always_blocks = 0
     fixed_retired = False
@@ -281,7 +324,8 @@ def _candidate_blocks(resolved, snapshot, conditions, hard: list[int],
 
 
 def _failure_proposals(resolved, snapshot, conditions, hard: list[int],
-                       groups: list[tuple[int, ...]]) -> list[tuple[int, ...]]:
+                       groups: list[tuple[int, ...]],
+                       unrankable=frozenset()) -> list[tuple[int, ...]]:
     """Smallest index sets that would qualify some candidate, caps first.
 
     A best margin depends on which other gates remain, so callers score those
@@ -289,7 +333,8 @@ def _failure_proposals(resolved, snapshot, conditions, hard: list[int],
     """
     seen: set[tuple[int, ...]] = set()
     proposals: list[tuple[int, ...]] = []
-    for indexes, _bit in _candidate_blocks(resolved, snapshot, conditions, hard, groups):
+    for indexes, _bit in _candidate_blocks(resolved, snapshot, conditions, hard, groups,
+                                           unrankable):
         if indexes not in seen:
             seen.add(indexes)
             proposals.append(indexes)
@@ -308,7 +353,7 @@ def _anchor_bits(resolved, snapshot, candidate_ids) -> tuple[int, _Run]:
 
 
 def _best_proposals(budget: _FilterBudget, resolved, snapshot, conditions, hard: list[int],
-                    groups: list[tuple[int, ...]]) -> list[str] | None:
+                    groups: list[tuple[int, ...]], unrankable=frozenset()) -> list[str] | None:
     """Confirm plain blocking sets in size and cap order.
 
     Each proposal is checked as it is built. The walk stops once no remaining
@@ -326,7 +371,8 @@ def _best_proposals(budget: _FilterBudget, resolved, snapshot, conditions, hard:
     ]
     by_plain: dict[tuple[int, ...], list[int]] = {}
     order: list[tuple[int, ...]] = []
-    for indexes, bit in _candidate_blocks(resolved, snapshot, conditions, hard, plain):
+    for indexes, bit in _candidate_blocks(resolved, snapshot, conditions, hard, plain,
+                                          unrankable):
         if indexes not in by_plain:
             order.append(indexes)
             by_plain[indexes] = []
@@ -378,12 +424,12 @@ def _best_proposals(budget: _FilterBudget, resolved, snapshot, conditions, hard:
             if not proposal:
                 continue
             if not fixed and proposal == dropped:
-                check_feasible = trial.feasible
+                check_feasible = _answers(trial.feasible, unrankable)
             else:
                 check = budget.apply(without(resolved, proposal), snapshot)
                 if check is None:
                     return None
-                check_feasible = check.feasible
+                check_feasible = _answers(check.feasible, unrankable)
             if check_feasible:
                 confirmed = (proposal_key, _render(conditions, proposal))
                 break
@@ -398,45 +444,47 @@ def fewest(resolved, snapshot, domains: frozenset[str]) -> list[str]:
     The search spends at most ``FEWEST_FILTER_BUDGET`` filter calls. When that
     budget is spent it returns no relaxation. That empty result is deterministic.
     An already feasible spec uses the same size, cap and index order as the
-    per-index search and stops at the first drop that confirms.
+    per-index search and stops at the first drop that confirms. A drop that
+    admits only rows the objective cannot rank does not confirm.
     """
     conditions = resolved.conditions
     hard = _relaxable(resolved, domains)
     if not hard:
         return []
+    unrankable = objective_cannot_rank(snapshot, resolved.spec.optimize)
     budget = _FilterBudget()
     current = budget.apply(resolved, snapshot)
     if current is None:
         return []
-    if current.feasible:
-        found = _search_indexes(budget, resolved, snapshot, conditions, hard)
+    if _answers(current.feasible, unrankable):
+        found = _search_indexes(budget, resolved, snapshot, conditions, hard, unrankable)
         return [] if found is None else found
     # A larger lineup can make a negated best gate pass, so the anchored
     # proposal is not exact. That includes a best gate on the class or on a
     # requested domain. The budgeted per-index search is.
     if any(_best_is_negated(cond) for cond in conditions if cond.soft is None):
-        found = _search_indexes(budget, resolved, snapshot, conditions, hard)
+        found = _search_indexes(budget, resolved, snapshot, conditions, hard, unrankable)
         return [] if found is None else found
     groups = _equivalent_groups(conditions, hard)
     if any(_has_best(cond) for cond in conditions):
-        found = _best_proposals(budget, resolved, snapshot, conditions, hard, groups)
+        found = _best_proposals(budget, resolved, snapshot, conditions, hard, groups, unrankable)
         if found is None:
             return []
         if found:
             return found
     else:
-        proposals = _failure_proposals(resolved, snapshot, conditions, hard, groups)
+        proposals = _failure_proposals(resolved, snapshot, conditions, hard, groups, unrankable)
         for indexes in proposals:
             if not indexes:
                 continue
             trial = budget.apply(without(resolved, indexes), snapshot)
             if trial is None:
                 return []
-            if trial.feasible:
+            if _answers(trial.feasible, unrankable):
                 return _render(conditions, indexes)
         if not proposals or not any(proposals):
             return []
-    found = _search_indexes(budget, resolved, snapshot, conditions, hard)
+    found = _search_indexes(budget, resolved, snapshot, conditions, hard, unrankable)
     return [] if found is None else found
 
 
@@ -451,9 +499,11 @@ def _unit(resolved, snapshot, facet_id: str, candidates) -> str | None:
 
 
 def smallest_changes(resolved, snapshot, domains: frozenset[str]) -> list[Relaxation]:
-    """For each numeric cap or floor, the smallest change that admits a model."""
+    """For each numeric cap or floor, the smallest change that admits a model the
+    objective can rank."""
     out: list[Relaxation] = []
     conditions = resolved.conditions
+    unrankable = objective_cannot_rank(snapshot, resolved.spec.optimize)
     for i in _relaxable(resolved, domains):
         cond = conditions[i]
         if not _cap_or_floor(cond):
@@ -466,6 +516,7 @@ def smallest_changes(resolved, snapshot, domains: frozenset[str]) -> list[Relaxa
             v
             for reason in last.eliminated
             if reason.condition == text and not reason.unverified
+            and not reason.not_applicable and reason.candidate not in unrankable
             for v in (reason.value if isinstance(reason.value, tuple | list) else [reason.value])
             if _numeric(v)
         ]
@@ -476,10 +527,10 @@ def smallest_changes(resolved, snapshot, domains: frozenset[str]) -> list[Relaxa
         if float(nearest).is_integer():
             nearest = int(nearest)  # `<= 2`, as a person would write it
         relaxed = cond.model_copy(update={"op": op, "value": nearest})
-        admitted = apply(
+        admitted = [cid for cid in apply(
             replace(resolved, conditions=conditions[:i] + (relaxed,) + conditions[i + 1:]),
             snapshot,
-        ).feasible
+        ).feasible if cid not in unrankable]
         if not admitted:
             continue
         out.append(Relaxation(

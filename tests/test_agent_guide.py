@@ -169,6 +169,8 @@ def test_openapi_size_and_all_response_header_descriptions():
     # and 58,838 tokens.
     # MODEL-458 states the omitted rank, policy, and decide ranges.
     # Measured file: 239,349 bytes and 59,834 tokens.
+    # MODEL-639 adds the not_applicable state (about 1.3 KB) and aliases the
+    # repeated 503 and hardware-fit refusal blocks. 239,698 bytes and 59,921 tokens.
     assert len(text.encode()) <= 240_000
     assert tokens(text) <= 60_000
     spec = yaml.safe_load(text)

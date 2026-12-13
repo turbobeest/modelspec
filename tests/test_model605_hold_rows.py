@@ -284,6 +284,11 @@ def test_a_future_dated_end_row_never_makes_an_unresolved_listing_stand(data, mo
 def test_the_site_load_resolves_held_listings_as_of_its_own_day(tmp_path, monkeypatch):
     from pipeline import load
 
+    # MODEL-669: a private load needs the terms register, named by the variable
+    (tmp_path / "registry").mkdir()
+    (tmp_path / "registry/source-terms.json").write_text("{}")
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(tmp_path))
+
     seen = []
 
     def inputs(root, as_of, private=False):

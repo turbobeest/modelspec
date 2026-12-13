@@ -8,21 +8,34 @@ explained at ``full`` to know about eliminated models.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
 
+from decision.explain import is_objective_condition
 from decision.filter import strip_unverified_condition
 from decision.contract import (
     ConstraintCost,
     Decision,
     FacetId,
+    ModelElimination,
     ModelId,
     ModelOffering,
+    ModelRow,
     Scalar,
     TippingPoint,
     _Strict,
 )
+from decision.not_applicable import (
+    NO_REASON_RECORDED,
+    rule_class_of,
+    why_not_objective_text,
+    why_not_text,
+)
+from decision.registry import facet as registry_facet
+
+if TYPE_CHECKING:
+    from decision.snapshot import SnapshotIndex
 
 Verdict = Literal["ranked", "may_qualify", "eliminated", "not_in_decision"]
 
@@ -60,8 +73,31 @@ def _figure(value: Scalar | None, unit: str | None) -> str:
     return "" if value is None else f" ({value}{' ' + unit if unit else ''})"
 
 
-def why_not(decision: Decision, model: str) -> WhyNot:
-    """Answer "why not ``model``?" from ``decision``; see the module docstring."""
+def _not_applicable_summary(item: ModelElimination, row: ModelRow,
+                            snapshot: SnapshotIndex | None) -> str:
+    """Why ``row``'s model left on ``item``, a condition or objective whose fact does not apply.
+
+    The sentence is the one the decision gives the row. The class needs ``snapshot``;
+    without it the condition is offered only as a drop.
+    """
+    facet_id = item.not_applicable[0]
+    label = registry_facet(facet_id).label or facet_id
+    sentence = next((fact.reason for offering in row.offerings
+                     for fact in offering.not_applicable_facets if fact.facet == facet_id),
+                    NO_REASON_RECORDED)
+    condition = strip_unverified_condition(item.condition)
+    if is_objective_condition(condition):
+        return why_not_objective_text(label, row.model, sentence, condition)
+    class_id = None if snapshot is None else rule_class_of(snapshot, row.model)
+    return why_not_text(label, row.model, sentence, class_id, condition)
+
+
+def why_not(decision: Decision, model: str, *, snapshot: SnapshotIndex | None = None) -> WhyNot:
+    """Answer "why not ``model``?" from ``decision``; see the module docstring.
+
+    ``snapshot``, the one ``decision`` was made on, lets the answer name the class to scope
+    a condition whose fact does not apply to the model.
+    """
     row = next((r for r in decision.by_model if r.model == model), None)
     ranked = sum(r.status == "ranked" for r in decision.by_model)
     if row is None:
@@ -81,8 +117,11 @@ def why_not(decision: Decision, model: str) -> WhyNot:
     if row.status == "eliminated":
         near = {(n.offering.model, n.condition): n.distance for n in decision.near_misses}
         failed: dict[str, FailedMust] = {}
+        inapplicable: dict[str, ModelElimination] = {}
         for item in decision.eliminated.models:
             if item.model == model and item.condition not in failed:
+                if item.not_applicable:
+                    inapplicable[item.condition] = item
                 failed[item.condition] = FailedMust(
                     condition=item.condition,
                     value=item.value,
@@ -97,6 +136,12 @@ def why_not(decision: Decision, model: str) -> WhyNot:
         ]
         first = next(iter(failed.values()), None)
         summary = f"{model} was eliminated"
+        if first is not None and first.condition in inapplicable:
+            summary = _not_applicable_summary(inapplicable[first.condition], row, snapshot)
+            return WhyNot(
+                model=model, verdict="eliminated", ranked_models=ranked, offerings=row.offerings,
+                failed=list(failed.values()), constraint_costs=costs, summary=summary,
+            )
         if first is not None:
             summary += f": it failed {first.condition}{_figure(first.value, first.unit)}"
             if len(failed) > 1:

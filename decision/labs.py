@@ -32,8 +32,10 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from decision.fact_state import has_value
+from decision.regions import is_country_code
+
 FACET = "origin.lab_jurisdiction"
-_CODE = re.compile(r"^[A-Z]{2}$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _REF = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -97,7 +99,7 @@ def lab_id_of(model_id: str) -> str:
 
 def stated_codes(fact: Mapping[str, Any]) -> frozenset[str] | None:
     """A model's known jurisdiction set, or ``None`` when it states none."""
-    if str(fact.get("state")) != "known":
+    if not has_value(fact.get("state")):
         return None
     value = fact.get("value")
     if not isinstance(value, list):
@@ -152,7 +154,7 @@ def _lab(raw: Any, *, where: str) -> Lab:
     if state == "known":
         if not isinstance(value, list) or not value or len(value) != len(set(value)):
             raise LabRegistryError(f"{where}: a known jurisdiction is a non-empty set of codes")
-        if any(not isinstance(code, str) or not _CODE.match(code) for code in value):
+        if any(not isinstance(code, str) or not is_country_code(code) for code in value):
             raise LabRegistryError(f"{where}: jurisdiction codes are ISO 3166-1 alpha-2")
         codes: tuple[str, ...] | None = tuple(value)
     else:
@@ -173,9 +175,9 @@ def _lab(raw: Any, *, where: str) -> Lab:
         raise LabRegistryError(f"{where}: entity must be a string")
     if parent is not None and not isinstance(parent, str):
         raise LabRegistryError(f"{where}: parent_entity must be a string")
-    if entity_code is not None and (not isinstance(entity_code, str) or not _CODE.match(entity_code)):
+    if entity_code is not None and (not isinstance(entity_code, str) or not is_country_code(entity_code)):
         raise LabRegistryError(f"{where}: entity_code must be ISO 3166-1 alpha-2")
-    if parent_code is not None and (not isinstance(parent_code, str) or not _CODE.match(parent_code)):
+    if parent_code is not None and (not isinstance(parent_code, str) or not is_country_code(parent_code)):
         raise LabRegistryError(f"{where}: parent_code must be ISO 3166-1 alpha-2")
     raw_sources = jurisdiction.get("sources")
     if state == "gap":

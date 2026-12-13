@@ -149,7 +149,7 @@ def test_a_decision_with_no_feasible_model_says_what_to_relax(tmp_path, snapshot
 
 def test_json_is_unchanged_by_the_summary(tmp_path, snapshot_bytes):
     body = json.loads(run(tmp_path, snapshot_bytes, "--json").stdout)
-    assert body["contract_version"] == "2.21"
+    assert body["contract_version"] == "3.0"
     assert body["results"][0]["model"] == "lab/alpha"
     assert [row["model"] for row in body["by_model"]][:2] == ["lab/alpha", "lab/beta"]
 
@@ -198,3 +198,53 @@ def test_why_not_cannot_be_combined_with_compare_to(tmp_path, snapshot_bytes):
     assert result.exit_code == 1
     error = json.loads(result.stderr)["error"]
     assert error["code"] == "decision_failed" and "--compare-to" in error["message"]
+
+
+def test_why_not_names_the_class_to_scope_a_condition_that_does_not_apply(tmp_path, monkeypatch):
+    from decision import registry as registry_module
+    from tests.snapshot_records import (
+        NA_SENTENCE,
+        not_applicable_inputs,
+        not_applicable_registry,
+    )
+
+    registry = not_applicable_registry(tmp_path / "registry")
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    snapshot = build_snapshot(not_applicable_inputs(), registry=registry).to_bytes(key=KEY)
+    spec = {"spec_version": 1, "where": ["feature.tool_calling = true"],
+            "optimize": {"min": "offering.price.input"}}
+    result = run(tmp_path, snapshot, "--why-not", "lab/embed", "--json", spec=spec)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["why_not"]["summary"] == (
+        f"Tool calling does not apply to lab/embed: {NA_SENTENCE}. Drop the condition, or scope "
+        "it with any(model.class = vectoriser; feature.tool_calling = true).")
+
+
+@pytest.mark.parametrize(("where", "optimize", "model_id", "line"), [
+    (["feature.tool_calling = true"], {"min": "offering.price.input"}, "lab/embed",
+     "  removed by feature.tool_calling = true; Tool calling does not apply to this model: {s}."),
+    ([], {"max": "model.max_output_tokens"}, "lab/embed",
+     "  removed by max model.max_output_tokens; Maximum output tokens does not apply to this "
+     "model: {s}."),
+    (["feature.tool_calling = true"], {"min": "offering.price.input"}, "lab/beta",
+     "  failed feature.tool_calling = true: False"),
+], ids=["gate", "objective", "plain"])
+def test_why_not_says_removed_by_for_a_fact_that_does_not_apply(
+        tmp_path, monkeypatch, where, optimize, model_id, line):
+    from decision import registry as registry_module
+    from tests.snapshot_records import (
+        NA_SENTENCE,
+        not_applicable_inputs,
+        not_applicable_registry,
+    )
+
+    registry = not_applicable_registry(tmp_path / "rules")
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    snapshot = build_snapshot(not_applicable_inputs(), registry=registry).to_bytes(key=KEY)
+    spec = {"spec_version": 1, "where": where, "optimize": optimize}
+    result = run(tmp_path, snapshot, "--why-not", model_id, spec=spec)
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert line.format(s=NA_SENTENCE) in lines
+    assert [text for text in lines if text.startswith(("  failed ", "  removed by "))] == [
+        line.format(s=NA_SENTENCE)]

@@ -41,7 +41,7 @@ it("renders the lowest accepted 2.x minor", () => {
   expect(decision.contract_version).toBe("2.0");
 });
 
-it.each(["3.0", "3.4", "0.9", "2", "2.", "2.x", "2.01", "2.1.1", "12.1"])(
+it.each(["4.0", "0.9", "2", "2.", "2.x", "2.01", "2.1.1", "12.1"])(
   "rejects %s through the invalid response path",
   async (version) => {
     expect(decisionSchema.safeParse({ ...compactJson, contract_version: version }).success).toBe(false);

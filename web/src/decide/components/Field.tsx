@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { AdapterDecision, Cond, Spec } from "../adapter";
+import { isObjectiveCondition } from "../adapter/condition-label";
 import { contractCondition } from "../adapter/view-model";
 import type { Vocabulary } from "../vocabulary";
 import { boardHasPreference } from "../facet-board/model";
@@ -58,9 +59,8 @@ function NarrowingDetails({
     steps = [
       ...e.funnel.map((step, index) => ({
         ...step,
-        engineAdded: boardOnly && index > 0 && !requested.has(
-          decision.eliminated.funnel[index - 1]?.condition ?? "",
-        ),
+        engineAdded: boardOnly && index > 0 && step.condition !== undefined &&
+          !isObjectiveCondition(step.condition) && !requested.has(step.condition),
       })),
       {
         label: boardOnly && spec && !boardHasPreference(spec)

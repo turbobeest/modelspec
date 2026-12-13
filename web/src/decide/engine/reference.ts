@@ -58,6 +58,8 @@ export const daysAgo = (d: string, ref: string) =>
 export interface Test {
   s: 1 | 0 | -1;
   why?: string;
+  /** The sentence, when the condition's fact does not apply to the row's model. */
+  na?: string;
 }
 const P: Test = { s: 1 };
 const un = (why: string): Test => ({ s: 0, why });
@@ -306,6 +308,10 @@ export interface Row {
   norm?: Weights;
   _q?: number;
   unrankedWhy?: string;
+  /** Facts that cannot exist for this model's class, each with its reason (contract 3.0). */
+  notApplicableFacets?: { facet: string; reason: string }[];
+  /** Preferences this model earned no credit on because the fact does not apply to it. */
+  noCreditFacets?: string[];
 }
 /** A qualifying row in engine rank order; hosted decisions may lack capability data. */
 export type RankedRow = Row & {
@@ -319,6 +325,8 @@ export interface FunnelStep {
   n: number;
   may: number;
   idx?: number;
+  /** The engine's text for this step; absent for the population and a step it did not return. */
+  condition?: string;
 }
 export interface NearMiss {
   row: Row;

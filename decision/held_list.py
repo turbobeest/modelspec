@@ -94,6 +94,15 @@ def _at(value: Any) -> datetime | None:
     return when if when.tzinfo is not None else None
 
 
+def _spelled(attempt: Mapping[str, Any], value: Any, facet: str) -> str:
+    """A value of an attempt line in the spelling its comparisons read: ``proof.value_key`` for a
+    template @2 line (``proof.is_v2``), ``cited_reader.canonical`` for any other."""
+    from decision.cited_reader import canonical
+    from decision.proof import is_v2, value_key
+
+    return value_key(value, facet) if is_v2(attempt) else canonical(value, facet)
+
+
 def entry_problem(entry: Mapping[str, Any], *, fact: Mapping[str, Any] | None, log: Any,
                   verdicts: Mapping[tuple[str, str, str], Any],
                   refusals: Sequence[str] = (), legacy: Sequence[str] = ()) -> str | None:
@@ -106,7 +115,7 @@ def entry_problem(entry: Mapping[str, Any], *, fact: Mapping[str, Any] | None, l
     from decision.hold_evidence import hold_kind
     from decision.model import fact_verification_value, matching_value_hashes
     from decision.owner_ruling import loads
-    from decision.quarantine_clearing import _canonical, line_hash
+    from decision.quarantine_clearing import line_hash
     from decision.retained_correction import _unordered
 
     if set(entry) != set(FIELDS) or entry.get("rule") != RULE:
@@ -158,7 +167,7 @@ def entry_problem(entry: Mapping[str, Any], *, fact: Mapping[str, Any] | None, l
                                                                    "version")})
                           for r in readers]) is not None:
         return "the attempt's readers are not two distinct known families"
-    answers = [_canonical(r["value"], facet) for r in readers]
+    answers = [_spelled(attempt, r["value"], facet) for r in readers]
     if reason == "split" and not (attempt.get("agreed") is False and answers[0] != answers[1]):
         return "a split hold names an attempt whose readers did not disagree"
     if reason == "silent" and not (attempt.get("agreed") is True
@@ -173,7 +182,8 @@ def entry_problem(entry: Mapping[str, Any], *, fact: Mapping[str, Any] | None, l
     # only by the value it logged, and the gate logs one on every read of a known fact.
     logged, current = logged_filed_value(fact)
     if "filed_value" in attempt:
-        if not logged or _canonical(attempt["filed_value"], facet) != _canonical(current, facet):
+        if not logged or _spelled(attempt, attempt["filed_value"], facet) \
+                != _spelled(attempt, current, facet):
             return "the attempt was read against another value of the fact"
     elif "kind" not in attempt or logged:
         return "the attempt was not read against this fact's value"
@@ -257,7 +267,7 @@ def evidence_problem(entry: Mapping[str, Any], *, log: Any, refusals: Sequence[s
     from decision.hold_evidence import REFUSAL_FIELDS, REFUSAL_RULE, hold_kind
     from decision.model import fact_verification_value, matching_value_hashes
     from decision.owner_ruling import loads
-    from decision.quarantine_clearing import _canonical, line_hash
+    from decision.quarantine_clearing import line_hash
     from decision.retained_correction import _unordered
 
     facet = str(entry.get("facet"))
@@ -301,7 +311,7 @@ def evidence_problem(entry: Mapping[str, Any], *, log: Any, refusals: Sequence[s
                                                      ("reader_id", "family", "version")})
                                   for r in readers]) is not None:
         return "the attempt's readers are not two distinct known families"
-    answers = [_canonical(r["value"], facet) for r in readers]
+    answers = [_spelled(attempt, r["value"], facet) for r in readers]
     if entry.get("reason") == "split" and not (attempt.get("agreed") is False
                                                 and answers[0] != answers[1]):
         return "a split hold names an attempt whose readers did not disagree"
@@ -419,6 +429,8 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
     - a retained-page confirmation, a confirmed absence included
       (``retained_correction.confirmation_problem``);
     - a cite-only reconfirmation (``reconfirmation.reconfirmation_problem``);
+    - a proof (MODEL-646, ``proof_record.proof_problem``): the time of its confirmation line when
+      it has one, else of its agreement line;
     - a cite-only gate filing (rule ``cited_change.RULE``): the first logged complete harness
       agreement by two distinct known families on the filed value, on a cite-only page, whose
       page, text, prompt, readers and copy are the block's (``quarantine_clearing._block_is``);
@@ -428,6 +440,7 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
     """
     from decision import cited_change
     from decision.owner_ruling import has_ruling
+    from decision.proof_record import claims_proof, proof_problem
     from decision.quarantine_clearing import _at as at_of
     from decision.reconfirmation import is_reconfirmation, reconfirmation_problem
     from decision.retained_correction import (
@@ -458,7 +471,11 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
     index: int | None = None
     try:
         hold = release_block(fact)
-        if hold is not None:
+        if claims_proof(fact):
+            if proof_problem(fact, subject, **common) is not None:
+                return None
+            index = _first_index(log, block.get("confirm") or block.get("agreement"))
+        elif hold is not None:
             inputs = getattr(verdicts, "release_inputs", None)
             if not isinstance(inputs, ReleaseInputs):
                 return None

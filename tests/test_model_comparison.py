@@ -5,9 +5,22 @@ from datetime import date
 
 import pytest
 
+from decision import registry as registry_module
+from decision.contract import ModelComparison
+from decision.not_applicable import NO_REASON_RECORDED
 from decision.registry import facet
 from decision.snapshot import SnapshotError, SnapshotInputs, build_snapshot, load_built_snapshot
-from tests.snapshot_records import SOURCES, evidence, model, offering
+from tests.snapshot_records import (
+    NA_FACTS,
+    NA_SENTENCE,
+    SOURCES,
+    evidence,
+    loaded_inputs,
+    model,
+    not_applicable_inputs,
+    not_applicable_registry,
+    offering,
+)
 from tests.test_decide_worker import service, snapshot, snapshot_bytes  # noqa: F401
 
 
@@ -92,3 +105,59 @@ def test_collector_refuses_a_snapshot_without_retained_provenance(snapshot, monk
     monkeypatch.setattr(snapshot, "explanation_rebuild_required", "missing explanation records")
     with pytest.raises(SnapshotError, match="missing explanation records"):
         collect_models(["lab/a", "lab/b"], snapshot)
+
+
+@pytest.fixture
+def vectoriser_comparison(tmp_path, monkeypatch):
+    """Two text models and a vectoriser built under a registry that says three facts do not apply to it."""
+    registry = not_applicable_registry(tmp_path)
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    return loaded_inputs(not_applicable_inputs(), registry=registry)
+
+
+def test_a_fact_that_does_not_apply_is_its_own_row_with_the_reason(vectoriser_comparison):
+    from decision.model_comparison import collect_models
+
+    body = collect_models(["lab/alpha", "lab/embed"], vectoriser_comparison)
+    ModelComparison.model_validate(body)
+    alpha, embed = body["models"]
+    for facet_id in NA_FACTS:
+        row = next(r for r in embed["facts"] if r["facet"] == facet_id)
+        assert row == {"facet": facet_id, "state": "not_applicable", "value": None,
+                       "unit": row["unit"], "source_ids": [],
+                       "not_applicable_reason": NA_SENTENCE}
+        applies = next(r for r in alpha["facts"] if r["facet"] == facet_id)
+        assert applies["state"] == "known"
+        assert "not_applicable_reason" not in applies
+    assert not any(r.get("not_applicable_reason") for r in alpha["facts"])
+
+
+def test_the_offering_rows_of_a_comparison_carry_no_reason_for_a_fact_that_applies(
+        vectoriser_comparison):
+    from decision.model_comparison import collect_models
+
+    body = collect_models(["lab/alpha", "lab/embed"], vectoriser_comparison)
+    for row in body["models"]:
+        for offering_row in row["offerings"]:
+            assert all("not_applicable_reason" not in fact for fact in offering_row["facts"])
+
+
+def test_a_registry_that_names_no_pair_at_comparison_time_gives_the_fixed_reason(
+        vectoriser_comparison, tmp_path, monkeypatch):
+    from decision.model_comparison import collect_models
+    from tests.snapshot_records import registry_with_not_applicable
+
+    other = registry_with_not_applicable(tmp_path / "other", {})
+    monkeypatch.setattr(registry_module, "default", lambda: other)
+    body = collect_models(["lab/embed", "lab/alpha"], vectoriser_comparison)
+    ModelComparison.model_validate(body)
+    row = next(r for r in body["models"][0]["facts"] if r["facet"] == NA_FACTS[0])
+    assert row["not_applicable_reason"] == NO_REASON_RECORDED
+
+
+def test_the_shipped_registry_exports_no_fact_in_the_state(service, snapshot):
+    from decision.model_comparison import collect_models
+
+    body = collect_models(["lab/b", "lab/a"], snapshot)
+    assert all(fact["state"] != "not_applicable" and "not_applicable_reason" not in fact
+               for row in body["models"] for fact in row["facts"])

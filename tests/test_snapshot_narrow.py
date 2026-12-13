@@ -16,8 +16,23 @@ from pathlib import Path
 
 import pytest
 
-from decision.snapshot import SnapshotBuildError, SnapshotInputs, build_snapshot, narrow
-from tests.snapshot_records import SOURCES, model, offering, subscription, verification
+from decision.snapshot import (
+    FactValue,
+    SnapshotBuildError,
+    SnapshotInputs,
+    build_snapshot,
+    load_snapshot_bytes,
+    narrow,
+)
+from tests.snapshot_records import (
+    SOURCES,
+    embedding_model,
+    model,
+    offering,
+    registry_with_not_applicable,
+    subscription,
+    verification,
+)
 
 TODAY = date(2026, 10, 19)
 SID = "sambanova/subscription/pro"
@@ -205,3 +220,20 @@ def test_a_dropped_model_sharing_a_kept_subscriptions_subject_stops_the_build():
         build_snapshot(inputs, as_of=TODAY)  # control: the whole build refuses the duplicate
     with pytest.raises(SnapshotBuildError, match="shares subject"):
         build_snapshot(narrow(inputs, models=[model("lab/alpha")]), as_of=TODAY)
+
+
+def test_a_narrowed_build_carries_a_derived_not_applicable_row(tmp_path):
+    """The premier lineup is a narrowed build: it derives the state as a whole build does
+    (MODEL-638)."""
+    registry = registry_with_not_applicable(tmp_path, {
+        "feature.tool_calling": {
+            "vectoriser": "this kind of model returns vectors or scores, not generated text"}})
+    embed = embedding_model("lab/embed")
+    inputs = replace(_inputs(), models=[model("lab/alpha"), embed],
+                     offerings=[offering("lab/alpha"), offering("lab/embed")])
+    whole = build_snapshot(inputs, registry=registry, as_of=TODAY)
+    narrowed = build_snapshot(narrow(inputs, subscriptions=()), registry=registry, as_of=TODAY)
+    for built in (whole, narrowed):
+        index = load_snapshot_bytes(built.to_bytes(None), key=None, public_keys={})
+        for cid in ("lab/embed", "sambanova/lab/embed/global/standard"):
+            assert index.fact(cid, "feature.tool_calling") == FactValue("not_applicable")

@@ -12,6 +12,14 @@ import {
   status,
   reason,
 } from "../adapter";
+import { facetName } from "../adapter/condition-label";
+import {
+  NOT_APPLICABLE_GLYPH,
+  NOT_APPLICABLE_STATE,
+  noCreditLine,
+  noWeightLine,
+  notApplicableLine,
+} from "../adapter/not-applicable";
 import { priceStaleLabel } from "../adapter/staleness";
 import { useVocab } from "../vocabulary/context";
 import type { AdapterDecision, Evidence, Row, Spec } from "../adapter";
@@ -97,6 +105,7 @@ export function Why({
   const dims = [
     {
       key: "cap",
+      fact: spec.basis === "estimate" && spec.domain ? spec.domain : spec.bench,
       name: vocab.basisName(spec),
       value:
         fmtB(spec.bench, row.cap) +
@@ -106,6 +115,7 @@ export function Why({
     },
     {
       key: "cost",
+      fact: "offering.cost_per_task",
       name: "$ per task",
       value: money(row.cost),
       range: e.feasible.flatMap((r) => (r.cost === null ? [] : [r.cost])),
@@ -113,6 +123,7 @@ export function Why({
     },
     {
       key: "speed",
+      fact: "offering.speed.throughput",
       name: "Output throughput",
       value: row.tps === null ? "unknown" : row.tps + " tok/s",
       range: e.feasible.flatMap((r) => (r.tps === null ? [] : [r.tps])),
@@ -250,7 +261,9 @@ export function Why({
                       d.fmt(Math.min(...d.range)) +
                       " to " +
                       d.fmt(Math.max(...d.range))
-                    : "unknown, so it earns nothing here"}
+                    : (row.notApplicableFacets ?? []).some((n) => n.facet === d.fact)
+                      ? noWeightLine()
+                      : "unknown, so it earns nothing here"}
                   {d.key === "cost"
                     ? vocab.vocabulary
                       ? ", compared linearly between the cheapest and the dearest"
@@ -270,6 +283,16 @@ export function Why({
                 : "Excluded models are not ranked."}
             </p>
           )}
+          {(row.noCreditFacets ?? []).map((facet) => (
+            <p className="contribution not-applicable" key={"credit-" + facet}>
+              {noCreditLine(facetName(facet))}
+            </p>
+          ))}
+          {(row.notApplicableFacets ?? []).map((item) => (
+            <p className="muted" key={"na-" + item.facet}>
+              {notApplicableLine(facetName(item.facet), item.reason)}
+            </p>
+          ))}
           <p className="muted">
             The outline is the weight you set; the fill is the share it earns.
             Conditions filter. They never add points.
@@ -377,7 +400,9 @@ export function Why({
             {spec.conds.map((c, i) => {
               const t = row.best.t[i],
                 state =
-                  t.s === 1
+                  t.na !== undefined
+                    ? NOT_APPLICABLE_STATE
+                    : t.s === 1
                     ? "pass"
                     : t.s === 0
                       ? "unknown"
@@ -388,14 +413,28 @@ export function Why({
                 <li key={i} aria-label={label(c) + ": " + state}>
                   <span
                     className={
-                      t.s === 1 ? "good" : state === "fail" ? "bad" : "warn"
+                      t.na !== undefined
+                        ? "muted"
+                        : t.s === 1
+                          ? "good"
+                          : state === "fail"
+                            ? "bad"
+                            : "warn"
                     }
                   >
-                    {t.s === 1 ? "✓" : t.s === 0 ? "?" : c.soft ? "~" : "✕"}
+                    {t.na !== undefined
+                      ? NOT_APPLICABLE_GLYPH
+                      : t.s === 1
+                        ? "✓"
+                        : t.s === 0
+                          ? "?"
+                          : c.soft
+                            ? "~"
+                            : "✕"}
                   </span>
                   <div>
                     {label(c)}
-                    {t.why && <small>{t.why}</small>}
+                    {(t.why ?? t.na) && <small>{t.why ?? t.na}</small>}
                   </div>
                 </li>
               );
@@ -536,6 +575,7 @@ export function Why({
                       {off.t
                         .filter((t) => t.s !== 1)
                         .map((t) => t.why)
+                        .filter(Boolean)
                         .join("; ")}
                     </small>
                   </td>

@@ -13,6 +13,7 @@ from cli.modelspec.offline import SCHEMA_VERSION
 from decision import contract
 from decision.engine import decide as run_decision
 from decision.engine import validate as validate_decision
+from decision.not_applicable import has_elimination_suffix
 from decision.registry import facet
 from decision.summary import uncollected_facets
 
@@ -288,7 +289,9 @@ def _why_not_lines(answer: Any) -> list[str]:
     lines = [answer.summary]
     for failed in answer.failed:
         figure = "" if failed.value is None else f": {failed.value}{' ' + failed.unit if failed.unit else ''}"
-        lines.append(f"  failed {failed.condition}{figure}")
+        # A fact that does not apply is not a failure.
+        verb = "removed by" if has_elimination_suffix(failed.condition) else "failed"
+        lines.append(f"  {verb} {failed.condition}{figure}")
     for point in answer.tipping_points[:3]:
         lines.append(f"  {point.description} ({point.dimension}, {point.threshold})")
     for offering in answer.offerings:
@@ -623,7 +626,7 @@ def decide(
     if why_not is not None:
         from decision.why_not import why_not as answer_why_not
 
-        answer = answer_why_not(result, why_not)
+        answer = answer_why_not(result, why_not, snapshot=index)
         if as_json:
             typer.echo(json.dumps(
                 {"contract_version": contract.CONTRACT_VERSION, "command": "decide",

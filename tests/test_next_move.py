@@ -381,3 +381,72 @@ def test_oversized_decision_preserves_reporting_fields_and_counts_removed_record
     removed_evidence = sum(len(row.evidence) for row in decision.results if row.offering.model in retained_models)
     removed_evidence -= sum(len(row.get("evidence", [])) for row in body["results"])
     assert omitted["results.evidence"] == removed_evidence
+
+
+# ── an objective that applies to none of the remaining models (MODEL-639) ───
+
+NO_ANSWER = ("Next step: ModelSpec has no answer here, so decide by testing the models that meet "
+             "your requirements on your own work.")
+
+
+def test_an_objective_that_applies_to_none_names_no_value_as_missing():
+    decision = _decision(status="no_feasible", results=[], answer=None,
+                         relax=["the objective applies to none of the remaining models"])
+    spec = _spec(where=["offering.price.input <= 1"], optimize={"max": "model.max_output_tokens"})
+    inp = next_move_input_from_decision(decision, spec)
+    assert inp.objective_dimensions == ()
+    move = build_next_move(inp)
+    assert move == {"kind": "decide_by_testing", "say": NO_ANSWER, "options": [],
+                    "steps": STEPS, "candidates": [], "candidates_total": 0}
+    assert "model.max_output_tokens" not in move["say"]
+    body = project(decision, ResponseOptions(fields=["model"]), spec=spec, not_applied=[])
+    assert next_move_input_from_bounded(spec.model_dump(mode="json"), body) == inp
+    assert body["next_move"] == move
+
+
+def test_a_missing_objective_value_is_still_named():
+    decision = _decision(status="no_feasible", results=[], answer=None,
+                         relax=["no model that meets the requirements has a value for reasoning"])
+    move = build_next_move(next_move_input_from_decision(
+        decision, _spec(optimize={"max": "reasoning"})))
+    assert "ModelSpec lacks reasoning values" in move["say"]
+
+
+def test_the_next_move_names_the_facts_the_gap_entry_names():
+    spec = _spec(optimize={"weights": {"reasoning": 0.5, "-offering.cost_per_task": 0.5}})
+
+    def say(entry):
+        decision = _decision(status="no_feasible", results=[], answer=None, relax=[entry])
+        inp = next_move_input_from_decision(decision, spec)
+        body = project(decision, ResponseOptions(fields=["model"]), spec=spec, not_applied=[])
+        assert next_move_input_from_bounded(spec.model_dump(mode="json"), body) == inp
+        return build_next_move(inp)["say"]
+
+    gap = "no model that meets the requirements has a value for "
+    assert "lacks offering.cost_per_task values for every" in say(gap + "offering.cost_per_task")
+    both = "lacks offering.cost_per_task and reasoning values for every"
+    assert both in say(gap + "reasoning, offering.cost_per_task")
+    # An entry that names anything but the objective's own facts leaves none out.
+    assert both in say(gap + "offering.cost_per_task, coding_quality")
+    assert both in say(gap + "the objective")
+    assert both in say("no complete objective values")
+
+
+def test_the_conditions_keep_nothing_and_the_objective_removes_the_rest(tmp_path, monkeypatch):
+    """No condition to change: dropping it leaves only a model the objective cannot rank."""
+    from tests.snapshot_records import not_applicable_registry
+    from tests.test_decision_explain import EMBED, OUTPUT, RELEASED, na_lineup
+
+    index = na_lineup((not_applicable_registry(tmp_path), None), monkeypatch,
+                      released=(), models=(EMBED,))
+    request = {"spec_version": 1, "where": [RELEASED], "optimize": {"max": OUTPUT},
+               "explain": "full"}
+    spec = parse_spec(request, facets=facet)
+    decision = decide(spec, index, facets=facet)
+    inp = next_move_input_from_decision(decision, spec)
+    move = build_next_move(inp)
+    assert move == {"kind": "decide_by_testing", "say": NO_ANSWER, "options": [],
+                    "steps": STEPS, "candidates": [], "candidates_total": 0}
+    body = project(decision, ResponseOptions(fields=["model"]), spec=spec, not_applied=[])
+    assert next_move_input_from_bounded(request, body) == inp
+    assert body["next_move"] == move

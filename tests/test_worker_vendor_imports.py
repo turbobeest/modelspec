@@ -55,6 +55,9 @@ BUILD_TIME = {
     # Stale-hold releases (MODEL-603) are checked while the snapshot is compiled, against the
     # same attempt log; the Worker never compiles a snapshot.
     ("decision/snapshot.py", "decision.stale_hold_release"),
+    # Proof blocks (MODEL-646) are bound to their logged lines while the snapshot is compiled;
+    # the Worker never compiles a snapshot.
+    ("decision/snapshot.py", "decision.proof_record"),
     # The v1 graph export and a type annotation; see the comment at the import.
     ("pipeline/ranking.py", "schema.graph"),
     ("pipeline/ranking.py", "schema.card"),

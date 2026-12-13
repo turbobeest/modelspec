@@ -24,8 +24,8 @@ builds it, gates it and loads it:
   public clients when their respective keys are set. The same inputs and keys
   give the same bytes.
 * ``load_snapshot`` checks the hash and verifies either the Worker's HMAC or a
-  pinned Ed25519 signature, then builds the in-memory index: three-valued
-  bitsets over the candidates, per facet value.
+  pinned Ed25519 signature, then builds the in-memory index: disjoint pass,
+  fail, unknown and not-applicable bitsets over the candidates, per facet value.
 
 Inputs are MODEL-134's records (``decision.model``) or their serialised dicts;
 the builder reads them by field name, so either works.
@@ -60,6 +60,15 @@ from decision.excluded import (
     excluded_sources,
     removed_text_hit,
 )
+from decision.fact_state import (
+    AUTHORED_STATES,
+    FACT_STATES,
+    NOT_APPLICABLE,
+    FactState,
+    does_not_apply,
+    has_value,
+    is_state,
+)
 from decision.json_stream import JSONStreamReader
 from decision.citation import fact_citation, ref_states
 from decision.model import (
@@ -89,10 +98,8 @@ ED25519_SIGNATURE_ALG = "ed25519"
 PUBLIC_KEY_SET_PATH = Path(__file__).with_name("snapshot_keys.json")
 UNPROVISIONED_SIGNATURE_STATUS = "unsigned (ed25519 key not yet provisioned)"
 
-FactState = Literal["known", "unknown", "not_disclosed", "requires_contract"]
 Lifecycle = Literal["active", "deprecated", "retired"]
 Directness = Literal["direct", "proxy"]
-FACT_STATES = ("known", "unknown", "not_disclosed", "requires_contract")
 LIFECYCLES = ("active", "deprecated", "retired")
 
 #: A number facet may hold these literals instead of a number (MODEL-133).
@@ -276,15 +283,22 @@ class _Drivers(dict[tuple[str, str], tuple[CapabilityDriverValue, ...]]):
 
 @dataclass(frozen=True)
 class Bitset3:
-    """Three disjoint bitsets over ``candidates()``: bit ``i`` is candidate ``i``."""
+    """Disjoint bitsets over ``candidates()``: bit ``i`` is candidate ``i``.
+
+    ``not_applicable`` holds the candidates the fact cannot exist for (MODEL-638): a test on
+    it neither passes, fails nor is unknown for them.
+    """
 
     passing: int
     failing: int
     unknown: int
+    not_applicable: int = 0
 
     def __post_init__(self) -> None:
-        if self.passing & self.failing or self.passing & self.unknown or self.failing & self.unknown:
-            raise ValueError("a Bitset3's three sets must be disjoint")
+        if (self.passing & self.failing or self.passing & self.unknown
+                or self.failing & self.unknown
+                or self.not_applicable & (self.passing | self.failing | self.unknown)):
+            raise ValueError("a Bitset3's sets must be disjoint")
 
 
 @runtime_checkable
@@ -493,6 +507,51 @@ def _counts(v: Mapping[str, Any], *, retire: bool = False) -> bool:
     return verification_row_counts(v, retire=retire)
 
 
+def bound_verdict(log: RankedLog, kind: str, rid: Any, inline: Any, value: Any, *,
+                  unordered: bool, facet: Any = None,
+                  logged: Sequence[str] | None = None) -> tuple[dict | None, bool]:
+    """The winning verification record of ``value`` (or ``None``), and whether it is unsure,
+    over ``log`` (``_Compiler._verification_log``): the build's own test, which the rule-15 gate
+    asks too (MODEL-638). ``logged`` is the value hashes ``log`` holds for ``(kind, rid)``,
+    when the caller has them indexed.
+
+    A record counts when its ``value_hash`` binds ``value``; for an
+    unordered facet, any order of the same members (MODEL-416). Past
+    ``LEGACY_ORDERINGS_MAX_MEMBERS`` a legacy hash of another order cannot
+    be found, so a newer failed outcome on a hash that does not bind might
+    still be this set's: the verdict is then unsure, and the value is held.
+    """
+    inline_record = None if inline is None else _as_dict(inline)
+    if inline_record is not None:
+        target = inline_record.get("target") or {}
+        if (rid is None or target.get("kind") != kind or target.get("id") != rid
+                or not _counts(inline_record, retire=log.retire)):
+            inline_record = None
+    inline_hash = (None if inline_record is None
+                   else inline_record.get("target", {}).get("value_hash"))
+    if logged is None:
+        logged = ([] if rid is None else
+                  [h for k, i, h in log if k == kind and i == str(rid)])
+    bound = matching_value_hashes(
+        value, [*logged, *([inline_hash] if inline_hash else [])], unordered=unordered)
+    entries = [] if inline_record is None else [
+        (str(inline_record["date"]), 0, inline_record, inline_hash in bound)]
+    entries += [(*log[(kind, str(rid), h)], h in bound) for h in logged]
+    # MODEL-577: a derived-recompute row decides only a derived facet, by the fact's own
+    # facet, not only its id: on a page fact it is never a second key, whatever the id says.
+    entries = [entry for entry in entries
+               if not _recompute_row(entry[2]) or (kind == "fact" and facet in DERIVED_FACETS)]
+    best = None
+    for entry in entries:
+        if entry[3] and (best is None or entry[:2] >= best[:2]):
+            best = entry
+    unsure = exceeds_legacy_orderings(value, unordered=unordered) and any(
+        not entry[3] and entry[2]["outcome"] != "verified"
+        and (best is None or entry[:2] > best[:2])
+        for entry in entries)
+    return (None if best is None else best[2]), unsure
+
+
 def fact_measurement_stale(fact: Mapping[str, Any], as_of: date | None) -> bool:
     """Whether a fact's measurement is stale on ``as_of``: the build's ``stale_measurement``
     test, which the site loader asks too (MODEL-491 review). No measurement, or no day, is never
@@ -581,13 +640,26 @@ def check_identity_region(region: str) -> None:
         raise SnapshotError(str(exc)) from exc
 
 
+def check_stored_region(oid: str, value: Any, error: type[SnapshotError] = SnapshotError) -> None:
+    """Refuse a known ``offering.region`` value that is neither a registered name
+    nor a country set (MODEL-326, MODEL-671), naming the offering and the facet."""
+    from decision.regions import stored_region_error
+
+    reason = stored_region_error(value)
+    if reason is not None:
+        raise error(f"offering {oid}: offering.region {reason}")
+    if isinstance(value, str):
+        check_identity_region(value)
+
+
 def check_snapshot_offering_regions(content: Mapping[str, Any]) -> None:
     """Refuse a snapshot whose offering identity region is not registered.
 
     Lineup and archive are both checked, so a load that skips the archive
     still refuses a bad region stored there. A known string fact is checked
     too: the identity name and a sourced region name must each be registered.
-    A list of alpha-2 codes is a country set, not an identity name.
+    A list of alpha-2 codes is a country set, not an identity name (MODEL-326).
+    Any other known value is malformed and refused (MODEL-671).
     """
     from decision.regions import identity_region
 
@@ -604,10 +676,11 @@ def check_snapshot_offering_regions(content: Mapping[str, Any]) -> None:
         for local, cand in enumerate(candidates):
             if cand.get("kind") != "offering":
                 continue
-            check_identity_region(identity_region(str(cand.get("id") or "")))
+            oid = str(cand.get("id") or "")
+            check_identity_region(identity_region(oid))
             stored = by_local.get(local)
-            if stored is not None and stored[0] == "known" and isinstance(stored[1], str):
-                check_identity_region(stored[1])
+            if stored is not None and has_value(stored[0]):
+                check_stored_region(oid, stored[1])
 
 
 # ── canonical form, hash and signature ─────────────────────────────────────
@@ -1005,6 +1078,14 @@ class _Compiler:
         self.hardware_fit: list[dict[str, Any]] = []
         #: Premier models whose lab recorded a sourced null jurisdiction.
         self.jurisdiction_null_ok: set[str] = set()
+        #: Facet -> card rows (admitted or rejected) a derived ``not_applicable`` replaced
+        #: (MODEL-638). Counts for the audit and the log, never the content.
+        self.not_applicable_overrode: Counter[str] = Counter()
+        #: Models whose ``model.class`` fact and ``model_type`` name two different classes,
+        #: counted only when the registry names a pair.
+        self.class_signals_disagree = 0
+        #: Whether the registry names any (facet, class) pair, read on the first model.
+        self._names_a_pair: bool | None = None
 
     # verification ------------------------------------------------------------
 
@@ -1071,45 +1152,32 @@ class _Compiler:
         members = [json.dumps(member, sort_keys=True) for member in value]
         return len(set(members)) != len(members)
 
+    def _names_a_non_country(self, facet_id: str, value: Any) -> bool:
+        """A country-code set names only assigned ISO 3166-1 alpha-2 codes, on every path,
+        cited or not (MODEL-663): a spec refuses any other value, so none may be served.
+        ``offering.region`` also takes a provider's region name, which the identity check reads.
+        """
+        if facet_id == "offering.region" or not isinstance(value, list):
+            return False
+        registry = self.registry if self.registry is not None else default_registry()
+        try:
+            value_type = registry.facet(facet_id).value_type
+        except KeyError:
+            return False
+        if getattr(value_type, "values_from", None) != "iso_3166_1_alpha_2":
+            return False
+        from decision.regions import is_country_code
+
+        return any(not isinstance(member, str) or not is_country_code(member) for member in value)
+
     def _verdicts(self, kind: str, rid: Any, inline: Any, value: Any,
                   facet: Any = None) -> tuple[dict | None, bool]:
-        """The winning verification record (or ``None``), and whether it is unsure.
-
-        A record counts when its ``value_hash`` binds ``value``; for an
-        unordered facet, any order of the same members (MODEL-416). Past
-        ``LEGACY_ORDERINGS_MAX_MEMBERS`` a legacy hash of another order cannot
-        be found, so a newer failed outcome on a hash that does not bind might
-        still be this set's: the verdict is then unsure, and the value is held.
-        """
-        inline_record = None if inline is None else _as_dict(inline)
-        if inline_record is not None:
-            target = inline_record.get("target") or {}
-            if (rid is None or target.get("kind") != kind or target.get("id") != rid
-                    or not _counts(inline_record, retire=self.retire)):
-                inline_record = None
-        inline_hash = (None if inline_record is None
-                       else inline_record.get("target", {}).get("value_hash"))
+        """The winning verification record (or ``None``), and whether it is unsure: see
+        ``bound_verdict``."""
         logged = (self.logged_hashes.get((kind, str(rid)), [])
                   if rid is not None else [])
-        unordered = self._unordered(kind, facet)
-        bound = matching_value_hashes(
-            value, [*logged, *([inline_hash] if inline_hash else [])], unordered=unordered)
-        entries = [] if inline_record is None else [
-            (str(inline_record["date"]), 0, inline_record, inline_hash in bound)]
-        entries += [(*self.log[(kind, str(rid), h)], h in bound) for h in logged]
-        # MODEL-577: a derived-recompute row decides only a derived facet, by the fact's own
-        # facet, not only its id: on a page fact it is never a second key, whatever the id says.
-        entries = [entry for entry in entries
-                   if not _recompute_row(entry[2]) or (kind == "fact" and facet in DERIVED_FACETS)]
-        best = None
-        for entry in entries:
-            if entry[3] and (best is None or entry[:2] >= best[:2]):
-                best = entry
-        unsure = exceeds_legacy_orderings(value, unordered=unordered) and any(
-            not entry[3] and entry[2]["outcome"] != "verified"
-            and (best is None or entry[:2] > best[:2])
-            for entry in entries)
-        return (None if best is None else best[2]), unsure
+        return bound_verdict(self.log, kind, rid, inline, value,
+                             unordered=self._unordered(kind, facet), facet=facet, logged=logged)
 
     def _verification(self, kind: str, rid: Any, inline: Any, value: Any,
                       facet: Any = None) -> dict | None:
@@ -1159,7 +1227,8 @@ class _Compiler:
 
     # admission ---------------------------------------------------------------
 
-    def _source_ids(self, refs: Iterable[Any]) -> list[str]:
+    @staticmethod
+    def _source_ids(refs: Iterable[Any]) -> list[str]:
         return sorted({str(_as_dict(r)["source_id"]) for r in refs or ()})
 
     def _admit(self, kind: str, rid: Any, inline: Any, value: Any, source_ids: list[str],
@@ -1225,7 +1294,14 @@ class _Compiler:
                 self._held_listed = set()
             else:
                 from decision.held_list import standing, summary
+                from decision.retention import TermsRegisterUnreadable, require_terms_register
+                from schema import private_data
 
+                if private_data():  # MODEL-669: refuse up front, not as an ended-listing problem
+                    try:
+                        require_terms_register()
+                    except TermsRegisterUnreadable as error:
+                        raise SnapshotBuildError(str(error)) from None
                 facts: dict[tuple[str, str], dict] = {}
 
                 def card_facts(rows: Iterable[Any], owner: Callable[[Any], str | None] | None = None
@@ -1257,6 +1333,10 @@ class _Compiler:
                         narrowed.get(name, ()), lambda r, n=name: _card_identity(n, r)).items()
                         if key[0] not in kept_subjects})
                 facts.update(kept)
+                # MODEL-660: a lab-level record (``decision.labs``) is listed at its own location,
+                # ``lab:<id>``, never at a model that inherits it.
+                for key, record in self._lab_records().items():
+                    facts.setdefault(key, record)
                 # MODEL-607: a ruled fact's listing ends on its ruling, by the same test.
                 try:
                     self.log.ruling_inputs = self._ruling_inputs()
@@ -1275,6 +1355,31 @@ class _Compiler:
                         f"({summary(problems)})")
                 self._held_listed = listed
         return self._held_listed
+
+    def _lab_records(self) -> dict[tuple[str, str], dict]:
+        """Each known lab-level record (``decision.labs.Lab.fact``) by its own subject and facet."""
+        out: dict[tuple[str, str], dict] = {}
+        for lab in self.labs.values():
+            if lab.codes is None:
+                continue
+            record = lab.fact()
+            out[(str(record["subject"]["id"]), str(record["facet"]))] = record
+        return out
+
+    def _holder(self, sid: str, record: Mapping[str, Any]) -> str:
+        """The subject a hold must name to hold ``record`` as filed at ``sid`` (MODEL-660).
+
+        A card's own fact names its card (``_authored_facts`` refuses any other subject), so its
+        holder is ``sid``. A lab-level record the model inherits (``_inherit_jurisdiction``)
+        names its lab, ``lab:<id>``: a hold on the model's own fact does not hold it, and a hold
+        that names the lab record holds it on every model that inherits it."""
+        from decision.labs import FACET, lab_id_of
+
+        subject = (record.get("subject") or {}).get("id")
+        if (record.get("facet") == FACET and subject == f"lab:{lab_id_of(sid)}"
+                and lab_id_of(sid) in self.labs):
+            return str(subject)
+        return sid
 
     def _held_at_cutoff(self, sid: str, facet_id: str) -> bool:
         """Whether a held listing of this fact stands at this build's cutoff
@@ -1653,22 +1758,26 @@ class _Compiler:
     def _add_facts(self, sid: str, kind: str, facts: Iterable[Any]) -> None:
         from decision.citation import citation_of
         from decision.owner_ruling import retaining_ruling
+        from decision.proof_record import claims_proof, proof_problem
         from decision.reconfirmation import is_reconfirmation, reconfirmation_problem
         from decision.retained_correction import is_confirmation, is_correction
 
         row = self.facts.setdefault(sid, {})
         for f in self._resolve_prices(sid, facts):
             facet_id, state = str(f["facet"]), str(f["state"])
+            # Holds are keyed by the record's own subject: a lab record a model inherits is held
+            # by a hold that names the lab, not by one on the model's own fact (MODEL-660).
+            holder = self._holder(sid, f)
             self.seen_ids.add(("fact", f"{sid}#{facet_id}"))
             if f.get("id"):
                 self.seen_ids.add(("fact", str(f["id"])))
             if not self._ruling_known(sid, f):
-                if self._held_at_cutoff(sid, facet_id):
+                if self._held_at_cutoff(holder, facet_id):
                     # A listing recorded by this build's cutoff that stands at it (#1242) wins
                     # (MODEL-610): the fact is held as of that date, not a gap. Its sources are
                     # never read, as for the gap below.
                     self._check_facet(facet_id, kind)
-                    if state not in FACT_STATES:
+                    if state not in AUTHORED_STATES:
                         raise SnapshotBuildError(
                             f"{sid}: {facet_id} has an unknown state {state!r}")
                     if facet_id in row or (sid, facet_id) in self.rejected:
@@ -1686,22 +1795,25 @@ class _Compiler:
                     raise SnapshotBuildError(
                         f"{sid}: a dated price must belong to its actual metered offering owner")
             self._check_facet(facet_id, kind)
-            if state not in FACT_STATES:
+            if state not in AUTHORED_STATES:
                 raise SnapshotBuildError(f"{sid}: {facet_id} has an unknown state {state!r}")
             if facet_id in row or (sid, facet_id) in self.rejected:
                 raise SnapshotBuildError(f"{sid}: {facet_id} is stated twice")
             source_ids = self._source_ids(f.get("sources"))
-            if (sid, facet_id) in self.held_listed():
+            if (holder, facet_id) in self.held_listed():
                 # A listed held fact (MODEL-491, ``decision.held_list``) is served as held: never
                 # cited or verified, whatever its references or verdicts; not a gap.
                 self._reject((sid, facet_id), HELD_LISTED, source_ids)
                 continue
-            if state == "unknown":
+            if is_state(state, "unknown"):
                 self.rejected[(sid, facet_id)] = ("unknown", tuple(
                     self.sources.get(s, s) for s in source_ids))
                 continue
-            if state == "known" and self._repeats_a_member(facet_id, f.get("value")):
+            if has_value(state) and self._repeats_a_member(facet_id, f.get("value")):
                 self._reject((sid, facet_id), "quarantined (repeated member)", source_ids)
+                continue
+            if has_value(state) and self._names_a_non_country(facet_id, f.get("value")):
+                self._reject((sid, facet_id), "quarantined (not a country code)", source_ids)
                 continue
             if is_reconfirmation(f) and reconfirmation_problem(
                     f, sid, log=self._clearing_log(), verdicts=self.log, sources=self.sources,
@@ -1711,9 +1823,21 @@ class _Compiler:
                 # reader edited under it, or a later unresolved verdict, keeps the fact out.
                 self._reject((sid, facet_id), "quarantined (reconfirmation)", source_ids)
                 continue
+            if claims_proof(f) and proof_problem(
+                    f, sid, log=self._clearing_log(), verdicts=self.log, sources=self.sources,
+                    cutoff=self._clearing_cutoff()) is not None:
+                # A proof block (MODEL-646) stands only on its logged line: one that names no
+                # logged read, or whose words, values or spans are not the line's, keeps the
+                # fact out, on both kinds of page.
+                self._reject((sid, facet_id), "quarantined (proof)", source_ids)
+                continue
             measurement = self._measurement(sid, facet_id, f.get("measurement"))
             try:
-                if is_correction(f):
+                if claims_proof(f):
+                    # A proof is served as cited through its block alone, on both kinds of page,
+                    # as a correction is (``retained_correction.correction_citation``).
+                    citation = citation_of(f, self.sources)
+                elif is_correction(f):
                     # A retained-page correction (MODEL-573) is served, as cited, only through
                     # the gate's own test, whatever its references are; one that fails it stays
                     # out, even beside a cite-only reference or a verified verdict.
@@ -1759,7 +1883,7 @@ class _Compiler:
                 else self._admit(
                     "fact", f.get("id"), f.get("verification"),
                     fact_verification_value(f), source_ids, citation=citation, facet=facet_id,
-                    refs=f.get("sources") or (), record=f, subject=sid,
+                    refs=f.get("sources") or (), record=f, subject=holder,
                     extra_urls=[url for ref in f.get("sources") or ()
                                 for url in ref.get("resolved_urls") or ()])
             )
@@ -1770,7 +1894,7 @@ class _Compiler:
             if measurement is not None:
                 self.measurements.setdefault(sid, {})[facet_id] = measurement.model_dump(
                     mode="json")
-            row[facet_id] = [state, f.get("value") if state == "known" else None, source_ids]
+            row[facet_id] = [state, f.get("value") if has_value(state) else None, source_ids]
             if f.get("effective_from") is not None or f.get("effective_until") is not None:
                 self.price_periods.setdefault(sid, []).append((
                     _date(f.get("effective_from")), _date(f.get("effective_until")),
@@ -1885,6 +2009,49 @@ class _Compiler:
         facts = self._inherit_jurisdiction(
             mid, self._authored_facts(mid, "model", m.get("facts")))
         self._add_facts(mid, "model", facts)
+        self._derive_not_applicable(mid, m)
+
+    def _derive_not_applicable(self, mid: str, raw: Any) -> None:
+        """Store ``not_applicable`` for each fact the registry says cannot exist for this
+        model's class (MODEL-638, ``decision.not_applicable``).
+
+        The class counts only when the served ``model.class`` fact and the card's
+        ``model_type`` name the same one. A verified value on such a fact fails the build:
+        the table or the card is wrong. Any other row, admitted or rejected, is replaced and
+        counted; its rejection stays recorded. An offering answers through its model. A
+        registry that names no pair derives, counts and reads nothing.
+        """
+        if self.registry is None:
+            return
+        if self._names_a_pair is None:
+            from api.classes import CLASS_BY_ID
+
+            self._names_a_pair = any(self.registry.not_applicable_facts(class_id)
+                                     for class_id in CLASS_BY_ID)
+        if not self._names_a_pair:
+            return
+        from decision.not_applicable import rule_class, signals_disagree
+
+        row = self.facts[mid]
+        state, value = (row["model.class"][:2] if "model.class" in row
+                        else ("unknown", None))
+        model_type = _as_dict(raw).get("model_type")
+        model_type = model_type if isinstance(model_type, str) else None
+        if signals_disagree(state, value, model_type):
+            self.class_signals_disagree += 1
+        rules = self.registry.not_applicable_facts(rule_class(state, value, model_type))
+        for facet_id in sorted(rules):
+            stored = row.get(facet_id)
+            if stored is not None and has_value(stored[0]):
+                raise SnapshotBuildError(
+                    f"{mid}: {facet_id} holds a verified value, but the registry says it does "
+                    "not apply to this model's class; fix the table or the card")
+            self._check_facet(facet_id, "model")
+            if stored is not None or (mid, facet_id) in self.rejected:
+                self.not_applicable_overrode[facet_id] += 1
+            row[facet_id] = [NOT_APPLICABLE, None, []]
+            self.fact_records.get(mid, {}).pop(facet_id, None)
+            self.measurements.get(mid, {}).pop(facet_id, None)
 
     def _inherit_jurisdiction(self, mid: str, facts: list[Any]) -> list[Any]:
         """Copy the lab's jurisdiction onto this model, or fail if they disagree.
@@ -1948,8 +2115,8 @@ class _Compiler:
             self._check_identity(oid, facet_id, value)
             row.setdefault(facet_id, ["known", value, []])
         stored = row.get("offering.region")
-        if stored is not None and stored[0] == "known" and isinstance(stored[1], str):
-            check_identity_region(stored[1])
+        if stored is not None and has_value(stored[0]):
+            check_stored_region(oid, stored[1], SnapshotBuildError)
 
     def _check_identity(self, oid: str, facet_id: str, value: str) -> None:
         if self.registry is None:
@@ -2482,12 +2649,16 @@ class _Compiler:
         return out
 
     def _jurisdiction_required(self, sid: str, facet_id: str) -> bool:
-        """True when this subject's lab registry makes a null jurisdiction a gap."""
+        """True when this subject's lab registry makes a null jurisdiction a gap. A fact that
+        does not apply to the model (MODEL-638) is never required."""
         from decision.labs import FACET, lab_id_of
 
         if facet_id != FACET or sid not in self.subjects:
             return False
         if self.subjects[sid]["kind"] != "model":
+            return False
+        stored = self.facts.get(sid, {}).get(facet_id)
+        if stored is not None and does_not_apply(stored[0]):
             return False
         return lab_id_of(sid) in self.labs
 
@@ -2498,7 +2669,7 @@ class _Compiler:
         if sid in self.jurisdiction_null_ok:
             return True
         stored = self.facts.get(sid, {}).get(facet_id)
-        return bool(stored and stored[0] == "known" and stored[1])
+        return bool(stored and has_value(stored[0]) and stored[1])
 
     def jurisdiction_coverage(self, premier: Iterable[str]) -> JurisdictionCoverage:
         """Count premier models whose lab jurisdiction is known, an explicit null, or a gap.
@@ -2517,7 +2688,7 @@ class _Compiler:
                 explicit += 1
                 continue
             stored = self.facts.get(mid, {}).get(FACET)
-            if stored and stored[0] == "known" and stored[1]:
+            if stored and has_value(stored[0]) and stored[1]:
                 known += 1
                 continue
             gap += 1
@@ -2574,12 +2745,18 @@ class BuildAudit:
     ``rejected`` maps (subject, facet) to the reason a fact stayed out: the
     same reasons the completeness gate prints, for every facet, not only the
     guaranteed ones. ``excluded`` counts every record kept out, by subject.
+    ``not_applicable_overrode`` counts, by facet, the card rows a derived
+    ``not_applicable`` replaced, and ``class_signals_disagree`` the models whose
+    ``model.class`` fact and ``model_type`` name different classes (MODEL-638). Both are
+    taken only when the registry names a pair; with none they stay empty and zero.
     """
 
     snapshot: Snapshot
     gaps: tuple[Gap, ...]
     rejected: Mapping[tuple[str, str], str]
     excluded: Mapping[str | None, Mapping[str, int]]
+    not_applicable_overrode: Mapping[str, int] = field(default_factory=dict)
+    class_signals_disagree: int = 0
 
 
 def audit_build(inputs: SnapshotInputs, *, registry: Any, premier: Iterable[str],
@@ -2593,6 +2770,8 @@ def audit_build(inputs: SnapshotInputs, *, registry: Any, premier: Iterable[str]
         gaps=gaps,
         rejected={key: reason for key, (reason, _urls) in c.rejected.items()},
         excluded={sid: dict(counts) for sid, counts in c.excluded.items()},
+        not_applicable_overrode=dict(sorted(c.not_applicable_overrode.items())),
+        class_signals_disagree=c.class_signals_disagree,
     )
 
 
@@ -2640,6 +2819,15 @@ def _compile(inputs: SnapshotInputs, registry: Any, guard: ExcludedSources | Non
         # Public CI logs carry counts only: never a card id or a source URL.
         logger.warning("%d hardware cards cite %d unregistered source URLs",
                        *c.unregistered_hardware)
+    if c.not_applicable_overrode:
+        # Counts and facet ids only: never a model id.
+        logger.info(
+            "%d card rows replaced by not_applicable (%s)",
+            sum(c.not_applicable_overrode.values()),
+            "; ".join(f"{facet} {n}" for facet, n in sorted(c.not_applicable_overrode.items())))
+    if c.class_signals_disagree:
+        logger.warning("%d models whose model.class fact and model_type name different classes; "
+                       "nothing is derived for them", c.class_signals_disagree)
     return c
 
 
@@ -2718,7 +2906,8 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
 
     * Cards (``models/``): ``lifecycle`` (else the v1 ``status``: deprecated and
       sunset map to ``deprecated``, everything else to ``active``), v2 ``facts``,
-      and ``benchmarks.evidence`` rows. ``benchmarks.scores`` is never read.
+      ``model_type`` (``decision.not_applicable``'s second signal) and
+      ``benchmarks.evidence`` rows. ``benchmarks.scores`` is never read.
     * Metered offerings: ``offerings/<provider>/<lab>/<model>.yaml``, each a list.
     * Subscription offerings: ``offerings/subscriptions/<provider>.yaml``, each a list.
     * Sources: canonical ``registry/sources.yaml``; see ``verification/README.md``.
@@ -2749,7 +2938,8 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
         for f in front.get("facts") or []:
             facts.append({"subject": {"kind": "model", "id": mid},
                           "id": f"{mid}#{f.get('facet')}", **f})
-        models.append({"id": mid, "lifecycle": lifecycle, "facts": facts})
+        models.append({"id": mid, "lifecycle": lifecycle, "facts": facts,
+                       "model_type": front.get("model_type")})
         for row in card.evidence:
             evidence.append({"subject": {"kind": "model", "id": mid}, **row})
     offerings = []
@@ -2864,12 +3054,13 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
     clearing_history: dict[str, list[dict[str, Any]]] = {}
     from decision.held_list import HELD_FILE
     from decision.held_list import read as read_held
+    from decision.proof_record import claims_proof
     from decision.reconfirmation import is_reconfirmation
     from decision.retained_correction import is_confirmation, is_correction
 
     # A retained-page correction (MODEL-573), a confirmation (MODEL-491 E1), a reconfirmation
-    # (MODEL-572) or a held listing (MODEL-491) is checked against its line in the attempt log,
-    # so the log is read whenever the data carries one.
+    # (MODEL-572), a proof (MODEL-646) or a held listing (MODEL-491) is checked against its line
+    # in the attempt log, so the log is read whenever the data carries one.
 
     # The held list is MODEL-491's: read only when the caller states the data is private. With
     # the flag off, the build is main's, and ``held.jsonl`` is not read at all.
@@ -2900,7 +3091,7 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
         except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
             raise SnapshotBuildError(f"source registry: {type(exc).__name__}") from None
     corrections = bool(held) or releases or any(
-        is_correction(f) or is_confirmation(f) or is_reconfirmation(f)
+        is_correction(f) or is_confirmation(f) or is_reconfirmation(f) or claims_proof(f)
         for row in [*models, *offerings, *subscriptions]
         for f in row.get("facts") or [] if isinstance(f, Mapping))
     if corrections and not quarantine_clearings:
@@ -3375,10 +3566,16 @@ class LoadedSnapshot:
 
         self._facet_bits = {
             facet_id: _FacetBitsets(
-                (row, fv.value) for row, fv in by_row.items() if fv.state == "known"
+                (row, fv.value) for row, fv in by_row.items() if has_value(fv.state)
             )
             for facet_id, by_row in facts.items()
         }
+        #: Facet -> the rows it does not apply to (MODEL-638), offerings included.
+        self._not_applicable: dict[str, int] = {}
+        for facet_id, by_row in facts.items():
+            bits = _or_all(1 << row for row, fv in by_row.items() if does_not_apply(fv.state))
+            if bits:
+                self._not_applicable[facet_id] = bits
 
         self._evidence = _Evidence({cid: rows for section in sections
                                     for cid, rows in section["evidence"].items()},
@@ -3475,28 +3672,35 @@ class LoadedSnapshot:
         return tuple(sorted(row.record_id for row in self._evidence[cid] if row.cited))
 
     def ids_where(self, facet_id: str, op: str, arg: Any) -> Bitset3:
-        """Candidates passing, failing, or unknown on ``facet op arg``.
+        """Candidates passing, failing, unknown or not applicable on ``facet op arg``.
 
         Operators: ``=`` (or ``==``), ``!=``, ``<``, ``<=``, ``>``, ``>=``,
         ``between`` (a (low, high) pair, inclusive), ``in``, ``not_in``,
         ``contains``, ``contains_all``, ``contains_any`` (on set facets) and
-        ``known``. Any state but ``known`` is unknown; ``known`` itself is
-        never unknown. ``unbounded`` exceeds every number; ``not_offered``
-        fails every ordered comparison.
+        ``known``. A ``not_applicable`` row is in ``not_applicable`` for every
+        operator, ``known`` included; any other state but ``known`` is unknown;
+        ``known`` itself is never unknown. ``unbounded`` exceeds every number;
+        ``not_offered`` fails every ordered comparison.
 
-        Membership on ``offering.region`` uses the countries the stored name
-        guarantees. A name that guarantees none is unknown, not a fail.
-        ``known``, ``=`` and ``!=`` still compare the identity name.
+        Membership on ``offering.region`` compares a requested region name with
+        the stored name, as ``=`` does, and a requested country code with the
+        countries the stored name guarantees. A name that guarantees none is
+        unknown on a code, not a fail. ``known``, ``=`` and ``!=`` compare the
+        identity name. A stored country set reads as ``decision.regions`` says
+        (MODEL-326, MODEL-671).
         """
         if facet_id == "offering.region":
             from decision.regions import is_membership_op
 
             if is_membership_op(op):
                 return self._region_membership(op, arg)
+            if op in ("=", "!="):
+                return self._region_equality(op, arg)
         column = self._facet_bits.get(facet_id)
         known = 0 if column is None else column.known
+        not_applicable = self._not_applicable.get(facet_id, 0)
         if op == "known":
-            return Bitset3(known, self._all & ~known, 0)
+            return Bitset3(known, self._all & ~known & ~not_applicable, 0, not_applicable)
         passing = None if column is None else column.passing(op, arg)
         if passing is None:
             passing = 0
@@ -3505,40 +3709,66 @@ class LoadedSnapshot:
                 if _holds(by_row[row].value, op, arg):
                     passing |= 1 << row
         failing = known & ~passing
-        unknown = self._all & ~known
+        unknown = self._all & ~known & ~not_applicable
         if facet_id == "model.fits_hardware" and op in {
             "contains", "contains_all", "contains_any",
         }:
-            indeterminate = self._hardware_indeterminate(column, op, arg) & ~passing
+            indeterminate = (self._hardware_indeterminate(column, op, arg)
+                             & ~passing & ~not_applicable)
             unknown |= indeterminate
             failing &= ~indeterminate
-        return Bitset3(passing, failing, unknown)
+        return Bitset3(passing, failing, unknown, not_applicable)
+
+    def _region_equality(self, op: str, arg: Any) -> Bitset3:
+        """``=`` or ``!=`` on ``offering.region``: a stored name compares the name; a
+        stored country set is the name only when it proves it, and is unknown when it
+        only partly overlaps what the name guarantees (MODEL-671)."""
+        from decision.regions import region_equals
+
+        column = self._facet_bits.get("offering.region")
+        known = 0 if column is None else column.known
+        not_applicable = self._not_applicable.get("offering.region", 0)
+        by_row = self._facts.get("offering.region", {})
+        passing = failing = undecided = 0
+        for row in self._rows(known):
+            bit = 1 << row
+            equal = region_equals(by_row[row].value, arg)
+            if equal is None:
+                undecided |= bit
+            elif equal is (op == "="):
+                passing |= bit
+            else:
+                failing |= bit
+        unknown = (self._all & ~known & ~not_applicable) | undecided
+        return Bitset3(passing, failing, unknown, not_applicable)
 
     def _region_membership(self, op: str, arg: Any) -> Bitset3:
-        """Pass, fail, or unknown for a residency test on ``offering.region``.
+        """Pass, fail, unknown or not applicable for a membership test on ``offering.region``.
 
-        A missing fact stays unknown. A known name with no country guarantee
-        is unknown too, so a global offering is not eliminated. A known country
-        set that misses the request fails.
+        A missing fact stays unknown, and one that does not apply stays not applicable. A
+        requested region name matches the stored name (MODEL-659). On a requested country
+        code, a known name with no country guarantee is unknown too, so a global offering
+        is not eliminated, and a known country set that misses the request fails.
         """
         from decision.regions import countries_of, region_matches
 
         column = self._facet_bits.get("offering.region")
         known = 0 if column is None else column.known
+        not_applicable = self._not_applicable.get("offering.region", 0)
         by_row = self._facts.get("offering.region", {})
         passing = failing = unguaranteed = 0
         for row in self._rows(known):
             bit = 1 << row
-            countries = countries_of(by_row[row].value)
-            if countries is None:
+            stored = by_row[row].value
+            matched = region_matches(stored, countries_of(stored), op, arg)
+            if matched is None:
                 unguaranteed |= bit
-                continue
-            if region_matches(countries, op, arg):
+            elif matched:
                 passing |= bit
             else:
                 failing |= bit
-        unknown = (self._all & ~known) | unguaranteed
-        return Bitset3(passing, failing, unknown)
+        unknown = (self._all & ~known & ~not_applicable) | unguaranteed
+        return Bitset3(passing, failing, unknown, not_applicable)
 
     def _hardware_indeterminate(self, fits: _FacetBitsets | None, op: str, arg: Any) -> int:
         """Rows whose fit on a named device is unknown and could still satisfy ``op``.

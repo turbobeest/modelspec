@@ -51,6 +51,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from decision.fact_state import has_value
+
 _HEX = re.compile(r"[0-9a-f]{64}")
 BENCHMARK_AUTHOR = "benchmark_author"
 
@@ -160,7 +162,7 @@ def board_facet(row: Mapping[str, Any]) -> str:
 def value_problem(ruling: Mapping[str, Any], max_score: Any = None) -> tuple[str, str] | None:
     """A board ruling states a score: ``known``, a number (not a boolean), finite, at least 0 and
     at most the board's ``max_score`` when it has one (as the gate refuses a reading outside it)."""
-    if ruling.get("state") != "known":
+    if not has_value(ruling.get("state")):
         return "value_invalid", "a board ruling states a score (state known)"
     value = ruling.get("value")
     if isinstance(value, bool) or not isinstance(value, (int, float)) \

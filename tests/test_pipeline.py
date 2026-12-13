@@ -989,8 +989,8 @@ def test_use_case_pages_are_stable_and_index_groups_registry_kinds(
 def test_use_case_complete_and_bounded_contracts_stay_pinned():
     from decision.contract import BOUNDED_VERSION, CONTRACT_VERSION
 
-    assert CONTRACT_VERSION == "2.21"
-    assert BOUNDED_VERSION == "1.5"
+    assert CONTRACT_VERSION == "3.0"
+    assert BOUNDED_VERSION == "2.0"
 
 
 def test_use_case_decisions_use_public_image_and_the_shared_engine(monkeypatch, tmp_path):

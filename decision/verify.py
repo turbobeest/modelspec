@@ -102,6 +102,7 @@ from decision.derived_recompute import (
     is_derived_facet,
     recompute,
 )
+from decision.fact_state import is_state
 from decision.licence_rules import (
     LICENCE_CONDITION_RULE,
     LICENCE_READING_RULES,
@@ -256,7 +257,7 @@ class Claim:
         ``requires_contract`` by naming the subject while omitting the facet.
         ``unknown`` is not a filed value and cannot be verified.
         """
-        if fact.state == "unknown":
+        if is_state(fact.state, "unknown"):
             raise ValueError(f"{fact.id}: an unknown fact has no value to verify")
         return cls(
             target=TargetRef(kind="fact", id=fact.id),
@@ -4523,6 +4524,16 @@ def _parameter_amount(text: str) -> int:
     return int(Decimal(match[1]) * scale)
 
 
+def name_matches(text: str, name: str) -> Iterator[re.Match[str]]:
+    """Where ``name`` stands whole in ``text``: its segments joined by ``-``, ``_``, ``.`` or
+    spaces, case folded, and not part of a longer word, path or version. Also used by
+    ``decision.proof`` (MODEL-646)."""
+    pattern = r"[-_.\s]+".join(re.escape(part) for part in _name_segments(name))
+    if not pattern:
+        return iter(())
+    return re.finditer(rf"(?<![\w./-]){pattern}(?![\w-]|\.[\w])", text, re.I)
+
+
 def _card_model_mentions(text: str, names: Sequence[str]) -> list[tuple[int, int, bool]]:
     mentions = []
     boundaries = {
@@ -4531,10 +4542,7 @@ def _card_model_mentions(text: str, names: Sequence[str]) -> list[tuple[int, int
         "activates", "activate", "contains", "contain", "can", "was", "were",
     }
     for name in sorted(names, key=len, reverse=True):
-        pattern = r"[-_.\s]+".join(re.escape(part) for part in _name_segments(name))
-        if not pattern:
-            continue
-        for match in re.finditer(rf"(?<![\w./-]){pattern}(?![\w-]|\.[\w])", text, re.I):
+        for match in name_matches(text, name):
             if any(left <= match.start() < right for left, right, _ in mentions):
                 continue
             left, right = match.span()
@@ -8047,7 +8055,7 @@ def _kind_admitted(claim: Claim, facet, kind: str | None, publisher: str | None)
     if kind is None or not publisher:
         return False
     parts = claim.subject.split("/")
-    if (kind == "provider_terms" and claim.value is None and claim.state == "not_disclosed"
+    if (kind == "provider_terms" and claim.value is None and is_state(claim.state, "not_disclosed")
             and claim.field.startswith("offering.attestation.")
             and getattr(facet, "subject", None) == "offering" and len(parts) >= 4):
         # An attestation absence may rest on the provider's own terms only when that

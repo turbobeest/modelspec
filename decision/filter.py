@@ -1,8 +1,14 @@
-"""Three-valued filter (MODEL-141, design §6.2).
+"""Three-valued filter (MODEL-141, design §6.2), with a fourth outcome (MODEL-638).
 
 A condition is pass, fail or unknown for each candidate. ``all`` is Kleene AND:
 a fail wins over an unknown. ``any`` is Kleene OR: a pass wins over an unknown.
 ``not`` swaps pass and fail and leaves unknown unknown.
+
+A test on a fact that cannot exist for the candidate's class is not applicable.
+``all`` gives fail, else not applicable, else unknown. ``any`` gives pass, else
+unknown, else not applicable. ``not`` leaves it as it is. No unknown policy
+touches it: at the top level it eliminates the candidate and never makes it
+may qualify. A soft condition keeps the candidate and charges the full penalty.
 
 The unknown policy comes from the condition, otherwise from the facets that
 are unknown for that candidate. Capability moves the candidate to
@@ -59,10 +65,12 @@ from decision.contract import (
     Window,
     render_condition,
 )
+from decision.fact_state import does_not_apply, has_value, is_missing
+from decision.not_applicable import ELIMINATION_MARK
 from decision.regions import guarantees_countries
-from decision.resolve import Resolved
+from decision.resolve import Resolved, budget_condition
 
-Leg = Literal["pass", "fail", "unknown"]
+Leg = Literal["pass", "fail", "unknown", "not_applicable"]
 UNVERIFIED_MAY_QUALIFY = "unverified: may qualify"
 _ELIMINATED_NOT_VERIFIED = " not verified; unknown(list)"
 
@@ -73,8 +81,14 @@ def governance_unverified_suffix(label: str) -> str:
 
 
 def strip_unverified_condition(condition: str) -> str:
-    """The condition text without an unverified note, so it still parses."""
-    text = condition.removesuffix(": " + UNVERIFIED_MAY_QUALIFY)
+    """The condition text without an unverified or a not-applicable note, so it still parses.
+
+    A not-applicable note is cut where the decide page cuts it: at the last ``; `` before its
+    mark."""
+    mark = condition.find(ELIMINATION_MARK)
+    cut = -1 if mark == -1 else condition.rfind("; ", 0, mark)
+    text = condition if cut == -1 else condition[:cut]
+    text = text.removesuffix(": " + UNVERIFIED_MAY_QUALIFY)
     marker = ": eliminated: "
     if text.endswith(_ELIMINATED_NOT_VERIFIED):
         cut = text.rfind(marker)
@@ -103,8 +117,47 @@ def _self_host_bare(reach, cid: str) -> bool:
     return _FIT in reach.unknown.get(cid, ())
 
 
+#: The ``relax`` entry when no row of the profile's inventory is a candidate
+#: (MODEL-662). Without it the answer named no cause.
+NO_INVENTORY_CANDIDATE = ("the inventory profile holds no candidate: "
+                          "no row its offerings or local name is in the lineup")
+
+
+def _inventory(profile: Any, index: Any, ids: Sequence[str]) -> frozenset[str] | None:
+    """The rows an inventory profile holds, or None when it lists no inventory.
+
+    A profile that lists ``offerings`` or ``local`` is the inventory (MODEL-657):
+    an offering row is held when its model and provider match an entry, and its
+    region and tier too where the entry names them; a self-hosted model row is
+    held when ``local`` names its model. Without either list, the whole
+    catalogue is the inventory.
+    """
+    if profile is None or not (profile.offerings or profile.local):
+        return None
+    local = {entry.model for entry in profile.local}
+    held = set()
+    for cid in ids:
+        if index.kind(cid) != "offering":
+            if index.model_of(cid) in local:
+                held.add(cid)
+            continue
+        model = index.model_of(cid)
+        identity = {part: index.fact(cid, f"offering.{part}").value
+                    for part in ("provider", "region", "tier")}
+        for entry in profile.offerings:
+            if (entry.model == model and entry.provider == identity["provider"]
+                    and entry.region in (None, identity["region"])
+                    and entry.tier in (None, identity["tier"])):
+                held.add(cid)
+                break
+    return frozenset(held)
+
+
 class _Missing:
-    """The reference model has no known value, so the comparison is unknown."""
+    """The reference model has no known value, so the comparison is unknown.
+
+    A reference whose own fact does not apply has no value either.
+    """
 
 
 _MISSING = _Missing()
@@ -112,11 +165,12 @@ _MISSING = _Missing()
 
 @dataclass(frozen=True)
 class Bits:
-    """Three disjoint bitsets over ``candidates()``. A hole is unknown."""
+    """Four disjoint bitsets over ``candidates()``. A hole is unknown."""
 
     passing: int = 0
     failing: int = 0
     unknown: int = 0
+    not_applicable: int = 0
 
 
 @dataclass(frozen=True)
@@ -159,6 +213,7 @@ class Elimination:
     threshold: Any
     facet: str | None
     unverified: bool = False
+    not_applicable: bool = False
 
     @property
     def condition(self) -> str:
@@ -189,6 +244,7 @@ class SoftPenalty:
     penalty: float
     failing: tuple[str, ...]
     unknown: tuple[str, ...]
+    not_applicable: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -202,6 +258,9 @@ class FilterResult:
     eliminated: tuple[Elimination, ...]
     penalties: tuple[SoftPenalty, ...]
     deprecated: tuple[str, ...]
+    #: True when the profile lists an inventory and none of its rows is in the
+    #: lineup, so no condition decides the answer (MODEL-662).
+    inventory_holds_no_candidate: bool = False
 
 
 def tri_not(leg: Leg) -> Leg:
@@ -209,12 +268,14 @@ def tri_not(leg: Leg) -> Leg:
         return "fail"
     if leg == "fail":
         return "pass"
-    return "unknown"
+    return leg
 
 
 def tri_and(left: Leg, right: Leg) -> Leg:
     if left == "fail" or right == "fail":
         return "fail"
+    if left == "not_applicable" or right == "not_applicable":
+        return "not_applicable"
     if left == "unknown" or right == "unknown":
         return "unknown"
     return "pass"
@@ -225,33 +286,49 @@ def tri_or(left: Leg, right: Leg) -> Leg:
         return "pass"
     if left == "unknown" or right == "unknown":
         return "unknown"
+    if left == "not_applicable" or right == "not_applicable":
+        return "not_applicable"
     return "fail"
 
 
 def bit_not(bits: Bits, universe: int) -> Bits:
-    return Bits(bits.failing & universe, bits.passing & universe, bits.unknown & universe)
+    return Bits(bits.failing & universe, bits.passing & universe, bits.unknown & universe,
+                bits.not_applicable & universe)
 
 
 def bit_and(left: Bits, right: Bits, universe: int) -> Bits:
     passing = left.passing & right.passing & universe
     failing = (left.failing | right.failing) & universe
-    return Bits(passing, failing, universe & ~passing & ~failing)
+    if not (left.not_applicable or right.not_applicable):
+        return Bits(passing, failing, universe & ~passing & ~failing)
+    not_applicable = (left.not_applicable | right.not_applicable) & universe & ~failing
+    return Bits(passing, failing, universe & ~passing & ~failing & ~not_applicable,
+                not_applicable)
 
 
 def bit_or(left: Bits, right: Bits, universe: int) -> Bits:
     passing = (left.passing | right.passing) & universe
     failing = left.failing & right.failing & universe
-    return Bits(passing, failing, universe & ~passing & ~failing)
+    if not (left.not_applicable or right.not_applicable):
+        return Bits(passing, failing, universe & ~passing & ~failing)
+    # Neither side passes or is unknown (a hole is unknown), and one does not apply.
+    not_applicable = ((left.not_applicable | left.failing)
+                      & (right.not_applicable | right.failing)
+                      & (left.not_applicable | right.not_applicable) & universe)
+    return Bits(passing, failing, universe & ~passing & ~failing & ~not_applicable,
+                not_applicable)
 
 
 def _as_bits(raw: Any, universe: int) -> Bits:
     passing = int(raw.passing) & universe
     failing = int(raw.failing) & universe
     unknown = int(raw.unknown) & universe
-    if (passing & failing) or (passing & unknown) or (failing & unknown):
+    not_applicable = int(raw.not_applicable) & universe
+    if ((passing & failing) or (passing & unknown) or (failing & unknown)
+            or not_applicable & (passing | failing | unknown)):
         raise ValueError("ids_where returned overlapping bitsets")
-    unknown |= universe & ~passing & ~failing
-    return Bits(passing, failing, unknown)
+    unknown |= universe & ~passing & ~failing & ~not_applicable
+    return Bits(passing, failing, unknown, not_applicable)
 
 
 def _measurers(qualifier: str | None) -> frozenset[str] | None:
@@ -313,10 +390,13 @@ def _shown(values: Sequence[Any], op: str | None) -> Any:
 
 
 def _collapse(bits: Bits, policy: str, universe: int) -> Bits:
+    """Apply an unknown policy. A row the fact does not apply to is not unknown."""
     if policy == "pass":
-        return Bits((bits.passing | bits.unknown) & universe, bits.failing & universe, 0)
+        return Bits((bits.passing | bits.unknown) & universe, bits.failing & universe, 0,
+                    bits.not_applicable)
     if policy == "fail":
-        return Bits(bits.passing & universe, (bits.failing | bits.unknown) & universe, 0)
+        return Bits(bits.passing & universe, (bits.failing | bits.unknown) & universe, 0,
+                    bits.not_applicable)
     return bits
 
 
@@ -325,6 +405,8 @@ def _leg_of(bits: Bits, bit: int) -> Leg:
         return "pass"
     if bits.failing & bit:
         return "fail"
+    if bits.not_applicable & bit:
+        return "not_applicable"
     return "unknown"
 
 
@@ -470,7 +552,7 @@ class _Run:
         if self._is_domain(facet_id):
             return self._estimates(facet_id)[self.pos[cid]]
         fact = self.index.fact(cid, facet_id)
-        return fact.value if fact.state == "known" and fact.value is not None else None
+        return fact.value if has_value(fact.state) and fact.value is not None else None
 
     def _where(self, facet_id: str, op: str, arg: Any) -> Bits:
         """``facet_id op arg`` for every candidate, as ``ids_where`` answers it."""
@@ -555,7 +637,7 @@ class _Run:
         """True when ``cid``'s region name is known and guarantees no country."""
         fact = self.index.fact(cid, "offering.region")
         return (
-            fact.state == "known"
+            has_value(fact.state)
             and fact.value is not None
             and not guarantees_countries(fact.value)
         )
@@ -668,7 +750,9 @@ class _Run:
             threshold = (self._reference(cond) if isinstance(cond.value, ModelRef)
                          else self._best(cond))
             if threshold is _MISSING:
-                return Bits(0, 0, self.universe)
+                not_applicable = 0 if self._is_evidence(cond) else self._where(
+                    cond.facet, "known", None).not_applicable
+                return Bits(0, 0, self.universe & ~not_applicable, not_applicable)
         else:
             threshold = cond.value
         if self._is_evidence(cond):
@@ -711,7 +795,8 @@ class _Run:
 
     def _known(self, cond: Known) -> Bits:
         bits = self._where(cond.known, "known", None)
-        return Bits(bits.passing, self.universe & ~bits.passing, 0)
+        return Bits(bits.passing, self.universe & ~bits.passing & ~bits.not_applicable, 0,
+                    bits.not_applicable)
 
     def _presented(self, cond: Any, raw: Bits) -> Bits:
         explicit = getattr(cond, "unknown", None)
@@ -773,6 +858,7 @@ class _Run:
             penalty=cond.soft.penalty,
             failing=self._ids_of(raw.failing & lineup),
             unknown=self._ids_of(raw.unknown & lineup),
+            not_applicable=self._ids_of(raw.not_applicable & lineup),
         ))
 
     def _used(self, cond: Any, bits: int) -> None:
@@ -853,8 +939,7 @@ class _Run:
             child = cond.not_
             if child.soft is not None:
                 return cond
-            flipped: Leg = "unknown" if leg == "unknown" else ("fail" if leg == "pass" else "pass")
-            return self._decisive(child, bit, flipped)
+            return self._decisive(child, bit, tri_not(leg))
         children = _children(cond)
         if not children:
             return cond
@@ -966,25 +1051,33 @@ class _Run:
                 if self.index.kind(cid) == "offering"}
         represented = retired = outside = no_route = 0
         reach = self.reach
+        inventory = _inventory(self.resolved.profile, self.index, self.ids)
         for i, cid in enumerate(self.ids):
             bit = 1 << i
-            if reach is not None and not reach.holds(cid):
+            # A model the profile names under ``local`` keeps its self-hosted
+            # row even when providers sell it (MODEL-657).
+            local = (inventory is not None and cid in inventory
+                     and self.index.kind(cid) == "model")
+            if ((reach is not None and not reach.holds(cid))
+                    or (inventory is not None and cid not in inventory)):
                 outside |= bit
-            elif cid in sold and (reach is None or not reach.holds_bare(cid)):
+            elif (cid in sold and not local
+                    and (reach is None or not reach.holds_bare(cid))):
                 represented |= bit
             elif self._life(cid) == "retired":
                 retired |= bit
             # A sold model is represented by its offerings, unless a self-host
-            # reach holds the bare row. A plan that names the row is not one.
-            # Unknown or closed weights are still not a self-host route.
-            self_host = _self_host_bare(reach, cid)
+            # reach or the profile's ``local`` list holds the bare row. A plan
+            # that names the row is not one. Unknown or closed weights are
+            # still not a self-host route.
+            self_host = local or _self_host_bare(reach, cid)
             if (self.index.kind(cid) == "model" and not outside & bit
                     and (cid not in sold or self_host)):
                 weights = self.index.fact(cid, "model.weights_openness")
                 if (self.fact_used is not None
                         and (self.resolved.include_retired or not retired & bit)):
                     self.fact_used(cid, "model.weights_openness", (cid,))
-                if weights.state != "known" or weights.value != "open_weights":
+                if not has_value(weights.state) or weights.value != "open_weights":
                     no_route |= bit
         eliminations: list[Elimination] = []
         if self.resolved.include_retired:
@@ -1001,10 +1094,16 @@ class _Run:
             weights = self.index.fact(cid, "model.weights_openness")
             eliminations.append(Elimination(
                 candidate=cid, _condition=_SELF_HOST_CONDITION,
-                value=weights.value if weights.state == "known" else None,
+                value=weights.value if has_value(weights.state) else None,
                 threshold="open_weights", facet="model.weights_openness",
-                unverified=weights.state != "known",
+                unverified=is_missing(weights.state),
+                not_applicable=does_not_apply(weights.state),
             ))
+        # The inventory is the cause when it leaves no candidate. With a reach
+        # also in force, only when the inventory holds no row at all: the reach
+        # may be what emptied the lineup.
+        inventory_empty = (inventory is not None and not self.lineup
+                           and (reach is None or not inventory))
         feasible = self.lineup
         maybe = 0
         unknown_facets: dict[str, list[str]] = {}
@@ -1017,7 +1116,9 @@ class _Run:
                     unknown_facets[cid] = list(facets)
         eliminated = self.universe & ~self.lineup
         funnel: list[FunnelCount] = []
-        rules = 0 if self.resolved.profile is None else len(self.resolved.profile.rules)
+        profile = self.resolved.profile
+        rules = 0 if profile is None else len(profile.rules)
+        budget = 0 if budget_condition(profile) is None else 1
         self._cover(feasible, maybe, eliminated)
 
         # Stable: every condition without best(m) first, in the spec's order.
@@ -1026,7 +1127,8 @@ class _Run:
             if self.anchor is None and _has_best(cond):
                 self.anchor = feasible
             self.path = (f"profile.rules[{index}]" if index < rules
-                         else f"where[{index - rules}]")
+                         else "profile.budget" if index < rules + budget
+                         else f"where[{index - rules - budget}]")
             before = feasible.bit_count()
             models_before, offerings_before = self._grain_counts(feasible)
             if cond.soft is not None:
@@ -1040,16 +1142,17 @@ class _Run:
             raw = self._eval(cond)
             if self.fact_used is not None or self.evidence_used is not None:
                 self._used(cond, feasible | maybe)
-            fe_pass, fe_fail, fe_unk = _split(raw, feasible)
-            _mb_pass, mb_fail, mb_unk = _split(raw, maybe)
+            fe_pass, fe_fail, fe_na, fe_unk = _split(raw, feasible)
+            _mb_pass, mb_fail, mb_na, mb_unk = _split(raw, maybe)
             fe_as_pass, fe_as_list, fe_as_fail = self._unknown_disposition(cond, fe_unk)
             _mb_as_pass, mb_as_list, mb_as_fail = self._unknown_disposition(cond, mb_unk)
             feasible = fe_pass | fe_as_pass
             new_maybe = fe_as_list
-            drop = mb_fail | mb_as_fail
+            drop = mb_fail | mb_as_fail | mb_na
             maybe = (maybe & ~drop) | new_maybe
-            new_elim = fe_fail | fe_as_fail | drop
+            new_elim = fe_fail | fe_as_fail | fe_na | drop
             unverified_bits = fe_as_fail | mb_as_fail
+            not_applicable_bits = fe_na | mb_na
             for cid in self._ids_of(new_maybe | mb_as_list):
                 found = unknown_facets.setdefault(cid, [])
                 for facet_id in self._unknown_facets(cond, 1 << self.pos[cid]):
@@ -1059,6 +1162,14 @@ class _Run:
                 unknown_facets.pop(cid, None)
             for cid in self._ids_of(new_elim):
                 bit = 1 << self.pos[cid]
+                if not_applicable_bits & bit:
+                    leaf = self._decisive(cond, bit, "not_applicable")
+                    eliminations.append(Elimination(
+                        candidate=cid, _condition=cond, value=None,
+                        threshold=self._threshold(leaf), facet=_facet_of(leaf),
+                        not_applicable=True,
+                    ))
+                    continue
                 unverified = bool(unverified_bits & bit) or self._leaf_was_unknown(cond, bit)
                 leg: Leg = "unknown" if unverified else "fail"
                 leaf = self._decisive(cond, bit, leg)
@@ -1094,14 +1205,16 @@ class _Run:
             eliminated=tuple(eliminations),
             penalties=tuple(self.penalties),
             deprecated=deprecated,
+            inventory_holds_no_candidate=inventory_empty,
         )
 
 
-def _split(raw: Bits, mask: int) -> tuple[int, int, int]:
+def _split(raw: Bits, mask: int) -> tuple[int, int, int, int]:
     passing = raw.passing & mask
     failing = raw.failing & mask
-    unknown = mask & ~passing & ~failing
-    return passing, failing, unknown
+    not_applicable = raw.not_applicable & mask
+    unknown = mask & ~passing & ~failing & ~not_applicable
+    return passing, failing, not_applicable, unknown
 
 
 def apply(resolved: Resolved, index: Any, reach: Any = None, *,

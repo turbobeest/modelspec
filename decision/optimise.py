@@ -8,19 +8,28 @@ from __future__ import annotations
 
 import math
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from math import frexp, isclose, isfinite, log2
 from typing import TYPE_CHECKING, Literal
 
-from decision.contract import EvidenceQualifiers, Objective, Preference, Tolerance
+from decision.contract import (
+    EvidenceQualifiers,
+    Objective,
+    Preference,
+    PreferenceStatus,
+    Tolerance,
+)
+from decision.fact_state import does_not_apply, has_value
 from decision.refinements import is_refinement_key
 
 NO_COMPLETE_OBJECTIVE_VALUES = "no complete objective values"
+NO_APPLICABLE_OBJECTIVE = "the objective applies to none of the remaining models"
 # Every reason string ``optimise`` returns with status ``no_feasible``.
 OPTIMISER_DIAGNOSTICS = frozenset({
     NO_COMPLETE_OBJECTIVE_VALUES,
+    NO_APPLICABLE_OBJECTIVE,
 })
 #: User-facing ``relax`` text when the gates left candidates and none has an
 #: objective value. The engine appends the objective's name.
@@ -28,6 +37,22 @@ OBJECTIVE_GAP_PREFIX = "no model that meets the requirements has a value for "
 
 if TYPE_CHECKING:
     from decision.snapshot import CapabilityEstimateValue, EvidenceValue, SnapshotIndex
+
+
+def gap_facts(relax: Iterable[str], names: Sequence[str]) -> list[str]:
+    """Those of an objective's ``names`` the ``OBJECTIVE_GAP_PREFIX`` entry in ``relax`` names.
+
+    The engine leaves out of that entry a fact that applies to none of the rows, so a reader
+    that names what is missing names what the entry does. All of ``names`` when ``relax``
+    holds no such entry, or one that names anything but them.
+    """
+    for item in relax:
+        if item.startswith(OBJECTIVE_GAP_PREFIX):
+            named = set(item.removeprefix(OBJECTIVE_GAP_PREFIX).split(", "))
+            if named <= set(names):
+                return [name for name in names if name in named]
+            break
+    return list(names)
 
 
 @dataclass(frozen=True)
@@ -108,9 +133,11 @@ class DimensionContribution:
     sources: tuple[str, ...] = ()
     evidence: tuple[EvidenceValue, ...] = ()
     estimate: CapabilityEstimateValue | None = None
-    preference_status: Literal["satisfied", "not_satisfied", "unknown"] | None = None
+    preference_status: PreferenceStatus | None = None
     preferred_value: bool | int | float | date | str | None = None
     interval: tuple[float, float] | None = None
+    #: The fact cannot exist for this candidate's class: there is no value to find.
+    not_applicable: bool = False
 
 
 @dataclass(frozen=True)
@@ -122,6 +149,9 @@ class OptimisedResult:
     penalties: tuple[tuple[str, float], ...]
     warnings: tuple[str, ...] = ()
     score_interval: tuple[float, float] | None = None
+    #: ``score`` and ``score_interval`` are in units of 2**shift, scaled to
+    #: stay finite; zero for ordinary weights (MODEL-661).
+    shift: int = 0
 
 
 @dataclass(frozen=True)
@@ -156,6 +186,10 @@ class Optimisation:
     tipping_points: tuple[WeightTippingPoint, ...] = ()
     #: Each missing candidate's objective facets without a value, unsigned.
     unknown: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: ``(candidate, facet)``, unsigned, for each candidate removed because the fact
+    #: that ``max``, ``min`` or the first lexicographic step orders on does not apply,
+    #: whether the hard conditions kept its row or set it aside (MODEL-649).
+    not_applicable: tuple[tuple[str, str], ...] = ()
 
 
 def _number(value: object) -> float | None:
@@ -234,12 +268,23 @@ def _adjusted(row: OptimisedResult, i: int) -> float:
     return value - row.soft_penalty
 
 
+def _standing(row: OptimisedResult, i: int) -> tuple[bool, float]:
+    """A row's place on one Pareto dimension: a fact that does not apply is worst, and among
+    such rows the soft penalty still counts."""
+    if row.contributions[i].not_applicable:
+        return False, -row.soft_penalty
+    return True, _adjusted(row, i)
+
+
 def _lex_order(rows: list[OptimisedResult],
                dimensions: list[tuple[str, float, Tolerance | None, Preference | None]],
                depth: int = 0) -> list[OptimisedResult]:
     if depth == len(dimensions):
         return sorted(rows, key=lambda row: row.candidate_id)
-    remaining = sorted(rows, key=lambda row: (-_adjusted(row, depth), row.candidate_id))
+    # Rows the step does not apply to tie with each other, after every row with a value.
+    inapplicable = [row for row in rows if row.contributions[depth].not_applicable]
+    remaining = sorted((row for row in rows if not row.contributions[depth].not_applicable),
+                       key=lambda row: (-_adjusted(row, depth), row.candidate_id))
     ordered = []
     tolerance = dimensions[depth][2]
     while remaining:
@@ -257,6 +302,8 @@ def _lex_order(rows: list[OptimisedResult],
                      and isclose(_adjusted(row, depth), cutoff, rel_tol=0, abs_tol=1e-15))]
         ordered.extend(_lex_order(group, dimensions, depth + 1))
         remaining = remaining[len(group):]
+    if inapplicable:
+        ordered.extend(_lex_order(inapplicable, dimensions, depth + 1))
     return ordered
 
 
@@ -290,23 +337,26 @@ def _read(snapshot: SnapshotIndex, cid: str, facet: str,
               tuple[EvidenceValue, ...],
               CapabilityEstimateValue | None,
               tuple[float, float] | None,
+              bool,
           ]:
-    """The value, its sources, evidence, estimate and a measured fact's interval."""
+    """The value, its sources, evidence, estimate, a measured fact's interval, and
+    whether the fact does not apply. Only a fact can be in that state."""
     if is_refinement_key(facet):
         nested = snapshot.refinement_estimate(cid, facet)
         if nested is None:
-            return None, (), (), None, None
-        return nested.estimate.value, (), (), nested.estimate, None
+            return None, (), (), None, None, False
+        return nested.estimate.value, (), (), nested.estimate, None, False
     if facet in domains and selector is None:
         estimate = snapshot.capability_estimate(cid, facet)
-        return ((None, (), (), None, None) if estimate is None
-                else (estimate.value, (), (), estimate, None))
+        return ((None, (), (), None, None, False) if estimate is None
+                else (estimate.value, (), (), estimate, None, False))
     if selector is None:
         fact = snapshot.fact(cid, facet)
-        value = _number(fact.value) if fact.state == "known" else None
-        return value, fact.sources, (), None, fact.interval if value is not None else None
+        value = _number(fact.value) if has_value(fact.state) else None
+        return (value, fact.sources, (), None, fact.interval if value is not None else None,
+                does_not_apply(fact.state))
     if selector.direct and not snapshot.direct_for(selector.benchmark_id, selector.domains):
-        return None, (), (), None, None
+        return None, (), (), None, None, False
     evidence = snapshot.evidence(
         cid, selector.benchmark_id,
         measured_by=set(selector.measured_by) if selector.measured_by is not None else None,
@@ -317,9 +367,9 @@ def _read(snapshot: SnapshotIndex, cid: str, facet: str,
                and e.subcategory == selector.subcategory]
     # Multiple measurements need a resolver decision, not an implicit max or average.
     if len(matches) != 1:
-        return None, (), (), None, None
+        return None, (), (), None, None, False
     item = matches[0]
-    return float(item.value), tuple(item.source_ids), (item,), None, None
+    return float(item.value), tuple(item.source_ids), (item,), None, None, False
 
 
 def _log2_abs(value: float) -> float:
@@ -374,19 +424,43 @@ def _overflow_shift(
     return max(1, shift)
 
 
+def _ranked(cids: Sequence[str],
+            dimensions: list[tuple[str, float, Tolerance | None, Preference | None]],
+            readings: Mapping[str, Mapping[str, tuple]], objective: Objective) -> frozenset[str]:
+    """The candidates ``optimise`` ranks: none is missing a value on a number term, and
+    none is removed because the fact ``max``, ``min`` or the first lexicographic step
+    orders on does not apply. The same test ``optimise`` applies to each row's contributions:
+    a value preference never makes a row missing."""
+    removes = objective.weights is None and objective.pareto is None
+    first = dimensions[0][0]
+    ranked = set()
+    for cid in cids:
+        if removes and first in readings and readings[first][cid][5]:
+            continue
+        if any(reading[cid][0] is None and not reading[cid][5] for reading in readings.values()):
+            continue
+        ranked.add(cid)
+    return frozenset(ranked)
+
+
 def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Objective, *,
              penalties: Mapping[str, Mapping[str, float]] | None = None,
              evidence_selectors: Mapping[str, EvidenceSelector] | None = None,
              domains: set[str] | frozenset[str] = frozenset()) -> Optimisation:
     """Order complete candidates first; ID breaks exact ties without adding a bonus.
 
-    All dimensions use feasible-set min-max values, which are dimensionless.
+    All dimensions use feasible-set min-max values, which are dimensionless. The
+    range is taken over the ranked rows only: a row missing a value on any term, or
+    removed, sets no term's range, so it cannot move the rows that are ranked.
     A zero span maps to 1 when the dimension is maximised and to 0 when it is
     minimised, matching the reference ranker. The interval then uses that
     candidate's own raw width, so uncertainty does not collapse to a point.
     Weights are used as supplied, not rescaled to sum to one. Penalties are
     subtracted once from a scalar total, or from each lexicographic/Pareto dimension.
     Tolerances are in raw units, converted to normalised units before grouping.
+    A fact that does not apply to a candidate is not missing: ``max``, ``min`` and
+    the first lexicographic step remove the candidate, a later step and Pareto
+    rank it worst, and a weighted term or a preference earns it zero.
     The resolver must supply all domain objective IDs in ``domains`` and bind
     benchmark objectives through ``evidence_selectors``. Neither is inferred from
     spelling. Penalties map candidate IDs to condition IDs and incurred amounts.
@@ -415,27 +489,35 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
             unknown={cid: tuple(gaps) for cid in missing},
         )
     cids = sorted(set(candidates))
-    contributions: dict[str, list[DimensionContribution]] = {cid: [] for cid in cids}
-    for signed, weight, _, preference in dimensions:
+    for _, weight, _, _ in dimensions:
         if not isfinite(weight):
             raise ValueError("weights must be finite")
+    # Every number term is read before any range is set: which rows are ranked depends on
+    # all of them.
+    readings_by_facet = {
+        signed: {cid: _read(snapshot, cid, facet, selectors.get(facet), domains) for cid in cids}
+        for signed, _, _, preference in dimensions if preference is None
+        for facet in (signed.removeprefix("-"),)
+    }
+    ranked = _ranked(cids, dimensions, readings_by_facet, objective)
+    contributions: dict[str, list[DimensionContribution]] = {cid: [] for cid in cids}
+    for signed, weight, _, preference in dimensions:
         facet = signed.removeprefix("-")
         if preference is not None:
             norm = Normalisation(0.0, 1.0, "max")
             for cid in cids:
                 fact = snapshot.fact(cid, facet)
-                if fact.state == "known":
+                inapplicable = does_not_apply(fact.state)
+                if has_value(fact.state):
                     satisfied = fact.value == preference.prefer
                     raw_value = 1.0 if satisfied else 0.0
-                    status: Literal["satisfied", "not_satisfied", "unknown"] = (
-                        "satisfied" if satisfied else "not_satisfied"
-                    )
+                    status: PreferenceStatus = "satisfied" if satisfied else "not_satisfied"
                     sources = fact.sources
                 else:
                     raw_value = None
-                    status = "unknown"
+                    status = "not_applicable" if inapplicable else "unknown"
                     sources = ()
-                pref_value = 0.0 if status == "unknown" else raw_value
+                pref_value = 0.0 if raw_value is None else raw_value
                 contributions[cid].append(DimensionContribution(
                     signed,
                     raw_value,
@@ -448,13 +530,17 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
                     status,
                     preference.prefer,
                     (pref_value, pref_value),
+                    inapplicable,
                 ))
             continue
-        readings = {
-            cid: _read(snapshot, cid, facet, selectors.get(facet), domains) for cid in cids
-        }
+        readings = readings_by_facet[signed]
         raw = {cid: reading[0] for cid, reading in readings.items()}
-        known = [v for v in raw.values() if v is not None]
+        # The range is the ranked rows' alone: a row the objective cannot rank (a missing
+        # value, or removed) never stretches it, so a condition that removes no ranked row
+        # cannot move one (MODEL-658). With no ranked value there is nothing to rank on this
+        # term, and the range falls back to every known value as before.
+        known = ([raw[cid] for cid in cids if cid in ranked and raw[cid] is not None]
+                 or [v for v in raw.values() if v is not None])
         low, high = (min(known), max(known)) if known else (None, None)
         norm = Normalisation(
             low, high, "min" if signed.startswith("-") else "max",
@@ -462,7 +548,11 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
         for cid, value in raw.items():
             normalised = None
             interval = None
-            if value is not None:
+            inapplicable = readings[cid][5]
+            if inapplicable and objective.weights is not None:
+                # A weighted term that does not apply earns zero, for either direction.
+                normalised, interval = 0.0, (0.0, 0.0)
+            elif value is not None:
                 normalised = _normalise(value, norm)
                 raw_low, raw_high = _raw_interval(
                     value,
@@ -476,21 +566,27 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
                 interval = _transform_interval(value, raw_low, raw_high, norm)
             contributions[cid].append(DimensionContribution(
                 signed, value, normalised, weight, norm, readings[cid][1], readings[cid][2],
-                readings[cid][3], interval=interval))
+                readings[cid][3], interval=interval, not_applicable=inapplicable))
     shift = _overflow_shift(contributions, penalties)
-    complete, missing = [], []
+    # ``max``, ``min`` and the first lexicographic step order on one fact before any
+    # other: a candidate it does not apply to has no place in that order.
+    removes = objective.weights is None and objective.pareto is None
+    scalar = objective.lexicographic is None and objective.pareto is None
+    complete, missing, removed = [], [], []
     for cid in cids:
         parts = tuple(sorted((penalties or {}).get(cid, {}).items()))
         if any(not isfinite(p) or p < 0 for _, p in parts):
             raise ValueError("penalties must be finite and nonnegative")
         penalty = sum(p for _, p in parts)
         values = contributions[cid]
-        unknown = any(c.value is None for c in values)
+        if removes and values[0].not_applicable:
+            removed.append((cid, values[0].dimension.removeprefix("-")))
+            continue
+        unknown = any(c.value is None and not c.not_applicable for c in values)
         preference_unknown = any(c.preference_status == "unknown" for c in values)
-        scalar = objective.lexicographic is None and objective.pareto is None
         # A zero shift keeps the product written out, so finite totals stay bit-identical.
         # A non-zero shift scales only this arithmetic. Reported weights and penalties stay.
-        if unknown:
+        if unknown or not scalar:
             score = None
         elif shift:
             score = (
@@ -517,24 +613,31 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
                     sum(c.interval[0] * c.weight for c in values) - penalty,
                     sum(c.interval[1] * c.weight for c in values) - penalty,
                 )
-        row = OptimisedResult(cid, tuple(values), score if scalar else None, penalty, parts,
-                              warnings, score_interval)
+        row = OptimisedResult(cid, tuple(values), score, penalty, parts,
+                              warnings, score_interval, shift)
         (missing if unknown else complete).append(row)
     missing_ids = tuple(row.candidate_id for row in missing)
     unknown = {row.candidate_id: tuple(c.dimension.removeprefix("-")
-                                       for c in row.contributions if c.value is None)
+                                       for c in row.contributions
+                                       if c.value is None and not c.not_applicable)
                for row in missing}
+    not_applicable = tuple(removed)
     if not complete:
-        return Optimisation("no_feasible", (), NO_COMPLETE_OBJECTIVE_VALUES, missing=missing_ids,
-                            unknown=unknown)
+        # A missing value could still be found; only then is the gap the data's.
+        return Optimisation("no_feasible", (),
+                            NO_APPLICABLE_OBJECTIVE if removed and not missing
+                            else NO_COMPLETE_OBJECTIVE_VALUES,
+                            missing=missing_ids, unknown=unknown, not_applicable=not_applicable)
     dominance = {}
     if objective.pareto is not None:
+        places = {row.candidate_id: tuple(_standing(row, i) for i in range(len(dimensions)))
+                  for row in complete}
         for row in complete:
             dominators = []
+            ours = places[row.candidate_id]
             for other in complete:
-                differences = [_adjusted(other, i) - _adjusted(row, i)
-                               for i in range(len(dimensions))]
-                if all(d >= 0 for d in differences) and any(d > 0 for d in differences):
+                theirs = places[other.candidate_id]
+                if theirs != ours and all(t >= o for t, o in zip(theirs, ours)):
                     dominators.append(other.candidate_id)
             if dominators:
                 dominance[row.candidate_id] = tuple(dominators)
@@ -547,4 +650,4 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
         if objective.weights is not None else ()
     return Optimisation("partial" if missing else "answered", tuple(ordered),
                         dominance=dominance, missing=missing_ids, tipping_points=points,
-                        unknown=unknown)
+                        unknown=unknown, not_applicable=not_applicable)

@@ -230,11 +230,13 @@ def test_real_image_is_public_offline_deterministic_and_bounded(tmp_path, monkey
     finally:
         registry.use_root(saved)
     assert first == second
-    assert len(first["sitemap_paths"]) == 40
+    # MODEL-658: the normalisation range ignores rows the objective cannot rank, so the
+    # best band shrinks for some jobs; 3 fewer comparison pages (40 to 37).
+    assert len(first["sitemap_paths"]) == 37
     assert set(first["sitemap_dates"].values()) == {build.use_case_image_date(ROOT).isoformat()}
     pages = {p.relative_to(tmp_path / "first"): p.read_bytes()
              for p in (tmp_path / "first").rglob("*.html")}
-    assert len(pages) == 40
+    assert len(pages) == 37
     index = Page(pages[Path("compare/index.html")].decode())
     assert "Claude Opus 5.5 vs Claude Sonnet 5.5" in index.visible
     assert "anthropic/claude-opus-5-5" not in index.visible
@@ -283,3 +285,43 @@ def test_evidence_as_of_is_the_newest_corpus_evidence_date():
     assert build.evidence_as_of(image(date(2026, 9, 28), None, date(2026, 9, 30)), DAY) == date(2026, 9, 30)
     assert build.evidence_as_of(image(date(2026, 9, 1)), DAY) == DAY
     assert build.evidence_as_of(image(), DAY) == DAY
+
+
+def test_a_fact_that_does_not_apply_shows_its_reason_and_is_not_missing(example):
+    from decision.not_applicable import comparison_heading, comparison_text
+    from pipeline.comparison_pages import comparison_page
+
+    sentence = "this kind of model returns vectors or scores, not generated text"
+    template, decision, comparison = example
+    for model in comparison["models"]:
+        model["facts"].append({
+            "facet": "feature.tool_calling", "state": "not_applicable", "value": None,
+            "unit": None, "source_ids": [], "not_applicable_reason": sentence,
+        })
+    raw = comparison_page(template, decision, comparison, DAY)
+    visible = Page(raw).visible
+    assert comparison_text(sentence) in visible
+    assert comparison_heading("lab/z-leader") in visible
+    assert "feature.tool_calling: not_applicable" not in visible
+    # the unknown fact is still missing, the other is not
+    assert "model.release_date" in visible
+    # Each "Missing facts" block of the raw page, up to the next heading.
+    missing = [part.split("<h", 1)[0] for part in raw.split("<h3>Missing facts for")[1:]]
+    assert len(missing) == len(comparison["models"])
+    assert any("<code>model.release_date</code>" in part for part in missing)
+    assert all("<code>feature.tool_calling</code>" not in part for part in missing)
+
+
+def test_a_model_with_only_facts_that_do_not_apply_has_no_missing_facts(example):
+    from pipeline.comparison_pages import comparison_page
+
+    template, decision, comparison = example
+    for model in comparison["models"]:
+        model["facts"] = [{
+            "facet": "feature.tool_calling", "state": "not_applicable", "value": None,
+            "unit": None, "source_ids": [], "not_applicable_reason": "an invented reason",
+        }]
+        model["offerings"][0]["facts"] = []
+    visible = Page(comparison_page(template, decision, comparison, DAY)).visible
+    assert "No missing facts reported for this model and selected offering." in visible
+    assert "Not applicable: an invented reason." in visible

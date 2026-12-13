@@ -9,6 +9,8 @@ from api.classes import CLASS_BY_ID
 from decision.contract import (
     AllOf, AnyOf, Compare, CoverageRefusal, InSet, InventoryProfile, NotOf, Spec,
 )
+from decision.fact_state import has_value
+from decision.resolve import profile_conditions
 
 COVERAGE_URL = "https://modelspec.dev/api/coverage.json"
 
@@ -23,7 +25,7 @@ def class_counts(snapshot: Any) -> dict[str, int]:
     for cid in lineup(snapshot):
         if snapshot.kind(cid) == "model":
             value = snapshot.fact(cid, "model.class")
-            if value.state == "known" and value.value in CLASS_BY_ID:
+            if has_value(value.state) and value.value in CLASS_BY_ID:
                 counts[value.value] += 1
     return {class_id: counts[class_id] for class_id in sorted(CLASS_BY_ID)}
 
@@ -102,7 +104,7 @@ def for_spec(spec: Spec, snapshot: Any, *, conditions: Iterable[Any] | None = No
     """Describe missing scope without changing the Spec, filtering, or ranking."""
     rules = list(conditions) if conditions is not None else list(spec.where)
     if conditions is None and isinstance(spec.profile, InventoryProfile):
-        rules = list(spec.profile.rules) + rules
+        rules = list(profile_conditions(spec.profile)) + rules
     requested = _named_classes(rules)
     domains = _domain_names(spec, rules)
     if not requested and not domains:

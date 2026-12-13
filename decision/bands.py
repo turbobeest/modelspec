@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from math import erfc, isclose, sqrt
+from math import erfc, frexp, isclose, isfinite, ldexp, sqrt
 
 from decision.citation import cited_records
 from decision.contract import (
@@ -86,17 +86,44 @@ def p_at_least(challenger: Distribution, leader: Distribution) -> float:
     return round(_probability_at_least(challenger, leader), _PRECISION)
 
 
-def published_variance(row: OptimisedResult) -> float:
+#: Largest binary exponent a weight keeps in spread arithmetic, so the spread
+#: is scaled to stay finite (MODEL-661).
+_SPREAD_EXPONENT = 400
+
+
+def spread_shift(rows: Sequence[OptimisedResult]) -> int:
+    """Power of two every score is divided by before its spread is computed.
+
+    Zero for every ordinary weight, which leaves the arithmetic bit for bit as
+    it was; above zero only to keep the spread finite. Scaling by a power of
+    two is exact, so the probabilities and bands are unchanged.
+    """
+    largest = max((abs(contribution.weight) for row in rows
+                   for contribution in row.contributions), default=0.0)
+    if not largest or not isfinite(largest):
+        return 0
+    return max(0, frexp(largest)[1] - _SPREAD_EXPONENT)
+
+
+def scaled_weight(row: OptimisedResult, weight: float, shift: int) -> float:
+    """``weight`` in the units of ``row.score`` divided by ``2**shift``."""
+    total = row.shift + shift
+    return ldexp(weight, -total) if total else weight
+
+
+def published_variance(row: OptimisedResult, shift: int = 0) -> float:
     """Score variance from the published intervals of measured objective terms.
 
     A benchmark row's source interval and a ModelSpec measurement's interval of
     the median both count; a term with no interval has zero width and adds none.
+    The variance is of ``row.score`` divided by ``2**shift`` (``spread_shift``).
     """
     variance = 0.0
     for contribution in row.contributions:
         if contribution.estimate is None and contribution.interval is not None:
             low, high = contribution.interval
-            variance += (contribution.weight * (high - low) / (2 * PUBLISHED_INTERVAL_Z)) ** 2
+            weight = scaled_weight(row, contribution.weight, shift)
+            variance += (weight * (high - low) / (2 * PUBLISHED_INTERVAL_Z)) ** 2
     return variance
 
 
@@ -252,7 +279,8 @@ def blend(
         for row in rows:
             contribution = row.contributions[index]
             model_id = model_of(row.candidate_id)
-            if contribution.value is None:
+            # A term that does not apply scores zero but is no value to order on.
+            if contribution.value is None or contribution.not_applicable:
                 continue
             if model_id not in best or contribution.value > best[model_id][0]:
                 best[model_id] = (contribution.value, contribution)

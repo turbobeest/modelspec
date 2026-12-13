@@ -13,6 +13,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+from decision.retention import cite_only_origin_restrictive, metadata_origins  # noqa: E402
 from scripts.curation import draft, propose, watch  # noqa: E402
 from scripts.curation.classify import classify  # noqa: E402
 
@@ -89,8 +90,15 @@ def test_state_written_and_rerun_reports_nothing(bench, tmp_path):
     first = run(bench, state, fake_fetcher({}))
     assert first["baselined"] == first["sources_checked"] > 0
     assert not first["changes"] and not first["failures"]
-    meta = json.loads(next(state.glob("*.json")).read_text())
-    assert {"hash", "fetched_at", "status", "etag", "last_modified"} <= meta.keys()
+    # One record per source. A source on a cite-only host keeps a shorter record by design, so
+    # the full key set is asserted on the others, never on whichever the directory lists first.
+    metas = [json.loads(path.read_text()) for path in sorted(state.glob("*.json"))]
+    assert len(metas) == first["sources_checked"]
+    kept = [meta for meta in metas
+            if not cite_only_origin_restrictive(meta["url"], metadata_origins(meta))]
+    assert kept
+    for meta in kept:
+        assert {"hash", "fetched_at", "status", "etag", "last_modified"} <= meta.keys()
     second = run(bench, state, fake_fetcher({}))
     assert second["changes"] == [] and second["failures"] == []
     assert second["unchanged"] == second["sources_checked"]

@@ -21,6 +21,7 @@ from pipeline import brand, entity  # noqa: E402
 from pipeline import build as builder  # noqa: E402
 from pipeline.export import Build  # noqa: E402
 from pipeline.load import Benchmark, Model  # noqa: E402
+from tests.build_day import pinned_build_day  # noqa: E402
 
 BUILD = Build(commit="abc123def456", built_at="2026-09-18T00:00:00Z", as_of=date(2026, 9, 18))
 CANONICAL = re.compile(r"""rel=["']canonical["']""", re.I)
@@ -240,7 +241,8 @@ def test_middleware_and_worker_share_the_accept_rule() -> None:
 @pytest.fixture(scope="module")
 def dist(tmp_path_factory: pytest.TempPathFactory) -> Path:
     out = tmp_path_factory.mktemp("dist")
-    assert builder.main(["--out", str(out), "--root", str(ROOT)]) == 0
+    with pinned_build_day():  # lifecycle notices drop offerings by date (MODEL-634)
+        assert builder.main(["--out", str(out), "--root", str(ROOT)]) == 0
     return out
 
 
@@ -511,7 +513,8 @@ def test_built_product_pages_have_complete_social_metadata(dist: Path) -> None:
     for family in ("about", "brand", "feedback", "method", "orchestrators", "pricing",
                    "decide/templates", "compare", "use-cases", "guides"):
         paths.extend((tree / family).rglob("*.html"))
-    assert len(paths) >= 131
+    # MODEL-658: 3 fewer comparison pages after the normalisation-range change (131 to 128).
+    assert len(paths) >= 128
     for path in paths:
         text = path.read_text()
         page = Page(text)

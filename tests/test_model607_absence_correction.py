@@ -58,7 +58,7 @@ def problem(data, fact=None, *, lines=None):
     sources = {r["id"]: r["url"] for r in data.sources}
     return correction_problem(fact or card_fact(data, FACET), SUBJECT,
                               log=AttemptLog.read(data.root / ATTEMPTS_FILE), verdicts={},
-                              sources=sources, cutoff=date.today() + timedelta(days=1))
+                              sources=sources, cutoff=datetime.now(UTC).date() + timedelta(days=1))
 
 
 def raw_lines(data):

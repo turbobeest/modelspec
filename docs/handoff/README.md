@@ -123,10 +123,21 @@ Learned expensively during 2026-09-09/10.
     fresh read, use `scripts/fresh_cited_read.py` (MODEL-586): it reads the page
     in memory with the gate's fetch, checks the spans you read (a spans file:
     quotes, or absent phrases for a value read from an absence) on its visible
-    text, and cites the one page with its sha256 and read time. The checks show
+    text, and cites the one page with its sha256 and read time. When the plain
+    fetch shows too little text (a page rendered by JavaScript), the tool renders
+    the page once through the capped Firecrawl path (`decision/firecrawl.py`: its
+    host allow-list, its balance floor, one credit a run), applies the same checks,
+    and cites the rendered page's sha256 (MODEL-664). The checks show
     the spans are on the page; you still read what the facet's rules require.
     The value does not change, no page text or quote is written, and the queue
-    gets `collected` and `checked` (`cited`). Lifecycle facts are mostly
+    gets `collected` and `checked` (`cited`). An `offering.*` fact takes the same
+    path with `--subject` its offering id, and is written into its offering file
+    instead of the card (MODEL-668); the tool refuses an offering that does not
+    exist, a facet that is not an offering facet, and a filed value not of the
+    facet's type, so such facts are not filed by hand. It also refuses an offering
+    fact it cannot identify for sure (no stored id or subject, an id that is not
+    `<offering id>#<facet>`, or one another offering fact carries); such a fact
+    is filed by the hand route of this rule. Lifecycle facts are mostly
     cited from labs' deprecations pages, so the weekly rolling re-read
     (`scripts/evidence_reread.py`, `WATCHED_FACETS`) reads every page a
     `model.lifecycle` fact cites, keeps only the hash of its visible text
@@ -153,8 +164,11 @@ Learned expensively during 2026-09-09/10.
     reader's prompt sha256 and an input manifest, and the gate rebuilds the
     prompt from the page bytes and refuses unless both match. The gate takes
     `Reader` objects and runs the harness itself, so no caller supplies answers,
-    hashes or manifests. It fetches the page itself, in memory, redirects off,
-    and refuses any hop to a retaining host. Every attempt is appended to
+    hashes or manifests. For the ten facts of rule 17, once their epochs open, the
+    proof gate (`prove`) replaces this blindness for one step only, the found-by-one
+    confirmation, where the reader that missed is shown the proved words. The gate
+    fetches the page itself, in memory, redirects off, and refuses any hop to a
+    retaining host. Every attempt is appended to
     `verification/cited-attempts.jsonl` (no page text), keyed by subject, facet
     and epoch across every page. Any disagreement among the counted attempts
     blocks (`prior_attempt_disagreed`), so a retry cannot shop for agreement; an
@@ -535,6 +549,113 @@ Learned expensively during 2026-09-09/10.
     `end_held_listing.py` (and the writers) refuse with `held_list.DATED_PRICE`, leaving the
     build red. Before listing a dated price, plan its re-file to keep that row's dates: file a
     new price period as its own schedule row, never by moving the listed row's dates.
+
+17. **A value proved from the page's own words** (MODEL-646, Jamie 2026-12-09; the design is
+    [`docs/design/proof-of-a-value.md`](../design/proof-of-a-value.md)). Ten facts move to it,
+    one type at a time, each once its epoch opens (`epoch_versions`, `Registry.proof_open`):
+    `model.context_window`, `model.max_output_tokens`, `feature.tool_calling`,
+    `feature.structured_output`, `feature.streaming`, `feature.batch`, `feature.effort_controls`,
+    `model.release_date`, `model.input_modalities` and `model.output_modalities`. Every other
+    fact and flow keeps rules 15 and 16. In an open epoch two readers of distinct known families
+    read the page as lines under template `cited-reader-prompt@2` and each answers exactly
+    `quote` (words copied from one line, at most 300 characters, or `null`), `support` (at most
+    2 lines: the quote's table header row, the nearest heading above it) and `value`. Code checks
+    the words against the page and reads the value by the fact's rule and conventions (R1 to R4,
+    `registry/facets.yaml`); the reader's own `value` is logged and compared and never decides.
+    An epoch that holds a template `@1` line finishes under `@1`.
+
+    **Two entry conventions** (Jamie, 2026-12-12) join R1 to R4. Input and output modalities
+    may be filed from a model-type label only when the label is on the lab's own page and the
+    type fixes the modalities unambiguously (embedding and reranker models). When the lab's own
+    release post prints no date, the date the lab's own blog index gives for that post is the
+    release date; a reseller's or cloud provider's date never is. The registry holds R1 to R4,
+    and those four are what the prompt and the code check read. Under `@2` the check refuses a
+    model-type label (`cannot_tell`) and a date from a blog index (`no_proof`); a value filed
+    under either convention is filed on the `@1` path.
+
+    **Outcomes.** Each reader is `proved`, `silent` or `failed` (`no_proof`, `cannot_tell` or
+    `sanity`), and the read's line carries one `outcome`: `filed` (both proved one value),
+    `conflict` (two proved values differ), `found_by_one`, `silence` (both silent) or
+    `not_found`. Only a conflict blocks: two proved values that differ, in one read or across
+    reads and pages, counted in the fact's epoch and in its proof block's `epoch`. Found by one,
+    not found and silence block nothing, and another page may file. A page that writes the value
+    two ways is refused by both readers' checks (`not_found`), so it blocks nothing either. A
+    found-by-one read reads the page once more, and a second found by one of the
+    same value asks the reader that missed whether the proved words state the fact
+    (`cited-confirm-prompt@1`); a yes files. Agreed silence files `not_disclosed` only with
+    `--accept-not-disclosed`, on a fact filed `not_disclosed`. Before it reads, the gate fetches
+    each page of a standing conflict again with its own fetch; a line whose quote is on no line
+    of its page is named by a stale line, and the fact is read again. A proof may change a known
+    value; the block records `previous_value`.
+
+    **Limits**, constants in `decision/proof_gate.py`: `MAX_PAGE_READS` (2) reads of one page
+    (URL) for one fact in an epoch (`page_reads_exhausted`) and `MAX_PAGES` (5) pages
+    (`pages_exhausted`). A line on which no reader answered is not a read. `MAX_ATTEMPTS` (3)
+    stays for every `@1` epoch.
+
+    **What is stored.** The read's line in `verification/cited-attempts.jsonl` holds, per
+    reader, each span's `role`, `line` and `length`, the check's `proof`, `reason`, `check` and
+    `rule`, and code's `value`; a span's `sha256` only for a page whose host retains copies. No
+    line holds a quote, a support line or page text, from any host. The card's block
+    (`derivation.cited_change`, rule `proof-cited-change@1` or `proof-retained@1`) holds the
+    quoted words only for a page whose host retains copies; for a cite-only page, line numbers
+    and lengths only.
+
+    **The command** for every fact on an open facet is `python -m scripts.prove_fact --data-dir
+    <data checkout> --subject <model id> --facet <facet> --source <source id>
+    [--accept-not-disclosed] [--no-write] [--private-data]`. Only it writes a proof block: the
+    card fact, its claim in the queue, then the end row of a held listing, once the filed fact
+    passes the build's own test (`proof_record.proof_problem`, which the build and the site
+    loader apply to every proof block). Its readers are two subscription CLIs of different
+    families; one runs through a CLI completion with `max_calls=6` for one run (two reads and a
+    confirmation, each with one retry). It prints one JSON line: the outcome, the reason, each
+    reader's `proof`, `reason` and `check`, what was written and the listing's result; no value
+    and no words of the page. Exit codes: 0 filed, or the gate refused or found nothing to write
+    (the line names the gate's outcome and reason); 1 the write was refused, nothing written
+    (`{"outcome": "write_refused", "reason": ...}`, a queue that cannot be read among them); 2
+    bad arguments, not echoed; 3 the listing stays; 4 the write failed part way (`{"outcome":
+    "write_failed", "reason": <the error's type>}`, its `written` saying whether the card was
+    written). A run after a part-way write files the claim or its check that is missing, with no
+    read, and a run on a proof that stands tries again to end a listing that stayed. Run one
+    `prove_fact` per fact at a time: no lock is taken. A `--no-write` run still reads and logs,
+    so it spends a read of the page; with one read of the page left in the fact's epoch it reads
+    nothing and says why (`last_read_kept`). A fact whose proof block names this page and its
+    visible text is `value_unchanged`, and no reader is asked.
+
+    **The owner's ruling on an `@2` conflict** (`scripts/file_owner_ruling.py`). Its `resolves`
+    are the conflict's line hashes (`quarantine_clearing.line_hash`), exactly the lines
+    `proof.conflict` names in the epochs the gate counts the conflict in: the ruling's epoch
+    and, for a re-read epoch, the epoch of the read the fact's proof block rests on
+    (`owner_ruling.conflict_lines`); lines a stale line names are never resolved. A template
+    `@2` line is named by the hash of its exact text in the log; the filer refuses a conflict
+    that holds one written in another spelling (`registry_lookup_failed`). A conflict between a
+    page on a cite-only host and a page whose host retains copies is refused until a page
+    changes. Each resolved line is a harness read from the gate's own fetch, and the ruled value
+    is one a reader proved. On a page whose host retains copies the ruling's `section` holds,
+    folded, the proving reader's quote (its span's `length` and `sha256`); the filer cuts it
+    from a fresh fetch by the gate's own fetch of that read's page, whose `text_sha256` must be
+    the read's, and refuses a copy handed in; the refusals that need no fetch come first, and a
+    rerun of a ruling written part way takes the filed line's section. Filing it drops the
+    fact's proof block, the ruling line names the epoch, and the build tests the fact by its
+    ruling (`owner_ruling.admits`). To show the lines first, `python -m scripts.show_proof
+    --data-dir <data checkout> --line sha256:<hash>` fetches the page again with the gate's own
+    fetch and prints each reader's spans: the line of the page each stands on, or "the page has
+    changed". It prints them to the terminal only; the screen is the only place they go. It
+    exits 0 when it printed, 1 when it refuses (an unclassed host, an unknown hash, a failed
+    fetch), 2 on bad arguments.
+
+    **Held for the owner.** In phase 5, a ruled, cleared or released fact on an open facet is
+    refused by name (`proof_not_admitted`), and the rolling re-read flags it
+    `proof_not_admitted`, held for the owner.
+
+    **The re-read.** `cited_change.reread` reads a fact whose epoch reads under `@2` through
+    `prove`: a page whose visible text is unchanged is `current`; otherwise the proved value is
+    compared with the filed one (`confirmed` or `changed`), and a refusal is `flagged` with its
+    reason. The rolling re-read's request (`verification/cited-reread-requests.jsonl`) for such a
+    fact is filled by `prove_fact`, never by `scripts/cited_offering.py`, which refuses it
+    `proof_required`. A `proof-retained@1` block is re-read while its origin retains copies and
+    listed once the origin is cite-only (`retained_agreements_now_cite_only`), as rule 16's
+    confirmations are.
 
 Public PR bodies and evidence must not contain private modelspec-data commit SHAs or per-card private values. Private PR numbers, ages and clone URLs are not sensitive.
 

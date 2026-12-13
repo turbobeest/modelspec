@@ -166,15 +166,55 @@ function modifiers(condition: string): { core: string; notes: string[] } {
   return { core, notes };
 }
 
+const NOT_APPLICABLE_MARK = " does not apply to this model: ";
+
+/**
+ * Split the finished not-applicable sentence off an elimination's condition
+ * (`<condition>; <label> does not apply to this model: <reason>.`).
+ */
+function splitNotApplicable(condition: string): { rest: string; sentence: string | null } {
+  const mark = condition.indexOf(NOT_APPLICABLE_MARK);
+  const cut = mark < 0 ? -1 : condition.lastIndexOf("; ", mark);
+  return cut < 0
+    ? { rest: condition, sentence: null }
+    : { rest: condition.slice(0, cut), sentence: condition.slice(cut + 2) };
+}
+
+/** An elimination's condition without its not-applicable sentence: the funnel step's text. */
+export function conditionWithoutSentence(condition: string): string {
+  return splitNotApplicable(condition).rest;
+}
+
+/** How the page words a `max` or `min` objective that removed a row (MODEL-639). */
+const OBJECTIVE_WORDS: Readonly<Record<"max" | "min", string>> = {
+  max: "ranked highest first",
+  min: "ranked lowest first",
+};
+const OBJECTIVE = /^(max|min) ([a-z][a-z0-9_.-]*)$/;
+
+/**
+ * True when `condition` is an objective's, as the engine writes the funnel step and the
+ * eliminations of the rows it cannot rank (`decision.explain.objective_eliminations`).
+ */
+export function isObjectiveCondition(condition: string): boolean {
+  return OBJECTIVE.test(condition);
+}
+
 export function renderContractCondition(condition: string): string {
-  const { core, notes } = modifiers(condition);
+  const { rest, sentence } = splitNotApplicable(condition);
+  const { core, notes } = modifiers(rest);
   const text = renderCore(core);
-  return notes.length ? `${text} · ${notes.join(" · ")}` : text;
+  const rendered = notes.length ? `${text} · ${notes.join(" · ")}` : text;
+  return sentence === null ? rendered : `${rendered}; ${sentence}`;
 }
 
 function renderCore(condition: string): string {
   const known = /^known\(([a-z][a-z0-9_.-]*)\)$/.exec(condition);
   if (known) return `Has a ${facetName(known[1]).toLowerCase()}`;
+
+  const objective = OBJECTIVE.exec(condition);
+  if (objective)
+    return `${facetName(objective[2])} applies (${OBJECTIVE_WORDS[objective[1] as "max" | "min"]})`;
 
   const comparison = /^([a-z][a-z0-9_.-]*)\s+(not in|in|!=|<=|>=|=|<|>)\s+(.+)$/.exec(
     condition,

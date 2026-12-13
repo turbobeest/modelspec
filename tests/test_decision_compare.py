@@ -565,3 +565,88 @@ def test_compare_tracks_changed_collection_must_values():
             },
         }],
     }]
+
+
+# ── a fact that does not apply (MODEL-639) ──────────────────────────────────
+
+EMBED = "lab/embed"
+OUTPUT = "model.max_output_tokens"
+TOOLS = "feature.tool_calling"
+
+
+def _na_lineup(registry, **embed_facts):
+    """The not-applicable lineup; ``embed_facts`` gives the embedding model values for a build
+    without the rules."""
+    from tests.snapshot_records import embedding_model, loaded_inputs, not_applicable_inputs
+
+    inputs = not_applicable_inputs()
+    rows = [fact("model", EMBED, facet_id, value) for facet_id, value in embed_facts.items()]
+    inputs.models[-1] = embedding_model(EMBED, *rows)
+    return loaded_inputs(inputs, registry=registry)
+
+
+@pytest.fixture
+def na_registry(tmp_path, monkeypatch):
+    from decision import registry as registry_module
+    from tests.snapshot_records import not_applicable_registry
+
+    registry = not_applicable_registry(tmp_path)
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    return registry
+
+
+def _na_decision(index, **request):
+    request = {"spec_version": 1, "explain": "full", "limit": 10} | request
+    return decide(parse_spec(request, facets=facet), index, facets=facet)
+
+
+def _embed_change(result, facet_id):
+    (row,) = [row for row in result["models"] if row["model"] == EMBED]
+    (change,) = [item for item in row["values"] if item.get("facet") == facet_id]
+    return change
+
+
+def test_a_weighted_fact_that_stops_applying_is_told_from_one_that_goes_missing(na_registry):
+    from tests.snapshot_records import NA_SENTENCE
+
+    weighted = {"optimize": {"weights": {OUTPUT: 0.5, "-offering.price.input": 0.5}}}
+    known = _na_decision(_na_lineup(None, **{OUTPUT: 512}), **weighted)
+    inapplicable = _na_decision(_na_lineup(na_registry), **weighted)
+    missing = _na_decision(_na_lineup(None), **weighted)
+
+    change = _embed_change(compare(known, inapplicable), OUTPUT)
+    assert change["old"] == {"value": 512, "unit": "tokens",
+                             "records": [f"{EMBED}#{OUTPUT}"]}
+    assert change["new"] == {"not_applicable_reason": NA_SENTENCE}
+    gone = _embed_change(compare(known, missing), OUTPUT)
+    assert gone["new"] == {"value": None, "unit": None, "records": []}
+
+
+def test_a_condition_that_stops_applying_says_so_where_the_value_was(na_registry):
+    from tests.snapshot_records import NA_SENTENCE
+
+    required = {"where": [f"{TOOLS} = true"], "optimize": {"min": "offering.price.input"}}
+    known = _na_decision(_na_lineup(None, **{TOOLS: False}), **required)
+    inapplicable = _na_decision(_na_lineup(na_registry), **required)
+    change = _embed_change(compare(known, inapplicable), TOOLS)
+    assert change["old"] == {"value": False, "unit": None, "records": [f"{EMBED}#{TOOLS}"]}
+    assert change["new"] == {"not_applicable_reason": NA_SENTENCE}
+    assert compare(inapplicable, inapplicable)["changed"] is False
+
+
+def test_without_the_state_no_comparison_carries_the_reason(na_registry):
+    weighted = {"optimize": {"weights": {OUTPUT: 0.5, "-offering.price.input": 0.5}}}
+    result = compare(_na_decision(_na_lineup(None, **{OUTPUT: 512}), **weighted),
+                     _na_decision(_na_lineup(None), **weighted))
+    assert "not_applicable_reason" not in json.dumps(result)
+
+
+def test_a_cost_contribution_that_does_not_apply_carries_its_reason_and_no_value():
+    old = _decision("snap_" + "a" * 64, [("lab/a", 1, 0.10)])
+    new = old.model_copy(deep=True)
+    new.results[0].contributions[0] = Contribution(
+        dimension="-offering.cost_per_task", value=0.0, not_applicable_reason="a reason")
+    (row,) = compare(old, new)["models"]
+    (change,) = row["values"]
+    assert change["old"] == {"value": 0.10, "unit": "usd_per_task", "records": ["lab/a#price"]}
+    assert change["new"] == {"not_applicable_reason": "a reason"}
