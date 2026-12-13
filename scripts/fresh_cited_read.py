@@ -9,11 +9,13 @@ An offering fact (MODEL-668: ``--subject`` an offering id, ``<provider>/<lab>/<m
 fact's path below unchanged, and is written into the one offering file the loader allows it in
 (``decision.cited_change.lookup``): the block of that fact in the row whose own identity is the
 subject is replaced, every other byte kept, and its claim is filed under the fact's stored
-``id`` (else ``<offering id>#<facet>``). It is refused, before any request, when no offering
-file has a row for the subject (``unknown_offering``) or the facet is not an offering facet
-(``not_an_offering_facet``), and when its filed value is not one of the facet's
-(``value_not_of_facet``: a ``known`` fact needs a value of the facet's type, any other state
-none). The value still never changes; a scope comment stays the writer's to add.
+``id``. It is refused, before any request, when no offering file has a row for the subject
+(``unknown_offering``) or the facet is not an offering facet (``not_an_offering_facet``);
+when the stored id is absent (``fact_id_missing``), is not the location id
+``<offering id>#<facet>`` with the offering as stored subject (``fact_id_not_location``), or
+is carried by another offering fact in any offering file (``fact_id_reused``); and when its
+filed value is not one of the facet's (``value_not_of_facet``: a ``known`` fact needs a value
+of the facet's type, any other state none). The value still never changes; a scope comment stays the writer's to add.
 
 Handoff rule 14 files a fact whose only stating page is on a cite-only host as a cited fact,
 with the page and the time it was read, and no machine verification. A fact cited from a
@@ -56,7 +58,8 @@ undated (MODEL-411). This tool makes the read that dates it:
   ``RENDERED_METHOD`` for a rendered one.
   Under a lock on the queue file the claim is appended first (a failed append is cut back),
   then the card is replaced; a card that then fails to write is ``half_done``, and
-  ``--finish`` writes it from the filed claim, with no new read. A card with carriage
+  ``--finish`` writes it from the filed claim, with no new read, only when that claim's
+  subject and field are the fact's own (``claim_not_for_fact`` otherwise). A card with carriage
   returns, or a comment by the fact's block, is refused.
   Nothing is written to the verification log; there is no verification record.
 
@@ -150,6 +153,7 @@ REFUSALS = (
     "redirect_to_retaining_host", "redirect_not_citable", "page_unreadable", "page_too_short",
     "nothing_to_check", "quote_not_found", "absent_phrase_found", "not_cited", "queue_ahead",
     "changed_since_planning", "unknown_offering", "not_an_offering_facet", "value_not_of_facet",
+    "fact_id_missing", "fact_id_not_location", "fact_id_reused", "claim_not_for_fact",
 )
 
 
@@ -513,12 +517,37 @@ def _value_problem(fact: Mapping[str, Any], facet_def: Any) -> str | None:
     return None
 
 
-def _fact_id(found: Lookup, data: bytes, subject: str, facet: str) -> str:
-    """The id the build and the card-claim check key the fact by: its stored ``id``, else its
-    location id (the card's ``<model_id>#<facet>``, the offering's ``<offering id>#<facet>``)."""
+def _check_unique(data_dir: Path, fact_id: str) -> None:
+    """No other offering fact, in any offering file, carries ``fact_id``."""
+    count, needle = 0, fact_id.encode("utf-8")
+    for path in sorted((data_dir / "offerings").rglob("*.yaml")):
+        try:
+            if needle not in path.read_bytes():
+                continue
+            rows = load_yaml(path.read_text(encoding="utf-8"))
+            count += sum(1 for row in rows or [] for fact in row.get("facts") or []
+                         if isinstance(fact, dict) and fact.get("id") == fact_id)
+        except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
+            raise Refused("registry_lookup_failed", "an offering file does not parse") from None
+    if count != 1:
+        raise Refused("fact_id_reused", "another offering fact carries the fact's stored id")
+
+
+def _fact_id(found: Lookup, data: bytes, subject: str, facet: str, data_dir: Path) -> str:
+    """The id the build and the card-claim check key the fact by. A card fact's is its stored
+    ``id``, else ``<model_id>#<facet>``. An offering fact's is its stored ``id``, which must be
+    its location id, ``<offering id>#<facet>``, with its stored subject the offering, and no
+    other offering fact's: a claim filed under it can then be for no other fact."""
     stored = found.fact.get("id")
     if found.kind == "offering":
-        fact_id = stored or f"{subject}#{facet}"
+        if not isinstance(stored, str) or not stored:
+            raise Refused("fact_id_missing", "the offering fact has no stored id")
+        if stored != f"{subject}#{facet}" \
+                or found.fact.get("subject") != {"kind": "offering", "id": subject}:
+            raise Refused("fact_id_not_location",
+                          "the stored id or subject is not the fact's own location")
+        _check_unique(data_dir, stored)
+        fact_id = stored
     else:
         try:
             front = load_yaml(_front(data.decode("utf-8"))[0])
@@ -584,7 +613,7 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
     if b"\r" in (card.data or b""):
         raise Refused("card_not_plain",
                       "the fact's file has carriage returns; it is not edited here")
-    fact_id = _fact_id(found, card.data, subject, facet)
+    fact_id = _fact_id(found, card.data, subject, facet, data_dir)
     if _allowlisted(data_dir, fact_id):
         raise Refused("fact_allowlisted", "the card-claim allow-list holds this fact apart")
     facet_def = _facet_def(facet, kind)
@@ -733,7 +762,7 @@ def finish(*, data_dir: str | Path, subject: str, facet: str) -> Path:
         if b"\r" in (card.data or b""):
             raise Refused("card_not_plain",
                           "the fact's file has carriage returns; it is not edited here")
-        fact_id = _fact_id(found, card.data, subject, facet)
+        fact_id = _fact_id(found, card.data, subject, facet, data_dir)
         queue = Snapshot.read_log(data_dir / QUEUE)
         latest = None
         try:
@@ -744,6 +773,10 @@ def finish(*, data_dir: str | Path, subject: str, facet: str) -> Path:
                     latest = Claim.from_dict(event["claim"])
         except (KeyError, TypeError, ValueError, AttributeError):
             raise Refused("registry_lookup_failed", "the queue does not parse") from None
+        if latest is not None and (latest.subject != subject or latest.field != facet):
+            # A claim under the same id for another subject or facet is not this fact's.
+            raise Refused("claim_not_for_fact",
+                          "the latest claim under the fact's id is for another subject or facet")
         if latest is None or latest.collector.agent != AGENT \
                 or latest.collector.method not in {METHOD, RENDERED_METHOD} \
                 or len(latest.sources) != 1 or "derivation" in old \

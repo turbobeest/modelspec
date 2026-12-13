@@ -999,3 +999,112 @@ def test_an_offering_file_with_yaml_aliases_is_not_edited(data, offerings):
     offerings.path.write_text(text.replace("region: eu\n", "region: &r eu\n  zone: *r\n"))
     error = refused(data, "registry_lookup_failed", subject=OFFERING, facet=ZDR)
     assert "aliases" in error.detail
+
+
+# Review (MODEL-668): --finish takes only a claim for the fact's own subject and facet, and an
+# offering fact is filed only under its own, unique location id.
+def half_done(data, monkeypatch, **kw):
+    planned = run(data, **kw)
+    monkeypatch.setattr(tool, "write_atomic", lambda *a: (_ for _ in ()).throw(OSError("ro")))
+    with pytest.raises(tool.Refused) as caught:
+        tool.apply(planned)
+    assert caught.value.reason == "half_done"
+    monkeypatch.undo()
+    monkeypatch.delenv("MODELSPEC_DATA_DIR", raising=False)
+
+
+def edit_claim(data, **changes):
+    segment = segment_for_write(data.queue)
+    lines = segment.read_text().splitlines(keepends=True)
+    event = json.loads(lines[-2])
+    assert event["event"] == "collected"
+    event["claim"].update(changes)
+    lines[-2] = json.dumps(event, sort_keys=True) + "\n"
+    segment.write_text("".join(lines))
+
+
+def finish_refused(data, reason, **kw):
+    before = data.files()
+    with pytest.raises(tool.Refused) as caught:
+        tool.finish(data_dir=data.root, **kw)
+    assert caught.value.reason == reason, (caught.value.reason, caught.value.detail)
+    assert data.files() == before
+
+
+def test_finish_refuses_a_claim_for_another_subject(data, monkeypatch):
+    half_done(data, monkeypatch)
+    edit_claim(data, subject="example/model-2")
+    finish_refused(data, "claim_not_for_fact", subject=SUBJECT, facet=FACET)
+
+
+def test_finish_refuses_a_claim_for_another_facet(data, monkeypatch):
+    half_done(data, monkeypatch)
+    edit_claim(data, field="licence.user_cap")
+    finish_refused(data, "claim_not_for_fact", subject=SUBJECT, facet=FACET)
+
+
+def test_finish_refuses_an_offering_claim_for_another_offering(data, offerings, monkeypatch):
+    half_done(data, monkeypatch, subject=OFFERING, facet=ZDR)
+    edit_claim(data, subject=OFFERING.replace("/global/", "/eu/"))
+    finish_refused(data, "claim_not_for_fact", subject=OFFERING, facet=ZDR)
+
+
+def test_an_offering_fact_without_a_stored_id_is_refused(data, offerings):
+    del offerings.rows[0]["facts"][0]["id"]
+    offerings.write()
+    refused(data, "fact_id_missing", subject=OFFERING, facet=ZDR)
+
+
+def test_an_offering_fact_id_not_its_location_is_refused(data, offerings):
+    offerings.rows[0]["facts"][0]["id"] = f"{OFFERING}#offering.data.renamed"
+    offerings.write()
+    refused(data, "fact_id_not_location", subject=OFFERING, facet=ZDR)
+
+
+def test_an_offering_fact_id_reused_by_another_offering_is_refused(data, offerings):
+    offerings.rows[1]["facts"][0]["id"] = f"{OFFERING}#{ZDR}"
+    offerings.write()
+    refused(data, "fact_id_reused", subject=OFFERING, facet=ZDR)
+    # Another provider's file counts too.
+    offerings.rows[1]["facts"][0]["id"] = OFFERING.replace("/global/", "/eu/") + f"#{ZDR}"
+    offerings.write()
+    elsewhere = data.root / "offerings/other-cloud/example/model-1.yaml"
+    elsewhere.parent.mkdir(parents=True)
+    other = "other-cloud/example/model-1/global/standard"
+    elsewhere.write_text(yaml.safe_dump([{
+        "model": SUBJECT, "provider": "other-cloud", "region": "global", "tier": "standard",
+        "facts": [{**offering_fact(other, ZDR, False), "id": f"{OFFERING}#{ZDR}"}]}],
+        sort_keys=False))
+    refused(data, "fact_id_reused", subject=OFFERING, facet=ZDR)
+
+
+def test_an_offering_file_in_flow_style_is_refused(data, offerings):
+    offerings.path.write_text(yaml.safe_dump(offerings.rows, default_flow_style=True,
+                                             width=10**6))
+    error = refused(data, "registry_lookup_failed", subject=OFFERING, facet=ZDR)
+    assert "block style" in error.detail
+
+
+def test_card_alias_and_flow_style_refusals_name_the_lookup(data):
+    text = data.card.read_text()
+    data.card.write_text(text.replace("display_name: Example Model 1",
+                                      "display_name: &n Example Model 1\nalso: *n"))
+    error = refused(data, "registry_lookup_failed")
+    assert "aliases" in error.detail
+    data.card.write_text(text)
+    data.card.write_text("---\n" + _flow_fact(data.front()) + "---\n" + BODY)
+    error = refused(data, "registry_lookup_failed")
+    assert "block style" in error.detail
+
+
+def _flow_fact(front):
+    """The front matter with the commercial-use fact written in flow style."""
+    facts = front["facts"]
+    lines = [f"model_id: {front['model_id']}", f"display_name: {front['display_name']}",
+             "facts:"]
+    for fact in facts:
+        dumped = yaml.safe_dump(fact, sort_keys=False, default_flow_style=fact["facet"] == FACET,
+                                width=10**6).rstrip("\n").splitlines()
+        lines.append("- " + dumped[0])
+        lines.extend("  " + line for line in dumped[1:])
+    return "\n".join(lines) + "\n"
