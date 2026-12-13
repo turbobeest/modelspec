@@ -183,3 +183,51 @@ def test_template_previews_apply_the_notices_on_the_build_day(monkeypatch):
     filtered, unfiltered = seen
     assert not gone & filtered
     assert gone <= unfiltered
+
+
+def test_template_card_best_now_names_no_withdrawn_offering(monkeypatch):
+    """MODEL-634: the rendered card, not just the inputs, drops a withdrawn leader."""
+    from decision.snapshot import collect_repo
+    from pipeline import social_cards
+    from pipeline.load import load_models
+
+    day, as_of = date(2026, 12, 5), date(2026, 9, 23)
+    monkeypatch.setattr(ln, "load", lambda root: ())
+    before = social_cards.build_template_previews(ROOT, as_of, withdrawn_on=day)
+    ids = {m.display_name: m.model_id for m in load_models(ROOT)}
+    pairs = {(str(o["provider"]), str(o["model"])) for o in collect_repo(ROOT).offerings}
+    target = next((p, name) for p in before for name in p.models[:1]
+                  if any(model == ids[name] for _, model in pairs))
+    preview, name = target
+    notices = tuple(
+        ln.Notice(provider=provider, model=model, state="retired", effective=day,
+                  observed=day, source="https://aistudio.google.com/docs/deprecations")
+        for provider, model in pairs if model == ids[name])
+    monkeypatch.setattr(ln, "load", lambda root: notices)
+    after = next(p for p in social_cards.build_template_previews(ROOT, as_of, withdrawn_on=day)
+                 if p.id == preview.id)
+    assert name in social_cards.template_card(preview).content
+    card = social_cards.template_card(after)
+    assert name not in after.answer
+    assert name not in card.content and name not in card.alt
+
+
+def test_build_site_hands_its_build_day_to_the_template_previews(tmp_path, monkeypatch):
+    from pipeline import build as builder
+    from pipeline import social_cards
+    from tests.build_day import pinned_build_day
+
+    class Stop(BaseException):
+        pass
+
+    seen = []
+
+    def spy(root, as_of, withdrawn_on=None):
+        seen.append(withdrawn_on)
+        raise Stop
+
+    monkeypatch.setattr(social_cards, "build_template_previews", spy)
+    day = date(2026, 12, 6)
+    with pinned_build_day(day), pytest.raises(Stop):
+        builder.main(["--out", str(tmp_path / "dist"), "--root", str(ROOT)])
+    assert seen == [day]
