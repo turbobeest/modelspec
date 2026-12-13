@@ -6,6 +6,8 @@
     python -m release_blog render --breakdown breakdown.json --out post.md
     python -m release_blog draft  (breakdown's arguments) --out-dir DIR
         # DIR/breakdown.json, DIR/post.md and DIR/charts/*.svg
+    python -m release_blog takeaway (breakdown's arguments) [--prior M] [--root DIR]
+        # DIR/blog/takeaways/<slug>/takeaway.md (MODEL-699)
 
 Reads local files only. A refusal writes nothing and exits 2 with the reason.
 """
@@ -22,6 +24,7 @@ from release_blog.breakdown import build_breakdown, to_bytes
 from release_blog.gates import BreakdownError, accuracy, check_publishable, load_signed
 from release_blog.model import Breakdown
 from release_blog.render import write
+from release_blog.takeaway import write_takeaway
 
 
 def _build(args: argparse.Namespace) -> Breakdown:
@@ -72,6 +75,11 @@ def main(argv: list[str] | None = None) -> int:
     both = commands.add_parser("draft", help="breakdown.json, post.md and charts in one folder")
     _inputs(both)
     both.add_argument("--out-dir", type=Path, required=True)
+    take = commands.add_parser("takeaway", help="the post-announcement benchmark takeaway draft")
+    _inputs(take)
+    take.add_argument("--prior", help="the lab's prior-generation model ID, to compare with")
+    take.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1],
+                      help="the repository whose blog/takeaways/ receives the draft")
     args = parser.parse_args(argv)
     try:
         if args.command == "render":
@@ -79,6 +87,10 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(write(breakdown, args.out), indent=2))
             return 0
         breakdown = _build(args)
+        if args.command == "takeaway":
+            print(write_takeaway(breakdown, load_signed(args.after), root=args.root,
+                                 prior=args.prior))
+            return 0
         if args.command == "breakdown":
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_bytes(to_bytes(breakdown))
