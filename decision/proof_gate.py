@@ -11,16 +11,18 @@ decided before one is asked, and a call that read nothing logs its refusal line 
 does (``cited_change._log_refusal``).
 
 Only a conflict blocks: two proved values that differ, in one read or across reads and pages, in
-the fact's epoch (``proof.conflict``). A line of a conflict whose quote is no longer on its page,
-by the gate's fresh fetch, is named by a stale line (``proof.STALE_KIND``), and the fact is read
-again. Found by one reads the page once more, and on a second found by one of the same value asks
-the reader that missed (``cited_reader.confirm_quote``). A page is read at most
+the fact's epoch and, for a fact with a proof block, the block's epoch (``proof.conflict``; the
+scope ``proof_record.proof_problem`` reads). A line of a conflict whose quote is no longer on its
+page, by the gate's fresh fetch, is named by a stale line (``proof.STALE_KIND``), and the fact is
+read again. Found by one reads the page once more, and on a second found by one of the same value
+asks the reader that missed (``cited_reader.confirm_quote``). A page is read at most
 ``MAX_PAGE_READS`` times for one fact in an epoch, and a fact on at most ``MAX_PAGES`` pages; a
 line on which no reader answered is not a read (``counted_reads``).
 
 No line this module writes holds a quote, a support line or page text.
 
-Nothing in ``decision/`` or ``pipeline/`` imports this module.
+In ``decision/`` and ``pipeline/``, only the rolling re-read (``cited_change.reread``) imports this
+module, inside its functions: this module imports ``cited_change`` at module scope.
 """
 
 from __future__ import annotations
@@ -81,19 +83,31 @@ def _second(at: datetime) -> str:
     return at.astimezone(UTC).replace(microsecond=0).isoformat()
 
 
-def _epoch_log(subject: str, facet: str, epoch: str
+def _epoch_log(subject: str, facet: str, epoch: str, *more: str
                ) -> tuple[list[str], list[dict[str, Any]]] | CitedChange:
-    """The epoch's exact attempt lines and their entries, from one read of the log."""
+    """The exact attempt lines of the epoch (and of each of ``more``) and their entries, in log
+    order, from one read of the log."""
     from decision.quarantine_clearing import AttemptLog
 
     try:
         log = AttemptLog.read(_attempts_path(None))
     except (OSError, ValueError, ReaderError) as error:
         return _refuse("registry_lookup_failed", f"attempt log: {type(error).__name__}")
+    epochs = {epoch, *more}
     pairs = [(raw, entry) for raw, entry in zip(log.lines, log.entries, strict=True)
-             if (entry.get("subject"), entry.get("facet"), entry.get("epoch"))
-             == (subject, facet, epoch)]
+             if (entry.get("subject"), entry.get("facet")) == (subject, facet)
+             and entry.get("epoch") in epochs]
     return [raw for raw, _ in pairs], [entry for _, entry in pairs]
+
+
+def _scope(fact: Mapping[str, Any], epoch: str) -> tuple[str, ...]:
+    """The epochs a conflict is counted in: the fact's ``epoch`` and, for a fact with a proof
+    block, the block's ``epoch``, as ``proof_record.proof_problem`` counts them."""
+    from decision.proof_record import is_proof
+
+    block = gate.cited_change_block(fact) if is_proof(fact) else None
+    other = block.get("epoch") if block is not None else None
+    return (epoch, other) if isinstance(other, str) and other and other != epoch else (epoch,)
 
 
 def _conflict(raws: Sequence[str], entries: Sequence[Mapping[str, Any]], facet: str
@@ -318,7 +332,8 @@ def prove(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader]
     ``quarantined``; the fact's epoch (``cited_change.fact_epoch``) must read under template @2
     (``template_not_open``); the source, its kind of page and the two readers are checked as the
     @1 gate checks them; this page read ``MAX_PAGE_READS`` times is ``page_reads_exhausted``, and
-    a new page past ``MAX_PAGES`` is ``pages_exhausted``; a conflict in the epoch has its pages
+    a new page past ``MAX_PAGES`` is ``pages_exhausted``; a conflict in the epoch (and, for a
+    fact with a proof block, the block's epoch: ``_scope``) has its pages
     fetched again by the gate's own fetch, a line whose quote is no longer on its page is named
     by a stale line, and a conflict that stands is ``conflict``; the page is fetched (or ``page``
     taken), and on a page whose host lets us keep copies an engine reader that reads the fact
@@ -329,7 +344,7 @@ def prove(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader]
     a reader is asked.
 
     Then the readers read the page (one retry after a ``ReaderError``; ``reader_failed`` after
-    two) and the outcome decides, with a conflict anywhere in the epoch, this read included,
+    two) and the outcome decides, with a conflict anywhere in that scope, this read included,
     first (``conflict``): ``filed`` gives the record, and a known filed value that differs is a
     change, its previous value recorded; ``silence`` gives a ``not_disclosed`` record only with
     ``accept_not_disclosed``, on a fact filed ``not_disclosed`` with no value whose page can show
@@ -411,10 +426,11 @@ def _prove(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader
     if wrong is not None:
         return _refuse("reader_families_not_distinct", wrong)
 
-    got = _epoch_log(subject, facet, epoch)
+    scope = _scope(found.fact, epoch)
+    got = _epoch_log(subject, facet, *scope)
     if isinstance(got, CitedChange):
         return got
-    refusal = _limits(counted_reads(got[1]), url)
+    refusal = _limits(counted_reads([e for e in got[1] if e.get("epoch") == epoch]), url)
     if refusal is not None:
         return refusal
     named = _conflict(*got, facet)
@@ -422,14 +438,14 @@ def _prove(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader
         return named
     if named:
         _mark_stale(named, *got, subject=subject, facet=facet, epoch=epoch, now=now)
-        got = _epoch_log(subject, facet, epoch)
+        got = _epoch_log(subject, facet, *scope)
         if isinstance(got, CitedChange):
             return got
         named = _conflict(*got, facet)
         if isinstance(named, CitedChange):
             return named
         if named:
-            return _refuse("conflict", f"{len(named)} lines of this fact's epoch prove values "
+            return _refuse("conflict", f"{len(named)} lines of this fact's epochs prove values "
                            "that differ")
 
     gate_fetched = page is None
@@ -465,8 +481,8 @@ def _prove(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader
                        "the source's cited regions cannot be read on this page")
 
     reading = _Reading(subject=subject, facet=facet, facet_def=facet_def, source_id=source_id,
-                       found=found, row=row, readers=list(readers), epoch=epoch, ctx=ctx,
-                       page_bytes=page_bytes, resolved=tuple(resolved), keeps=keeps,
+                       found=found, row=row, readers=list(readers), epoch=epoch, scope=scope,
+                       ctx=ctx, page_bytes=page_bytes, resolved=tuple(resolved), keeps=keeps,
                        region=region,
                        own_fetch=request is None and (gate_fetched or own_page),
                        accept_not_disclosed=accept_not_disclosed)
@@ -478,11 +494,12 @@ class _Reading:
 
     def __init__(self, *, subject: str, facet: str, facet_def: Any, source_id: str,
                  found: Lookup, row: Mapping[str, Any], readers: list[Reader], epoch: str,
-                 ctx: Any, page_bytes: bytes, resolved: tuple[str, ...], keeps: bool,
-                 region: str, own_fetch: bool, accept_not_disclosed: bool):
+                 scope: tuple[str, ...], ctx: Any, page_bytes: bytes, resolved: tuple[str, ...],
+                 keeps: bool, region: str, own_fetch: bool, accept_not_disclosed: bool):
         self.subject, self.facet, self.facet_def = subject, facet, facet_def
         self.source_id, self.found, self.row, self.readers = source_id, found, row, readers
         self.epoch, self.ctx, self.page_bytes, self.resolved = epoch, ctx, page_bytes, resolved
+        self.scope = scope
         self.keeps, self.region, self.own_fetch = keeps, region, own_fetch
         self.accept_not_disclosed = accept_not_disclosed
         self.url = row["url"]
@@ -524,20 +541,21 @@ class _Reading:
                first: list[ProofAnswer] | None) -> CitedChange:
         """The outcome of the read just logged; ``first`` holds the answers of this call's first
         read when this is its second."""
-        logged = _epoch_log(self.subject, self.facet, self.epoch)
+        logged = _epoch_log(self.subject, self.facet, *self.scope)
         if isinstance(logged, CitedChange):
             return logged
         named = _conflict(*logged, self.facet)
         if isinstance(named, CitedChange):
             return named
         if named:
-            return _refuse("conflict", f"{len(named)} lines of this fact's epoch prove values "
+            return _refuse("conflict", f"{len(named)} lines of this fact's epochs prove values "
                            "that differ")
         outcome = json.loads(line).get("outcome")
         if outcome == "filed":
             return self.record(answers, line, None, "known")
         if outcome == "silence":
-            return self.silence(answers, line, logged[1])
+            return self.silence(answers, line, [e for e in logged[1]
+                                                if e.get("epoch") == self.epoch])
         if outcome == "found_by_one":
             if first is None:
                 count = self._count()

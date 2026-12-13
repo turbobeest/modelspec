@@ -343,11 +343,14 @@ def _ruling(entry, **kw):
     return line
 
 
-def test_a_ruling_on_a_template_2_conflict_is_refused():
+def test_a_ruling_on_a_template_2_conflict_resolves_its_line_hash_never_its_attempt_id():
     split = v2("conflict")
     problem = ruling_problem(_ruling(split), attempts=[split], sources={},
                              today=date(2026, 12, 12))
-    assert problem is not None and problem[0] == "proof_conflict"
+    assert problem is not None and problem[0] == "no_disagreement"
+    by_hash = _ruling(split, resolves=[line_hash(raw(split))])
+    problem = ruling_problem(by_hash, attempts=[split], sources={}, today=date(2026, 12, 12))
+    assert problem is not None and problem[0] == "source_mismatch"  # it goes on to its sources
 
 
 def test_ruling_problem_keeps_its_template_1_result():
