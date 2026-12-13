@@ -137,16 +137,40 @@ def test_draft_passes_the_blog_and_surface_lint_gates(built) -> None:
     assert policy.prose_violations(post) == []
 
 
-def test_write_takeaway_lands_under_blog_and_says_the_snapshot_is_not_retained(
-    built, tmp_path
-) -> None:
+def _retain(root, snapshot_id: str, *, with_new: bool = True):
+    """A file under ``root/blog/snapshots/`` carrying ``snapshot_id``'s name."""
+    path = root / "blog" / "snapshots" / f"{snapshot_id}.json.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return sample._write(path, with_new=with_new)
+
+
+def test_write_takeaway_lands_under_blog_once_the_snapshot_is_retained(built, tmp_path) -> None:
     after, breakdown = built
-    path = takeaway.write_takeaway(breakdown, after, root=tmp_path)
+    _retain(tmp_path, after.snapshot_id)
+    path = takeaway.write_takeaway(breakdown, after, root=tmp_path, public_keys=sample.PUBLIC)
     assert path.relative_to(tmp_path).parts[:2] == ("blog", "takeaways")
-    text = path.read_text(encoding="utf-8")
-    assert "Draft only" in text and "will not resolve" in text
-    with pytest.raises(BreakdownError):
-        takeaway.write_takeaway(breakdown, after, root=tmp_path)
+    assert "Draft only" in path.read_text(encoding="utf-8")
+    with pytest.raises(BreakdownError, match="replace"):
+        takeaway.write_takeaway(breakdown, after, root=tmp_path, public_keys=sample.PUBLIC)
+
+
+@pytest.mark.parametrize("retained", ["nothing", "another snapshot", "not a snapshot", "symlink"])
+def test_write_takeaway_refuses_an_unretained_snapshot(built, tmp_path, retained) -> None:
+    after, breakdown = built
+    root = tmp_path / "repo"
+    root.mkdir()
+    if retained == "another snapshot":
+        _retain(root, after.snapshot_id, with_new=False)
+    elif retained == "not a snapshot":
+        _retain(root, after.snapshot_id).write_bytes(b"junk")
+    elif retained == "symlink":
+        outside = sample._write(tmp_path / "private.json.gz", with_new=True)
+        link = root / "blog" / "snapshots" / f"{after.snapshot_id}.json.gz"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(outside)
+    with pytest.raises((BreakdownError, ValueError)):
+        takeaway.write_takeaway(breakdown, after, root=root, public_keys=sample.PUBLIC)
+    assert not (root / "blog" / "takeaways").exists()
 
 
 def test_cli_writes_the_takeaway_from_signed_snapshots(tmp_path, monkeypatch) -> None:
@@ -158,6 +182,10 @@ def test_cli_writes_the_takeaway_from_signed_snapshots(tmp_path, monkeypatch) ->
         "layers": [{"name": name, "status": "pass"} for name in (
             "deterministic_correctness", "frozen_image_engine_recall", "output_parity")]}))
     monkeypatch.setattr("release_blog.gates.load_public_keys", lambda: sample.PUBLIC)
-    assert main(["takeaway", "--model", sample.NEW, "--after", str(after),
-                 "--accuracy", str(report), "--root", str(tmp_path)]) == 0
+    args = ["takeaway", "--model", sample.NEW, "--after", str(after),
+            "--accuracy", str(report), "--root", str(tmp_path)]
+    assert main(args) == 2
+    assert not (tmp_path / "blog" / "takeaways").exists()
+    _retain(tmp_path, loaded.snapshot_id)
+    assert main(args) == 0
     assert list((tmp_path / "blog" / "takeaways").glob("*/takeaway.md"))

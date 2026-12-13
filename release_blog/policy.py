@@ -28,27 +28,45 @@ _PRODUCTS = re.compile(
     + r")(?![a-z])"
 )
 _FRAMING = re.compile(
-    r"router|knowledge[\s\-_]*graph|per[\s\-_]*prompt|(?:each|every)[\s\-]+prompt"
+    r"router|routing|\broutes?\s+(?:(?:each|every|your|the|a)\s+)?(?:request|prompt)"
+    r"|knowledge[\s\-_]*graph|per[\s\-_]*prompt|(?:each|every)[\s\-]+prompt"
     r"|prompt[\s\-]+by[\s\-]+prompt"
 )
 _TIE = re.compile(
     r"\bti(?:e|es|ed)\b|\btie[\s\-]?break\w*|(?:cannot|can't|can’t)\s+(?:separate|tell)"
+    r"|\bscores?\s+(?:are|is)\s+equal|\bequal(?:ly)?[\s\-]+(?:scored|ranked)"
 )
-_CHEAP = re.compile(r"cheap\w*|\blow(?:er|est)?[\s\-]+(?:cost|price)\w*|least expensive")
+_CHEAP = re.compile(
+    r"cheap\w*|\blow(?:er|est)?[\s\-]+(?:cost|price)\w*|least expensive|affordable|inexpensive"
+)
 
 URL = re.compile(r"[a-z][a-z0-9+.\-]*://[^\s<>()\[\]\"']+", re.IGNORECASE)
 _BARE_DOMAIN = re.compile(
     r"(?<![\w@.\-])(?:[a-z0-9\-]+\.)+(?:com|dev|ai|io|org|net|app|co)(?![\w\-])", re.IGNORECASE
 )
+#: Where a link can hide from ``URL``: Markdown (inline and reference), angle
+#: brackets, HTML attributes, and schemes written without ``//``.
+_LINK_TARGETS = tuple(re.compile(pattern, re.IGNORECASE | re.MULTILINE) for pattern in (
+    r"\]\(\s*<?([^)\s>]*)",
+    r"^\s{0,3}\[[^\]^]+\]:\s*<?([^\s>]+)",
+    r"<([^<>\s]*[:/.@][^<>\s]*)>",
+    r"\b(?:href|src)\s*=\s*[\"']?([^\"'\s>]+)",
+    r"\b((?:mailto|javascript|data|file):[^\s<>()\[\]\"']+)",
+))
 _ALLOWED_URLS = (
     re.compile(r"https://modelspec\.dev/decide/(?:details/)?(?:#s=[A-Za-z0-9+/=]+)?"),
     re.compile(r"https://modelspec\.dev/api/decision/snapshots/snap_[0-9a-f]{16}\.json\.gz"),
 )
+#: A mixed digit-and-letter hex token anywhere, or any hex token a word
+#: introduces as a commit.
 _SHA = re.compile(
-    r"\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b|\bcommit\s+[0-9a-f]{7,40}\b",
+    r"\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b"
+    r"|\b(?:commit|rev|sha|fixed\s+in|at)\s+[0-9a-f]{7,40}\b",
     re.IGNORECASE,
 )
-_MODEL_ID = re.compile(r"(?<![\w/.\-])(?!r/)[a-z0-9][a-z0-9._\-]*/[a-z0-9][a-z0-9._\-]*")
+_MODEL_ID = re.compile(
+    r"(?<![\w/.\-])(?!r/)[a-z0-9][a-z0-9._\-]*/[a-z0-9][a-z0-9._\-]*", re.IGNORECASE
+)
 _PRICE = re.compile(r"\$\s?\d")
 _DATA = re.compile(r"[{}]|\"\w+\"\s*:")
 MAX_MODEL_IDS = 3
@@ -73,11 +91,10 @@ def framing_violations(text: str) -> list[tuple[str, str]]:
 
 
 def _disclosure_violations(text: str) -> list[tuple[str, str]]:
-    found = []
-    for match in URL.finditer(text):
-        url = match.group(0).rstrip(".,;:!?")
-        if not any(pattern.fullmatch(url) for pattern in _ALLOWED_URLS):
-            found.append(("K6", url))
+    links = [m.group(0) for m in URL.finditer(text)]
+    links += [m.group(1) for pattern in _LINK_TARGETS for m in pattern.finditer(text)]
+    found = [("K6", url) for url in dict.fromkeys(link.rstrip(".,;:!?") for link in links)
+             if not any(pattern.fullmatch(url) for pattern in _ALLOWED_URLS)]
     prose = URL.sub(" ", text)
     found += [("K6", m.group(0)) for m in _BARE_DOMAIN.finditer(prose)]
     found += [("P4", m.group(0)) for m in _SHA.finditer(prose)]

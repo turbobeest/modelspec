@@ -120,13 +120,14 @@ python -m release_blog.social_reply --lint packet.json
 `takeaway` writes `blog/takeaways/<slug>/takeaway.md`: independent readings
 apart from provisional lab figures, a thin-evidence banner, cost per task and
 the frontier against class peers. Automerge skips `blog/*`, and the site renders
-`blog/posts/` only. Its snapshot link resolves once a published post retains
-that snapshot. Read [the pipeline page](release-blog-pipeline.md) before
-committing any snapshot: a full one discloses the catalogue.
+`blog/posts/` only. It refuses to write unless `blog/snapshots/` already holds
+that exact signed snapshot. Read [the pipeline page](release-blog-pipeline.md)
+before committing any snapshot: a full one discloses the catalogue.
 
 `social_reply` writes a packet with `requires_human_publish: true`. The rules in
 `release_blog/policy.py` refuse router product names, router, knowledge-graph or
 per-prompt wording, tie-goes-to-cheapest claims, commit SHAs, catalogue dumps,
 links other than a public snapshot and `/decide/`, and over-long posts. Run
-`--lint` again after editing. The SHA rule needs a letter and a digit, or the
-word "commit" before the hex, so it is a backstop, not a proof.
+`--lint` again after editing. The SHA rule needs a letter and a digit, or a
+word such as "commit" or "fixed in" before the hex, so it is a backstop, not a
+proof.

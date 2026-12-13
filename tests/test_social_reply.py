@@ -214,6 +214,57 @@ def test_k6_og_card_ref_is_a_site_card(packet) -> None:
     assert "K6" in _rules(_with(packet, "og_card_ref", "https://example.com/card.png"))
 
 
+@pytest.mark.parametrize("sentence", [
+    "[private catalogue](/api/rank/profiles.json)",
+    "[mail](mailto:private@example.invalid)",
+    "Write to mailto:private@example.invalid today.",
+    "[run](javascript:alert)",
+    "See <data:text/plain,abc> now.",
+    "Open file:/etc/hosts here.",
+    "See </api/rank/profiles.json> now.",
+    "[rows][r]\n[r]: /api/rank/profiles.json",
+    '<a href="/api/rank/profiles.json">rows</a>',
+])
+def test_k6_markdown_relative_and_non_web_links_are_refused(packet, sentence) -> None:
+    assert "K6" in _say(packet, sentence)
+
+
+@pytest.mark.parametrize("sentence", [
+    "[decide](https://modelspec.dev/decide/)",
+    f"<{SNAPSHOT}>",
+])
+def test_k6_allowed_links_pass_as_markdown(packet, sentence) -> None:
+    assert _say(packet, sentence) == set()
+
+
+@pytest.mark.parametrize("sentence", [
+    "ModelSpec routes every request to a model.",
+    "It routes your prompt.",
+    "Smart model routing for you.",
+])
+def test_k5_modelspec_does_not_route(packet, sentence) -> None:
+    assert "K5" in _say(packet, sentence)
+
+
+@pytest.mark.parametrize("sentence", [
+    "When scores are equal, we pick the most affordable model.",
+    "Equally ranked models? The inexpensive one.",
+])
+def test_k7_other_words_for_a_tie_and_for_cheap(packet, sentence) -> None:
+    assert "K7" in _say(packet, sentence)
+
+
+@pytest.mark.parametrize("sentence", [
+    "Fixed in deadbeef.",
+    "See rev defaced.",
+    "sha cafebabe",
+    "Pinned at deadbeef.",
+    "OpenAI/GPT-6 Anthropic/Claude Google/Gemini Meta/Llama",
+])
+def test_p4_letter_only_shas_and_mixed_case_model_ids(packet, sentence) -> None:
+    assert "P4" in _say(packet, sentence)
+
+
 # ── channel bounds, tone, shape ────────────────────────────────────────────
 
 

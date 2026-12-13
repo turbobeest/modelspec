@@ -24,8 +24,9 @@ from decision.contract import DEFAULT_TASK_TOKENS
 from decision.snapshot import LoadedSnapshot
 from pipeline.public_data import is_retained_snapshot
 from release_blog import policy
-from release_blog.gates import BreakdownError, guard_output
+from release_blog.gates import BreakdownError, guard_output, load_signed
 from release_blog.model import Breakdown, Cited, DomainStanding
+from release_blog.pipeline import _public_path
 from release_blog.render import (
     MEASURED_BY,
     NEUTRALITY_URL,
@@ -250,14 +251,11 @@ def _frontier(b: Breakdown, n: Footnotes, peers: _Peers, prior: str | None) -> l
     return out
 
 
-def _reproduce(b: Breakdown, retained: bool) -> list[str]:
+def _reproduce(b: Breakdown) -> list[str]:
     snapshot = b.generated_from.after
-    held = ("" if retained else
-            " `blog/snapshots/` does not hold this file yet, so the link will not resolve "
-            "until a published post retains it.")
     out = ["## Reproduce this",
            f"- Snapshot {_code(snapshot.snapshot_id)}: "
-           f"<{SNAPSHOT_FILE.format(id=snapshot.snapshot_id)}>.{held}"]
+           f"<{SNAPSHOT_FILE.format(id=snapshot.snapshot_id)}>."]
     links = [f"- Ask it yourself, {row.domain.name.lower()}: "
              f"[open in /decide/]({decide_link(row, b.model.class_)})" for row in b.standing]
     if links:
@@ -273,9 +271,7 @@ def _reproduce(b: Breakdown, retained: bool) -> list[str]:
     return out
 
 
-def render_takeaway(
-    b: Breakdown, after: LoadedSnapshot, *, prior: str | None = None, retained: bool = False
-) -> str:
+def render_takeaway(b: Breakdown, after: LoadedSnapshot, *, prior: str | None = None) -> str:
     """The Markdown draft. The same arguments give the same bytes."""
     ref = b.generated_from.after
     if (after.snapshot_id, after.content_hash) != (ref.snapshot_id, ref.content_hash):
@@ -302,7 +298,7 @@ def render_takeaway(
         body.append("> **Thin evidence.** Read this as provisional: "
                     + "; ".join(summary.reasons) + ".")
     body += [*_independent(b, n), *_lab_reported(b, n), *_cost(b, n),
-             *_frontier(b, n, peers, prior), *_reproduce(b, retained)]
+             *_frontier(b, n, peers, prior), *_reproduce(b)]
     post = "\n\n".join(body) + "\n\n" + n.block() + "\n"
 
     sources = {**b.sources, **peers.sources}
@@ -317,12 +313,31 @@ def render_takeaway(
     return post
 
 
+def _require_retained(
+    after: LoadedSnapshot, root: Path, public_keys: Mapping[str, bytes] | None
+) -> None:
+    """Refuse unless the public repository already holds this very snapshot.
+
+    The draft quotes peers' estimates and prices, so writing one from a snapshot
+    that is not already public would disclose it (P4, K6).
+    """
+    path = _public_path(root, f"blog/snapshots/{after.snapshot_id}.json.gz")
+    if not path.is_file():
+        raise BreakdownError(f"{after.snapshot_id} is not retained under blog/snapshots/; "
+                             "a takeaway is written only from an already-public snapshot")
+    held = load_signed(path, public_keys=public_keys, include_archive=True)
+    if (held.snapshot_id, held.content_hash) != (after.snapshot_id, after.content_hash):
+        raise BreakdownError(f"blog/snapshots/{after.snapshot_id}.json.gz is another snapshot")
+
+
 def write_takeaway(
-    b: Breakdown, after: LoadedSnapshot, *, root: Path, prior: str | None = None
+    b: Breakdown, after: LoadedSnapshot, *, root: Path, prior: str | None = None,
+    public_keys: Mapping[str, bytes] | None = None,
 ) -> Path:
     """Write the draft under ``root/blog/takeaways/``; never over an earlier one."""
-    retained = (root / "blog" / "snapshots" / f"{after.snapshot_id}.json.gz").is_file()
-    post = render_takeaway(b, after, prior=prior, retained=retained)
+    root = root.resolve()
+    _require_retained(after, root, public_keys)
+    post = render_takeaway(b, after, prior=prior)
     slug = f"{after.as_of.isoformat()}-{b.model.id.replace('/', '-').replace('.', '-')}"
     path = root / "blog" / "takeaways" / slug / "takeaway.md"
     if path.exists():
