@@ -138,3 +138,30 @@ def test_a_hold_on_a_models_own_fact_still_suppresses_that_fact(labs):
     assert c.rejected[(SUBJECT, FACET)][0] == HELD_LISTED
     assert c.facts[OTHER][FACET][:2] == ["known", ["US"]]
     assert us_feasible(c) == (OTHER,)
+
+
+#: A cite-only host (``registry/source-retention.json``): a lab record that cites it is served
+#: as cited, and its verdict hold (``_Compiler._fact_hold``) runs.
+CITED_SOURCES = {**SOURCES, "src-lab-cite": "https://www.perplexity.ai/legal"}
+CITED_LAB = Lab(**{**LAB.__dict__, "sources": ({"source_id": "src-lab-cite",
+                                                "snapshot_ref": "sha256:" + "cd" * 32,
+                                                "cited_regions": ["r1"]},)})
+
+
+@pytest.mark.parametrize("target, kept", [
+    (f"{SUBJECT}#{FACET}", True),  # a verdict on the model's own fact
+    (CITED_LAB.fact()["id"], False),  # a verdict that names the lab record
+], ids=["own-fact-verdict", "lab-record-verdict"])
+def test_a_verdict_hold_on_a_cited_lab_record_names_the_lab(target, kept):
+    lab_id = CITED_LAB.fact()["id"]
+    verdicts = [verification("fact", lab_id, "verified", value=["US"]),
+                verification("fact", target, "mismatch", day="2026-09-25", value=["US"])]
+    inputs = SnapshotInputs(models=[card(SUBJECT)], sources=CITED_SOURCES,
+                            verifications=verdicts, labs={"acme": CITED_LAB})
+    c = _compile(inputs, None, None, AS_OF, False)
+    if kept:
+        assert c.facts[SUBJECT][FACET][:2] == ["known", ["US"]]
+        assert c.fact_records[SUBJECT][FACET] == lab_id
+        assert us_feasible(c) == (SUBJECT,)
+    else:
+        assert c.fact_records.get(SUBJECT, {}).get(FACET) != lab_id
