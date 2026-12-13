@@ -12,7 +12,10 @@ The decision data is the generated `sandbox_data` module. It is built here by
 
 from __future__ import annotations
 
+import base64
+import gzip
 import json
+import re
 import sys
 import types
 from typing import Any
@@ -98,6 +101,11 @@ def _models(rows) -> set[str]:
     return {row["model"] if "model" in row else row["model_id"] for row in rows}
 
 
+def _vocabulary_of(module) -> dict[str, Any]:
+    """The vocabulary a generated `sandbox_data` module holds (gzipped JSON, base64)."""
+    return json.loads(gzip.decompress(base64.b64decode(module.VOCABULARY)))
+
+
 # ── POST /v1/decide ──────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("enforced", ["false", "true"], ids=["off", "on"])
@@ -129,6 +137,40 @@ def test_decide_in_the_sandbox_is_deterministic(sandbox):
                      for _ in range(2))
     assert first.status == second.status == 200
     assert first.body == second.body
+
+
+@pytest.mark.parametrize("family", ["Use case", "Coding"])
+def test_the_guides_worked_specs_rank_the_sandbox(sandbox, family):
+    """The worked Specs in docs/agents.md gate on `model.class = text-generator`.
+
+    Every sandbox model states its class and lifecycle, so they rank fixtures
+    rather than leaving all five in `may_qualify` (Codex review, PR #1309).
+    """
+    from pipeline import agent_copy
+
+    spec = next(row["spec"] for row in agent_copy.guide_examples() if row["family"] == family)
+    assert "model.class = text-generator" in spec["where"]
+    response = _call(sandbox, _env_sandbox(), Request("/v1/decide", spec, key=KEY))
+
+    assert response.status == 200, response.body
+    body = response.json()
+    assert body["status"] in {"answered", "partial"}
+    members = body["answer"]["members"]  # a tied answer names no single leader
+    assert members and all(model.startswith(SANDBOX_PREFIX) for model in members)
+    assert body["bands"]["best"]
+    unknown = {facet for row in body.get("may_qualify", []) for facet in row["unknown"]}
+    assert not unknown & {"model.class", "model.lifecycle"}
+
+
+def test_every_sandbox_model_states_its_class_and_lifecycle(sandbox):
+    from decision.not_applicable import class_for_model_type
+
+    snapshot = sandbox.access_sandbox.decision_snapshot()
+    for spec in sandbox.access_sandbox._FIXTURES:
+        klass = snapshot.fact(spec["model_id"], "model.class")
+        lifecycle = snapshot.fact(spec["model_id"], "model.lifecycle")
+        assert (klass.state, klass.value) == ("known", class_for_model_type(spec["model_type"]))
+        assert (lifecycle.state, lifecycle.value) == ("known", "active")
 
 
 def test_decide_in_the_sandbox_refuses_what_the_live_engine_refuses(sandbox):
@@ -196,6 +238,27 @@ def test_vocabulary_answers_a_test_key_with_the_sandbox_snapshot_vocabulary(sand
     assert {"facets", "domains", "benchmarks", "templates"} <= set(body)
     assert response.headers["x-modelspec-tier"] == "sandbox"
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_vocabulary_answers_a_test_key_in_a_bundle_without_catalogue_data(sandbox, monkeypatch):
+    """A bundle vendored without `--data-dir` still carries the sandbox data (Codex review)."""
+    monkeypatch.setattr(sandbox, "bundled_data", None)
+
+    response = _call(sandbox, _env_sandbox(), Get("/v1/vocabulary"))
+
+    assert response.status == 200, response.body
+    assert json.loads(response.body)["snapshot"] == _snapshot_id(sandbox)
+    assert response.headers["x-modelspec-tier"] == "sandbox"
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("key", [None, "live_not_a_sandbox_key", "  "], ids=["anonymous", "live", "blank"])
+def test_without_catalogue_data_the_vocabulary_route_exists_only_for_a_test_key(sandbox, monkeypatch, key):
+    monkeypatch.setattr(sandbox, "bundled_data", None)
+
+    response = _call(sandbox, _env_sandbox(), Get("/v1/vocabulary", key=key))
+
+    assert response.status == 404
 
 
 def test_vocabulary_lookups_in_the_sandbox_follow_the_live_rules(sandbox):
@@ -283,7 +346,21 @@ def test_the_sandbox_data_is_reproducible_and_synthetic(generated):
         f"# Synthetic sandbox data for test_ keys: not the catalogue.\n"
         f"SNAPSHOT = {generated.SNAPSHOT!r}\nVOCABULARY = {generated.VOCABULARY!r}\n")
     fixtures = {spec["model_id"] for spec in sandbox_build.access_sandbox._FIXTURES}
-    assert set(json.loads(generated.VOCABULARY)["models"]) == fixtures
+    assert set(_vocabulary_of(generated)["models"]) == fixtures
+    assert _vocabulary_of(generated) == json.loads(json.dumps(vocabulary))
+
+
+def test_the_generated_module_writes_no_number_down(generated):
+    """It lands in the Worker source tree, where a decimal literal on an assignment
+    line reads as a ranking floor written down twice (`tests/test_rank_worker.py`).
+    Both constants are base64, which has no `.`, so no data value can trip it."""
+    from api.worker import sandbox_build
+
+    source = sandbox_build.module_source(*sandbox_build.build())
+    code = [line for line in source.splitlines() if not line.startswith("#")]
+    assert len(code) == 2
+    assert not any(re.search(r"(?<![\w.])\d+\.\d+(?![\w.])", line) for line in code)
+    assert re.fullmatch(r"[A-Za-z0-9+/=]+", generated.VOCABULARY)
 
 
 def test_vendor_embeds_the_sandbox_data_and_git_ignores_it(tmp_path):

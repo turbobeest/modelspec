@@ -694,7 +694,8 @@ def test_vocabulary_free_paths_are_not_charged(bundled_entry, monkeypatch):
     # MODEL-675: a `test_` key reads the sandbox vocabulary, which vendor.py embeds.
     raw, vocabulary = sandbox_build.build()
     monkeypatch.setitem(sys.modules, "sandbox_data", SimpleNamespace(
-        SNAPSHOT=base64.b64encode(raw).decode("ascii"), VOCABULARY=json.dumps(vocabulary)))
+        SNAPSHOT=base64.b64encode(raw).decode("ascii"),
+        VOCABULARY=sandbox_build.encode_vocabulary(vocabulary)))
     monkeypatch.setattr(sys.modules["access_sandbox"], "_decision_data", None)
     env = environment(HUMAN_GATE_ENABLED="false", X402_ENABLED="false")
     worker = _decision_worker(bundled_entry, env)

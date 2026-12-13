@@ -42,6 +42,7 @@ header every sandbox answer carries.
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 from typing import Any
 
@@ -270,10 +271,12 @@ def _load_decision_data() -> tuple[Any, dict[str, Any], str]:
         snapshot = load_snapshot_bytes(
             base64.b64decode(sandbox_data.SNAPSHOT), key=None, public_keys={},
             include_archive=True, source="sandbox decision snapshot")
-        vocabulary = json.loads(sandbox_data.VOCABULARY)
+        # Gzipped JSON in base64, like the snapshot (`sandbox_build.encode_vocabulary`).
+        text = gzip.decompress(base64.b64decode(sandbox_data.VOCABULARY)).decode("utf-8")
+        vocabulary = json.loads(text)
         if vocabulary.get("snapshot") != snapshot.snapshot_id:
             raise SandboxDataMissing("the sandbox vocabulary does not describe its snapshot")
-        _decision_data = (snapshot, vocabulary, sandbox_data.VOCABULARY)
+        _decision_data = (snapshot, vocabulary, text)
     return _decision_data
 
 

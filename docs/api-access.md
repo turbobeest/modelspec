@@ -232,7 +232,11 @@ registry alone, when `vendor.py` assembles the bundle. It writes the generated
 module `sandbox_data.py`, which is git-ignored like `tier_policy.py`; two builds
 of one commit write the same bytes. The Worker loads it lazily on the first
 sandbox decide or vocabulary call and checks its content hash. It is unsigned
-on purpose: no publisher key signs synthetic data.
+on purpose: no publisher key signs synthetic data. Every synthetic model states
+its `model.class`, from the fixture's `model_type`, and its `model.lifecycle`,
+so the guide's worked Specs rank the sandbox. Every bundle carries the module,
+so one built without the catalogue still answers `GET /v1/vocabulary` for a
+`test_` key, and nothing else there.
 
 No sandbox answer reads the key store, a Durable Object, the credit ledger, an
 export or the live snapshot holder, and none is metered. `/v1/compare`,

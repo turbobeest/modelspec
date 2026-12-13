@@ -807,6 +807,23 @@ def _known_hardware_for_sandbox(payload) -> set[str]:
 _VOCABULARY_LOOKUP_KEYS = ("section", "search", "id", "ids", "detail", "offset", "limit")
 
 
+def _sandbox_key_presented(request, env) -> bool:
+    """Does the request carry a sandbox (`test_`) key? By the prefix alone, as the gate decides.
+
+    No KV read and no data. A bundle built without the catalogue (no `--data-dir`)
+    still answers `GET /v1/vocabulary` for such a key from the sandbox data, which
+    every bundle carries (MODEL-675); any other caller there gets the generic 404.
+    A policy that fails to load counts as no: the route stays absent.
+    """
+    key = access_keys.normalise(access_keys.extract(lambda name: request.headers.get(name)))
+    if key is None:
+        return False
+    try:
+        return access_keys.is_sandbox(key, access_config.load_policy(env))
+    except Exception:
+        return False
+
+
 def _vocabulary_lookup(vocabulary: dict, text: str, request) -> str:
     """The served vocabulary text, narrowed by the request's lookup parameters.
 
@@ -1093,7 +1110,8 @@ class Default(WorkerEntrypoint):
             return _json_response(status, body, cors)
 
         if path == "/v1/vocabulary":
-            if globals().get("bundled_data") is not None:
+            if (globals().get("bundled_data") is not None
+                    or _sandbox_key_presented(request, self.env)):
                 cache_control = "no-store" if visit_token.enabled(self.env) else "private, max-age=3600"
                 cors = _cors_headers(request, self.env)
                 if method == "OPTIONS":
