@@ -282,7 +282,8 @@ def test_profile_rules_are_placed_before_where() -> None:
     )
     resolved = resolve(spec, facets=registry.facet)
     assert [c.render_condition(cond) for cond in resolved.conditions] == [
-        "licence.commercial_use = permitted", "model.context_window >= 1",
+        "licence.commercial_use = permitted", "offering.cost_per_task <= 2",
+        "model.context_window >= 1",
     ]
     assert resolved.profile is not None
     assert resolved.profile.budget is not None
