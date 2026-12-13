@@ -202,7 +202,12 @@ referenced one apply the same way.
   outside an estate are not in `with_estate`: they are not eliminations and no
   `relax` names them. A profile that lists neither keeps the whole catalogue.
   With an `estate`, `with_estate` answers over the rows the estate reaches
-  inside the inventory.
+  inside the inventory. When no row of the inventory is a candidate (it names
+  rows the snapshot does not list, or only closed-weights models under
+  `local`), the decision is `no_feasible` and `relax` is the one entry
+  `the inventory profile holds no candidate: no row its offerings or local name is in the lineup`
+  (MODEL-662). With an `access` reach also in force, that entry is used only
+  when the inventory holds no row at all.
 - **The budget.** `max_cost_per_task_usd` applies the condition
   `offering.cost_per_task <= <budget>`, exactly as that condition in `where`
   would: after `rules` and before `where`, in the funnel, the eliminations
@@ -211,6 +216,13 @@ referenced one apply the same way.
   because conditions are ANDed: the lower bound decides. An infinite budget
   bounds nothing and adds no condition.
 - `rules` apply as before.
+- **Recorded, not applied.** `local[].runtime`, `local[].hardware` and
+  `harnesses` are recorded with the profile and do not constrain a decision:
+  a profile with them gives the same answer as one without them (MODEL-662).
+  Runtime is not a compatibility gate
+  ([`docs/design/hardware-fit.md`](design/hardware-fit.md)). Reading
+  `hardware` as a device or `harnesses` as evidence qualifiers would be a
+  later change.
 
 ## Conditions
 
@@ -2327,6 +2339,14 @@ that used to be accepted is a major change; accepting more is not.
 
 ## Change log
 
+- **MODEL-662, under 3.0 without a version change:** an inventory profile
+  that leaves no candidate gives `no_feasible` with the one `relax` entry
+  `the inventory profile holds no candidate: no row its offerings or local name is in the lineup`;
+  before, `relax` named an unrelated optimiser reason. `relax` is a list of
+  strings, so no field, enum value or range changes. The contract now states
+  that `local[].runtime`, `local[].hardware` and `harnesses` are recorded
+  with the profile and do not constrain a decision. See
+  [The inventory profile](#the-inventory-profile).
 - **MODEL-659, under 3.0 without a version change:** On `offering.region`, a
   region name in `in {…}` or `not in {…}` compares the offering's region
   name, as `=` and `!=` do. Before, it was read as a country code and matched

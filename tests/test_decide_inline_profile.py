@@ -303,3 +303,127 @@ def test_the_worker_fetch_route_applies_an_inline_profile(
     assert {(m, p) for m, p, _ in _worker_rows(response.json())} == {
         ("lab/a", "fireworks-ai"),
     }
+
+
+# ── an inventory that holds no candidate (MODEL-662) ─────────────────────────
+
+#: The relax entry when no row of the profile's inventory is a candidate.
+NO_INVENTORY_RELAX = ("the inventory profile holds no candidate: "
+                      "no row its offerings or local name is in the lineup")
+
+EMPTY_INVENTORIES = [
+    pytest.param({"offerings": [{"model": "lab/zz", "provider": "nobody"}]},
+                 id="an offering the snapshot does not list"),
+    pytest.param({"offerings": [{"model": "lab/a", "provider": "nvidia-nim"}]},
+                 id="a listed model at a provider that does not sell it"),
+    pytest.param({"local": [{"model": "lab/a"}]},
+                 id="a closed-weights model in local"),
+]
+
+
+@pytest.mark.parametrize("profile", EMPTY_INVENTORIES)
+def test_an_inventory_with_no_candidate_names_the_inventory_in_relax(
+    snapshot, profile,
+) -> None:
+    decision = _decide(snapshot, _payload(profile=profile))
+    assert decision.status == "no_feasible"
+    assert not decision.results
+    assert decision.relax == [NO_INVENTORY_RELAX]
+
+
+def test_the_inventory_relax_entry_follows_the_profile_whatever_where_says(snapshot) -> None:
+    decision = _decide(snapshot, _payload(
+        "model.context_window >= 1",
+        profile={"offerings": [{"model": "lab/zz", "provider": "nobody"}]},
+    ))
+    assert decision.status == "no_feasible"
+    assert decision.relax == [NO_INVENTORY_RELAX]
+
+
+def test_a_condition_that_empties_a_held_inventory_is_still_the_relax_entry(snapshot) -> None:
+    rule = "model.context_window >= 999999"
+    decision = _decide(snapshot, _payload(rule, profile={"offerings": TWO_OFFERINGS}))
+    assert decision.status == "no_feasible"
+    assert decision.relax == [rule]
+
+
+def test_a_profile_without_an_inventory_keeps_its_relax(snapshot) -> None:
+    rule = "model.context_window >= 999999"
+    by_profile = _decide(snapshot, _payload(rule, profile={"rules": []}))
+    by_spec = _decide(snapshot, _payload(rule))
+    assert by_profile.status == by_spec.status == "no_feasible"
+    assert by_profile.relax == by_spec.relax == [rule]
+
+
+def test_the_worker_names_an_inventory_with_no_candidate(service, snapshot) -> None:
+    status, body = service.decide(
+        _payload(profile={"offerings": [{"model": "lab/zz", "provider": "nobody"}]}), snapshot)
+    assert status == 200, body
+    assert body["status"] == "no_feasible"
+    assert body["relax"] == [NO_INVENTORY_RELAX]
+
+
+def test_the_worker_fetch_route_names_an_inventory_with_no_candidate(
+    entry, monkeypatch, built,  # noqa: F811
+) -> None:
+    """POST /v1/decide through ``entry.Default.fetch``, with a signed bundled snapshot."""
+    signed = built.to_bytes(key=KEY)
+    bundle = SimpleNamespace(read=lambda path: signed
+                             if path == "/api/decision/snapshot.json.gz" else None)
+    monkeypatch.setitem(sys.modules, "bundled_data", bundle)
+    spec = importlib.util.spec_from_file_location("model_662_decide_entry", entry.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    worker = module.Default()
+    worker.env = _entry_env(MODELSPEC_SNAPSHOT_KEY=KEY.decode(), X402_ENABLED="false")
+    payload = _payload(profile={"local": [{"model": "lab/a"}]})
+    response = asyncio.run(worker.fetch(_Req("/v1/decide", payload)))
+    assert response.status == 200, response.body
+    body = response.json()
+    assert body["status"] == "no_feasible"
+    assert body["relax"] == [NO_INVENTORY_RELAX]
+
+
+# ── recorded, not applied (MODEL-662) ────────────────────────────────────────
+
+
+def test_runtime_hardware_and_harnesses_do_not_change_the_answer(snapshot) -> None:
+    """The contract records these fields with the profile; they constrain nothing."""
+    base = {"offerings": TWO_OFFERINGS, "local": [{"model": "lab/d"}]}
+    recorded = {
+        "offerings": TWO_OFFERINGS,
+        "local": [{"model": "lab/d", "runtime": "vllm",
+                   "hardware": {"class": "nvidia-dgx-spark", "count": 2, "memory_gb": 256}}],
+        "harnesses": ["claude-code@2.1"],
+    }
+    without = _decide(snapshot, _payload(profile=base))
+    with_fields = _decide(snapshot, _payload(profile=recorded))
+    assert with_fields.status == without.status == "answered"
+    assert _rows(with_fields.results) == _rows(without.results)
+    assert with_fields.relax == without.relax
+    assert ([(s.condition, s.before, s.after) for s in with_fields.eliminated.funnel]
+            == [(s.condition, s.before, s.after) for s in without.eliminated.funnel])
+
+
+# ── an inventory under an access reach (MODEL-662) ───────────────────────────
+
+
+def _with_access(payload: dict, access: str) -> dict:
+    return {**payload, "access": access}
+
+
+def test_an_inventory_with_no_snapshot_row_is_named_under_an_access_reach(snapshot) -> None:
+    decision = _decide(snapshot, _with_access(_payload(
+        profile={"offerings": [{"model": "lab/zz", "provider": "nobody"}]}), "own_hardware"))
+    assert decision.status == "no_feasible"
+    assert decision.relax == [NO_INVENTORY_RELAX]
+
+
+def test_an_inventory_the_access_reach_excludes_is_not_named(snapshot) -> None:
+    # own_hardware reaches self-hosted rows only, so it excludes this offering:
+    # the reach, not the inventory, emptied the lineup.
+    decision = _decide(snapshot, _with_access(_payload(
+        profile={"offerings": [{"model": "lab/a", "provider": "fireworks-ai"}]}), "own_hardware"))
+    assert decision.status == "no_feasible"
+    assert not decision.results
+    assert NO_INVENTORY_RELAX not in decision.relax

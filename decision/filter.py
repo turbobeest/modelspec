@@ -117,6 +117,12 @@ def _self_host_bare(reach, cid: str) -> bool:
     return _FIT in reach.unknown.get(cid, ())
 
 
+#: The ``relax`` entry when no row of the profile's inventory is a candidate
+#: (MODEL-662). Without it the answer named no cause.
+NO_INVENTORY_CANDIDATE = ("the inventory profile holds no candidate: "
+                          "no row its offerings or local name is in the lineup")
+
+
 def _inventory(profile: Any, index: Any, ids: Sequence[str]) -> frozenset[str] | None:
     """The rows an inventory profile holds, or None when it lists no inventory.
 
@@ -252,6 +258,9 @@ class FilterResult:
     eliminated: tuple[Elimination, ...]
     penalties: tuple[SoftPenalty, ...]
     deprecated: tuple[str, ...]
+    #: True when the profile lists an inventory and none of its rows is in the
+    #: lineup, so no condition decides the answer (MODEL-662).
+    inventory_holds_no_candidate: bool = False
 
 
 def tri_not(leg: Leg) -> Leg:
@@ -1090,6 +1099,11 @@ class _Run:
                 unverified=is_missing(weights.state),
                 not_applicable=does_not_apply(weights.state),
             ))
+        # The inventory is the cause when it leaves no candidate. With a reach
+        # also in force, only when the inventory holds no row at all: the reach
+        # may be what emptied the lineup.
+        inventory_empty = (inventory is not None and not self.lineup
+                           and (reach is None or not inventory))
         feasible = self.lineup
         maybe = 0
         unknown_facets: dict[str, list[str]] = {}
@@ -1191,6 +1205,7 @@ class _Run:
             eliminated=tuple(eliminations),
             penalties=tuple(self.penalties),
             deprecated=deprecated,
+            inventory_holds_no_candidate=inventory_empty,
         )
 
 
