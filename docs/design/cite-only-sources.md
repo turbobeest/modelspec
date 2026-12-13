@@ -163,6 +163,15 @@ MODEL-437 extends this exception to benchmark scores, following Jamie's
 cited under the same origin rules as a fact. Latest mismatch and unreachable
 outcomes still exclude scores. Admitted scores retain `verification: null`
 and `citation.status: cited`; they contribute to ranking and capability fits.
+
+MODEL-673 lets lineup clause 5 count a cited `offering.price.input` or
+`offering.price.output` only while the verification log's latest counting
+`verified` reading of that fact has the same value (an integer and a float of
+one value match); a cited price the log never verified, or whose latest
+verified reading differs, does not count. The candidate then carries
+`prices_verified: false` and `prices_cited: true`, and its `read_date` is that
+reading's date. The switch is `CITE_ONLY_PRICES_COUNT_AS_VERIFIED` in
+`scripts/premier_live.py`.
 The legacy rank path continues to exclude them from verified counts and
 discloses their citation status. Ranking floors, class boundaries, and
 cost-to-correct policy do not change.

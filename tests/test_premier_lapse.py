@@ -148,6 +148,23 @@ def test_clause_3_lapse_names_unverified_facts(tmp_path):
     assert rows["shelf/wide"]["clauses"][0]["now"] == "clause-3 facts not verified"
 
 
+def test_clause_5_lapse_names_a_price_that_is_not_verified(tmp_path):
+    from tests.test_premier_live import CITE_PRICE_URL, write_priced_model
+
+    root = cited_catalogue(tmp_path)
+    add_source(root, "src-cite", CITE_PRICE_URL)
+    write_priced_model(root, "lab/unread-price", source="src-cite")
+    write_card(root, "lab/unpriced", rows=[evidence("lab/unpriced", BENCH, 70, day="2025-01-01")])
+    budget = {"clause": 5, "class": "frontier-generation", "note": "x"}
+    rows = removed(tmp_path, root, {"models": [
+        {"model_id": "lab/unread-price", "clauses": [budget]},
+        {"model_id": "lab/unpriced", "clauses": [budget]},
+    ]})
+    assert rows["lab/unread-price"]["clauses"][0]["now"] == "price not verified"
+    assert rows["lab/unpriced"]["clauses"][0]["now"] == (
+        "not among the cheapest verified, benchmarked candidates in its class")
+
+
 def test_the_generic_reason_stays_only_when_nothing_specific_is_known(tmp_path):
     root = cited_catalogue(tmp_path)
     write_card(root, "lab/kept", rows=[cited_row("lab/kept", 80)])

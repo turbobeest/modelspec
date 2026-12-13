@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 from decision.excluded import excluded_sources
+from decision.model import value_hash
 from decision.registry import default as default_registry
 from decision.snapshot import (
     LoadedSnapshot, SnapshotBuildError, audit_build, build_snapshot, collect_repo, narrow,
@@ -22,6 +23,12 @@ from scripts.premier_inputs import require_inputs
 # Both switches default to that lineup. A snapshot citation alone does not.
 COUNT_LAB_API = True
 CITE_ONLY_FACTS_COUNT_AS_VERIFIED = True
+# The approved lineup computed clause 5 from offering prices while they were
+# verified. A source-terms reclassification that makes a price cited must not
+# silently change the lineup, so a cited price counts while the verification
+# log's last verified reading of it has the same value (MODEL-673). A changed
+# value stops counting, and so does a cited price the log never verified.
+CITE_ONLY_PRICES_COUNT_AS_VERIFIED = True
 
 
 def _verified_record(index: LoadedSnapshot, record_id: str | None) -> bool:
@@ -62,6 +69,47 @@ def _cited_or_verified(index: LoadedSnapshot, record_id: str | None) -> bool:
     return (record.get("verification") or {}).get("outcome") == "verified"
 
 
+def _value_hashes(value) -> set[str]:
+    """The hashes a logged reading of this number may carry: one value whether JSON spells it as
+    an integer or a float, exactly, never rounded (MODEL-656). A boolean is never a number."""
+    hashes = {value_hash(value)}
+    if isinstance(value, bool):
+        return hashes
+    if isinstance(value, float) and value.is_integer():
+        hashes.add(value_hash(int(value)))
+    elif isinstance(value, int) and abs(value) <= 2 ** 53:
+        hashes.add(value_hash(float(value)))
+    return hashes
+
+
+def _price_reading(index: LoadedSnapshot, price, last_verified: dict,
+                   verifications: dict) -> dict | None:
+    """How one known price counts for clause 5, or None when it does not.
+
+    A price counts through its own ``verified`` record, as before. With
+    ``CITE_ONLY_PRICES_COUNT_AS_VERIFIED``, a cited record also counts when the
+    log's latest counting ``verified`` reading of that fact read the same value,
+    and no later verdict on that value overturns it (MODEL-673).
+    """
+    if price.record_id is None:
+        return None
+    record = index.record(price.record_id)
+    if _verified_record(index, price.record_id):
+        return {"cited": False, "date": record["verification"]["date"]}
+    if (
+        not CITE_ONLY_PRICES_COUNT_AS_VERIFIED
+        or (record.get("citation") or {}).get("status") != "cited"
+    ):
+        return None
+    reading = last_verified.get(("fact", str(price.record_id)))
+    if reading is None or str(reading["target"]["value_hash"]) not in _value_hashes(price.value):
+        return None
+    latest = verifications.get(("fact", str(price.record_id), str(reading["target"]["value_hash"])))
+    if latest is None or latest["outcome"] != "verified":
+        return None
+    return {"cited": True, "date": reading["date"]}
+
+
 def _guaranteed_verified(
     index: LoadedSnapshot, model_id: str, facets: set[str], logged: bool,
 ) -> bool:
@@ -98,6 +146,8 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
     from scripts.premier_slice1 import (
         MAJOR_PLATFORMS,
         SLICE_CLASSES,
+        _last_verified_index,
+        _verification_index,
         leaderboards,
         load_cards,
         local_candidate_universe,
@@ -250,6 +300,10 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
         })
 
     cheapest = {}
+    # MODEL-673: models with a known price that does not count, for the clause-5 lapse reason.
+    unverified_prices = set()
+    last_verified = _last_verified_index(root, private=private)
+    verifications = _verification_index(root, private=private)
     for offering in inputs.offerings:
         model_id = offering["model"]
         if model_id not in evidence_by_model:
@@ -263,11 +317,15 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
             price.state == "known"
             and isinstance(price.value, (int, float)) and not isinstance(price.value, bool)
             and math.isfinite(price.value) and price.value >= 0
-            and _verified_record(index, price.record_id)
             for price in prices
         ):
             continue
-        input_record = index.record(prices[0].record_id)
+        readings = [_price_reading(index, price, last_verified, verifications)
+                    for price in prices]
+        if not all(readings):
+            unverified_prices.add(model_id)
+            continue
+        cited = any(reading["cited"] for reading in readings)
         candidate = {
             "model_id": model_id,
             "class": cards[model_id]["class_id"],
@@ -275,10 +333,12 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
             "output_price_per_million": prices[1].value,
             "benchmark_id": evidence_by_model[model_id].benchmark_id,
             "source_url": index.source_url(prices[0].sources[0]),
-            "read_date": str(input_record["verification"]["date"])[:10],
-            "prices_verified": True,
+            "read_date": str(readings[0]["date"])[:10],
+            "prices_verified": not cited,
             "has_admitted_evidence": True,
         }
+        if cited:
+            candidate["prices_cited"] = True
         price_key = (prices[0].value, prices[1].value)
         current = cheapest.get(model_id)
         if current is None or price_key < (
@@ -301,4 +361,5 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
         "completeness_audit": completeness_audit,
         "unregistered_offerings": unregistered if completeness_audit != "full" else [],
         "stale_readings": stale_readings,
+        "unverified_prices": sorted(unverified_prices - set(cheapest)),
     }

@@ -557,6 +557,30 @@ def _verification_index(root: Path = ROOT, *,
                         private: bool = False) -> dict[tuple[str, str, str], dict]:
     """Latest counting verification for each exact record value."""
     latest: dict[tuple[str, str, str], tuple[str, int, dict]] = {}
+    for line_number, row in _counting_rows(root, private=private):
+        target = row["target"]
+        key = (str(target["kind"]), str(target["id"]), str(target["value_hash"]))
+        candidate = (str(row["date"]), line_number, row)
+        if key not in latest or candidate[:2] >= latest[key][:2]:
+            latest[key] = candidate
+    return {key: row for key, (_, _, row) in latest.items()}
+
+
+def _last_verified_index(root: Path = ROOT, *,
+                         private: bool = False) -> dict[tuple[str, str], dict]:
+    """Latest counting ``verified`` row for each record, whatever value it read (MODEL-673)."""
+    latest: dict[tuple[str, str], tuple[str, int, dict]] = {}
+    for line_number, row in _counting_rows(root, private=private):
+        if row.get("outcome") != "verified":
+            continue
+        key = (str(row["target"]["kind"]), str(row["target"]["id"]))
+        candidate = (str(row["date"]), line_number, row)
+        if key not in latest or candidate[:2] >= latest[key][:2]:
+            latest[key] = candidate
+    return {key: row for key, (_, _, row) in latest.items()}
+
+
+def _counting_rows(root: Path, *, private: bool):
     path = root / "verification" / "log.jsonl"
     # The legacy file, then its monthly segments in name order: one line order (MODEL-599).
     for line_number, line in enumerate(read_log(path).splitlines(), 1):
@@ -565,14 +589,8 @@ def _verification_index(root: Path = ROOT, *,
         row = json.loads(line)
         # The frozen public image keeps its rule as filed; the live lineup's caller states that it
         # reads the private data (``private``), and MODEL-491's rule applies (premier_live).
-        if not verification_row_counts(row, retire=private):
-            continue
-        target = row["target"]
-        key = (str(target["kind"]), str(target["id"]), str(target["value_hash"]))
-        candidate = (str(row["date"]), line_number, row)
-        if key not in latest or candidate[:2] >= latest[key][:2]:
-            latest[key] = candidate
-    return {key: row for key, (_, _, row) in latest.items()}
+        if verification_row_counts(row, retire=private):
+            yield line_number, row
 
 
 def _record_is_admitted(
@@ -606,7 +624,8 @@ def select_budget_candidates(candidates: list[dict], *, quota_per_class: int) ->
     """Select the cheapest eligible candidates in each class."""
     by_class: dict[str, list[dict]] = {}
     for candidate in candidates:
-        if not candidate.get("prices_verified") or not candidate.get("has_admitted_evidence"):
+        priced = candidate.get("prices_verified") or candidate.get("prices_cited")
+        if not priced or not candidate.get("has_admitted_evidence"):
             continue
         by_class.setdefault(str(candidate["class"]), []).append(candidate)
     selected = []
@@ -1418,6 +1437,7 @@ def build(*, data_dir: Path | None = None, as_of: date | None = None,
         document["not_proposed"] = not_proposed  # main() moves it out of the YAML
     if audit_note is not None:
         stale = live.get("stale_readings") or {}
+        unverified_prices = set(live.get("unverified_prices") or ())
         audit_note["standing"] = {
             "current_boards": {board["id"]: len(board["rows"]) for board in boards},
             "minimum_rows": minimum_rows,
@@ -1434,6 +1454,7 @@ def build(*, data_dir: Path | None = None, as_of: date | None = None,
                     "release_date": card["release_date"] or None,
                     "major_providers": len(set(card.get("platforms") or [])),
                     "guaranteed_facts_verified": bool(card.get("guaranteed_facts_verified")),
+                    "price_unverified": model_id in unverified_prices,
                     "clauses": sorted(by_model[model_id]["clauses"]) if model_id in by_model
                     else [],
                     "boards": board_places.get(model_id, {}),
@@ -1524,6 +1545,8 @@ def clause_lapse(clause: dict, model: dict | None, standing: dict) -> str | None
             return "not a reviewer addition"
         return None
     if number == 5:
+        if model.get("price_unverified"):
+            return "price not verified"
         return "not among the cheapest verified, benchmarked candidates in its class"
     if number == 6:
         return "local size facts not verified or over the memory limit"
