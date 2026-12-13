@@ -22,24 +22,20 @@ function testCtx(): ExecutionContext {
   };
 }
 
-/** Lookups only read ModelSpec's own data. Feedback adds one rating each call. */
-const LOOKUP = { readOnlyHint: true, openWorldHint: false };
+/** Credit-debiting, metered and writing calls change the caller's account. */
+const CHANGES_ACCOUNT = {
+  readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false,
+};
 const EXPECTED_ANNOTATIONS: Record<(typeof TOOL_NAMES)[number], Record<string, unknown>> = {
-  rank: { title: "Rank a use-case profile (legacy)", ...LOOKUP },
-  model_info: { title: "Model card", ...LOOKUP },
-  list_use_cases: { title: "List ranking profiles", ...LOOKUP },
-  policy_check: { title: "Check models against a policy", ...LOOKUP },
-  decide: { title: "Decide which models fit a job", ...LOOKUP },
-  compare_models: { title: "Compare models", ...LOOKUP },
-  hardware_fit: { title: "Check hardware fit", ...LOOKUP },
-  vocab: { title: "Look up vocabulary", ...LOOKUP },
-  feedback: {
-    title: "Send feedback",
-    readOnlyHint: false,
-    destructiveHint: false,
-    idempotentHint: false,
-    openWorldHint: false,
-  },
+  rank: { title: "Rank a use-case profile (legacy)", ...CHANGES_ACCOUNT },
+  model_info: { title: "Model card", ...CHANGES_ACCOUNT },
+  list_use_cases: { title: "List ranking profiles", readOnlyHint: true, openWorldHint: false },
+  policy_check: { title: "Check models against a policy", ...CHANGES_ACCOUNT },
+  decide: { title: "Decide which models fit a job", ...CHANGES_ACCOUNT },
+  compare_models: { title: "Compare models", ...CHANGES_ACCOUNT },
+  hardware_fit: { title: "Check hardware fit", ...CHANGES_ACCOUNT },
+  vocab: { title: "Look up vocabulary", ...CHANGES_ACCOUNT },
+  feedback: { title: "Send feedback", ...CHANGES_ACCOUNT },
 };
 
 /**
@@ -73,6 +69,35 @@ function argumentObject(schema: Schema): Schema {
   const target = schema.$defs?.[name];
   if (target === undefined) throw new Error(`unresolved root ${schema.$ref}`);
   return target;
+}
+
+/** One argument set each tool accepts, so every handler reaches its origin. */
+const CALLS: Record<(typeof TOOL_NAMES)[number], Record<string, unknown>> = {
+  rank: { use_case: "coding" },
+  model_info: { model_id: "openai/gpt-5-6" },
+  list_use_cases: {},
+  policy_check: { policy: { licence: { allowed: ["mit"] } } },
+  decide: { spec_version: 1, optimize: { maximize: "x" } },
+  compare_models: { models: ["a/one", "b/two"] },
+  hardware_fit: {},
+  vocab: {},
+  feedback: { rating: "reliable" },
+};
+
+async function rpc(env: Env, method: string, params: Record<string, unknown>): Promise<unknown> {
+  const response = await workerFetch(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: {
+      host: "localhost", "content-type": "application/json",
+      accept: "application/json, text/event-stream", authorization: "Bearer test_key",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  }), env, testCtx());
+  const text = await response.text();
+  const payload = text.trim().startsWith("{") ? text
+    : text.split("\n").find((line) => line.startsWith("data:"))?.slice(5);
+  if (payload === undefined) throw new Error(`unreadable MCP body: ${text.slice(0, 200)}`);
+  return JSON.parse(payload);
 }
 
 describe("tool metadata as a client receives it", () => {
@@ -116,5 +141,43 @@ describe("tool metadata as a client receives it", () => {
     } finally {
       await client.close();
     }
+  });
+
+  it("marks no tool read-only whose call reaches a metered or writing Worker route", async () => {
+    // The unmetered route is the auth check (its gate skips limits). Every other
+    // Worker route debits credits, counts on a meter or writes feedback.
+    const reached = new Map<string, Set<string>>();
+    let current = "";
+    const record = (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      reached.get(current)?.add(url);
+      return Promise.resolve(new Response(JSON.stringify({ authenticated: true }), {
+        status: 200, headers: { "content-type": "application/json" },
+      }));
+    };
+    originFetch.mockImplementation(record);
+    const annotations = new Map<string, { readOnlyHint?: boolean }>();
+    for (const split of [undefined, "true"]) {
+      const env: Env = { ...ENV, DATA_SPLIT_ENABLED: split, RANK: { fetch: record } as unknown as Fetcher };
+      const listed = await rpc(env, "tools/list", {}) as {
+        result: { tools: Array<{ name: string; annotations: { readOnlyHint?: boolean } }> };
+      };
+      for (const tool of listed.result.tools) annotations.set(tool.name, tool.annotations);
+      for (const name of TOOL_NAMES) {
+        current = name;
+        if (!reached.has(name)) reached.set(name, new Set());
+        await rpc(env, "tools/call", { name, arguments: CALLS[name] });
+      }
+    }
+    const api = `${ENV.RANK_API_ORIGIN}/`;
+    const changesAccount = (urls: Set<string>) => [...urls].some(
+      (url) => url.startsWith(api) && !url.startsWith(`${api}v1/auth-check`),
+    );
+    for (const name of TOOL_NAMES) {
+      const urls = reached.get(name) ?? new Set();
+      expect(urls.size, `${name} reached no origin`).toBeGreaterThan(0);
+      if (changesAccount(urls)) expect(annotations.get(name)?.readOnlyHint, name).not.toBe(true);
+    }
+    expect(changesAccount(reached.get("list_use_cases") ?? new Set())).toBe(false);
   });
 });

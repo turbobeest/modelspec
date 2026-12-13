@@ -39,26 +39,27 @@ export const TOOL_NAMES = [
 ] as const;
 
 /**
- * MODEL-642: MCP behaviour hints. Every tool but feedback only reads ModelSpec's
- * own data; feedback adds one rating per call and never changes or removes one.
+ * MODEL-642: MCP behaviour hints. A call that debits credits or counts on a key's
+ * meter changes the caller's account, so it is not read-only; it deletes or
+ * overwrites nothing. model_info and vocab are metered when DATA_SPLIT_ENABLED is
+ * on, so they take the hint that holds in every mode. list_use_cases reads only
+ * the unmetered auth check and a public export. Feedback adds one rating.
+ * openWorldHint is false throughout: every tool's domain is ModelSpec's own
+ * catalogue and service, a closed domain, not an open world.
  */
-const LOOKUP = { readOnlyHint: true, openWorldHint: false } as const;
+const METERED = {
+  readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false,
+} as const;
 const TOOL_ANNOTATIONS: Record<(typeof TOOL_NAMES)[number], ToolAnnotations> = {
-  rank: { title: "Rank a use-case profile (legacy)", ...LOOKUP },
-  model_info: { title: "Model card", ...LOOKUP },
-  list_use_cases: { title: "List ranking profiles", ...LOOKUP },
-  policy_check: { title: "Check models against a policy", ...LOOKUP },
-  decide: { title: "Decide which models fit a job", ...LOOKUP },
-  compare_models: { title: "Compare models", ...LOOKUP },
-  hardware_fit: { title: "Check hardware fit", ...LOOKUP },
-  vocab: { title: "Look up vocabulary", ...LOOKUP },
-  feedback: {
-    title: "Send feedback",
-    readOnlyHint: false,
-    destructiveHint: false,
-    idempotentHint: false,
-    openWorldHint: false,
-  },
+  rank: { title: "Rank a use-case profile (legacy)", ...METERED },
+  model_info: { title: "Model card", ...METERED },
+  list_use_cases: { title: "List ranking profiles", readOnlyHint: true, openWorldHint: false },
+  policy_check: { title: "Check models against a policy", ...METERED },
+  decide: { title: "Decide which models fit a job", ...METERED },
+  compare_models: { title: "Compare models", ...METERED },
+  hardware_fit: { title: "Check hardware fit", ...METERED },
+  vocab: { title: "Look up vocabulary", ...METERED },
+  feedback: { title: "Send feedback", ...METERED },
 };
 
 const hardwareIdentifier = z.string().min(1).max(512).regex(/\S/).nullable().optional();
