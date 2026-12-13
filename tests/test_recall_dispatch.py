@@ -57,7 +57,9 @@ BEFORE = {
         },
     },
     "release-signals": {
-        "pending": {},
+        # MODEL-697: read-only, to check out the data and verify the engine pin before the lane
+        # step. The job still writes nothing.
+        "pending": {"contents": "read"},
         "process": {"contents": "write", "pull-requests": "write"},
         "review": {"contents": "read", "issues": "write"},
     },

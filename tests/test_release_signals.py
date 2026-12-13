@@ -802,6 +802,12 @@ def test_closed_unmerged_new_card_pr_stops_before_redrafting(tmp_path: Path) -> 
         "recheck_due": "2026-09-27",
         "pr_url": pr_url,
         "reason": "the original new-model PR was closed without merge",
+        # MODEL-697: @acme is not on the official lab watchlist.
+        "dispatch": {
+            "channel": "grok-bot", "lane": "standard", "lab": None, "account": None,
+            "reason": "the post is not from an account on the official lab watchlist",
+            "trigger_only": True,
+        },
     }
     assert not (tmp_path / "models" / "acme" / "orbit-2.md").exists()
 
@@ -1545,7 +1551,10 @@ def test_worker_pending_follows_every_kv_page_after_an_empty_page() -> None:
 
 def _run_pending_matrix(
     tmp_path: Path, pending: dict, limit: str, run: str = "0",
+    lanes: dict[str, str] | None = None,
 ) -> dict[str, str]:
+    """Run the real matrix step. `lanes` stands in for the lane step's file (MODEL-697);
+    none means every signal is standard, the selection before lanes existed."""
     import os
     import subprocess
 
@@ -1554,6 +1563,7 @@ def _run_pending_matrix(
     )
     step = next(item for item in workflow["jobs"]["pending"]["steps"] if item.get("id") == "matrix")
     (tmp_path / "pending.json").write_text(json.dumps(pending), encoding="utf-8")
+    (tmp_path / "lanes.json").write_text(json.dumps(lanes or {}), encoding="utf-8")
     output = tmp_path / "github-output"
     result = subprocess.run(
         ["bash", "-e", "-c", step["run"]],

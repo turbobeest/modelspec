@@ -1,24 +1,39 @@
-"""Resolve a release signal, gather allowed sources, and draft a model card."""
+"""Resolve a release signal, gather allowed sources, and draft a model card.
+
+Finder and gate (MODEL-698). The `Finder` reads: plain HTTP first, and Firecrawl only when a
+plain read fails or comes back a JavaScript shell, on an allowed host the private terms
+register classes, under a `FirecrawlBudget` whose cap is 0 unless a run gives one. It refuses
+excluded publishers (S1) and X before anything is fetched, and keeps no bytes from a cite-only
+host (S7). The gate writes: `draft_signal` validates every card through `schema.card.ModelCard`,
+and `admit_day0_scores` admits a lab's day-0 benchmark claim only as a provisional
+`provider_self_report` row whose score the lab's own page prints. Neither ever treats the
+signal's X post as a source (A6).
+"""
 
 from __future__ import annotations
 
 import json
 import os
 import re
-from collections.abc import Callable, Mapping
+import unicodedata
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime, time
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlencode, urlsplit
 
+import httpx
 import yaml
 
-from decision.excluded import excluded_sources
-from decision.sources import CopyStore, FetchResult as SourceFetchResult, load_sources
+from decision.excluded import excluded_publisher, excluded_sources
+from decision.firecrawl import FIRECRAWL_CREDITS_PER_CALL, FirecrawlFetcher
+from decision.sources import CopyStore, load_sources
+from decision.sources import FetchResult as SourceFetchResult
 from schema.card import ModelCard
+from schema.evidence import BenchmarkEvidence
 from scripts import attribution
 from scripts.refresh_leaderboards import check_score_only
 from scripts.seed_huggingface import slugify
@@ -73,6 +88,9 @@ class FetchResult:
     url: str
     body: bytes
     content_type: str
+    #: Every URL the read passed through, requested URL first and `url` last, when the reader
+    #: knows them. Empty means no redirect is known. S7 and S8 are checked on every hop.
+    resolved_urls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -97,6 +115,13 @@ class DraftResult:
     primary_host: str = ""
     primary_kind: str = ""
     identity_basis: str = ""
+    #: Pages the Finder read through Firecrawl (MODEL-698); empty when none was rendered.
+    rendered_urls: tuple[str, ...] = ()
+    #: Why the Finder stopped rendering, when it did (cap 0, no key, low balance, cap reached).
+    firecrawl_stop: str = ""
+    #: Day-0 lab-reported scores admitted as provisional evidence, and the refusals by reason.
+    day0_admitted: int = 0
+    day0_refused: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -124,19 +149,54 @@ class ChangeDecision:
     changed: bool
 
 
-class FirecrawlBudget:
-    """A per-run budget that cannot exceed the MODEL-113 cap."""
+#: MODEL-113's ceiling for one run. `decision.firecrawl` caps a run lower still
+#: (FIRECRAWL_MAX_CREDITS_PER_RUN), and the stricter of the two applies.
+FIRECRAWL_RUN_CEILING = 20
 
-    def __init__(self, cap: int = 20) -> None:
-        if not 0 <= cap <= 20:
-            raise ValueError("the Firecrawl cap must be between 0 and 20 credits")
+
+class FirecrawlBudget:
+    """A per-run Firecrawl budget for the Finder (MODEL-698). The default cap, 0, never spends.
+
+    A rendered read happens only when every check passes, in code and in this order: the budget
+    has not stopped (a cap of 0 starts stopped), the host is one Firecrawl may read
+    (`firecrawl_host_allowed`), the cap leaves a credit, FIRECRAWL_API_KEY is set, and the shared
+    team balance reads at or above `decision.firecrawl`'s floor (FIRECRAWL_MIN_TEAM_BALANCE)
+    just before the scrape. The credit is reserved before the request and never refunded. The
+    first failed check other than the host stops the budget for the rest of the run, and
+    `stop_reason` says why. `transport` is for tests: a fake Firecrawl, no network.
+    """
+
+    def __init__(self, cap: int = 0, *, transport: httpx.BaseTransport | None = None) -> None:
+        if type(cap) is not int or not 0 <= cap <= FIRECRAWL_RUN_CEILING:
+            raise ValueError(
+                f"the Firecrawl cap must be between 0 and {FIRECRAWL_RUN_CEILING} credits")
         self.cap = cap
         self.spent = 0
+        self.stop_reason: str | None = None if cap else "Firecrawl cap is 0"
+        self._transport = transport
+        self._fetcher: FirecrawlFetcher | None = None
 
     def charge(self, credits: int) -> None:
         if credits < 0 or self.spent + credits > self.cap:
             raise RuntimeError(f"Firecrawl credit cap exceeded ({self.spent + credits}>{self.cap})")
         self.spent += credits
+
+    def render(self, url: str) -> SourceFetchResult | None:
+        """One rendered read of an allowed page, or None when the budget will not pay for one."""
+        if self.stop_reason is not None or not firecrawl_host_allowed(url):
+            return None
+        if self.spent + FIRECRAWL_CREDITS_PER_CALL > self.cap:
+            self.stop_reason = "Firecrawl credit cap reached"
+            return None
+        if self._fetcher is None:
+            self._fetcher = FirecrawlFetcher(
+                allowance=self.cap, transport=self._transport, allowed=firecrawl_host_allowed,
+            )
+        if not self._fetcher.prepare():
+            self.stop_reason = self._fetcher.stop_reason or "Firecrawl refused the read"
+            return None
+        self.charge(self._fetcher.credits_per_call)
+        return self._fetcher.fetch(url)
 
 
 def _front(path: Path) -> dict:
@@ -615,6 +675,365 @@ def _fetch_allowed(fetch: Callable[[str], FetchResult], url: str) -> FetchResult
     return response
 
 
+# ── the Finder: plain HTTP first, Firecrawl only as a capped fallback (MODEL-698) ──
+
+#: Less visible text than this, on an HTML page, is a JavaScript shell or a stub. The same
+#: floor `decision.cited_change` reads a page by (MIN_SILENT_TEXT); a test holds them equal.
+JS_SHELL_MIN_TEXT = 400
+
+
+def firecrawl_host_allowed(url: str) -> bool:
+    """A page Firecrawl may read for the Finder: https, an allowed source, and a host the private
+    terms register classes (S8). With no register in reach (a public run, or one that cannot
+    read it) no host is classed, so nothing is rendered."""
+    from decision.retention import (
+        TermsRegisterUnreadable,
+        canonical_host,
+        classified_hosts,
+        is_classified,
+    )
+
+    try:
+        require_allowed_source(url)
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.port not in {None, 443}:
+            return False
+        host = canonical_host(url)
+        classes = classified_hosts()
+    except (ValueError, TermsRegisterUnreadable):
+        return False
+    return classes is not None and is_classified(host, classes)
+
+
+def visible_text(body: bytes) -> str:
+    """The text a reader sees: no script or style, whitespace collapsed."""
+    parser = _VisibleText()
+    try:
+        parser.feed(body.decode("utf-8", errors="replace"))
+        parser.close()
+    except Exception:  # noqa: BLE001 - a page that does not parse shows nothing
+        return ""
+    return " ".join("".join(parser.parts).split())
+
+
+def looks_like_shell(page: FetchResult) -> bool:
+    """An HTML page with too little visible text to be read. JSON and other bodies never are."""
+    if "html" not in (page.content_type or "").casefold():
+        return False
+    return len(visible_text(page.body)) < JS_SHELL_MIN_TEXT
+
+
+def _worth_rendering(failure: Exception) -> bool:
+    """A plain read that a browser might get past: unreachable, or refused with a 403.
+
+    The same rule the price re-read falls back by (`decision.firecrawl.fallback_needed`).
+    A 404 or a 5xx is the page's answer, and rendering it would only spend a credit.
+    """
+    if isinstance(failure, httpx.HTTPStatusError):
+        return failure.response.status_code == 403
+    return isinstance(failure, httpx.TransportError)
+
+
+def _renderable(url: str) -> bool:
+    """A page, not an API: Firecrawl renders HTML, so a JSON endpoint is never sent to it."""
+    path = urlsplit(url).path.casefold()
+    return not (path.startswith("/api/") or path.endswith(".json"))
+
+
+class Finder:
+    """Read a source for the pipeline: plain HTTP first, then Firecrawl under the budget.
+
+    A call refuses an excluded publisher (S1) or X before anything is fetched, and checks the
+    final URL after redirects. A plain read that cannot reach the page, is refused with a 403,
+    or returns a JavaScript shell, is read again through `FirecrawlBudget.render` when the
+    budget allows it; otherwise the plain outcome stands (the page as read, or the error
+    raised). A prohibited source is a gate refusal and is never retried through Firecrawl.
+
+    A page rendered once is served from memory for the rest of the run, so a second read of
+    the same URL never pays again.
+
+    `pages` keeps each page read for this run in memory, for the gate. With a `store`, each
+    page is also retained through `CopyStore.put`, which keeps only a citation record, never
+    bytes, for a cite-only origin (S7).
+    """
+
+    def __init__(
+        self,
+        fetch: Callable[[str], FetchResult],
+        budget: FirecrawlBudget | None = None,
+        *,
+        store: CopyStore | None = None,
+        read_date: date | None = None,
+    ) -> None:
+        self._fetch = fetch
+        self.budget = budget or FirecrawlBudget()
+        self.store = store
+        self.read_date = read_date
+        self.pages: dict[str, FetchResult] = {}
+        self.rendered: list[str] = []
+        self.retained: dict[str, str] = {}
+        self._rendered_pages: dict[str, FetchResult] = {}
+
+    def __call__(self, url: str) -> FetchResult:
+        requested = require_allowed_source(url)
+        if requested in self._rendered_pages:
+            return self._rendered_pages[requested]
+        failure: Exception | None = None
+        page: FetchResult | None = None
+        try:
+            page = self._fetch(requested)
+        except ValueError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a failed plain read may fall back
+            if not _worth_rendering(exc):
+                raise
+            failure = exc
+        else:
+            try:
+                require_allowed_source(page.url)
+            except ValueError:
+                # The caller refuses the final URL with its own reason, as it always has.
+                # Nothing of the page is kept, and it is never rendered.
+                return page
+            if not looks_like_shell(page):
+                return self._keep(requested, page)
+        rendered = self._render(requested)
+        if rendered is not None:
+            self._rendered_pages[requested] = rendered
+            return self._keep(requested, rendered)
+        if page is not None:
+            return self._keep(requested, page)
+        assert failure is not None
+        raise failure
+
+    def _render(self, url: str) -> FetchResult | None:
+        if not _renderable(url):
+            return None
+        result = self.budget.render(url)
+        if result is None or result.outcome != "ok" or not result.body:
+            return None
+        from decision.retention import ending_at_final
+
+        # Requested URL first, every hop Firecrawl reports, and the page's final URL last.
+        origins = ending_at_final((url, *result.resolved_urls))
+        for origin in origins:
+            # X or an excluded publisher anywhere in the chain is a gate refusal (S1, A6).
+            require_allowed_source(origin)
+        if not all(firecrawl_host_allowed(origin) for origin in origins):
+            # A hop the terms register does not class (S8): the rendered page is not used.
+            return None
+        self.rendered.append(url)
+        return FetchResult(origins[-1], result.body, result.content_type or "text/html",
+                           resolved_urls=origins)
+
+    def _keep(self, requested: str, page: FetchResult) -> FetchResult:
+        self.pages[requested] = page
+        if page.url != requested:
+            self.pages.setdefault(page.url, page)
+        if self.store is not None:
+            # The whole chain, so a cite-only hop anywhere keeps no bytes (S7).
+            chain = tuple(dict.fromkeys(
+                hop for hop in (*page.resolved_urls, page.url) if hop != requested))
+            when = (datetime.combine(self.read_date, time(), tzinfo=UTC)
+                    if self.read_date else None)
+            self.retained[requested] = self.store.put(
+                page.body, source_url=requested, resolved_urls=chain, retrieved_at=when,
+            )
+        return page
+
+
+# ── the gate for a lab's day-0 benchmark claims (MODEL-698) ──
+
+#: What a day-0 row says about itself. The rechecks are the queue's (+1, +7, +30 days).
+DAY0_LIMITATION = (
+    "provisional: the lab's own day-0 announcement, not an independent reading; "
+    "rechecked at +1, +7 and +30 days"
+)
+#: A number on the page: not inside a word, a version or `pass@k`.
+_NUMBER = re.compile(r"(?<![\w.@])\d{1,5}(?:\.\d{1,4})?(?![\w])")
+#: A number this close to a benchmark's name, on the same line and in the same sentence, is
+#: read as that benchmark's score. Nothing farther, and nothing across a line, counts.
+DAY0_WINDOW = 80
+_SHOTS = re.compile(r"\s*-?\s*shots?\b")
+_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
+
+
+@dataclass(frozen=True)
+class Day0Claim:
+    """A benchmark score a finder says a lab published with its release. Untrusted input."""
+
+    benchmark_id: str
+    score: float
+    unit: str
+    source_url: str
+    published: str
+    configuration: str = ""
+
+
+@dataclass(frozen=True)
+class Day0Admission:
+    rows: tuple[BenchmarkEvidence, ...] = ()
+    refused: tuple[str, ...] = ()
+
+
+def _on_lab_host(url: str, lab_hosts: frozenset[str]) -> bool:
+    host = (urlsplit(url).hostname or "").casefold().removeprefix("www.")
+    return any(host == lab or host.endswith("." + lab) for lab in lab_hosts)
+
+
+def page_lines(page: FetchResult) -> list[str]:
+    """The page as a reader sees it, one line per block or table row. Read in memory only.
+
+    The cells of a table row share a line, so a benchmark and its score in adjacent cells
+    stay together; separate rows, paragraphs and list items never do.
+    """
+    if "html" in page.content_type.casefold():
+        parser = _TextLines()
+        try:
+            parser.feed(page.body.decode("utf-8", errors="replace"))
+            parser.close()
+        except Exception:  # noqa: BLE001 - a page that does not parse states nothing
+            return []
+        text = "".join(parser.parts)
+    else:
+        text = page.body.decode("utf-8", errors="replace")
+    return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+
+
+def _words_pattern(text: str) -> re.Pattern[str] | None:
+    """`gpqa_diamond` matches "GPQA Diamond" and "GPQA-Diamond", as one mention."""
+    words = [word for word in re.split(r"[^a-z0-9]+", text.casefold()) if word]
+    if not words:
+        return None
+    joined = r"[^a-z0-9]{0,3}".join(re.escape(word) for word in words)
+    return re.compile(rf"(?<![a-z0-9]){joined}(?![a-z0-9])")
+
+
+def day0_scores(lines: Sequence[str], benchmark_id: str, model_id: str = "") -> set[float]:
+    """Every score the page gives `benchmark_id`.
+
+    For each mention of the benchmark, the nearest number before it and the nearest after it
+    count, when they are in the same sentence of the same line and within DAY0_WINDOW
+    characters. A shot count, a `pass@k`, a number inside the benchmark's name and the model's
+    own name (Orbit 2) are not scores.
+    """
+    mention = _words_pattern(benchmark_id)
+    if mention is None:
+        return set()
+    model = _words_pattern(model_id.rpartition("/")[2]) if model_id else None
+    found: set[float] = set()
+    for line in lines:
+        for sentence in _SENTENCE_END.split(unicodedata.normalize("NFKC", line).casefold()):
+            if model is not None:
+                sentence = model.sub(lambda m: " " * len(m.group(0)), sentence)
+            numbers = [match for match in _NUMBER.finditer(sentence)
+                       if not _SHOTS.match(sentence, match.end())]
+            for named in mention.finditer(sentence):
+                before = [n for n in numbers if n.end() <= named.start()
+                          and named.start() - n.end() <= DAY0_WINDOW]
+                after = [n for n in numbers if n.start() >= named.end()
+                         and n.start() - named.end() <= DAY0_WINDOW]
+                for nearest in (before[-1:] + after[:1]):
+                    found.add(float(nearest.group(0)))
+    return found
+
+
+def _same_score(left: float, right: float) -> bool:
+    return abs(left - right) < 1e-9
+
+
+def read_claim_sources(
+    finder: Finder, claims: Sequence[Day0Claim], lab_hosts: frozenset[str],
+) -> None:
+    """Read each claim's source through the Finder, when it is an allowed page on the lab's host.
+
+    Any other source is never fetched. A source that cannot be read stays unread, and the gate
+    refuses its claims for that reason.
+    """
+    for url in dict.fromkeys(claim.source_url for claim in claims):
+        if url in finder.pages:
+            continue
+        try:
+            require_allowed_source(url)
+        except ValueError:
+            continue
+        if not _on_lab_host(url, lab_hosts):
+            continue
+        try:
+            finder(url)
+        except Exception:  # noqa: BLE001 - an unread source is a refusal, made by the gate
+            continue
+
+
+def admit_day0_scores(
+    claims: Sequence[Day0Claim],
+    *,
+    model_id: str,
+    pages: Mapping[str, FetchResult],
+    lab_hosts: frozenset[str],
+    read_date: date,
+) -> Day0Admission:
+    """Admit a lab's day-0 benchmark claims as provisional `provider_self_report` rows.
+
+    The gate trusts nothing in a claim. A claim is admitted only when its source is an allowed
+    source (not X, not an excluded publisher: S1, A6), on the lab's own host, read by the Finder
+    this run, and that page gives the benchmark this score and no other: the score must sit
+    beside the benchmark's name, on its line and in its sentence (`day0_scores`). An excluded
+    benchmark is refused. Each row is built through `BenchmarkEvidence`, dated `published`,
+    and says it is provisional; the card it joins is validated through `ModelCard` by the
+    caller. No page text is kept: the row carries the URL and the number, never a quote.
+    """
+    rows: list[BenchmarkEvidence] = []
+    refused: list[str] = []
+    seen: set[str] = set()
+    for claim in claims:
+        name = claim.benchmark_id
+        try:
+            require_allowed_source(claim.source_url)
+        except ValueError:
+            refused.append(f"{name}: the source is X or an excluded publisher")
+            continue
+        if excluded_sources().benchmark(name) or excluded_publisher(name):
+            refused.append(f"{name}: an excluded benchmark")
+            continue
+        if not _on_lab_host(claim.source_url, lab_hosts):
+            refused.append(f"{name}: the source is not the lab's own page")
+            continue
+        page = pages.get(claim.source_url)
+        if page is None:
+            refused.append(f"{name}: the source was not read this run")
+            continue
+        if not _on_lab_host(page.url, lab_hosts):
+            refused.append(f"{name}: the source moved off the lab's own host")
+            continue
+        stated = day0_scores(page_lines(page), name, model_id)
+        if not any(_same_score(score, claim.score) for score in stated):
+            refused.append(f"{name}: the page does not state this score")
+            continue
+        if any(not _same_score(score, claim.score) for score in stated):
+            refused.append(f"{name}: the page gives this benchmark more than one score")
+            continue
+        if name in seen:
+            refused.append(f"{name}: claimed twice")
+            continue
+        try:
+            if date.fromisoformat(claim.published) > read_date:
+                raise ValueError("published after the read date")
+            row = BenchmarkEvidence(
+                benchmark_id=name, model_id_as_evaluated=model_id, score=claim.score,
+                unit=claim.unit, source_url=claim.source_url,
+                source_kind="provider_self_report", evidence_date=claim.published,
+                date_type="published", verified_at=read_date.isoformat(),
+                configuration=claim.configuration, limitations=DAY0_LIMITATION,
+            )
+        except ValueError as exc:
+            refused.append(f"{name}: {type(exc).__name__}")
+            continue
+        seen.add(name)
+        rows.append(row)
+    return Day0Admission(tuple(rows), tuple(refused))
+
+
 def _models_dev_listing(
     payload: object, provider: str, model_name: str, *, source_url: str,
 ) -> tuple[str, dict, str | None]:
@@ -742,6 +1161,46 @@ class _JsonLd(HTMLParser):
             return
         values = value if isinstance(value, list) else [value]
         self.documents.extend(item for item in values if isinstance(item, dict))
+
+
+class _TextLines(HTMLParser):
+    """Visible text with a line per block and per table row; a row's cells share its line."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hidden = 0
+        self.cells = 0
+        self.parts: list[str] = []
+
+    def _boundary(self, tag: str, *, opening: bool = True) -> None:
+        if tag in {"td", "th"}:
+            self.parts.append(" | " if opening else " ")
+        elif tag == "tr":
+            self.parts.append("\n")
+        elif tag in _VisibleText._BLOCK_TAGS:
+            self.parts.append(" " if self.cells else "\n")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.casefold()
+        if tag in {"script", "style"}:
+            self.hidden += 1
+        elif not self.hidden:
+            self._boundary(tag)
+            if tag in {"td", "th"}:
+                self.cells += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.casefold()
+        if tag in {"script", "style"}:
+            self.hidden = max(0, self.hidden - 1)
+        elif not self.hidden:
+            if tag in {"td", "th"}:
+                self.cells = max(0, self.cells - 1)
+            self._boundary(tag, opening=False)
+
+    def handle_data(self, data: str) -> None:
+        if not self.hidden:
+            self.parts.append(" ".join(data.split()) if self.cells else data)
 
 
 class _VisibleText(HTMLParser):
@@ -1283,20 +1742,28 @@ def draft_signal(
     discover_huggingface: bool = False,
     price_fetcher=None,
     source_cache: Path | None = None,
+    day0_claims: Sequence[Day0Claim] = (),
 ) -> DraftResult:
-    """Draft one new card. X is never fetched or written as a source."""
+    """Draft one new card. X is never fetched or written as a source.
+
+    Sources are read through a `Finder` under `firecrawl_budget` (cap 0 unless given). The
+    `day0_claims` that pass `admit_day0_scores` join the card as provisional rows.
+    """
+    finder = Finder(fetch, firecrawl_budget, read_date=read_date)
+    budget = finder.budget
     gathered = gather_signal(
         signal,
         root=root,
-        fetch=fetch,
+        fetch=finder,
         models_dev_url=models_dev_url,
         discover_huggingface=discover_huggingface,
     )
     resolution = gathered.resolution
     if resolution.status != "new" or resolution.model_id is None:
         return DraftResult(resolution, None, gathered.evidence_urls,
-                           (firecrawl_budget or FirecrawlBudget()).spent,
-                           gathered.gather_failures)
+                           budget.spent, gathered.gather_failures,
+                           rendered_urls=tuple(finder.rendered),
+                           firecrawl_stop=budget.stop_reason or "")
 
     provider, slug = resolution.model_id.split("/", 1)
     provider_display = signal.provider
@@ -1326,6 +1793,14 @@ def draft_signal(
     }
     if gathered.models_dev != "not_listed":
         sources["last_scraped_models_dev"] = accessed
+    day0 = Day0Admission()
+    if day0_claims:
+        lab_hosts = _signal_lab_hosts(root, signal, resolution)
+        read_claim_sources(finder, day0_claims, lab_hosts)
+        day0 = admit_day0_scores(
+            day0_claims, model_id=resolution.model_id, pages=finder.pages,
+            lab_hosts=lab_hosts, read_date=read_date,
+        )
     front = {
         "model_id": resolution.model_id,
         "display_name": display_name,
@@ -1333,7 +1808,9 @@ def draft_signal(
         "provider_display": provider_display,
         "release_date": release_date,
         "cost": {},
-        "benchmarks": {"scores": {}, "evidence": []},
+        "benchmarks": {"scores": {}, "evidence": [
+            row.model_dump(mode="json", exclude_defaults=True) for row in day0.rows
+        ]},
         "sources": sources,
         "card_schema_version": "3.0",
         "card_author": "release-signal-pipeline",
@@ -1374,7 +1851,7 @@ def draft_signal(
         resolution,
         card_path,
         gathered.evidence_urls,
-        (firecrawl_budget or FirecrawlBudget()).spent + price_credits,
+        budget.spent + price_credits,
         gathered.gather_failures,
         root / offering.offering_path if offering.offering_path else None,
         tuple(price_report["gaps"]),
@@ -1383,6 +1860,10 @@ def draft_signal(
         _page_host(primary_url) if gathered.models_dev == "not_listed" else "",
         gathered.primary_kind if gathered.models_dev == "not_listed" else "",
         gathered.identity_basis,
+        rendered_urls=tuple(finder.rendered),
+        firecrawl_stop=budget.stop_reason or "",
+        day0_admitted=len(day0.rows),
+        day0_refused=day0.refused,
     )
 
 

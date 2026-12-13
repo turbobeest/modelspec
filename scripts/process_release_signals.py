@@ -22,9 +22,10 @@ import httpx
 from decision.model import DETERMINISTIC, VerificationActor
 from decision.sources import get_source_response
 from release_signals.contract import ReleaseSignal
-from release_signals.scope import out_of_scope_reason
 from release_signals.pipeline import (
+    FIRECRAWL_RUN_CEILING,
     FetchResult,
+    FirecrawlBudget,
     RequiredSourceError,
     draft_signal,
     gather_signal,
@@ -33,6 +34,8 @@ from release_signals.pipeline import (
     resolve_signal,
     update_existing_card,
 )
+from release_signals.scope import out_of_scope_reason
+from release_signals.watchlist import dispatch
 from scripts import refresh_leaderboards
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,10 +83,13 @@ def _fetch(url: str) -> FetchResult:
             timeout=60,
         )
     response.raise_for_status()
+    hops = tuple(str(hop.url) for hop in response.history)
     result = FetchResult(
         url=str(response.url),
         body=response.content,
         content_type=response.headers.get("content-type", "application/octet-stream"),
+        # Every hop, so a cite-only one keeps no bytes downstream (S7).
+        resolved_urls=(*hops, str(response.url)) if hops else (),
     )
     require_allowed_source(result.url)
     return result
@@ -146,7 +152,14 @@ def process(
     recheck_day: int | None = None,
     closed_unmerged_pr: str | None = None,
     price_fetcher=None,
+    firecrawl_cap: int = 0,
+    firecrawl_transport: httpx.BaseTransport | None = None,
 ) -> dict:
+    """Process one queued signal or re-check.
+
+    `firecrawl_cap` (MODEL-698) is the most Firecrawl credits the Finder may spend rendering a
+    page whose plain read failed or came back a JavaScript shell. 0, the default, never spends.
+    """
     payload = json.loads(pending.read_text(encoding="utf-8"))
     signal, recheck = _select_signal(
         payload, signal_id=signal_id, recheck_day=recheck_day
@@ -154,6 +167,10 @@ def process(
     hub = None
 
     def finish(result: dict) -> dict:
+        if signal is not None:
+            # MODEL-697: the lane is routing metadata, never evidence. It names the registry's
+            # own handle and lab, not the post URL (A6).
+            result["dispatch"] = dispatch(signal).to_dict()
         if hub is not None and (hub.reason or hub.unread):
             result["summary"] = summary([result]).rstrip("\n")
         result_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -256,6 +273,8 @@ def process(
                         root=root,
                         fetch=_fetch,
                         read_date=datetime.now(UTC).date(),
+                        firecrawl_budget=FirecrawlBudget(
+                            firecrawl_cap, transport=firecrawl_transport),
                         discover_huggingface=True,
                         price_fetcher=price_fetcher,
                     )
@@ -272,6 +291,10 @@ def process(
                 )
                 result["sources"] = list(drafted.evidence_urls)
                 result["firecrawl_credits"] = drafted.firecrawl_credits
+                if drafted.rendered_urls:
+                    result["rendered"] = len(drafted.rendered_urls)
+                if firecrawl_cap and drafted.firecrawl_stop:
+                    result["firecrawl_stop"] = drafted.firecrawl_stop
                 result["gather_failures"] = list(drafted.gather_failures)
                 result["offering"] = (
                     str(drafted.offering_path.relative_to(root)) if drafted.offering_path else None
@@ -353,6 +376,13 @@ def main() -> int:
     parser.add_argument("--signal-id")
     parser.add_argument("--recheck-day", type=int)
     parser.add_argument("--closed-unmerged-pr")
+    parser.add_argument(
+        "--firecrawl-cap", type=int, default=0, choices=range(0, FIRECRAWL_RUN_CEILING + 1),
+        metavar=f"0..{FIRECRAWL_RUN_CEILING}",
+        help="Firecrawl credits the Finder may spend on a failed or JavaScript-shell page "
+             "(MODEL-698). 0, the default, never spends; any other cap also needs "
+             "FIRECRAWL_API_KEY and a team balance above the floor.",
+    )
     args = parser.parse_args()
     try:
         result = process(
@@ -364,6 +394,7 @@ def main() -> int:
             signal_id=args.signal_id,
             recheck_day=args.recheck_day,
             closed_unmerged_pr=args.closed_unmerged_pr,
+            firecrawl_cap=args.firecrawl_cap,
         )
     except RequiredSourceError as exc:
         # Leave the queue and the card unchanged. Exit 2 is a retry, not an acknowledgement.
