@@ -16,6 +16,7 @@ from decision.resolve import resolve
 from decision.snapshot import (
     FactValue,
     LoadedSnapshot,
+    SnapshotBuildError,
     SnapshotError,
     SnapshotInputs,
     build_snapshot,
@@ -467,3 +468,100 @@ def test_a_region_value_the_vocabulary_does_not_know_is_refused(form, value, hin
 def test_every_region_name_and_country_code_is_accepted(value: str) -> None:
     _spec(f"offering.region in {{{value}}}")
     _spec(f"offering.region = {value}")
+
+
+# MODEL-671: `offering.region` stores the provider's region name, a string. Its
+# published value_type stays `set` because the engine expands the name to its
+# countries for `in` and `not in`. A stored list is refused at build and at load,
+# so no filter reaches `region_matches` with a value it cannot hash.
+
+LISTED_REGIONS = [["SG"], ["DE", "FR"], []]
+
+
+def _listed_region_inputs(value: list[str]) -> tuple[SnapshotInputs, str]:
+    oid = "lab-api/lab/row/singapore/standard"
+    row = _offering("lab/row", "singapore")
+    row["facts"].append(fact("offering", oid, "offering.region", value,
+                             source="src-pricing"))
+    return SnapshotInputs(models=[model("lab/row")], offerings=[row], sources=SOURCES), oid
+
+
+@pytest.mark.parametrize("value", LISTED_REGIONS)
+def test_a_built_offering_with_a_listed_region_is_refused(value) -> None:
+    inputs, oid = _listed_region_inputs(value)
+    with pytest.raises(SnapshotBuildError) as caught:
+        build_snapshot(inputs, gate=False)
+    message = str(caught.value)
+    assert oid in message
+    assert "offering.region" in message
+    assert "region name" in message
+
+
+def _listed_region_envelope(value: list[str]) -> tuple[dict, str]:
+    built = build_snapshot(
+        SnapshotInputs(models=[model("lab/row")], offerings=[_offering("lab/row", "singapore")],
+                       sources=SOURCES),
+        gate=False,
+    )
+    envelope = copy.deepcopy(built.envelope(None))
+    for section_name in ("lineup", "archive"):
+        column = envelope["content"][section_name]["facets"].get("offering.region")
+        if column is not None:
+            column["value"] = [list(value) for _ in column["value"]]
+    return envelope, "lab-api/lab/row/singapore/standard"
+
+
+@pytest.mark.parametrize("value", LISTED_REGIONS)
+def test_a_loaded_snapshot_with_a_listed_region_is_refused(value) -> None:
+    envelope, oid = _listed_region_envelope(value)
+    with pytest.raises(SnapshotError) as caught:
+        LoadedSnapshot(envelope, include_archive=True, signature_verified=False)
+    message = str(caught.value)
+    assert oid in message
+    assert "offering.region" in message
+    assert "region name" in message
+
+
+@pytest.mark.parametrize("where", [
+    "offering.region = singapore",
+    "offering.region in {SG}",
+    "offering.region in {singapore}",
+    "offering.region not in {SG}",
+    "offering.region not in {global}",
+])
+def test_no_region_filter_meets_a_listed_region_as_a_type_error(where) -> None:
+    envelope, _ = _listed_region_envelope(["SG"])
+    try:
+        index = LoadedSnapshot(envelope, include_archive=True, signature_verified=False)
+    except SnapshotError:
+        return
+    try:
+        _filter(index, where)
+    except TypeError as exc:  # pragma: no cover - the failure this test guards
+        pytest.fail(f"{where!r} raised TypeError: {exc}")
+    pytest.fail("a listed region loaded")
+
+
+@pytest.mark.parametrize("where,feasible", [
+    ("offering.region = singapore", ("lab-api/lab/sg/singapore/standard",)),
+    ("offering.region in {singapore}", ("lab-api/lab/sg/singapore/standard",)),
+    ("offering.region in {SG}", ("lab-api/lab/sg/singapore/standard",)),
+    ("offering.region not in {singapore}", ("lab-api/lab/de/DE/standard",)),
+    ("offering.region not in {SG}", ("lab-api/lab/de/DE/standard",)),
+])
+def test_a_region_name_string_still_filters(where, feasible) -> None:
+    index = index_of([("sg", "singapore"), ("de", "DE")])
+    assert _filter(index, where).feasible == feasible
+
+
+def test_the_published_region_facet_row_is_unchanged() -> None:
+    from decision.vocabulary import build_vocabulary
+
+    index = index_of([("sg", "singapore"), ("world", "global")])
+    vocabulary = build_vocabulary(index)
+    (row,) = [f for f in vocabulary["facets"] if f["id"] == "offering.region"]
+    assert row["value_type"] == "set"
+    assert row["operators"] == ["in", "not in", "known"]
+    assert row["definition"] == facets("offering.region").definition
+    assert facets("offering.region").value_type.kind == "set"
+    assert facets("offering.region").value_type.values_from == "iso_3166_1_alpha_2"

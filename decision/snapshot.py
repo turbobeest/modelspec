@@ -640,13 +640,26 @@ def check_identity_region(region: str) -> None:
         raise SnapshotError(str(exc)) from exc
 
 
+def region_value_error(oid: str, value: Any) -> str | None:
+    """Why a known ``offering.region`` value is refused, or ``None`` for a string.
+
+    The stored value is the provider's region name (MODEL-671). The engine
+    expands that name to its countries for ``in`` and ``not in``; a stored list
+    would replace the name and cannot be compared with one.
+    """
+    if isinstance(value, str):
+        return None
+    return (f"offering {oid}: offering.region must be a region name string, "
+            f"such as 'singapore', not a {type(value).__name__}")
+
+
 def check_snapshot_offering_regions(content: Mapping[str, Any]) -> None:
     """Refuse a snapshot whose offering identity region is not registered.
 
     Lineup and archive are both checked, so a load that skips the archive
-    still refuses a bad region stored there. A known string fact is checked
-    too: the identity name and a sourced region name must each be registered.
-    A list of alpha-2 codes is a country set, not an identity name.
+    still refuses a bad region stored there. A known fact is checked too: it
+    must be a region name string (MODEL-671), and the identity name and a
+    sourced region name must each be registered.
     """
     from decision.regions import identity_region
 
@@ -663,9 +676,12 @@ def check_snapshot_offering_regions(content: Mapping[str, Any]) -> None:
         for local, cand in enumerate(candidates):
             if cand.get("kind") != "offering":
                 continue
-            check_identity_region(identity_region(str(cand.get("id") or "")))
+            oid = str(cand.get("id") or "")
+            check_identity_region(identity_region(oid))
             stored = by_local.get(local)
-            if stored is not None and has_value(stored[0]) and isinstance(stored[1], str):
+            if stored is not None and has_value(stored[0]):
+                if (reason := region_value_error(oid, stored[1])) is not None:
+                    raise SnapshotError(reason)
                 check_identity_region(stored[1])
 
 
@@ -2073,7 +2089,9 @@ class _Compiler:
             self._check_identity(oid, facet_id, value)
             row.setdefault(facet_id, ["known", value, []])
         stored = row.get("offering.region")
-        if stored is not None and has_value(stored[0]) and isinstance(stored[1], str):
+        if stored is not None and has_value(stored[0]):
+            if (reason := region_value_error(oid, stored[1])) is not None:
+                raise SnapshotBuildError(reason)
             check_identity_region(stored[1])
 
     def _check_identity(self, oid: str, facet_id: str, value: str) -> None:
