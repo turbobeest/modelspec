@@ -33,6 +33,20 @@ def pick(row, fields):
     return {key: row[key] for key in fields if key in row}
 
 
+def facet_values(registry):
+    """The values `trim` lists for each enum and boolean facet of ``registry``.
+
+    One rule for the live export and the sandbox (MODEL-675), so both
+    vocabularies list the same values for the same facet.
+    """
+    values = {}
+    for facet in registry.facets():
+        if facet.value_type.kind in {"enum", "boolean"}:
+            values[facet.id] = ([True, False] if facet.value_type.kind == "boolean"
+                                else sorted(registry.allowed_values(facet) or ()))
+    return values
+
+
 def trim(vocabulary, *, model_ids, facet_values):
     """Project explicit display fields. Only approved aggregates cross this boundary."""
     result = pick(vocabulary, ("vocabulary_version", "contract_version", "snapshot", "default_task_tokens",

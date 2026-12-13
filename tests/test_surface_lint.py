@@ -52,7 +52,7 @@ def texts(copy: dict) -> dict[str, str]:
             f"<h1>{entity.ABOUT_HEADING}</h1>"
             f"<p>{entity.TAGLINE}</p><p>{entity.ROUTER_LINE}</p>"
             f"<p>{entity.DISAMBIGUATION} {entity.ONE_SENTENCE}</p>"
-            + "".join(f"<p>{claim.statement}</p>" for claim in entity.CLAIMS)
+            + "".join(f"<p>{claim.statement}</p>" for claim in entity.claims_for(VARIABLES))
         ),
         "method/index.html": page(
             f"<h1>Method</h1><p>{entity.ONE_SENTENCE} {entity.DISAMBIGUATION}</p>"
@@ -96,9 +96,16 @@ def texts(copy: dict) -> dict[str, str]:
     }
 
 
-def lint(texts: dict[str, str], copy: dict) -> list[sl.Finding]:
+#: The Worker vars these fixtures are linted against: x402 off.
+VARIABLES = {"X402_ENABLED": "false"}
+#: Production's x402 vars, as `api/worker/wrangler.jsonc` ships them (MODEL-677).
+X402_LIVE = {"X402_ENABLED": "true", "X402_MAINNET": "true", "ACCESS_ENFORCED": "true",
+             "X402_NETWORK": "eip155:8453"}
+
+
+def lint(texts: dict[str, str], copy: dict, variables: dict = VARIABLES) -> list[sl.Finding]:
     return sl.lint(
-        texts, variables={"X402_ENABLED": "false"}, commitment=neutrality_commitment(), copy=copy
+        texts, variables=variables, commitment=neutrality_commitment(), copy=copy
     )
 
 
@@ -140,6 +147,21 @@ def test_fixture_knowledge_graph_fails_ci(
     assert ci_exit(texts, tmp_path) == 1
 
 
+def test_the_x402_claim_follows_the_worker_flags(texts: dict[str, str], copy: dict) -> None:
+    """MODEL-677: with x402 live, /about/ must carry the claim and may say x402;
+    with it off, the same sentence is drift."""
+    claim = entity.x402_claim(X402_LIVE["X402_NETWORK"])
+    assert "on Base over x402" in claim.statement
+    assert claim not in entity.claims_for(VARIABLES)
+    assert claim in entity.claims_for(X402_LIVE)
+    about = texts["about/index.html"]
+    with_claim = {**texts, "about/index.html": about.replace(
+        "</body>", f"<p>{claim.statement}</p></body>")}
+    assert lint(with_claim, copy, X402_LIVE) == []
+    assert [f.check for f in lint(texts, copy, X402_LIVE)] == ["presence.claim"]
+    assert [f.check for f in lint(with_claim, copy)] == ["lexicon.x402"]
+
+
 def test_fixture_x402_fails_ci(texts: dict[str, str], copy: dict, tmp_path: Path) -> None:
     texts["extra.html"] = page("Pay with x402.")
     assert [f.check for f in lint(texts, copy)] == ["lexicon.x402"]
@@ -172,7 +194,8 @@ def test_an_unregistered_title_fails_even_without_a_superseded_string(
     texts: dict[str, str],
 ) -> None:
     texts["index.html"] = texts["index.html"].replace(entity.TITLE, "A different product title")
-    assert [f.check for f in sl.presence(texts)] == ["presence.title"]
+    claims = entity.claims_for(VARIABLES)  # what the fixture's /about/ renders
+    assert [f.check for f in sl.presence(texts, claims=claims)] == ["presence.title"]
 
 
 def test_a_landing_missing_the_tagline_fails(texts: dict[str, str]) -> None:

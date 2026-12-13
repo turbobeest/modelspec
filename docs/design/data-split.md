@@ -43,6 +43,17 @@ or vocabulary and stays public.
 | `registry/harnesses.yaml` | harness records | humans |
 | `registry/labs.yaml` | lab jurisdiction, one row per lab | humans |
 | `registry/release-watch-baseline.json` | last-seen release state | release-signals |
+| `registry/source-terms.json` | per-host terms rulings (private only) | humans |
+| `registry/source-redirects.json` | source URL redirects (private only) | humans; re-probed by `scripts/evidence_reread.py` |
+| `registry/rendered-reread-state.json` | rendered re-read state (private only) | rendered-reread |
+| `registry/derived-copies.json` | derived-copy records (private only) | not written from this repository |
+
+The four rows marked private only (MODEL-677) are
+`pipeline/data_source.PRIVATE_ONLY`. They exist only in the private checkout:
+the overlay links them like any data path, and the data freeze refuses them
+here, but the nine-month lag copies `LAGGED_PATHS` (every data path except
+these) and never publishes them. Before MODEL-677 they were not data paths,
+so a job run from the overlay root could not read them.
 
 Kept public on purpose:
 

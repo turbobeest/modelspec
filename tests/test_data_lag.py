@@ -139,16 +139,33 @@ def test_a_backdated_commit_on_top_of_fresh_history_is_not_picked(repos):
     assert not (public / "models" / "c.md").exists()
 
 
+def test_the_private_only_records_never_reach_the_public_image(repos):
+    """MODEL-677: terms rulings, redirects, re-read state and derived copies stay private."""
+    from pipeline.data_source import DATA_PATHS, LAGGED_PATHS, PRIVATE_ONLY
+
+    assert set(PRIVATE_ONLY) <= set(DATA_PATHS)
+    assert not set(PRIVATE_ONLY) & set(LAGGED_PATHS)
+    private, public = repos
+    seed = _commit(private, "2026-09-30", {
+        "models/a.md": "v1", "registry/sources.yaml": "sources: {}",
+        **{path: "{}" for path in PRIVATE_ONLY}})
+    result = run(private, public, date(2027, 6, 30))
+    assert result["status"] == "published" and result["commit"] == seed
+    assert (public / "registry" / "sources.yaml").read_text() == "sources: {}"
+    for path in PRIVATE_ONLY:
+        assert not (public / path).exists(), path
+
+
 def test_add_paths_in_the_lag_workflow_match_the_data_paths():
     import yaml
-    from pipeline.data_source import DATA_PATHS
+    from pipeline.data_source import LAGGED_PATHS
 
     root = Path(__file__).resolve().parent.parent
     doc = yaml.safe_load((root / ".github/workflows/data-lag.yml").read_text())
     steps = [s for job in doc["jobs"].values() for s in job["steps"]
              if "create-pull-request" in str(s.get("uses", ""))]
     listed = set(steps[0]["with"]["add-paths"].split())
-    assert listed == set(DATA_PATHS) | {"data-image.json"}
+    assert listed == set(LAGGED_PATHS) | {"data-image.json"}
 
 
 def test_the_automerge_workflow_skips_lag_branches():

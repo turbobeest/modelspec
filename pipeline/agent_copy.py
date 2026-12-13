@@ -668,6 +668,15 @@ The client must read initialize.result.instructions and inject that text plus
 Keep the guide outside individual tool results. Reuse it for subsequent calls;
 refresh if a new initialize advertises a different version. The MCP server cannot
 write client files or force a client to honor instructions.
+
+## Build and test: the sandbox
+
+A key starting `test_` is the sandbox: unlimited, no signup, never billed. The HTTP
+API and the MCP answer it on {SANDBOX_SURFACES} with the real engines over five
+synthetic `sandbox/fixture-…` models. Answers carry `x-modelspec-tier: sandbox`;
+decide reports `signature_verified: false`, rank and policy-check bodies carry
+`sandbox: true`. Other keyed calls refuse it with `sandbox_not_available`. Build
+and test an integration with it; never report a sandbox answer as a recommendation.
 """
     return "\n".join(line.rstrip() for line in text.split("\n"))
 
@@ -685,6 +694,11 @@ def context_guide(tiers: dict[str, Any]) -> str:
                   lambda match: "```json\n" + json.dumps(json.loads(match[1]), separators=(",", ":")) + "\n```",
                   text, flags=re.S)
     return text + "\n\n" + RESPONSE_BUDGET_RULES + "\n"
+
+#: What a `test_` key is answered on (MODEL-675), as the guide names it. The
+#: Worker's own list is `access_sandbox.ENDPOINTS`; `tests/test_sandbox_endpoints.py`
+#: holds the two together.
+SANDBOX_SURFACES = "decide, vocab (`/v1/vocabulary`), policy_check and rank"
 
 NOT_A_ROUTER = (
     "Not a router: call it once per job or role, not per request, then route among the "

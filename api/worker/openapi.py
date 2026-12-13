@@ -1206,7 +1206,7 @@ def _access() -> dict[str, Any]:
         "never": "a key in the query string",
         "policy_version": tiers["policy_version"],
         "sandbox_prefix": tiers["sandbox_prefix"],
-        "sandbox_endpoints": ["POST /v1/rank"],
+        "sandbox_endpoints": list(sandbox.ENDPOINTS),
         "timezone": tiers["timezone"],
         "tiers": {
             name: {
@@ -1247,7 +1247,8 @@ def _access_refusals() -> dict[str, tuple[int, dict[str, Any]]]:
 
     def sandbox_refusal():
         return access.refusal(access.SANDBOX_NOT_AVAILABLE,
-                              "the sandbox answers POST /v1/rank only", envelope=envelope)
+                              "the sandbox answers " + ", ".join(sandbox.ENDPOINTS)
+                              + "; /v1/compare needs a live key", envelope=envelope)
 
     async def gate(key, kv, *, enforced=False, load=None, sandbox=None):
         return await access.gate(
@@ -3016,8 +3017,9 @@ def build_spec() -> dict[str, Any]:
                 + "visit token for decide and vocabulary when VISIT_GATE_ENABLED is on. "
                 + "Any key starting `"
                 + json.loads(TIERS_PATH.read_text(encoding="utf-8"))["sandbox_prefix"]
-                + "` is the sandbox: unlimited, synthetic rows from the real scorer, "
-                "/v1/rank only.\n\n"
+                + "` is the sandbox: unlimited, synthetic answers from the real "
+                "engines on x-modelspec-access.sandbox_endpoints, marked "
+                "`x-modelspec-tier: sandbox`. Other keyed endpoints refuse it.\n\n"
                 "Without a paid entitlement, policy-check uses public-export evidence. "
                 "Every check it cannot settle is `undetermined` with `why: "
                 "tier`, and `determinations.undetermined_for_lack_of_entitlement` counts "
@@ -3485,8 +3487,8 @@ def build_spec() -> dict[str, Any]:
                             {"$ref": "#/components/schemas/PolicyCheckResponse"}),
                         str(policy.HTTP_BAD_REQUEST): refused_by_access(
                             "Refused: a malformed body, an empty policy, or an unknown model "
-                            "or platform. Never answered as a clean pass. Or "
-                            "sandbox_not_available: a test_ key, which answers /v1/rank only.",
+                            "or platform. Never answered as a clean pass. A test_ key "
+                            "is refused the same way, with `sandbox: true` on the body.",
                             {"$ref": "#/components/schemas/PolicyRequestRefused"}),
                         not_found[0]: not_found[1],
                         str(service.HTTP_METHOD_NOT_ALLOWED): transport(

@@ -7,7 +7,7 @@ info:
   title: ModelSpec API
   version: '2.0'
   summary: Decides which AI models fit a job from your requirements, sourced evidence and real cost, and checks them against a compliance policy.
-  description: 'Start with the compact agent guide https://modelspec.dev/agents.md (version 1-f96f3f41dd7de2b1). Call decide early with a template-based Spec; refine
+  description: 'Start with the compact agent guide https://modelspec.dev/agents.md (version 1-def62d77e6ecfe66). Call decide early with a template-based Spec; refine
     from reading and recovery hints.
 
 
@@ -24,7 +24,7 @@ info:
 
     Machine data access needs an API key (see x-modelspec-access). GET /v1/health and POST /v1/feedback stay keyless. The free decide page uses the human browser
     visit gate, with a Turnstile-verified visit token for decide and vocabulary when VISIT_GATE_ENABLED is on. Any key starting `test_` is the sandbox: unlimited,
-    synthetic rows from the real scorer, /v1/rank only.
+    synthetic answers from the real engines on x-modelspec-access.sandbox_endpoints, marked `x-modelspec-tier: sandbox`. Other keyed endpoints refuse it.
 
 
     Without a paid entitlement, policy-check uses public-export evidence. Every check it cannot settle is `undetermined` with `why: tier`, and `determinations.undetermined_for_lack_of_entitlement`
@@ -65,7 +65,7 @@ x-modelspec-access:
   never: a key in the query string
   policy_version: access-v1
   sandbox_prefix: test_
-  sandbox_endpoints: [POST /v1/rank]
+  sandbox_endpoints: [POST /v1/rank, POST /v1/decide, GET /v1/vocabulary, POST /v1/policy-check]
   timezone: UTC
   tiers:
     dpf: {daily_limit: null, burst_limit_per_minute: null, live_data: true, description: 'Unlimited, and deliberately on the same handler as a paid key: null limits,
@@ -813,8 +813,8 @@ paths:
               schema: {$ref: '#/components/schemas/PolicyCheckResponse'}
           headers: *id001
         '400':
-          description: 'Refused: a malformed body, an empty policy, or an unknown model or platform. Never answered as a clean pass. Or sandbox_not_available: a test_
-            key, which answers /v1/rank only.'
+          description: 'Refused: a malformed body, an empty policy, or an unknown model or platform. Never answered as a clean pass. A test_ key is refused the same
+            way, with `sandbox: true` on the body.'
           content:
             application/json:
               schema:
@@ -6042,4 +6042,4 @@ components:
       schema: {type: string, const: '<https://modelspec.dev/agents.md>; rel="describedby"'}
     AgentGuideVersion:
       description: Version of the byte-stable guide.
-      schema: {type: string, const: 1-f96f3f41dd7de2b1}
+      schema: {type: string, const: 1-def62d77e6ecfe66}

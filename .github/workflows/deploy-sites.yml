@@ -36,9 +36,13 @@ env:
   DATA_SPLIT_ENABLED: ${{ vars.DATA_SPLIT_ENABLED }}
   BLOG_ENABLED: ${{ vars.BLOG_ENABLED }}
 
+# MODEL-677. A newer push to a pull request supersedes its older build, so
+# that run is cancelled. On main every run ends in a production Pages deploy:
+# cancelling one mid-deploy can leave a site half-published, so a later merge
+# waits for it instead (the group still runs one at a time per ref).
 concurrency:
   group: deploy-sites-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # No job here restores a dependency cache: deploy takes this run's
@@ -608,8 +612,10 @@ jobs:
         # Bare URLs expose Pages' custom-domain cache. A preview URL or a
         # cache-busting query passed while modelspec.dev still served old JSON.
         # Run in holding mode too, and fail on any data-bearing 200 response.
+        # Live mode serves them through the 410 Pages Function (MODEL-677), so
+        # there only an uncached 410 tombstone passes.
         if: ${{ !cancelled() && vars.DATA_SPLIT_ENABLED == 'true' }}
-        run: python -m pipeline.public_data smoke --origin https://modelspec.dev
+        run: python -m pipeline.public_data smoke --origin https://modelspec.dev ${{ vars.SITE_MODE == 'live' && '--require-gone' || '' }}
 
       - name: Wait for the Worker from this commit
         # rank-api.yml deploys it from the same push; up to 10 minutes, then a

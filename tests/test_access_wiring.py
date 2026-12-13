@@ -293,10 +293,15 @@ def test_the_sandbox_refuses_what_the_live_parser_refuses(entry, data):
     assert data.reads == 0
 
 
-def test_the_sandbox_does_not_answer_policy_check_and_touches_no_data(entry, data):
+def test_the_sandbox_answers_policy_check_from_synthetic_data_and_touches_no_data(entry, data):
+    """MODEL-675: policy-check answers a `test_` key; `tests/test_sandbox_endpoints.py`
+    holds the round trips on decide, vocabulary and policy-check."""
     response = _call(entry, _env(access=ExplodingKV()), Request(*POLICY, key="test_x"))
-    assert response.status == 400
-    assert response.json()["error"]["code"] == "sandbox_not_available"
+    assert response.status == 200
+    body = response.json()
+    assert body["sandbox"] is True
+    assert all(row["model_id"].startswith("sandbox/") for row in body["result"])
+    assert response.headers["x-modelspec-tier"] == "sandbox"
     assert data.reads == 0
 
 

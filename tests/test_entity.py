@@ -164,9 +164,19 @@ def test_the_disambiguation_names_all_three_collisions() -> None:
 
 
 def test_claims_say_only_what_the_service_does_today() -> None:
+    from pipeline import worker_flags
+
     text = " ".join(c.statement for c in entity.CLAIMS).lower()
-    for unshipped in ("x402", "bazaar", "pay per call", "without an api key", "cli"):
+    for unshipped in ("bazaar", "pay per call", "without an api key", "cli"):
         assert unshipped not in text, unshipped
+    # MODEL-677: x402 is claimed exactly while production takes keyed x402
+    # payments on mainnet, read from the Worker's own flags.
+    variables = worker_flags.production_vars(ROOT)
+    x402_on = all(worker_flags.enabled(variables, name)
+                  for name in ("X402_ENABLED", "X402_MAINNET", "ACCESS_ENFORCED"))
+    assert ("x402" in text) is x402_on
+    assert [c for c in entity.CLAIMS if c.id == "x402-top-up"] == (
+        [entity.x402_claim(str(variables["X402_NETWORK"]))] if x402_on else [])
     ties = next(c for c in entity.CLAIMS if c.id == "ties-declared").statement
     assert "returns the tie" in ties and "returns the cheapest" not in ties
     assert 'kind: "tied"' in ties and "tie_breakers" in ties

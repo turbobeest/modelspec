@@ -155,7 +155,7 @@ would be swapped behind.
 | 500 | `tier_not_configured` | the key names a tier the table does not carry. Ours, not the caller's |
 | 500 | `access_not_configured` | a key was presented and no applicable tier-table source is available, including the generated bundle. Ours |
 | 503 | `access_store_not_configured` | a live key was presented and no `ACCESS` KV namespace is bound, or the authoritative key state could not be read, so it cannot be checked. Refused, never served as anonymous. Retry later |
-| 400 | `sandbox_not_available` | a `test_` key on `/v1/policy-check`. The sandbox holds no synthetic policy data and touches no live data |
+| 400 | `sandbox_not_available` | a `test_` key on an endpoint the sandbox does not answer, such as `/v1/compare` or `/v1/auth-check`. The sandbox touches no live data |
 
 `missing_api_key` only occurs with enforcement on. The table is
 `access.REFUSALS`; the OpenAPI spec is generated from it by running the gate.
@@ -210,6 +210,37 @@ response. Two of the five have thin evidence, so an integrator sees a real
 `unranked` count, named `unranked_candidates` and a real `evidence_basis` before
 paying for any of them.
 
+MODEL-675 extends the sandbox past rank, on the same rule: the live code over
+synthetic data, never a hand-written answer.
+
+| Endpoint | What answers a `test_` key | Marked by |
+|---|---|---|
+| `POST /v1/rank` | `rank_report` over the five fixtures | `"sandbox": true` |
+| `POST /v1/decide` | `decide_service.decide` over a synthetic decision snapshot of the same five models | `signature_verified: false`, the snapshot id |
+| `GET /v1/vocabulary` | that snapshot's display vocabulary, with the live lookup parameters | its `snapshot`, `cache-control: no-store` |
+| `POST /v1/policy-check` | `policy_service.check` over a synthetic catalogue and determination store, answered as a funded key is | `"sandbox": true` |
+
+Every sandbox answer carries `x-modelspec-tier: sandbox`. The decision contract
+and the display vocabulary have no `sandbox` field, and adding one would widen
+them, so their answers are marked by what they are: `sandbox/fixture-…` models,
+the `sandbox` offering provider and sources on modelspec.dev.
+
+The snapshot compiler does not run in the isolate. `api/worker/sandbox_build.py`
+compiles the snapshot with `build_snapshot` and its vocabulary with
+`build_vocabulary` and `display_vocabulary.trim`, from code and the public
+registry alone, when `vendor.py` assembles the bundle. It writes the generated
+module `sandbox_data.py`, which is git-ignored like `tier_policy.py`; two builds
+of one commit write the same bytes. The Worker loads it lazily on the first
+sandbox decide or vocabulary call and checks its content hash. It is unsigned
+on purpose: no publisher key signs synthetic data.
+
+No sandbox answer reads the key store, a Durable Object, the credit ledger, an
+export or the live snapshot holder, and none is metered. `/v1/compare`,
+`/v1/compare-models`, `/v1/hardware-fit` and `/v1/auth-check` still refuse a
+`test_` key with `sandbox_not_available`. `tests/test_sandbox_endpoints.py`
+drives each round trip through `entry.Default.fetch` with a store and loaders
+that raise if touched.
+
 ## Keys are never written down
 
 A key is looked up by the SHA-256 of its own bytes. What KV holds — both the
@@ -247,7 +278,8 @@ metered key; for policy-check it passes `_entitlement(tier, funded=…)`, which
 grants the determinations when the key has remaining credits, or when the tier
 is paid and unlimited (the exempt row — the flags, never the name).
 `anonymous()` is the pre-MODEL-69 answer, the free tier. `sandbox()` is the
-`test_` answer for rank, and `sandbox_not_available` for policy-check.
+`test_` answer: synthetic rank rows, a synthetic decision, or a synthetic policy
+check ([the sandbox](#the-sandbox)).
 
 The body is parsed with the live parser before the sandbox answers, so a body
 the live endpoint would refuse is refused in the sandbox too. The one exception

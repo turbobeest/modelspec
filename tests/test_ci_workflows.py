@@ -95,6 +95,18 @@ def test_required_check_job_names_match_branch_protection() -> None:
     assert "    name: Build both sites\n" in deploy_workflow
 
 
+def test_a_merge_to_main_never_cancels_an_in_flight_production_deploy() -> None:
+    """MODEL-677. Rapid merges queue behind a running deploy; PR builds still supersede."""
+    import yaml
+
+    workflow = yaml.safe_load((WORKFLOWS / "deploy-sites.yml").read_text(encoding="utf-8"))
+    concurrency = workflow["concurrency"]
+    assert concurrency["group"] == "deploy-sites-${{ github.ref }}"
+    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    assert all("concurrency" not in job for job in workflow["jobs"].values()), (
+        "a job-level concurrency group could cancel the deploy job on its own")
+
+
 def test_site_build_requires_both_human_gate_browser_variants() -> None:
     import yaml
 

@@ -342,8 +342,12 @@ The endpoint runs through the same `access.gate` and x402 wrapper as
 `POST /v1/rank`. Production `ACCESS_ENFORCED` and `BILLING_ENABLED` are
 `"true"` (MODEL-96); checked-in production `X402_ENABLED` is also `"true"`. A direct keyless request
 gets 401 `missing_api_key`, with `how_to_get_a_key: https://modelspec.dev/pricing`
-and the API documentation URL. A sandbox key is refused because there is no
-synthetic signed Snapshot.
+and the API documentation URL. A `test_` sandbox key is answered from a
+synthetic, unsigned Snapshot of five `sandbox/fixture-…` models, compiled by the
+real Snapshot builder when the Worker is vendored (`api/worker/sandbox_build.py`,
+MODEL-675). Its answers report `signature_verified: false` and carry
+`x-modelspec-tier: sandbox`. `/v1/compare` and `/v1/compare-models` still refuse
+a sandbox key with `sandbox_not_available`.
 
 The free decide page uses the MODEL-292 visit gate, which remains on. It
 exchanges a managed Turnstile verification for a visitor-and-origin-bound

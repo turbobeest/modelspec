@@ -301,6 +301,15 @@ def not_found() -> str:
     )
 
 
+def blog_enabled() -> bool:
+    """The `BLOG_ENABLED` repository variable, exactly "true" (MODEL-223).
+
+    It is the publication switch for /blog/: unset, the live tree has no blog
+    and /blog/ is the 404 page.
+    """
+    return os.environ.get("BLOG_ENABLED") == "true"
+
+
 def build(src: Path, web: Path, out: Path) -> None:
     """Write the live modelspec and benchgraph trees under `out`."""
     real = src / "modelspec"
@@ -333,7 +342,12 @@ def build(src: Path, web: Path, out: Path) -> None:
         if row.findtext("s:loc", "", namespace).startswith(BASE + "/guides/")
     }
     blog_dates = {}
-    if os.environ.get("BLOG_ENABLED") == "true" and (real / "blog/index.html").is_file():
+    if blog_enabled():
+        # MODEL-677: with the switch on, /blog/ is published or the build
+        # fails. It used to be skipped in silence, and production answered 404.
+        if not (real / "blog/index.html").is_file():
+            raise ValueError("BLOG_ENABLED is true, but the v1 build wrote no blog/index.html "
+                             "to publish at /blog/")
         blog_dates = blog_sitemap_dates(real)
         shutil.copytree(real / "blog", tree / "blog")
     # Rendered in CI only (MODELSPEC_RENDER_SOCIAL_CARDS); the workflow checks
@@ -362,6 +376,9 @@ def build(src: Path, web: Path, out: Path) -> None:
                     ignore=shutil.ignore_patterns("main-*"))
     redirects = (public_data.REDIRECTS if public_data.enabled() else "") + REDIRECTS
     (tree / "_redirects").write_text(redirects, encoding="utf-8")
+    if public_data.enabled():
+        # MODEL-677: withdrawn data routes answer 410 Gone, not a 200 tombstone.
+        public_data.write_gone(tree)
     (tree / "robots.txt").write_text(ROBOTS, encoding="utf-8")
     (tree / "sitemap.xml").write_text(
         sitemap(blog_dates=blog_dates, use_case_dates=use_case_dates,
@@ -471,9 +488,11 @@ def smoke(origin: str, fetch=None) -> list[str]:
     fetch = fetch or get
     failed: list[str] = []
     deployed = () if os.environ.get("DATA_SPLIT_ENABLED") == "true" else DEPLOYED_ONLY
+    # MODEL-677: a published blog is checked like any page.
+    blog = ("/blog/",) if blog_enabled() else ()
     # A guide alias passes only by following its 301 to the guide.
     for path in (*(f"/{rel}" for rel in DISCOVERY), "/openapi.yaml", *PAGES, *deployed,
-                 *GUIDE_ALIASES):
+                 *blog, *GUIDE_ALIASES):
         status, headers, body = fetch(origin.rstrip("/") + path)
         if status != 200 or not body:
             failed.append(f"{path}: {status}")

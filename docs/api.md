@@ -286,7 +286,7 @@ vocabulary. Health and feedback stay keyless.
 
 | Tier | Daily | Burst | Live data |
 |---|---|---|---|
-| sandbox — any key starting `test_` | **unlimited** | unlimited | no; synthetic rows, `/v1/rank` only |
+| sandbox — any key starting `test_` | **unlimited** | unlimited | synthetic: rank, decide, vocabulary, policy-check |
 | free | 10 | 5/min | yes |
 | paid | none while funded | 60/min | yes |
 | dpf | unlimited | unlimited | yes |

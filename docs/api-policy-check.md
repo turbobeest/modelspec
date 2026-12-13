@@ -73,6 +73,14 @@ and their refusals (401, 403, 429, 500, 503 `access_store_not_configured`) are
 in [`api.md`](api.md#keys-limits-and-the-sandbox). Use an existing key, or see
 [/pricing/](https://modelspec.dev/pricing/) for availability.
 
+**A `test_` key is answered from the sandbox** (MODEL-675): the same check over
+five synthetic `sandbox/fixture-…` models, three synthetic platforms and a
+synthetic determination store, answered as a key with credits is answered, so
+`pass`, `fail` and `undetermined` all appear. The body carries `"sandbox": true`
+and the response `x-modelspec-tier: sandbox`. It reads no export, store or key
+record. A body the live endpoint refuses is refused the same way. For live
+verdicts, call with a live key.
+
 ## Worked example
 
 ```bash
@@ -204,5 +212,4 @@ Every refusal carries `error.code` and `error.message`, and `result` is `[]`.
 | 413 | `payload_too_large` | body over 262144 bytes | omit `models` and page with `limit` and `offset` |
 | 422 | `undetermined_present` | `require_no_undetermined` and some rows are unknown | narrow with `models` or `platforms`, or drop the flag. `error.examples` holds up to ten rows |
 | 502 | `export_unavailable` | the policy export could not be read | retry; not your request |
-| 400 | `sandbox_not_available` | a `test_` key: the sandbox answers `/v1/rank` only | call with a live key |
 | 503 | `determinations_unavailable` | a paid-tier key, and the store could not be read | retry. Never downgraded to the free answer |
