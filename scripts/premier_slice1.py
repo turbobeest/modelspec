@@ -923,13 +923,19 @@ def build(*, data_dir: Path | None = None, as_of: date | None = None,
 
     missing: list[dict] = []
     by_model: dict[str, dict] = {}
+    # MODEL-670: every model's place on every current board, top 10 or not.
+    board_places: dict[str, dict[str, dict]] = {}
     for board in boards:
         for hit in rank_board(board, minimum_rows=minimum_rows):
+            model_id = hit.get("model_id") or index.get(hit["slug"])
+            if model_id is not None:
+                board_places.setdefault(model_id, {}).setdefault(board["id"], {
+                    "rank": hit["rank"], "top10": hit["top10"], "date": hit["date"],
+                })
             if not hit["top10"]:
                 continue
             if hit["date"] and hit["date"] < year_start:
                 continue
-            model_id = hit.get("model_id") or index.get(hit["slug"])
             if model_id is None:
                 missing.append(
                     {
@@ -1411,6 +1417,33 @@ def build(*, data_dir: Path | None = None, as_of: date | None = None,
     if not_proposed:
         document["not_proposed"] = not_proposed  # main() moves it out of the YAML
     if audit_note is not None:
+        stale = live.get("stale_readings") or {}
+        audit_note["standing"] = {
+            "current_boards": {board["id"]: len(board["rows"]) for board in boards},
+            "minimum_rows": minimum_rows,
+            "read_date": read_date,
+            "window_start": window_start,
+            "year_start": year_start,
+            "qualifying_labs": sorted(qualifying_labs),
+            "minimum_major_providers": int(slice2["widely_offered"]["minimum_major_providers"]),
+            "models": {
+                model_id: {
+                    "status": card["status"],
+                    "class": card["class_id"],
+                    "lab": card["provider"],
+                    "release_date": card["release_date"] or None,
+                    "major_providers": len(set(card.get("platforms") or [])),
+                    "guaranteed_facts_verified": bool(card.get("guaranteed_facts_verified")),
+                    "clauses": sorted(by_model[model_id]["clauses"]) if model_id in by_model
+                    else [],
+                    "boards": board_places.get(model_id, {}),
+                    "stale": {board: readings[model_id]
+                              for board, readings in sorted(stale.items())
+                              if model_id in readings},
+                }
+                for model_id, card in cards.items()
+            },
+        }
         document["audit_note"] = audit_note  # main() moves it out of the YAML
     return document
 
@@ -1434,22 +1467,111 @@ def _dump(document: dict) -> str:
     )
 
 
-def membership_diff(document: dict, baseline: dict) -> dict:
-    """Report changed seats, with the clauses that admitted each old or new seat."""
+GENERIC_REMOVAL = "No current admission clause selects this model."
+
+
+def clause_lapse(clause: dict, model: dict | None, standing: dict) -> str | None:
+    """Why an approved clause no longer admits its model today (MODEL-670).
+
+    ``model`` and ``standing`` come from the build's audit note. None when no
+    specific lapse is known, so the row keeps the generic reason.
+    """
+    number = clause.get("clause")
+    if model is None:
+        return "no current card"
+    if model["status"] == "sunset":
+        return "card sunset"
+    if model["class"] not in SLICE_CLASSES:
+        return "class outside the slice"
+    holds = number in model["clauses"]
+    if number == 1:
+        board = clause.get("board")
+        place = model["boards"].get(board)
+        if holds and place and place["top10"]:
+            return "quota full"
+        if board not in standing["current_boards"]:
+            return "board not current"
+        if place is None:
+            return "outside the window" if board in model["stale"] else "not on the board"
+        if not place["top10"]:
+            if place["rank"] <= 10:
+                return f"board below {standing['minimum_rows']} rows"
+            return f"rank {place['rank']} outside the cut"
+        if place["date"] and place["date"] < standing["year_start"]:
+            return "outside the window"
+        return "quota full"
+    if number == 2:
+        release = model["release_date"]
+        if not release or release < standing["window_start"]:
+            return "outside the window"
+        if release > standing["read_date"]:
+            return "released after the read date"
+        if model["lab"] not in standing["qualifying_labs"]:
+            return "lab no longer qualifying"
+        return "quota full"
+    if number == 3:
+        if not model["guaranteed_facts_verified"]:
+            return "clause-3 facts not verified"
+        if model["major_providers"] < standing["minimum_major_providers"]:
+            return (f"{model['major_providers']} major providers, fewer than "
+                    f"{standing['minimum_major_providers']}")
+        return "quota full"
+    if number == 4:
+        from scripts.premier_live import REVIEWER_MARKER
+
+        text = (clause.get("note") or clause.get("reason") or "").strip()
+        if not text.startswith(REVIEWER_MARKER):
+            return "not a reviewer addition"
+        return None
+    if number == 5:
+        return "not among the cheapest verified, benchmarked candidates in its class"
+    if number == 6:
+        return "local size facts not verified or over the memory limit"
+    return None
+
+
+def _removal_reason(clauses: list[dict]) -> str | None:
+    parts = []
+    for clause in clauses:
+        if "now" not in clause:
+            continue
+        where = f" on {clause['board']}" if clause.get("board") else ""
+        parts.append(f"clause {clause['clause']}{where}: {clause['now']}")
+    if not parts:
+        return None
+    return "No current admission clause selects this model: " + "; ".join(parts) + "."
+
+
+def membership_diff(document: dict, baseline: dict, standing: dict | None = None) -> dict:
+    """Report changed seats, with the clauses that admitted each old or new seat.
+
+    A removed seat's old clauses each carry ``now``, the reason that clause no
+    longer admits it, when the build's audit note gives the current standing.
+    """
+    if standing is None:
+        standing = (document.get("audit_note") or {}).get("standing")
     current = {row["model_id"]: row for row in document["models"]}
     previous = {
         row if isinstance(row, str) else row["model_id"]:
         {"model_id": row, "clauses": []} if isinstance(row, str) else row
         for row in baseline["models"]
     }
-    reasons = {row["model_id"]: row["why"] for row in document["near_misses"]}
-    reasons.update({row["model_id"]: row["why"] for row in document["archived"]})
+    near = {row["model_id"]: row["why"] for row in document["near_misses"]}
+    archived = {row["model_id"]: row["why"] for row in document["archived"]}
     added = [current[mid] for mid in sorted(current.keys() - previous.keys())]
-    removed = [
-        {**previous[mid], "reason": reasons.get(
-            mid, "No current admission clause selects this model.")}
-        for mid in sorted(previous.keys() - current.keys())
-    ]
+    removed = []
+    for mid in sorted(previous.keys() - current.keys()):
+        row = dict(previous[mid])
+        if standing is not None:
+            model = standing["models"].get(mid)
+            clauses = []
+            for clause in row.get("clauses") or []:
+                now = clause_lapse(clause, model, standing)
+                clauses.append(clause if now is None else {**clause, "now": now})
+            row["clauses"] = clauses
+        row["reason"] = (archived.get(mid) or _removal_reason(row.get("clauses") or [])
+                         or near.get(mid) or GENERIC_REMOVAL)
+        removed.append(row)
     return {"added": added, "removed": removed, "changed": bool(added or removed)}
 
 
@@ -1533,7 +1655,8 @@ def main() -> int:
             return 3
         not_proposed = document.pop("not_proposed", [])
         audit_note = document.pop("audit_note", None)
-        changes = membership_diff(document, baseline)
+        changes = membership_diff(document, baseline,
+                                  (audit_note or {}).get("standing"))
         if audit_note is not None:
             changes["completeness_audit"] = audit_note["completeness_audit"]
             if audit_note["unregistered_offerings"]:

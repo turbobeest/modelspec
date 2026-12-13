@@ -1187,7 +1187,8 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
     ms_paths.extend(about.write(ms, root)["sitemap_paths"])
     from pipeline import social_cards
     template_previews = social_cards.build_template_previews(
-        Path(args.root).resolve(), use_case_image_date(Path(args.root).resolve()))
+        Path(args.root).resolve(), use_case_image_date(Path(args.root).resolve()),
+        withdrawn_on=today)
     social_cards.write_template_previews(ms, template_previews)
     if social_cards.render_enabled():
         social_cards.render(ms, landing_data)

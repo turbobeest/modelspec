@@ -743,7 +743,7 @@ def decide(
     unrestricted = estate_module.Ran(
         decision, capture["models"], capture["rows"], capture["computed"])
     decision.with_estate = estate_module.with_estate(
-        spec.estate, snapshot, unrestricted, run, spec.limit, spec.access, catalogue)
+        spec.estate, snapshot, unrestricted, run, spec.limit, spec.access, catalogue, spec)
     reading_inputs = capture["reading_inputs"]
     if spec.estate.devices and (spec.access is None or spec.access.kind == "own_hardware"):
         reading_inputs["hardware_fit"] = True

@@ -854,7 +854,7 @@
         "anthropic/claude-opus-5-5",
         "anthropic/claude-sonnet-5"
       ],
-      "summary": "What you hold reaches no model that qualifies. Unrestricted, the best is other/huge."
+      "summary": "What you hold reaches no model that qualifies. Unrestricted, the best is other/huge. ModelSpec has no data yet that settles offering.subscription.models_covered for the candidates that could qualify, so it cannot evaluate that requirement and does not guess."
     },
     "gain": [
       {
@@ -933,6 +933,9 @@
           ]
         }
       }
+    ],
+    "warnings": [
+      "data_not_collected"
     ]
   },
   "feedback": {

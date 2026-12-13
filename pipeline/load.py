@@ -433,6 +433,12 @@ def _held_standing(root: Path, directory: Path, private: bool,
         raise LoadError(f"held list: {type(error).__name__}") from None
     if not entries:
         return set()
+    from decision.retention import TermsRegisterUnreadable, require_terms_register
+
+    try:  # MODEL-669: refuse up front rather than report an ended listing as a problem
+        require_terms_register()
+    except TermsRegisterUnreadable as error:
+        raise LoadError(str(error)) from None
     facts: dict[tuple[str, str], dict[str, Any]] = {}
     for path in sorted(directory.rglob("*.md")):
         if path.name in NOT_CONTENT:

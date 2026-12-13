@@ -203,3 +203,56 @@ def test_the_title_is_never_taken_from_inside_a_drawing() -> None:
                 "<title>Acme Widget</title><title>Second</title><p>x</p>"):
         got = page_lines(doc.encode())
         assert got.title == "Acme Widget" and [line.text for line in got.lines] == ["x"], doc
+
+
+#: Pages the two readers must read alike: inline and block tags, hidden elements, folding,
+#: tables (a header, an empty cell, a break in a cell, a caption, a nested table, text between
+#: cells, a row outside a table), digits after a tag, a drawing's title, character references
+#: and tags left open or closed twice.
+SAME_PAGES = (
+    "<p>Context <em>win</em>dow: 128,000 tokens</p>",
+    "<h2>Widget&nbsp;7B</h2><p>It’s “fast” — <b>VERY</b>   fast</p>",
+    "<ul><li>a</li><li>b<br>c</li></ul><div>d<span>e</span></div><p>one</p>two<p>three</p>",
+    "<p hidden>x</p><p aria-hidden='true'>y</p><p style='display: none'>z</p>"
+    "<p style='visibility:hidden'>w</p><script>s</script><style>t</style>"
+    "<template>u</template><noscript>v</noscript><p>shown</p>",
+    "<table><thead><tr><th>Model</th><th>Context window</th></tr></thead><tbody>"
+    "<tr><td>Widget 7B</td><td>128,000</td></tr><tr><td></td><td>x<br>y</td></tr></tbody></table>",
+    "<table><caption>Limits</caption><tr><td>a</td><td>b</td></tr></table>",
+    "<table>Note<caption>Cap</caption><tr><td>a</td></tr></table>",
+    "<table><tr><td>Outer<table><tr><td>Inner</td></tr></table></td><td>B</td></tr></table>",
+    "<table><tr><td>a</td>x<td>b</td></tr></table><table><tr><td>a<p>b</p>c</td></tr></table>",
+    "<tr><td>loose</td><td>row</td></tr><td>a<caption>b</caption></td><p>after</p>",
+    "<p>128000<sup>1</sup> and 256<b>000</b></p><table><tr><td>4096<sup>1</sup></td></tr></table>",
+    "<svg><title>Gizmo</title></svg><p>body</p><p>x<title>T2</title>y</p>",
+    "<p>a &amp; b &lt;c&gt; &#8212; d</p><dl><dt>Context</dt><dd>128K</dd></dl>",
+    "<div><p>unclosed <b>bold</div> tail</span><h1>A<em>B</em></h1><h3>C</h3>",
+)
+
+
+def test_the_fresh_read_and_page_lines_read_a_page_alike() -> None:
+    # MODEL-655: the text a rule-14 quote is looked for in is the proof check's lines, in
+    # their order, a row's cells apart by a space: the same words, the same way folded
+    for body in SAME_PAGES:
+        raw = _page(body)
+        lines = [fold(" ".join(x.cells) if x.cells else x.text)
+                 for x in page_lines(raw).lines]
+        shown = fold(fresh_cited_read.visible_text(raw))
+        assert shown == " ".join(lines), body
+        assert all(line in shown for line in lines), body
+
+
+def test_the_fresh_read_takes_a_quote_where_the_proof_check_does_on_a_long_page() -> None:
+    # MODEL-655: the read looks for a quote in the proof check's own lines, cut where the
+    # reader's text is cut, so a page longer than the cut is read alike
+    from decision import proof
+
+    lines = "".join(f"<p>Line {n}: Context window 128,000 tokens.</p>" for n in range(4000))
+    raw = _page(lines + "<table><tr><td>Context window</td><td>128,000</td></tr></table>")
+    parsed = page_lines(raw)
+    assert parsed.truncated
+    taken = fresh_cited_read.quote_lines(raw)
+    assert taken == proof.shown_lines(parsed) and taken[-1] == ""
+    for body in SAME_PAGES:
+        assert fresh_cited_read.quote_lines(_page(body)) == proof.shown_lines(
+            page_lines(_page(body))), body
