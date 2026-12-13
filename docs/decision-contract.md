@@ -567,6 +567,7 @@ are byte-identical to the decision for the same spec without one.
 | `may_qualify` | As for the decision, over the estate. |
 | `truncated` | As for the decision. |
 | `gap` | Why the two answers differ. `same_answer` is true when the estate reaches the unrestricted answer, `unreachable_models` lists the models the unrestricted ranking puts above the estate's leader that it cannot reach, and, when the unrestricted answer is a tie, every tied member it cannot reach, and `summary` says so in a sentence. |
+| `warnings` | Codes about the estate answer: `plan_excludes_own_software`, `cite_only_not_machine_verified`, and `data_not_collected` when this answer is `no_feasible` only because a required value is unrecorded for every candidate the estate reaches (then `gap.summary` ends with the decision's sentence on it). |
 | `gain` | Holds the caller lacks whose addition would change the `with_estate` answer, each as `add` (`{kind, id}`), the `status` and `leader` it would give, and the `answer`. A hold that reaches nothing new, an exhausted one and one already held are not offered. |
 
 ### Contract note
@@ -2523,10 +2524,19 @@ that used to be accepted is a major change; accepting more is not.
   (the rule's sentence) and never a value, `record_id`, `source_ids`,
   `citation` or `verified_at`; no other state carries the reason.
 
+- **MODEL-633, under 3.0 without a version change:** `with_estate` carries
+  `data_not_collected` in `with_estate.warnings` when its own answer is
+  `no_feasible` only because a required value is unrecorded for every
+  candidate the estate reaches that could still qualify, and `gap.summary` then
+  ends with the same sentence the decision's `summary_for_user` carries. The
+  facets are those that answer lacks, which can differ from the unrestricted
+  decision's. `warnings` is an open set of codes, so this is not a widening.
+  `status`, `gap`, `gain`, ranking and floors are unchanged, and the
+  unrestricted answer is byte-identical.
+
 - **MODEL-628, under 2.21 without a version change:** A `no_feasible`
   decision that ranks nothing only because a required value is unrecorded adds
-  the decision warning `data_not_collected`. `with_estate.warnings` is
-  unchanged. The facets are those
+  the decision warning `data_not_collected`. The facets are those
   every such candidate lacks (any of them when none is shared): the objective
   dimensions named in `relax` when the gates left candidates, otherwise the
   `unknown` facets of the `may_qualify` rows. A decision read back from JSON
