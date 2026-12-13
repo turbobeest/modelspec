@@ -462,6 +462,28 @@ def test_full_decision_reserves_two_credits_and_releases_them_on_error():
     assert balance.reserved == 0
 
 
+@pytest.mark.parametrize("enabled", [True, False], ids=["x402_on", "x402_off"])
+def test_an_exception_after_reservation_releases_the_credits(enabled):
+    """MODEL-661: the producer raising after the reservation, as a decide that
+    cannot evaluate its spec would, gives every reserved credit back."""
+    ledger = credits.MemoryLedger()
+    holder = "key:" + "9" * 64
+    _run(ledger.credit(holder, "seed", 2, "0x1"))
+
+    async def raises_after_reserving():
+        assert (await ledger.balance(holder)).reserved == 2
+        raise RuntimeError("the producer failed")
+
+    with pytest.raises(RuntimeError, match="the producer failed"):
+        _run(x402.charge(
+            config=_cfg(enabled=enabled), ledger=ledger, facilitator=StubFacilitator(),
+            get_header=_get_header({}), holder=holder, resource_url=RESOURCE,
+            envelope=ENVELOPE, produce=raises_after_reserving, units=2))
+    balance = _run(ledger.balance(holder))
+    assert balance.available == 2
+    assert balance.reserved == 0
+
+
 # ── concurrency ──────────────────────────────────────────────────────────────
 
 def test_concurrent_requests_cannot_drive_the_balance_negative_or_double_spend():
