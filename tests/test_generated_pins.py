@@ -177,3 +177,18 @@ def test_openapi_check_rejects_a_stale_artifact(generator_repo, monkeypatch, cap
         assert "Run `python api/worker/openapi.py`" in capsys.readouterr().out
     finally:
         target.write_bytes(baseline)
+
+
+def test_decide_budget_check_matches_a_fresh_run_and_rejects_a_stale_fixture(
+        tmp_path, monkeypatch, capsys):
+    from qa import decide_budget
+
+    fresh = decide_budget.render()
+    monkeypatch.setattr(decide_budget, "render", lambda: fresh)
+    # The committed MCP size fixture is what a fresh run writes (MODEL-647).
+    assert decide_budget.main(["--check"]) == 0, "run python -m qa.decide_budget"
+    stale = tmp_path / "decide-budget.json"
+    stale.write_text(fresh.replace('"limit": 10', '"limit": 9', 1))
+    monkeypatch.setattr(decide_budget, "FIXTURE", stale)
+    assert decide_budget.main(["--check"]) == 1
+    assert "is stale: run python -m qa.decide_budget" in capsys.readouterr().err
