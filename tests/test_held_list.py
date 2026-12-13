@@ -28,6 +28,9 @@ AT = datetime(2026, 11, 27, 9, tzinfo=UTC)
 VALUE = 262144
 
 
+pytestmark = pytest.mark.usefixtures("private_mode_register")
+
+
 def attempt(*, facet=FACET, kind="split", values=(VALUE, 131072), filed=VALUE,
             families=("openai", "anthropic")):
     from decision.cited_change import fact_epoch
