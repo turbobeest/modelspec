@@ -265,6 +265,31 @@ def test_p4_letter_only_shas_and_mixed_case_model_ids(packet, sentence) -> None:
     assert "P4" in _say(packet, sentence)
 
 
+@pytest.mark.parametrize("sentence,rule", [
+    ("Equal scores go to the affordable one.", "K7"),
+    ("With equal estimates, the cheaper model wins.", "K7"),
+    ("Call tel:+15550100 now.", "K6"),
+    ("Text sms:15550100 now.", "K6"),
+    ("See urn:isbn:0451450523 here.", "K6"),
+    ("Open ftp:host/file here.", "K6"),
+    ("hash deadbeef", "P4"),
+    ("revision cafebabe", "P4"),
+    ("ModelSpec routes your workloads.", "K5"),
+    ("It routes calls.", "K5"),
+    ("It routes queries.", "K5"),
+    ("It routes the traffic.", "K5"),
+])
+def test_wider_tie_scheme_sha_and_routing_wording(packet, sentence, rule) -> None:
+    assert rule in _say(packet, sentence)
+
+
+@pytest.mark.parametrize("sentence", [
+    "Note: list price only.", "**Note:** list price only.", "Two things to note:",
+])
+def test_prose_labels_are_not_uri_schemes(packet, sentence) -> None:
+    assert _say(packet, sentence) == set()
+
+
 # ── channel bounds, tone, shape ────────────────────────────────────────────
 
 

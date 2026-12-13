@@ -28,13 +28,13 @@ _PRODUCTS = re.compile(
     + r")(?![a-z])"
 )
 _FRAMING = re.compile(
-    r"router|routing|\broutes?\s+(?:(?:each|every|your|the|a)\s+)?(?:request|prompt)"
+    r"router|routing|\broutes?\s+(?:(?:each|every|your|the|a)\s+)?(?:request|prompt|workloads?|calls?|queries|traffic)"
     r"|knowledge[\s\-_]*graph|per[\s\-_]*prompt|(?:each|every)[\s\-]+prompt"
     r"|prompt[\s\-]+by[\s\-]+prompt"
 )
 _TIE = re.compile(
     r"\bti(?:e|es|ed)\b|\btie[\s\-]?break\w*|(?:cannot|can't|can’t)\s+(?:separate|tell)"
-    r"|\bscores?\s+(?:are|is)\s+equal|\bequal(?:ly)?[\s\-]+(?:scored|ranked)"
+    r"|\bscores?\s+(?:are|is)\s+equal|\bequal(?:ly)?[\s\-]+(?:scored|ranked)|\bequal\s+(?:scores?|ranks?|estimates?)"
 )
 _CHEAP = re.compile(
     r"cheap\w*|\blow(?:er|est)?[\s\-]+(?:cost|price)\w*|least expensive|affordable|inexpensive"
@@ -51,7 +51,8 @@ _LINK_TARGETS = tuple(re.compile(pattern, re.IGNORECASE | re.MULTILINE) for patt
     r"^\s{0,3}\[[^\]^]+\]:\s*<?([^\s>]+)",
     r"<([^<>\s]*[:/.@][^<>\s]*)>",
     r"\b(?:href|src)\s*=\s*[\"']?([^\"'\s>]+)",
-    r"\b((?:mailto|javascript|data|file):[^\s<>()\[\]\"']+)",
+    # Any other scheme. A label such as "Note:" has nothing hard against its colon.
+    r"\b(?!https?:)([a-z][a-z0-9+.\-]{1,15}:(?=[a-z0-9/+?])[^\s<>()\[\]\"']+)",
 ))
 _ALLOWED_URLS = (
     re.compile(r"https://modelspec\.dev/decide/(?:details/)?(?:#s=[A-Za-z0-9+/=]+)?"),
@@ -61,7 +62,7 @@ _ALLOWED_URLS = (
 #: introduces as a commit.
 _SHA = re.compile(
     r"\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b"
-    r"|\b(?:commit|rev|sha|fixed\s+in|at)\s+[0-9a-f]{7,40}\b",
+    r"|\b(?:commit|revision|rev|hash|sha|fixed\s+in|at)\s+[0-9a-f]{7,40}\b",
     re.IGNORECASE,
 )
 _MODEL_ID = re.compile(
