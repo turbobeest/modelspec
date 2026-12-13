@@ -617,6 +617,40 @@ def test_a_noscript_inline_word_is_not_absent(data):
             absent=["username"], request=serve({URL: page}))
 
 
+def _proof_on_page(page: bytes, quote: str) -> bool:
+    """Whether the proof check finds ``quote`` on ``page`` (its step 1)."""
+    from decision.page_lines import page_lines
+    from decision.proof import Answer, Context, check_answer
+
+    model = Context(facet="model.context_window", names=("Example Model 1", "model-1"),
+                    others=(), lab_source=True, related={}, today=date(2026, 12, 1),
+                    keeps_copies=False)
+    got = check_answer(Answer(quote, (), None), page_lines(page), model)
+    return (got.reason, got.check) != ("no_proof", "on_page")
+
+
+def test_a_quote_is_taken_where_the_proof_check_takes_it(data):
+    # MODEL-655: within one line of the page, before the cut of the reader's text
+    page = f"<html><body><p>{FILLER}</p><p>{QUOTE}</p></body></html>".encode()
+    run(data, request=serve({URL: page}))
+    assert _proof_on_page(page, QUOTE)
+
+
+def test_a_quote_past_the_cut_is_refused_by_the_read_and_the_proof_check(data):
+    long = "".join(f"<p>{FILLER} {n}</p>" for n in range(200))
+    page = f"<html><body>{long}<p>{QUOTE}</p></body></html>".encode()
+    assert len(tool.visible_text(page)) > 90000
+    refused(data, "quote_not_found", request=serve({URL: page}))
+    assert not _proof_on_page(page, QUOTE)
+
+
+def test_a_quote_across_two_lines_is_refused_by_the_read_and_the_proof_check(data):
+    first, second = QUOTE.split(" in paid ")
+    for parted in (f"<p>{first} in paid</p><p>{second}</p>",
+                   f"<table><tr><td>{first} in paid</td><td>{second}</td></tr></table>"):
+        page = f"<html><body><p>{FILLER}</p>{parted}</body></html>".encode()
+        refused(data, "quote_not_found", request=serve({URL: page}))
+        assert not _proof_on_page(page, QUOTE), parted
 # MODEL-664: a page rendered by JavaScript is read through the capped Firecrawl path.
 SHELL = f"<html><body><div id='app'></div><script>{FILLER * 3}</script></body></html>".encode()
 

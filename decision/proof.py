@@ -29,9 +29,11 @@ Nothing in ``decision/`` or ``pipeline/`` imports this module at module scope.
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import functools
 import hashlib
+import itertools
 import math
 import re
 import unicodedata
@@ -201,6 +203,58 @@ class Rule:
     scale: Callable[[str, ProofSpec], bool] | None = None
 
 
+# ── patterns a rule or a place reads, compiled once ─────────────────────────────────────
+
+_WORDS = re.compile(r"[^\W_]+")  # a word: letters and digits
+_WORD_RUN = re.compile(r"\w+")  # letters, digits and underscores
+_SPACES = re.compile(r"\s+")
+_GLANCE = re.compile(r"at a glance(?![\w-])")
+_SPACE_WORD = re.compile(r"\s+\w")
+_WORD_CHAR = re.compile(r"\w")
+_DIGIT = re.compile(r"\d")  # any decimal digit
+_A_DIGIT = re.compile(r"[0-9]")  # an ASCII digit
+_DIGIT_THEN_MARK_END = re.compile(r"\d[.,]$")
+_MARK_THEN_DIGIT = re.compile(r"[.,]\d")
+_DIGIT_NEXT = re.compile(r"\s*[0-9]")
+#: A name's parts are parted by these (``_segments``).
+_JOINERS = re.compile(r"[-_.\s]+")
+#: A word character and a ``:`` or ``@``: what joins this model's name to an owner (D24).
+_TAGGED = re.compile(r"[^\W_][:@]")
+_RUNS_RIGHT = re.compile(r"[\w-]|\.\w")
+_JOINS_LEFT = re.compile(r"[\w./-]")
+#: A11, D4, D24: what runs on after a match of this model's name (``_runs_on``).
+_NEXT_WORD = re.compile(r"[-_.\s]+([^\W_]+)")
+_JOINED_ON = re.compile(r"\+|/\w|[:@][^\W_]")
+_BRACKET_OPEN = re.compile(r"\s*[(\[{]\s*")
+#: B2: ``_`` or ``-`` between word characters (``_joined``).
+_JOINING = re.compile(r"(?<=\w)[_-](?=\w)")
+
+
+@functools.lru_cache(maxsize=256)
+def _alone(word: str) -> re.Pattern[str]:
+    """``word`` standing whole, in any case."""
+    return re.compile(rf"(?<!\w){re.escape(word)}(?!\w)", re.I)
+
+
+@functools.lru_cache(maxsize=4096)
+def _whole(words: tuple[str, ...], edge: str = r"\w") -> re.Pattern[str]:
+    """``words`` in order, apart by white space, with no ``edge`` character on either side."""
+    return re.compile(rf"(?<!{edge})" + r"\s+".join(map(re.escape, words)) + rf"(?!{edge})")
+
+
+@functools.lru_cache(maxsize=4096)
+def _phrase(phrase: str, edge: str = r"\w") -> re.Pattern[str] | None:
+    """``_whole`` of the words of ``phrase`` folded; ``None`` when it has none."""
+    words = tuple(fold(phrase).split())
+    return _whole(words, edge) if words else None
+
+
+@functools.lru_cache(maxsize=1024)
+def _label_re(label: str) -> re.Pattern[str]:
+    """``label`` folded, standing whole as it is written (``has_label``)."""
+    return re.compile(rf"(?<!\w){re.escape(fold(label))}(?!\w)")
+
+
 # ── where a quote stands ────────────────────────────────────────────────────────────────
 
 
@@ -222,13 +276,13 @@ def _cuts_a_token(text: str, start: int, end: int) -> bool:
     first, last = text[start], text[end - 1]
 
     def digit(at: int) -> bool:
-        return 0 <= at < len(text) and bool(re.match(r"\d", text[at]))
+        return 0 <= at < len(text) and bool(_DIGIT.match(text[at]))
 
     return bool(
-        (re.match(r"\w", first) and start > 0 and re.match(r"\w", text[start - 1]))
-        or (re.match(r"\w", last) and end < len(text) and re.match(r"\w", text[end]))
-        or (re.match(r"\d", first) and re.search(r"\d[.,]$", text[max(0, start - 2):start]))
-        or (re.match(r"\d", last) and re.match(r"[.,]\d", text[end:end + 2]))
+        (_WORD_CHAR.match(first) and start > 0 and _WORD_CHAR.match(text[start - 1]))
+        or (_WORD_CHAR.match(last) and end < len(text) and _WORD_CHAR.match(text[end]))
+        or (_DIGIT.match(first) and _DIGIT_THEN_MARK_END.search(text[max(0, start - 2):start]))
+        or (_DIGIT.match(last) and _MARK_THEN_DIGIT.match(text[end:end + 2]))
         or (first in ".," and digit(start - 1) and digit(start + 1))
         or (last in ".," and digit(end - 2) and digit(end)))
 
@@ -237,7 +291,7 @@ def _cuts_a_token(text: str, start: int, end: int) -> bool:
 
 
 def _segments(name: str) -> list[str]:
-    return [part for part in re.split(r"[-_.\s]+", fold(name)) if part]
+    return [part for part in _JOINERS.split(fold(name)) if part]
 
 
 def _markers(ctx: Context) -> set[str]:
@@ -273,29 +327,96 @@ def _hits(folded: str, ctx: Context) -> list[tuple[int, int, str]]:
     ranked = sorted([(n, True) for n in ctx.names] + [(n, False) for n in ctx.others],
                     key=lambda pair: (-len(pair[0]), not pair[1]))
     hits: list[tuple[int, int, str]] = []
+    whole = _Disjoint()  # the whole matches so far, none of which overlaps another
     for name, is_own in ranked:
         for match in name_matches(folded, name):
-            if not any(left < match.end() and match.start() < right for left, right, _ in hits):
-                tagged = is_own and re.search(r"[^\W_][:@]$", folded[:match.start()]) is not None
-                hits.append((match.start(), match.end(),
-                             "joined" if tagged else "own" if is_own else "other"))
-    for name, is_own in ranked:
-        pattern = r"[-_.\s]+".join(re.escape(part) for part in _segments(name))
-        if not pattern:
-            continue
-        for match in re.finditer(pattern, folded, re.I):
             start, end = match.span()
-            if any(left <= start and end <= right for left, right, _ in hits):
+            if not whole.overlaps(start, end):
+                tagged = is_own and start >= 2 and _TAGGED.match(folded, start - 2) is not None
+                hits.append((start, end, "joined" if tagged else "own" if is_own else "other"))
+                whole.add(start, end)
+    outer = _Outer(hits)  # every match so far, for whether a span lies inside one
+    for name, is_own in ranked:
+        pattern = _name_pattern(name)
+        if pattern is None:
+            continue
+        for match in pattern.finditer(folded):
+            start, end = match.span()
+            if outer.contains(start, end):
                 continue  # inside a whole match
             if not is_own and folded[end - 1:end].isalpha() and folded[end:end + 1].isalpha():
                 continue  # F2: the last part runs on into a longer word ("pro" in "provides")
-            whole_right = re.match(r"[\w-]|\.\w", folded[end:]) is None
+            whole_right = _RUNS_RIGHT.match(folded, end) is None
             before = folded[start - 1:start]
-            if whole_right and re.match(r"[\w./-]", before) is None:
+            if whole_right and _JOINS_LEFT.match(before) is None:
                 continue  # whole on both sides: name_matches holds it, or a longer match does
             copy = is_own and whole_right and before == "/"
             hits.append((start, end, "copy" if copy else "other"))
+            outer.add(start, end)
     return hits
+
+
+@functools.lru_cache(maxsize=256)
+def _name_pattern(name: str) -> re.Pattern[str] | None:
+    """A name's segments joined by any run of ``-``, ``_``, ``.`` or white space, case folded;
+    ``None`` for a name with no segment."""
+    pattern = r"[-_.\s]+".join(re.escape(part) for part in _segments(name))
+    return re.compile(pattern, re.I) if pattern else None
+
+
+class _Disjoint:
+    """Spans none of which overlaps another, in order; whether a span overlaps one of them."""
+
+    def __init__(self) -> None:
+        self.starts: list[int] = []
+        self.ends: list[int] = []
+
+    def overlaps(self, start: int, end: int) -> bool:
+        i = bisect.bisect_left(self.starts, end)  # the spans that start before ``end``
+        return i > 0 and self.ends[i - 1] > start  # the last of them ends last
+
+    def add(self, start: int, end: int) -> None:
+        i = bisect.bisect_left(self.starts, start)
+        self.starts.insert(i, start)
+        self.ends.insert(i, end)
+
+
+class _Outer:
+    """Of the spans given, those that lie inside no other, in order (so their ends are in order
+    too); whether a span lies inside one of the spans given."""
+
+    def __init__(self, spans: Sequence[tuple[int, int, str]] = ()) -> None:
+        self.starts: list[int] = []
+        self.ends: list[int] = []
+        for start, end, _ in spans:
+            self.add(start, end)
+
+    def contains(self, start: int, end: int) -> bool:
+        i = bisect.bisect_right(self.starts, start) - 1  # the last span to start at or before
+        return i >= 0 and self.ends[i] >= end
+
+    def add(self, start: int, end: int) -> None:
+        if self.contains(start, end):
+            return
+        i = bisect.bisect_left(self.starts, start)
+        stop = i
+        while stop < len(self.starts) and self.ends[stop] <= end:
+            stop += 1  # spans inside the new one
+        self.starts[i:stop] = [start]
+        self.ends[i:stop] = [end]
+
+
+class _Overlap:
+    """Spans given once, which may overlap; whether one of them overlaps a span."""
+
+    def __init__(self, spans: Sequence[tuple[int, int, Any]]) -> None:
+        ordered = sorted((start, end) for start, end, *_ in spans)
+        self.starts = [start for start, _ in ordered]
+        self.reach = list(itertools.accumulate((end for _, end in ordered), max))
+
+    def any(self, start: int, end: int) -> bool:
+        i = bisect.bisect_left(self.starts, end)  # the spans that start before ``end``
+        return i > 0 and self.reach[i - 1] > start
 
 
 def _name_hits(folded: str, ctx: Context) -> list[tuple[int, int, bool]]:
@@ -313,27 +434,27 @@ def _runs_on(after: str, markers: set[str], joined: bool = True) -> bool:
     ("Widget 7B+", "widget-7b/mini", "Widget 7B (Preview)"; not "Widget 7B (128K context)");
     or (D24) a ``:`` or an ``@`` and, with no space, a letter or a digit ("widget-7b:q4",
     "widget-7b@tinker-lab"; not "widget-7b: overview")."""
-    word = re.match(r"[-_.\s]+([^\W_]+)", after)
+    word = _NEXT_WORD.match(after)
     if word is not None and (word[1] in markers or word[1] in VARIANT_WORDS):
         return True
     if _VERSION.match(after) is not None:
         return True
     if not joined:
         return False
-    if re.match(r"\+|/\w|[:@][^\W_]", after) is not None:
+    if _JOINED_ON.match(after) is not None:
         return True
-    bracket = re.match(r"\s*[(\[{]\s*", after)
+    bracket = _BRACKET_OPEN.match(after)
     if bracket is None:
         return False
     inside = after[bracket.end():]
-    word = re.match(r"[^\W_]+", inside)
+    word = _WORDS.match(inside)
     return (word is not None and (word[0] in markers or word[0] in VARIANT_WORDS)) \
         or _VERSION.match(" " + inside) is not None
 
 
-def _contrasted(before: str) -> bool:
-    """A contrast word lies within the three words before a name."""
-    words = re.findall(r"\w+", before)
+def _contrasted(words: Sequence[str]) -> bool:
+    """A contrast word lies within the three words before a name. ``words`` are the words
+    before it (``\\w+`` runs), or at least the last five of them."""
     for phrase in CONTRAST_WORDS:
         parts = phrase.split()
         for i in range(max(0, len(words) - 3 - len(parts) + 1), len(words) - len(parts) + 1):
@@ -345,16 +466,17 @@ def _contrasted(before: str) -> bool:
 _NOUN_NEXT = re.compile(r"\s+(?:" + "|".join(MODEL_NOUNS) + r")(?!\w)", re.I)
 
 
-def _noun_follows(after: str) -> bool:
-    """One of ``MODEL_NOUNS`` is the next word (A19); or (D6) it is among the next three words
-    of the clause, or is joined on by a hyphen: "pro version", "pro and mini versions",
-    "pro-tier". A cell's edge ends the clause, so a row names what one of its cells names."""
-    if _NOUN_NEXT.match(after) is not None:
+def _noun_follows(text: str, at: int = 0) -> bool:
+    """In ``text`` from ``at`` on, one of ``MODEL_NOUNS`` is the next word (A19); or (D6) it is
+    among the next three words of the clause, or is joined on by a hyphen: "pro version", "pro
+    and mini versions", "pro-tier". A cell's edge ends the clause, so a row names what one of
+    its cells names."""
+    if _NOUN_NEXT.match(text, at) is not None:
         return True
-    near = after[:120]  # room for three words
+    near = text[at:at + 120]  # room for three words
     cuts = (CLAUSE.search(near), _SENTENCE_END.search(near), _CELL_EDGE.search(near))
     ends = [m.start() for m in cuts if m]
-    words = re.findall(r"[^\W_]+", near[:min(ends, default=len(near))])[:3]
+    words = _WORDS.findall(near[:min(ends, default=len(near))])[:3]
     return any(word.casefold() in MODEL_NOUNS for word in words)
 
 
@@ -418,15 +540,24 @@ def _begins_lower(text: str, folded: str, at: int) -> bool:
     """The character of ``text`` that ``fold`` turned into ``folded[at]`` is a lower-case
     letter. ``fold`` joins white space, trims, and folds case one character at a time (a
     character may fold to more than one), so the place is found by counting."""
-    cased = re.sub(r"\s+", " ", text).strip()
+    starts = _lower_starts(text, folded)
+    return starts is not None and at in starts
+
+
+@functools.lru_cache(maxsize=16)  # asked for each match of a name in one text
+def _lower_starts(text: str, folded: str) -> frozenset[int] | None:
+    """Where in ``folded`` each lower-case letter of ``text`` begins; ``None`` when the count
+    does not come out (``_begins_lower``)."""
+    cased = _SPACES.sub(" ", text).strip()
     widths = [len(char.casefold()) for char in cased]
     if sum(widths) != len(folded):
-        return False
+        return None
+    out, at = set(), 0
     for char, width in zip(cased, widths):
-        if at < width:
-            return at == 0 and char.islower()
-        at -= width
-    return False
+        if char.islower():
+            out.add(at)
+        at += width
+    return frozenset(out)
 
 
 def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset[str],
@@ -452,7 +583,7 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
         if any(start == begin for start, _ in own) or word[:1].isdigit():
             word = ""
     if word and word not in after and not (
-            word == "at" and re.match(r"at a glance(?![\w-])", folded[begin:]) is not None):
+            word == "at" and _GLANCE.match(folded, begin) is not None):
         return False
     start, word, end = _word_before(folded, left)
     if not word and end > 0 and folded[end - 1] in (")", "]"):
@@ -476,19 +607,23 @@ def _naming(text: str | None, ctx: Context,
     own = other = contrast = False
     hits = _name_hits(folded, ctx)
     ours = frozenset((left, right) for left, right, is_own in hits if is_own)
+    words = [m.span() for m in _WORD_RUN.finditer(folded)] if hits else []
+    starts = [start for start, _ in words]
     for left, right, is_own in hits:
         if not is_own or _runs_on(folded[right:], markers):
             other = True
             continue
-        if _contrasted(folded[:left]):
+        last = bisect.bisect_left(starts, left)  # the words that begin before the name
+        before = [folded[start:min(end, left)] for start, end in words[max(0, last - 5):last]]
+        if _contrasted(before):
             contrast = True  # set against: the place is refused whatever is joined to the name
         elif after is not None and not _stands_free(text, folded, left, right, after, ours):
             other = True
             continue
         own = True
     for marker in markers:  # a marker standing alone: capitalised, or near a model noun
-        for m in re.finditer(rf"(?<!\w){re.escape(marker)}(?!\w)", text, re.I):
-            if m[0][:1].isupper() or _noun_follows(text[m.end():]):
+        for m in _alone(marker).finditer(text):
+            if m[0][:1].isupper() or _noun_follows(text, m.end()):
                 other = True
     return own, other, contrast
 
@@ -517,8 +652,7 @@ def _copied(text: str | None, ctx: Context) -> bool:
 def _referenced(text: str | None, words: tuple[str, ...] = REFERENCE_WORDS) -> bool:
     """One of ``words`` (A19, D5) stands whole in ``text``."""
     folded = fold(text or "")
-    return any(re.search(r"(?<!\w)" + r"\s+".join(map(re.escape, phrase.split())) + r"(?!\w)",
-                         folded) for phrase in words)
+    return any(_whole(tuple(phrase.split())).search(folded) for phrase in words)
 
 
 _QUALIFIED = re.compile(r"(?<!\w)([^\W_]+)(?=(?:\s+|-)(?:" + "|".join(QUALIFIED_NOUNS)
@@ -544,14 +678,14 @@ def _unlisted_name(text: str | None, ctx: Context) -> bool:
     and "Context 128K" are no such run, and neither is a word before the day of a date
     ("Released 5 March 2026": C2, the earlier tests prove it)."""
     raw = (text or "").translate(_DASHES)
-    hits = _hits(raw, ctx)
+    hits = _Overlap(_hits(raw, ctx))
     for m in _NAME_LIKE.finditer(raw):
         word = m[1]
         if not word[0].isupper() or word.casefold() in _NO_NAMES \
-                or re.fullmatch(_MONTH, word, re.I) is not None \
-                or re.match(rf"\s+(?:{_MONTH})\.?(?![^\W\d_])", raw[m.end():], re.I) is not None:
+                or _A_MONTH.fullmatch(word) is not None \
+                or _MONTH_AFTER.match(raw, m.end()) is not None:
             continue
-        if not any(left < m.end() and m.start() < right for left, right, _ in hits):
+        if not hits.any(m.start(), m.end()):
             return True
     return False
 
@@ -562,7 +696,7 @@ def _verdict(texts: tuple[str | None, ...], ctx: Context,
     when the place names no model and holds no reference word. ``after`` is given for a place
     above the quote's line (D19, see ``_naming``)."""
     if any(_referenced(text, _A19_REFERENCES) for text in texts):
-        return "cannot_tell"
+        return "cannot_tell"  # A22: it outranks a sibling's name in the same place
     found = [_naming(text, ctx, after) for text in texts if text]
     own, other = any(f[0] for f in found), any(f[1] for f in found)
     if any(f[2] for f in found) or (own and other):
@@ -651,21 +785,42 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
     return _Above(lead, page.title, near, tuple(headings), far_lead(), side)
 
 
-def _line_below(page: PageLines, at: int) -> str | None:
+class _Tables(NamedTuple):
+    """Where things stand on one page, found once for all the checks of one answer: by table
+    (``None`` for the lines in no table), the indices of its lines in order; and for each line,
+    the index of the nearest heading above it, or ``None``."""
+    lines: Mapping[int | None, tuple[int, ...]]
+    heading_above: tuple[int | None, ...]
+
+
+def _tables(page: PageLines) -> _Tables:
+    lines: dict[int | None, list[int]] = {}
+    above: list[int | None] = []
+    heading = None
+    for i, line in enumerate(page.lines):
+        lines.setdefault(line.table, []).append(i)
+        above.append(heading)
+        if line.kind == "heading":
+            heading = i
+    return _Tables(MappingProxyType({k: tuple(v) for k, v in lines.items()}), tuple(above))
+
+
+def _line_below(page: PageLines, at: int, tables: _Tables) -> str | None:
     """D9: the line directly below line ``at``, or below its table."""
     line, last = page.lines[at], at
     if line.kind == "row" and line.table is not None:
-        last = max(i for i, other in enumerate(page.lines) if other.table == line.table)
+        last = tables.lines[line.table][-1]
     return page.lines[last + 1].text if last + 1 < len(page.lines) else None
 
 
-def _rows_below(page: PageLines, at: int) -> list[str]:
+def _rows_below(page: PageLines, at: int, tables: _Tables) -> list[str]:
     """D10 (d): each one-cell row of the table of row ``at`` that stands below it."""
     line = page.lines[at]
     if line.kind != "row" or line.table is None:
         return []
-    return [other.text for other in page.lines[at + 1:]
-            if other.table == line.table and other.kind == "row" and len(other.cells) == 1]
+    own = tables.lines[line.table]
+    return [page.lines[i].text for i in own[bisect.bisect_right(own, at):]
+            if page.lines[i].kind == "row" and len(page.lines[i].cells) == 1]
 
 
 #: D9: how a note about the line above begins: a bracket, a footnote mark, a superscript digit,
@@ -701,9 +856,7 @@ def _points_away(text: str | None, ctx: Context, own_too: bool = True,
 
 def _without_names(folded: str, ctx: Context) -> str:
     """``folded`` with every model name blanked, so the 7 of "Widget 7B" is never a number."""
-    for left, right, _ in _name_hits(folded, ctx):
-        folded = folded[:left] + " " * (right - left) + folded[right:]
-    return folded
+    return _blank(folded, _name_hits(folded, ctx))
 
 
 # ── the rules ───────────────────────────────────────────────────────────────────────────
@@ -719,7 +872,7 @@ def has_label(text: str | None, labels: tuple[str, ...]) -> bool:
     if not text:
         return False
     folded = fold(text)
-    return any(re.search(rf"(?<!\w){re.escape(fold(label))}(?!\w)", folded) for label in labels)
+    return any(_label_re(label).search(folded) for label in labels)
 
 
 #: Where a clause ends. A sentence end (``.``, ``!`` or ``?`` before white
@@ -773,7 +926,7 @@ def _convention(spec: ProofSpec, rule: str) -> bool:
 def _joined(text: str) -> str:
     """``text`` with ``_`` and ``-`` between word characters read as spaces, at the same length,
     so "reasoning_effort" holds the label "reasoning effort" (B2)."""
-    return re.sub(r"(?<=\w)[_-](?=\w)", " ", text)
+    return _JOINING.sub(" ", text)
 
 
 def _spans(text: str, phrases, hyphen_binds: bool = False) -> list[tuple[int, int, str]]:
@@ -782,18 +935,17 @@ def _spans(text: str, phrases, hyphen_binds: bool = False) -> list[tuple[int, in
     edge = r"[\w-]" if hyphen_binds else r"\w"
     out = []
     for phrase in phrases:
-        words = fold(phrase).split()
-        if words:
-            pattern = rf"(?<!{edge})" + r"\s+".join(map(re.escape, words)) + rf"(?!{edge})"
-            out += [(m.start(), m.end(), phrase) for m in re.finditer(pattern, text)]
+        pattern = _phrase(phrase, edge)
+        if pattern is not None:
+            out += [(m.start(), m.end(), phrase) for m in pattern.finditer(text)]
     return out
 
 
-def _blank(text: str, spans) -> str:
-    """``text`` with each ``(start, end, ...)`` span turned to spaces, at the same length."""
+def _blank(text: str, spans, mark: str = " ") -> str:
+    """``text`` with each ``(start, end, ...)`` span turned to ``mark``, at the same length."""
     chars = list(text)
     for start, end, *_ in spans:
-        chars[start:end] = " " * (end - start)
+        chars[start:end] = mark * (end - start)
     return "".join(chars)
 
 
@@ -804,7 +956,7 @@ def _cuts(text: str, *, commas: str = "all", cells: bool = True) -> list[tuple[i
     marks = []
     for m in CLAUSE.finditer(text):
         if m.group().startswith(","):
-            if commas == "none" or (commas == "digits" and re.match(r"\s*[0-9]", text[m.end():])):
+            if commas == "none" or (commas == "digits" and _DIGIT_NEXT.match(text, m.end())):
                 continue
         marks.append(m.span())
     marks += [m.span() for m in _SENTENCE_END.finditer(text)]
@@ -886,20 +1038,20 @@ class _Known:
             or _TURNED.search(self.text) is not None \
             or (quoted and _TURNED_MODEL.search(self.text) is not None)
         if ctx is not None:  # this model's names; an id after an owner only when listed (D18)
-            for start, end, own in _name_hits(self.text, ctx):
-                if own:
-                    self.take(start, end)
-                    before = self.text[max(0, start - 12):start]
-                    if quoted and _VERB_BEFORE.search(before) is not None \
-                            and re.match(r"\s+\w", self.text[end:end + 8]) is not None:
-                        self.lead_verb = True  # B18, 3: turned round about the model by name
+            own = [(start, end) for start, end, is_own in _name_hits(self.text, ctx) if is_own]
+            self.work = _blank(self.work, own, _TAKEN)
+            for start, end in own:
+                before = self.text[max(0, start - 12):start]
+                if quoted and _VERB_BEFORE.search(before) is not None \
+                        and _SPACE_WORD.match(self.text, end, end + 8) is not None:
+                    self.lead_verb = True  # B18, 3: turned round about the model by name
 
     def take(self, start: int, end: int) -> None:
         self.work = self.work[:start] + _TAKEN * (end - start) + self.work[end:]
 
-    def take_all(self, pattern: str | re.Pattern[str], text: str | None = None) -> list:
+    def take_all(self, pattern: re.Pattern[str], text: str | None = None) -> list:
         """Take every match of ``pattern`` in the text left (or in ``text``, the same length)."""
-        found = list(re.finditer(pattern, self.work if text is None else text))
+        found = list(pattern.finditer(self.work if text is None else text))
         for m in found:
             self.take(*m.span())
         return found
@@ -907,11 +1059,8 @@ class _Known:
     def take_words(self, phrases, text: str | None = None) -> int:
         """Take every whole occurrence of ``phrases``, longest first; how many were taken."""
         taken = 0
-        for phrase in sorted({fold(p) for p in phrases}, key=len, reverse=True):
-            words = phrase.split()
-            if words:
-                pattern = r"(?<!\w)" + r"\s+".join(map(re.escape, words)) + r"(?!\w)"
-                taken += len(self.take_all(pattern, text))
+        for pattern in _longest_first(tuple(phrases)):
+            taken += len(self.take_all(pattern, text))
         return taken
 
     def joined(self) -> str:
@@ -933,6 +1082,14 @@ class _Known:
         return True
 
 
+@functools.lru_cache(maxsize=256)
+def _longest_first(phrases: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
+    """``_Known.take_words``'s patterns: each phrase folded, once, longest first, whole."""
+    return tuple(_whole(tuple(phrase.split()))
+                 for phrase in sorted({fold(p) for p in phrases}, key=len, reverse=True)
+                 if phrase.split())
+
+
 def _qualified(text: str, spec: ProofSpec) -> bool:
     """``refuses`` for every rule (B12): the text holds one of ``QUALIFIERS``."""
     return bool(_spans(fold(text or ""), QUALIFIERS))
@@ -941,11 +1098,18 @@ def _qualified(text: str, spec: ProofSpec) -> bool:
 _ONLY_MARKS = re.compile(r"[\s:,.;()|\"'`]*")
 
 
-def _label_pattern(labels) -> str:
+@functools.lru_cache(maxsize=64)
+def _label_pattern(labels: tuple[str, ...]) -> str:
     """One pattern for any of ``labels``, longest first, as whole words."""
     return r"(?<![\w-])(?:" + "|".join(
         r"\s+".join(map(re.escape, fold(label).split()))
         for label in sorted(labels, key=len, reverse=True)) + r")"
+
+
+@functools.lru_cache(maxsize=64)
+def _label_cell(labels: tuple[str, ...]) -> re.Pattern[str]:
+    """A cell that is one of ``labels`` and marks (``_whole_cell``)."""
+    return re.compile(r"[\s:,.;()|\"'`]*" + _label_pattern(labels) + r"[\s:,.;()|\"'`]*")
 
 
 def _whole_cell(line: Line, text: str, header_cell: str | None, labels) -> bool:
@@ -953,8 +1117,7 @@ def _whole_cell(line: Line, text: str, header_cell: str | None, labels) -> bool:
     it holds a label of this fact, or whose first cell is one (B15, 4 and 7)."""
     return line.kind == "row" and _ONLY_MARKS.fullmatch(text) is not None and (
         bool(_spans(fold(header_cell or ""), labels))
-        or bool(line.cells) and re.fullmatch(
-            r"[\s:,.;()|\"'`]*" + _label_pattern(labels) + r"[\s:,.;()|\"'`]*",
+        or bool(line.cells) and _label_cell(tuple(labels)).fullmatch(
             fold(line.cells[0])) is not None)
 
 
@@ -978,6 +1141,9 @@ _AFTER_A_SIZE = frozenset({"or", "and", "to", "in", "of", "on", "for", "with", "
                            "input", "output"})
 _MONTH = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
           r"|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
+_A_MONTH = re.compile(_MONTH, re.I)
+#: D2: a month after a word, so that word stands before a day ("Released 5 March 2026").
+_MONTH_AFTER = re.compile(rf"\s+(?:{_MONTH})\.?(?![^\W\d_])", re.I)
 #: A number as printed: digits with thousands commas or none, and a fraction.
 _SIZE = re.compile(r"(?<![\w.,])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(\.[0-9]+)?")
 _BOUND_BEFORE = re.compile(
@@ -1005,6 +1171,21 @@ _OTHER_UNIT = re.compile(r"(?<!\w)(?:characters?|chars|words|bytes|kb|mb|gb|tb|p
                          r"|images|frames|users|percent)(?!\w)|%")
 
 
+#: B8: a multiplier ("x1000", "× 1,000"); a number and one space at the end of a text.
+_MULTIPLIER = re.compile(r"(?<![a-z])[x×]\s*[0-9]")
+_NUMBER_THEN_SPACE = re.compile(r"(?<![0-9.,])[0-9]+(?:\.[0-9]+)? $")
+#: B1: a label that is part of a rate or a price (``_own_labels``).
+_RATE_AFTER_LABEL = re.compile(r"\s*(?:per(?!\w)|/\s*[a-z]|tpm(?!\w)|tps(?!\w))")
+_PER_SCALE_BEFORE = re.compile(r"(?:(?<!\w)per\s+|/\s*)(?:1\s*[km]|1,000(?:,000)?|one\s+million"
+                               r"|a\s+million|million|thousand)\s*$")
+_PER_BEFORE = re.compile(r"(?<!\w)per\s*$")
+#: B1: what may follow a number and what stands before it (``_size``).
+_DIGITS_RUN_ON = re.compile(r"[0-9]|[.,][0-9]")
+_PRICE_BEFORE = re.compile(r"(?:[$€£¥]|(?<!\w)usd)\s*$")
+_LETTERS = re.compile(r"[a-z]+")
+_SCALE_WORD_AFTER = re.compile(r" (thousand|million|billion)(?![a-z])")
+_FOLLOWING = re.compile(r"\s*-?\s*([a-z]+|%|/\s*[a-z]+)")
+_RATE_NEXT = re.compile(r"\s*(?:per(?!\w)|/|tpm(?!\w)|tps(?!\w))")
 #: A legend (D10): a scale joined to a number, then what it stands for: "1K = 1,000 tokens".
 _LEGEND = re.compile(r"(?<![\w.,])[0-9]+(?:\.[0-9]+)?\s?(?:k|m|b|thousand|million|billion)"
                      r"\s*(?:=|(?:equals|means)(?!\w))")
@@ -1014,12 +1195,11 @@ def _scale_note(text: str) -> bool:
     """``text`` holds a note of scale or a multiplier that stands apart from a number (B8):
     "(K)", "in thousands", "tokens K", "1,000. Thousand", "x1000", "× 1,000". "128 thousand"
     is that number's own abbreviation, not a note; "128K" is not matched at all."""
-    if re.search(r"(?<![a-z])[x×]\s*[0-9]", text):
+    if _MULTIPLIER.search(text):
         return True
     for m in _SCALE_TOKEN.finditer(text):
         before = text[max(0, m.start() - 24):m.start()]
-        if m.group() in ("thousand", "million", "billion") \
-                and re.search(r"(?<![0-9.,])[0-9]+(?:\.[0-9]+)? $", before):
+        if m.group() in ("thousand", "million", "billion") and _NUMBER_THEN_SPACE.search(before):
             continue
         return True
     return False
@@ -1032,10 +1212,8 @@ def _own_labels(text: str, spec: ProofSpec) -> list[tuple[int, int, str]]:
     out = []
     for start, end, label in _spans(joined, spec.labels):
         after, before = joined[end:end + 24], joined[max(0, start - 24):start]
-        if re.match(r"\s*(?:per(?!\w)|/\s*[a-z]|tpm(?!\w)|tps(?!\w))", after) \
-                or re.search(r"(?:(?<!\w)per\s+|/\s*)(?:1\s*[km]|1,000(?:,000)?|one\s+million"
-                             r"|a\s+million|million|thousand)\s*$", before) \
-                or re.search(r"(?<!\w)per\s*$", before):
+        if _RATE_AFTER_LABEL.match(after) or _PER_SCALE_BEFORE.search(before) \
+                or _PER_BEFORE.search(before):
             continue
         out.append((start, end, label))
     return out
@@ -1062,32 +1240,32 @@ def _size(text: str, m: re.Match[str], end: int, spec: ProofSpec) -> tuple[str, 
     if len(whole) + len(fraction) > 24:
         return ("cannot_tell", None, False)  # far past any size, and past int()'s digit limit
     after, before = text[m.end():end], text[max(0, m.start() - 32):m.start()]
-    if re.match(r"[0-9]|[.,][0-9]", after):
+    if _DIGITS_RUN_ON.match(after):
         return ("cannot_tell", None, False)  # digits run on past the number as printed
     if not fraction and len(whole) == 4 and 1900 <= int(whole) <= 2100 \
             and _YEAR_BEFORE.search(before):
         return ("year", None, False)
-    if re.search(r"(?:[$€£¥]|(?<!\w)usd)\s*$", before):
+    if _PRICE_BEFORE.search(before):
         return set_aside  # a price
     scale, rest = None, after
-    joined = re.match(r"[a-z]+", after)
+    joined = _LETTERS.match(after)
     if joined is not None:
         if joined.group() in ("k", "m", "b"):
             scale, rest = joined.group(), after[1:]
         elif joined.group() not in _TOKEN_WORDS:
             return set_aside  # "16gb", "30fps": another unit
     else:
-        word = re.match(r" (thousand|million|billion)(?![a-z])", after)
+        word = _SCALE_WORD_AFTER.match(after)
         if word is not None:
             scale, rest = word.group(1), after[word.end():]
     bound = _BOUND_BEFORE.search(before) is not None or _BOUND_AFTER.match(rest) is not None
-    following = re.match(r"\s*-?\s*([a-z]+|%|/\s*[a-z]+)", rest)
+    following = _FOLLOWING.match(rest)
     if following is not None:
         word = following.group(1)
         if word == "%" or word.startswith("/") or word in ("per", "tpm", "tps", "rpm", "rps"):
             return set_aside  # a share or a rate
         if word in _TOKEN_WORDS:
-            if re.match(r"\s*(?:per(?!\w)|/|tpm(?!\w)|tps(?!\w))", rest[following.end():]):
+            if _RATE_NEXT.match(rest, following.end()):
                 return set_aside  # "tokens per second"
         elif word not in _AFTER_A_SIZE and word not in _label_words(spec):
             return set_aside  # characters, words, parameters, images, video, ...
@@ -1162,11 +1340,11 @@ def _tokens_reading(line: Line, text: str, header_cell: str | None, spec: ProofS
             if _other_size_label(head, spec) or _other_size_label(first, spec):
                 return ("cannot_tell", None)
             context = True
-        elif _own_labels(first, spec) and not re.search(r"[0-9]", first) \
+        elif _own_labels(first, spec) and not _A_DIGIT.search(first) \
                 and not _other_size_label(first, spec):
             for cell in line.cells[1:]:
                 cell = _without_names(fold(cell), ctx)
-                if not re.search(r"[0-9]", cell) \
+                if not _A_DIGIT.search(cell) \
                         and (_own_labels(cell, spec) or _other_size_label(cell, spec)):
                     return ("cannot_tell", None)  # two label cells: which value is whose
             context = True
@@ -1174,7 +1352,7 @@ def _tokens_reading(line: Line, text: str, header_cell: str | None, spec: ProofS
     for start, end in _cuts(folded, commas="digits"):
         clause = folded[start:end]
         if not context and not _own_labels(clause, spec):
-            continue  # a clause that holds no label of this fact says nothing of it
+            continue  # a clause with no whole label of this fact says nothing of it (B14)
         if _other_size_label(clause, spec) or _RATE.search(clause):
             marks.add("no_proof")
             continue  # another fact's clause, or a rate or a price
@@ -1215,11 +1393,14 @@ _TWO_SIZES = re.compile(rf"(?:(?<![\w])(?:up\s+to|maximum|max|at\s+most)\s+)?{_N
                         rf"({_SIZE_FORM}){_TOKEN_WORD}\s*\(\s*({_SIZE_FORM}){_TOKEN_WORD}\s*\)")
 
 
+_SIZE_PRINTED = re.compile(r"([0-9,]+(?:\.[0-9]+)?)\s?(k|m|thousand|million)?")
+
+
 def _size_value(form: str) -> tuple[int, bool] | None:
     """A value as printed, read as R1 reads it: (tokens, abbreviated), or ``None``."""
     from decimal import Decimal
 
-    m = re.fullmatch(r"([0-9,]+(?:\.[0-9]+)?)\s?(k|m|thousand|million)?", form)
+    m = _SIZE_PRINTED.fullmatch(form)
     if m is None:
         return None
     number, scale = m.group(1), m.group(2)
@@ -1238,18 +1419,26 @@ def _other_labels(spec: ProofSpec) -> tuple[str, ...]:
     return tuple(label for label in CONTEXT_LABELS + OUTPUT_LABELS if label not in spec.labels)
 
 
+@functools.lru_cache(maxsize=16)
+def _other_size(others: tuple[str, ...]) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """B11, 4: a size beside the other size fact's label, the label first and then after it."""
+    label = r"(?<![\w])(?:" + "|".join(r"\s+".join(map(re.escape, o.split()))
+                                       for o in sorted(others, key=len, reverse=True)) \
+        + r")(?![\w])"
+    size = _ONE_SIZE.pattern
+    return (re.compile(rf"{label}(?:\s*:\s*|\s+(?:of|is)\s+|\s+){size}"),
+            re.compile(rf"{size}\s+{label}"))
+
+
 def _tokens_known(text: str, value: int, spec: ProofSpec, ctx: Context, where: str) -> bool:
     """B10, B11 for ``tokens@1``. ``where`` is "text" (exactly one value of this fact, the one
     read), "first" (at most one, the one read) or "header" (none; header words are known)."""
     if len(text) > 4 * MAX_QUOTE_CHARS:
         return False
     k = _Known(text, ctx)
-    others = sorted(_other_labels(spec), key=len, reverse=True)
-    label = r"(?<![\w])(?:" + "|".join(r"\s+".join(map(re.escape, o.split()))
-                                       for o in others) + r")(?![\w])"
-    size = _ONE_SIZE.pattern
-    k.take_all(rf"{label}(?:\s*:\s*|\s+(?:of|is)\s+|\s+){size}")     # "max output 64K"
-    k.take_all(rf"{size}\s+{label}")                                  # "64K max output"
+    before, after = _other_size(_other_labels(spec))
+    k.take_all(before)  # "max output 64K"
+    k.take_all(after)   # "64K max output"
     seen = []
     for m in k.take_all(_TWO_SIZES):
         a, b = _size_value(m.group(1)), _size_value(m.group(2))
@@ -1289,6 +1478,19 @@ def _tokens_read(line: Line, text: str, header_cell: str | None, spec: ProofSpec
     return (result, value)
 
 
+@functools.lru_cache(maxsize=64)
+def _year_patterns(labels: tuple[str, ...], value: int) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """``_year_placed``'s patterns: the number standing bare, and the number after a label with
+    a ":" or a cell edge between them."""
+    # B18, 1: a "," is a thousands comma only before three digits; B18, 2: "2048-token" too
+    after = r"(?!\w|,[0-9]{3}(?![0-9])|\.[0-9])"
+    bare = re.compile(rf"(?<![\w,.]){value}{after}(?![\s-]*tokens?(?!\w))")
+    # B18, 2: a ":" or a cell edge stands between the label and the number; known parts (the
+    # gate has read them) may stand between them too: "Max output tokens: up to 2048"
+    placed = re.compile(rf"{_label_pattern(labels)}[^0-9:|]*[:|][^0-9]*(?<![\w,.]){value}{after}")
+    return bare, placed
+
+
 def _year_placed(line: Line, text: str, value: int, header_cell: str | None,
                  spec: ProofSpec) -> bool:
     """B15, 7 and B18: a number from 1900 to 2100 with no thousands comma (three digits after
@@ -1298,15 +1500,11 @@ def _year_placed(line: Line, text: str, value: int, header_cell: str | None,
     are not."""
     if not 1900 <= value <= 2100:
         return True
-    # B18, 1: a "," is a thousands comma only before three digits; B18, 2: "2048-token" too
-    after = r"(?!\w|,[0-9]{3}(?![0-9])|\.[0-9])"
-    bare = re.search(rf"(?<![\w,.]){value}{after}(?![\s-]*tokens?(?!\w))", text)
+    bare_value, after_label = _year_patterns(spec.labels, value)
+    bare = bare_value.search(text)
     if bare is None:
         return True
-    # B18, 2: a ":" or a cell edge stands between the label and the number; known parts (the
-    # gate has read them) may stand between them too: "Max output tokens: up to 2048"
-    if re.search(rf"{_label_pattern(spec.labels)}[^0-9:|]*[:|][^0-9]*(?<![\w,.]){value}{after}",
-                 text):
+    if after_label.search(text):
         return True
     return _whole_cell(line, text[:bare.start()] + text[bare.end():], header_cell, spec.labels)
 
@@ -1341,14 +1539,19 @@ _NOT_A_PARAMETER = frozenset({"e", "g", "i", "com", "org", "net", "io", "ai", "d
                               "www", "html", "md", "json", "yaml", "py", "js"})
 
 
+_PARAMETER_WORD = re.compile(r"(?<!\w)(?:parameters?|params?)(?!\w)")
+#: A request parameter's name: ``_`` or ``.`` inside it (B2, B15, 5), and its parts.
+_DOTTED_NAME = re.compile(r"(?<![\w.])[a-z][a-z0-9]*(?:[_.][a-z0-9]+)+(?![\w])")
+_NAME_PARTS = re.compile(r"[_.]")
+
+
 @functools.lru_cache(maxsize=64)  # asked once per clause of the same sentence
 def _has_parameter(sentence: str) -> bool:
     """A request parameter: a name with ``_`` or ``.`` inside it, or the word "parameter"."""
-    if re.search(r"(?<!\w)(?:parameters?|params?)(?!\w)", sentence):
+    if _PARAMETER_WORD.search(sentence):
         return True
-    return any(not set(re.split(r"[_.]", m.group())) & _NOT_A_PARAMETER
-               for m in re.finditer(r"(?<![\w.])[a-z][a-z0-9]*(?:[_.][a-z0-9]+)+(?![\w])",
-                                    sentence))
+    return any(not set(_NAME_PARTS.split(m.group())) & _NOT_A_PARAMETER
+               for m in _DOTTED_NAME.finditer(sentence))
 
 
 def _feature_hits(clause: str, sentence: str, spec: ProofSpec) -> list[tuple[int, int, str]]:
@@ -1367,6 +1570,10 @@ def _names_feature(text: str, spec: ProofSpec) -> bool:
                for s, e in _sentences(folded))
 
 
+_TRAILING_NOTE = re.compile(r"\s*\([^)]*\)\s*$")
+_LEVEL_PARTS = re.compile(r"[\s,/]+|(?<!\w)(?:or|and)(?!\w)")
+
+
 def _cell_value(value: str, spec: ProofSpec) -> str | bool:
     """A value cell, or the words right after the feature's name: True, False or
     "cannot_tell"."""
@@ -1375,7 +1582,7 @@ def _cell_value(value: str, spec: ProofSpec) -> str | bool:
     plain = value.replace("**", "").replace("`", "").strip()
     if _FUTURE.search(plain) or _NO_EFFECT.search(plain):
         return "cannot_tell"
-    unnoted = re.sub(r"\s*\([^)]*\)\s*$", "", plain).strip()  # "Yes (beta)" is a yes
+    unnoted = _TRAILING_NOTE.sub("", plain).strip()  # "Yes (beta)" is a yes
     plain = (unnoted or plain).rstrip(".").strip()
     if plain in _UNKNOWN:
         return "cannot_tell"
@@ -1385,11 +1592,15 @@ def _cell_value(value: str, spec: ProofSpec) -> str | bool:
         return "cannot_tell"  # partial, or a word the helper reads as no that is not a denial
     if plain in _YES:
         return True
-    words = [w for w in re.split(r"[\s,/]+|(?<!\w)(?:or|and)(?!\w)", plain) if w]
+    words = [w for w in _LEVEL_PARTS.split(plain) if w]
     if _convention(spec, "thinking_switch@1") and words \
             and all(w in EFFORT_LEVELS for w in words):
         return True  # "Effort level: low": the levels of an effort control
     return "cannot_tell"
+
+
+#: The words right after the feature's name, after a ":", a "=" or a dash.
+_TAIL = re.compile(r"\s*(?::|=|\s-\s)\s*(.*)$")
 
 
 def _clause_says(clause: str, sentence: str, spec: ProofSpec) -> str | bool:
@@ -1407,7 +1618,7 @@ def _clause_says(clause: str, sentence: str, spec: ProofSpec) -> str | bool:
     joined = _joined(clause)
     hits = _feature_hits(joined, sentence, spec)
     start, end, label = min(hits, key=lambda h: (h[0], h[0] - h[1]))  # earliest, then longest
-    tail = re.match(r"\s*(?::|=|\s-\s)\s*(.*)$", clause[end:])
+    tail = _TAIL.match(clause, end)
     if tail is not None:
         return _cell_value(tail.group(1), spec)
     # verify's helper takes the first place a label stands: earlier stretches are blanked.
@@ -1432,6 +1643,10 @@ def _combine(states: list) -> tuple[str, JsonValue]:
     return ("cannot_tell", None)
 
 
+_BRACKETED = re.compile(r"\([^)]*\)")
+_ONLY_BRACKETS = re.compile(r"[\s.()\[\]]*")
+
+
 def _yes_no_prose(text: str, spec: ProofSpec) -> tuple[str, JsonValue]:
     states: list = []
     for s0, e0 in _sentences(text):
@@ -1439,14 +1654,17 @@ def _yes_no_prose(text: str, spec: ProofSpec) -> tuple[str, JsonValue]:
         for start, end in _cuts(sentence):
             clause = sentence[start:end]
             hits = _feature_hits(_joined(clause), sentence, spec)
-            rest = re.sub(r"\([^)]*\)", " ", _blank(clause, hits))
-            if hits and not re.fullmatch(r"[\s.()\[\]]*", rest):
+            rest = _BRACKETED.sub(" ", _blank(clause, hits))
+            if hits and not _ONLY_BRACKETS.fullmatch(rest):
                 states.append(_clause_says(clause, sentence, spec))  # a name alone says nothing
     return _combine(states)
 
 
 def _yes_no_about(quote: str, header_cell: str | None, spec: ProofSpec) -> bool:
     return _names_feature(quote, spec) or _names_feature(header_cell or "", spec)
+
+
+_COLON_EQUALS = re.compile(r"[:=]")
 
 
 def _yes_no_reading(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
@@ -1467,7 +1685,8 @@ def _yes_no_reading(line: Line, text: str, header_cell: str | None, spec: ProofS
             label_cell = parts[named[0]]
             values = [p for p in parts[named[0] + 1:] if p.strip()]
             if values:
-                own = _yes_no_prose(label_cell, spec) if re.search(r"[:=]", label_cell) else None
+                own = _yes_no_prose(label_cell, spec) if _COLON_EQUALS.search(label_cell) \
+                    else None
                 states = [_cell_value(v, spec) for v in values]
                 if own is not None:
                     states.append(own[1] if own[0] == "value" else own[0])
@@ -1503,8 +1722,8 @@ def _switch_parameters(text: str) -> list[tuple[int, int]]:
     every part of which is one of ``PARAMETER_PARTS``, one of them thinking, think, reasoning or
     effort, and whose part "tokens" stands only beside budget or max."""
     out = []
-    for m in re.finditer(r"(?<![\w.])[a-z][a-z0-9]*(?:[_.][a-z0-9]+)+(?![\w])", text):
-        parts = re.split(r"[_.]", m.group())
+    for m in _DOTTED_NAME.finditer(text):
+        parts = _NAME_PARTS.split(m.group())
         if not set(parts) & {"thinking", "think", "reasoning", "effort"} \
                 or not set(parts) <= set(PARAMETER_PARTS):
             continue
@@ -1558,6 +1777,9 @@ def _yes_no_known(text: str, spec: ProofSpec, ctx: Context, where: str,
     return (k.whole(), kinds)
 
 
+_NONE = re.compile(r"(?<!\w)none(?!\w)")
+
+
 def _yes_no_read(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
                  ctx: Context) -> tuple[str, JsonValue]:
     """R2, R3 (``_yes_no_reading``), then the gate (B10, B11): the text and the row's cells known
@@ -1585,7 +1807,7 @@ def _yes_no_read(line: Line, text: str, header_cell: str | None, spec: ProofSpec
         if not whole or kinds - {kind}:
             return ("cannot_tell", None)
     if value is False and not ctx.other and _convention(spec, "thinking_switch@1") \
-            and re.search(r"(?<!\w)none(?!\w)", fold(text or "")) is not None:
+            and _NONE.search(fold(text or "")) is not None:
         return ("cannot_tell", None)  # G5: asked of the quote
     return (result, value)
 
@@ -1792,14 +2014,17 @@ def _set_hits(text: str, spec: ProofSpec) -> list[tuple[int, int, object]]:
     hits = []
     for found, words in spec.values:
         for phrase in words:
-            pattern = r"(?<![\w-])" + r"\s+".join(map(re.escape, fold(phrase).split())) \
-                + r"(?![\w-])"
-            hits += [(m.start(), m.end(), found) for m in re.finditer(pattern, text)]
+            pattern = _whole(tuple(fold(phrase).split()), r"[\w-]")
+            hits += [(m.start(), m.end(), found) for m in pattern.finditer(text)]
     chosen: list[tuple[int, int, object]] = []
     for start, end, found in sorted(hits, key=lambda h: (h[0] - h[1], h[0])):
         if not any(start < e and s < end for s, e, _ in chosen):
             chosen.append((start, end, found))
     return sorted(chosen)
+
+
+_PARTING_MARK = re.compile(r"[:|]")
+_PARTING_VERB = re.compile(r"(?<![\w-])(?:is|are)(?![\w-])")
 
 
 def _set_stated(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
@@ -1811,7 +2036,7 @@ def _set_stated(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
     parting, the value words are the whole value cell of a row whose header cell over it holds
     a label of this fact, or whose first cell is such a left side ("Input modalities").
     "Accepts text and image input" and "Image input modalities" state no list."""
-    parting = re.search(r"[:|]", text) or re.search(r"(?<![\w-])(?:is|are)(?![\w-])", text)
+    parting = _PARTING_MARK.search(text) or _PARTING_VERB.search(text)
     if parting is not None:
         return _set_left(text[:parting.start()], spec, ctx) \
             and _set_right(text[parting.end():], spec)
@@ -1920,15 +2145,20 @@ def _well_formed(answer: object) -> bool:
         and _is_json(answer.value)
 
 
-def _shown(page: PageLines) -> list[str]:
+def shown_lines(page: PageLines) -> list[str]:
     """Each line's folded text as the reader was shown it: ``render`` cuts the page at
-    ``MAX_PAGE_CHARS``, so a line past the cut is empty and the line at the cut is partial."""
+    ``MAX_PAGE_CHARS``, so a line past the cut is empty and the line at the cut is partial.
+    A quote is on the page only within one of these (step 1); the fresh cited read
+    (``scripts/fresh_cited_read.py``) takes a quote only there too."""
     out, at = [], len(f"Title: {page.title}")
     for line in page.lines:
         at += 1  # the newline before the line
         out.append(fold(line.text[:max(0, MAX_PAGE_CHARS - at)]))
         at += len(line.text)
     return out
+
+
+_shown = shown_lines
 
 
 def _span_hash(text: str) -> str:
@@ -1940,26 +2170,23 @@ def _span(role: str, index: int, folded: str, ctx: Context) -> Span:
     return Span(role, index + 1, len(folded), _span_hash(folded) if keep else None)
 
 
-def _table_header(page: PageLines, at: int) -> int | None:
+def _table_header(page: PageLines, at: int, tables: _Tables) -> int | None:
     """The nearest header line above line ``at`` in the same table."""
     table = page.lines[at].table
     if table is None:
         return None
-    return next((i for i in range(at - 1, -1, -1)
-                 if page.lines[i].kind == "header" and page.lines[i].table == table), None)
+    own = tables.lines[table]
+    return next((i for i in reversed(own[:bisect.bisect_left(own, at)])
+                 if page.lines[i].kind == "header"), None)
 
 
-def _nearest_heading(page: PageLines, at: int) -> int | None:
-    return next((i for i in range(at - 1, -1, -1) if page.lines[i].kind == "heading"), None)
-
-
-def _first_row_header(page: PageLines, at: int, ctx: Context) -> int | None:
+def _first_row_header(page: PageLines, at: int, ctx: Context, tables: _Tables) -> int | None:
     """In a table with no header line, its first row, when that is not line ``at`` and names a
     model: it is read as the table's header for a comparison table (A20)."""
     table = page.lines[at].table
     if page.lines[at].kind != "row" or table is None:
         return None
-    own = [i for i, line in enumerate(page.lines) if line.table == table]
+    own = tables.lines[table]
     if any(page.lines[i].kind == "header" for i in own):
         return None
     first = own[0]
@@ -1980,7 +2207,7 @@ def _beside(line: Line, header_cell: str | None, column: int | None, wide_cells:
         text = _without_names(fold(cell), ctx)
         outside = i not in wide_cells
         if (i == 0 and outside) or ((outside or column is None)
-                                    and not re.search(r"\d", text)):
+                                    and not _DIGIT.search(text)):
             full.append(text)
         elif outside:
             scale.append(text)
@@ -1988,7 +2215,7 @@ def _beside(line: Line, header_cell: str | None, column: int | None, wide_cells:
 
 
 def _around(page: PageLines, at: int, header: Line | None, column: int | None,
-            heading_at: int | None) -> tuple[list[str], list[str]]:
+            heading_at: int | None, tables: _Tables) -> tuple[list[str], list[str]]:
     """D10 (b), (c): more places that may hold a note about the value, in two lists. First
     (b): the first cell of the header over the row, when it does not stand above the value's
     column. Then (c): the caption of the quote's table (the text line just above the table: a
@@ -2001,8 +2228,7 @@ def _around(page: PageLines, at: int, header: Line | None, column: int | None,
         first_cell.append(header.cells[0])
     above = []
     if line.kind == "row":
-        first = at if line.table is None else next(
-            i for i, other in enumerate(page.lines) if other.table == line.table)
+        first = at if line.table is None else tables.lines[line.table][0]
         if first > 0 and page.lines[first - 1].kind == "text":
             above.append(page.lines[first - 1].text)
         above += [page.lines[i].text for i in range(first, at) if len(page.lines[i].cells) == 1]
@@ -2013,8 +2239,9 @@ def _around(page: PageLines, at: int, header: Line | None, column: int | None,
 
 #: D12: a cell that holds one of these, as a whole word, denies.
 _DENIES = re.compile(r"(?<!\w)(?:no|not|none|n/a|unavailable|unsupported|disabled|never)(?!\w)")
-#: D14: the words the first cell of a header row may be made of, besides this model's names.
-#: "size" is there for ``tokens@1`` only, "parameter" and "parameters" for ``yes_no@1`` only.
+#: D14: the words the first cell of a header row may be made of, besides this model's names
+#: ("id", "api" and "family" by F4). "size" is there for ``tokens@1`` only, "parameter" and
+#: "parameters" for ``yes_no@1`` only.
 FIRST_HEADER_WORDS = SUBJECT_WORDS + ("spec", "specs", "specification", "feature", "features",
                                       "property", "capability", "capabilities", "limit", "limits",
                                       "the", "a", "of", "id", "ids", "api", "family", "families")
@@ -2057,7 +2284,7 @@ def _notes_refuse(line: Line, header: Line, column: int | None) -> bool:
     """D15: a cell beside the value, under a header cell of ``NOTE_HEADERS``, holds anything but
     ``NOTE_WORDS`` and marks."""
     for i, (head, cell) in enumerate(zip(header.cells, line.cells)):
-        if i != column and " ".join(re.findall(r"[^\W_]+", fold(head))) in NOTE_HEADERS:
+        if i != column and " ".join(_WORDS.findall(fold(head))) in NOTE_HEADERS:
             known = _Known(fold(cell))
             known.take_words(NOTE_WORDS)
             if not known.whole():
@@ -2096,7 +2323,7 @@ def _denied(line: Line, header: Line | None, column: int | None, reg: Registry,
     for i, (head, cell) in enumerate(zip(header.cells, line.cells)):
         if i == column or has_label(head, labels) \
                 or (i == 0 and has_label(head, SUBJECT_WORDS)) \
-                or not all(word in STATUS_HEADERS for word in re.findall(r"[^\W_]+", fold(head))) \
+                or not all(word in STATUS_HEADERS for word in _WORDS.findall(fold(head))) \
                 or _names_a_model(head, ctx):
             continue
         if _DENIES.search(fold(cell)) is not None:
@@ -2109,11 +2336,11 @@ def _narrowed(line: Line, header: Line, column: int | None) -> bool:
     header cell that is, whole, one of ``NARROWING_HEADERS`` and holds more than marks and
     ``NEUTRAL`` words: "Enterprise" under "Plan"."""
     for i, (head, cell) in enumerate(zip(header.cells, line.cells)):
-        name = " ".join(re.findall(r"[^\W_]+", fold(head)))
+        name = " ".join(_WORDS.findall(fold(head)))
         if i in (0, column) or name not in NARROWING_HEADERS:
             continue
         free = NEUTRAL + (ACCESS_FREE if name == "access" else ())
-        if not all(word in free for word in re.findall(r"[^\W_]+", fold(cell))):
+        if not all(word in free for word in _WORDS.findall(fold(cell))):
             return True
     return False
 
@@ -2130,10 +2357,8 @@ def _unknown_word(text: str, ctx: Context, known: frozenset[str], every: bool = 
     ("The current version"; C2, named in the tests), and so do the three words "at a glance"
     together."""
     folded = _AT_A_GLANCE.sub(" ", fold(text))
-    for left, right, is_own in _name_hits(folded, ctx):
-        if is_own or every:
-            folded = folded[:left] + " " * (right - left) + folded[right:]
-    words = re.findall(r"[^\W_]+", folded)
+    folded = _blank(folded, [hit for hit in _name_hits(folded, ctx) if hit[2] or every])
+    words = _WORDS.findall(folded)
     return any(word not in known and not word.isdigit()
                and not (word in QUALIFIED_NOUNS and i > 0 and words[i - 1] in NEUTRAL)
                for i, word in enumerate(words))
@@ -2175,7 +2400,7 @@ def _ends_as_lead_in(text: str, ctx: Context) -> bool:
 
 
 def _unknown_above(page: PageLines, at: int, named_here: bool, heading_at: int | None,
-                   ctx: Context, known: frozenset[str]) -> bool:
+                   ctx: Context, known: frozenset[str], tables: _Tables) -> bool:
     """G2: a place above the value holds a word the check does not know (D22's question, with
     every model's name blanked). The places: the nearest one-cell row above the quote's row
     in its table; and, when the quote's own line or the header cell over the value names the
@@ -2184,7 +2409,7 @@ def _unknown_above(page: PageLines, at: int, named_here: bool, heading_at: int |
     line = page.lines[at]
     first = at
     if line.kind == "row" and line.table is not None:
-        first = next(i for i, other in enumerate(page.lines) if other.table == line.table)
+        first = tables.lines[line.table][0]
         row = next((page.lines[i] for i in range(at - 1, first - 1, -1)
                     if page.lines[i].table == line.table and len(page.lines[i].cells) == 1),
                    None)
@@ -2217,7 +2442,7 @@ def _as_joined(line: Line) -> tuple[Line, ...]:
 
 def _told_twice(page: PageLines, at: int, header: Line | None, column: int,
                 header_cell: str | None, value: JsonValue, rule: Rule, spec: ProofSpec,
-                rctx: Context) -> bool:
+                rctx: Context, tables: _Tables) -> bool:
     """D21: another row of the quote's table is about the same model (its first cell names
     this model and no other, or reads the same as the first cell of the quote's row: case,
     spacing and marks apart) and the rule reads another value from its cell in the value's
@@ -2230,9 +2455,9 @@ def _told_twice(page: PageLines, at: int, header: Line | None, column: int,
         return False
     first = _reads_as(line.cells[0])
     rctx = dataclasses.replace(rctx, other=True)  # the rows read here are not the quote's
-    for i, other in enumerate(page.lines):
-        if i == at or other is header or other.kind != "row" or other.table != line.table \
-                or len(other.cells) <= column:
+    for i in tables.lines[line.table]:
+        other = page.lines[i]
+        if i == at or other is header or other.kind != "row" or len(other.cells) <= column:
             continue
         same = _reads_as(other.cells[0]) == first
         if not same and _verdict((other.cells[0],), rctx) != "pass":
@@ -2250,11 +2475,11 @@ def _told_twice(page: PageLines, at: int, header: Line | None, column: int,
 
 def _reads_as(cell: str) -> tuple[str, ...]:
     """D21 (b): a cell as it reads, case, spacing and marks apart: its words."""
-    return tuple(re.findall(r"[^\W_]+", fold(cell)))
+    return tuple(_WORDS.findall(fold(cell)))
 
 
 def _told_twice_bare(page: PageLines, at: int, value: JsonValue, rule: Rule, spec: ProofSpec,
-                     rctx: Context) -> bool:
+                     rctx: Context, tables: _Tables) -> bool:
     """D21 (b): in a table with no header row, another row's first cell reads the same as the
     first cell of the quote's row (case, spacing and marks apart) and the rule reads another
     value from its cell in the value's position. That position is each cell after the first
@@ -2279,8 +2504,9 @@ def _told_twice_bare(page: PageLines, at: int, value: JsonValue, rule: Rule, spe
     places: list[int | None] = [i for i in range(1, len(line.cells))
                                 if told(line, i) == ("value", value)]
     another = dataclasses.replace(rctx, other=True)  # the rows read below are not the quote's
-    for i, other in enumerate(page.lines):
-        if i == at or other.kind != "row" or other.table != line.table or not other.cells \
+    for i in tables.lines[line.table]:
+        other = page.lines[i]
+        if i == at or other.kind != "row" or not other.cells \
                 or _reads_as(other.cells[0]) != first:
             continue
         labels = [None] if other.cells[0] == line.cells[0] else [None, line.cells[0]]
@@ -2307,8 +2533,11 @@ def _whole_number(value: JsonValue) -> int | None:
     return None
 
 
+_ISO_FORM = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
 def _iso_day(value: JsonValue) -> date | None:
-    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+    if not isinstance(value, str) or not _ISO_FORM.fullmatch(value):
         return None
     try:
         return date.fromisoformat(value)
@@ -2354,6 +2583,8 @@ def _sanity(value: JsonValue, spec: ProofSpec, ctx: Context, reg: Registry) -> s
 
 
 _LINE_KINDS = frozenset({"heading", "header", "row", "text"})
+#: A code point that UTF-8 cannot encode on its own.
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def _is_line(line: object) -> bool:
@@ -2372,15 +2603,21 @@ def _callers_error(page: object, ctx: object) -> str | None:
     for field in ("names", "others"):
         names = getattr(ctx, field)
         if not isinstance(names, (tuple, list)) \
-                or not all(isinstance(name, str) and name for name in names):
-            return f"ctx.{field} is not a tuple or a list of non-empty strings"
+                or not all(isinstance(name, str) and _segments(name) for name in names):
+            return f"ctx.{field} is not a tuple or a list of names, each with more than " \
+                "white space and joining marks"
     if not isinstance(ctx.related, Mapping):
         return "ctx.related is not a mapping"
     if not isinstance(ctx.today, date) or isinstance(ctx.today, datetime):
         return "ctx.today is not a date"
     if not isinstance(page, PageLines) or not isinstance(page.title, str) \
-            or not isinstance(page.lines, tuple) or not all(_is_line(x) for x in page.lines):
+            or not isinstance(page.lines, tuple) or not all(_is_line(x) for x in page.lines) \
+            or not isinstance(page.truncated, bool):
         return "page is not what page_lines returns"
+    if ctx.keeps_copies is True \
+            and any(_SURROGATE.search(line.text) is not None for line in page.lines):
+        # a span's hash is taken of its UTF-8 bytes (A21); page_lines never makes such text
+        return "page holds a lone surrogate, of which no hash can be taken"
     return None
 
 
@@ -2390,20 +2627,26 @@ def check_answer(answer: Answer, page: PageLines, ctx: Context,
 
     Raises ``ValueError`` for a caller's error, and for nothing else: a context or a page of
     the wrong shape (``ctx.related`` no mapping, ``ctx.today`` no ``date`` or a ``datetime``,
-    ``ctx.names`` or ``ctx.others`` no tuple or list of non-empty strings, a page that
-    ``page_lines`` did not make), and a ``ctx.facet`` that is not a registered fact with a
-    proof block. Whether the block is open is the caller's to ask (``Registry.proof_open``)."""
+    ``ctx.names`` or ``ctx.others`` no tuple or list of names, each with more than white space
+    and joining marks; a page that ``page_lines`` did not make, its ``truncated`` no bool, or
+    with a lone surrogate in a line's text when ``ctx.keeps_copies`` is true), a ``registry``
+    that is no ``Registry``, and a ``ctx.facet`` that is not a registered fact with a proof
+    block. Whether the block is open is the caller's to ask (``Registry.proof_open``)."""
     wrong = _callers_error(page, ctx)
     if wrong is not None:
         raise ValueError(wrong)
+    if registry is not None and not isinstance(registry, Registry):
+        raise ValueError("registry is not a Registry")
     reg = registry if registry is not None else _registry.default()
     spec = reg.facet(ctx.facet).proof
     if spec is None:
         raise ValueError(f"{ctx.facet} has no proof block")
     shown = _shown(page)
     memo: dict[str, bool] = {}  # by a line's text: it names a model (``_place_above``)
-    got = _check(answer, page, ctx, reg, spec, shown, memo)
-    if got.status == "proved" and _told_elsewhere(got, page, ctx, reg, spec, shown, memo):
+    tables = _tables(page)
+    got = _check(answer, page, ctx, reg, spec, shown, memo, None, None, tables)
+    if got.status == "proved" \
+            and _told_elsewhere(got, page, ctx, reg, spec, shown, memo, tables):
         return Checked("failed", "cannot_tell", "about_model", got.rule, None, got.spans)  # D25
     return got
 
@@ -2420,7 +2663,8 @@ class _Beside:
 
 
 def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
-                    spec: ProofSpec, shown: list[str], memo: dict[str, bool]) -> bool:
+                    spec: ProofSpec, shown: list[str], memo: dict[str, bool],
+                    tables: _Tables) -> bool:
     """D25: another line of text or another row of a table on the page, taken as an answer
     whose quote is that whole line, with no reader's value, is proved with a value other than
     the one proved for the quote. A row is taken with the header line of its table as its
@@ -2487,8 +2731,9 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
                 where = dataclasses.replace(
                     page, lines=page.lines[:i] + (read,) + page.lines[i + 1:])
                 seen = shown[:i] + [fold(read.text)] + shown[i + 1:]
+            # a line read with its digits joined keeps its kind and table: ``tables`` holds
             again = _check(Answer(read.text, support, None), where, ctx, reg, spec, seen, memo,
-                           i, beside)
+                           i, beside, tables)
             if beside.second or (again.status == "proved" and again.value != got.value):
                 return True
     return False
@@ -2496,7 +2741,7 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
 
 def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: ProofSpec,
            shown: list[str], memo: dict[str, bool], at: int | None = None,
-           beside: _Beside | None = None) -> Checked:
+           beside: _Beside | None = None, tables: _Tables | None = None) -> Checked:
     """``check_answer`` without D25: one answer against the page, in order; the first
     failure decides. ``shown`` is ``_shown(page)``; ``memo`` is ``_place_above``'s. With
     ``at`` (D25), the quote is the whole of line ``at`` and is checked on that line, whatever
@@ -2504,8 +2749,9 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     above it under G2 and whatever heading stands over the section beside it under G4, as a
     line that is not the quote's (``Context.other``); a row that D21 refuses is marked there
     as one that stands beside a second value, and D21 reads the rows of its table within the
-    bound kept there (G3)."""
+    bound kept there (G3). ``tables`` is ``_tables(page)``, found here when not given."""
     spans: list[Span] = []
+    tables = _tables(page) if tables is None else tables
 
     def failed(reason: str, check: str, rule: str | None = None) -> Checked:
         return Checked("failed", reason, check, rule, None, tuple(spans))
@@ -2532,8 +2778,12 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     line = page.lines[at]
     spans.append(_span("quote", at, quote, ctx))
     text = fold(line.text)
-    starts = [m.start() for m in re.finditer(f"(?={re.escape(quote)})", text)
-              if m.start() + len(quote) <= len(shown[at])]
+    starts: list[int] = []  # every place the quote stands in its line, overlapping or not
+    found = text.find(quote)
+    while found != -1:
+        if found + len(quote) <= len(shown[at]):
+            starts.append(found)
+        found = text.find(quote, found + 1)
     if any(_cuts_a_token(text, s, s + len(quote)) for s in starts):
         return failed("no_proof", "on_page")
     # The cells the quote touches, on a row or header line whose cells can be placed.
@@ -2552,8 +2802,8 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             return failed("no_proof", "on_page")
 
     # 2. Bound: the header line of the quote's table, the nearest heading above it.
-    header_at = _table_header(page, at) if line.kind == "row" else None
-    heading_at = _nearest_heading(page, at)
+    header_at = _table_header(page, at, tables) if line.kind == "row" else None
+    heading_at = tables.heading_above[at]
     bound: dict[str, int] = {}  # role -> line index, in support order; at most one of each
     unbound = False
     for s in support:
@@ -2570,7 +2820,7 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
         return failed("cannot_tell", "bound")
     # The header over the quote's row: the bound header line or, in a table with no header line,
     # its first row when that names a model (A20, read for A7 and A15 only; no span, no support).
-    header_idx = header_at if "header" in bound else _first_row_header(page, at, ctx)
+    header_idx = header_at if "header" in bound else _first_row_header(page, at, ctx, tables)
     # The value's column under that header. In a comparison table (a header cell names a model),
     # the one column whose header names this model and no other (A7, A15). Else, under a bound
     # header (A12): the one header cell holding a label of this fact; or the one cell the quote
@@ -2682,7 +2932,7 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
                 or (_short_lead_in(above.near, ctx)
                     and _unknown_word(above.near or "", ctx, _words(reg).known))):
             verdict = "cannot_tell"  # D22 (b), (c): a word the check does not know, between
-        elif _note_refuses(_line_below(page, at), ctx, _words(reg).after):
+        elif _note_refuses(_line_below(page, at, tables), ctx, _words(reg).after):
             verdict = "cannot_tell"  # D9
         elif beside is None and above is not None \
                 and _another_models_heading(above.side, ctx, _words(reg).known):
@@ -2723,11 +2973,12 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     if result == "value":
         full, scale = _beside(line, header_cell, column, wide_cells, ctx) \
             if line.kind == "row" else ([], [])
-        first_cell, around = _around(page, at, header, column, heading_at)  # D10 (b), (c)
+        first_cell, around = _around(page, at, header, column, heading_at, tables)  # D10 (b), (c)
         around = [_without_names(fold(t), ctx) for t in around]
         scale += [_without_names(fold(t), ctx) for t in first_cell] + around
         scale += [_without_names(fold(t), ctx)  # D10 (d): the scale question and no more
-                  for t in [_line_below(page, at), *_rows_below(page, at)] if t is not None]
+                  for t in [_line_below(page, at, tables), *_rows_below(page, at, tables)]
+                  if t is not None]
         if (rule.refuses is not None and any(rule.refuses(t, spec) for t in full)) \
                 or (rule.scale is not None and any(rule.scale(t, spec) for t in scale)) \
                 or any(_spans(t, STATUS_WORDS) for t in around):  # E3
@@ -2745,16 +2996,18 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     if result != "value":
         return failed("no_proof", "read", spec.rule)
     if beside is None \
-            and _unknown_above(page, at, above is None, heading_at, ctx, _words(reg).known):
+            and _unknown_above(page, at, above is None, heading_at, ctx, _words(reg).known,
+                              tables):
         return failed("cannot_tell", "about_model", spec.rule)  # G2: asked of the quote
     twice = False
     if beside is not None and line.kind == "row" and (column is not None or headerless):
         beside.left -= beside.sizes.get(line.table, 0)
         twice = beside.left < 0  # G3: more rows than D21 may read beside the rows checked
     if not twice and line.kind == "row" and column is not None:
-        twice = _told_twice(page, at, header, column, header_cell, value, rule, spec, rctx)  # D21
+        twice = _told_twice(page, at, header, column, header_cell, value, rule, spec, rctx,
+                            tables)  # D21
     if not twice and headerless:
-        twice = _told_twice_bare(page, at, value, rule, spec, rctx)  # D21 (b)
+        twice = _told_twice_bare(page, at, value, rule, spec, rctx, tables)  # D21 (b)
     if twice:
         if beside is not None:
             beside.second = True

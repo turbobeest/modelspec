@@ -22,7 +22,9 @@ undated (MODEL-411). This tool makes the read that dates it:
   cites it), and must itself show ``MIN_SILENT_TEXT`` characters; it is then the page read;
 - the spans file is JSON, ``{"quote": [...], "absent": [...]}``, with at least one quote (an
   absence alone proves no reading). Each quote (a span the operator read on the page) must
-  occur in the page's shown text (not in a script or a hidden element) and each absent phrase
+  occur in the page's shown text (not in a script or a hidden element), within one line as
+  the proof check reads it (``quote_lines``: a row's cells apart by " | ", the text cut where
+  a reader's is cut), and each absent phrase
   must be nowhere on it, hidden text included (case, whitespace and typographic quotes
   folded). Spans never go on the command line (nor typed at a terminal), and neither they nor
   the page text are ever written or printed;
@@ -102,7 +104,7 @@ from decision.firecrawl import (
 from decision.log_segments import LogChangedError, append_planned, log_lock, read_log_bytes
 from decision.model import DETERMINISTIC, SourceRef, TargetRef, VerificationActor
 from decision.normalise import canonical_url
-from decision.page_lines import BLOCK_TAGS, SKIP_TAGS, VOID_TAGS, fold, is_hidden
+from decision.page_lines import BLOCK_TAGS, SKIP_TAGS, VOID_TAGS, fold, is_hidden, page_lines
 from decision.retention import cite_only_status, using_data_dir
 from decision.sources import FetchResult
 from decision.verify import Claim, Queue, Result, verify
@@ -358,11 +360,25 @@ class _Visible(HTMLParser):
 
 def visible_text(page: bytes, *, hidden_too: bool = False) -> str:
     """The page's shown text (with ``hidden_too``, hidden elements' text as well; never a
-    script's or a style's), inline words kept whole, in memory only."""
+    script's or a style's), inline words kept whole, in memory only. The shown text is
+    ``decision.page_lines``'s lines in order, whole, a row's cells apart by a space; a quote
+    is looked for in ``quote_lines`` (MODEL-655)."""
+    if not hidden_too:
+        return "\n".join(" ".join(line.cells) if line.cells else line.text
+                         for line in page_lines(page).lines)
     parser = _Visible(hidden_too=hidden_too)
     parser.feed(page.decode("utf-8", "replace"))
     parser.close()
     return "".join(parser.parts)
+
+
+def quote_lines(page: bytes) -> list[str]:
+    """The lines a quote is looked for in, as the proof check reads them
+    (``decision.proof.shown_lines``): folded, a row's cells apart by " | ", and cut where the
+    reader's text is cut. A quote is taken only when it stands within one of them."""
+    from decision.proof import shown_lines
+
+    return shown_lines(page_lines(page))
 
 
 def _regions(row: Mapping[str, Any], region: str | None) -> list[str]:
@@ -512,7 +528,8 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
             raise Refused("page_too_short",
                           "the rendered page has too little visible text to be read")
         how = "rendered"
-    missing = sum(1 for q in checks[0] if q not in shown)
+    lines = quote_lines(page)
+    missing = sum(1 for q in checks[0] if not any(q in line for line in lines))
     if missing:
         raise Refused("quote_not_found",
                       f"{missing} of {len(checks[0])} quotes are not on the page")
@@ -523,7 +540,7 @@ def _plan(data_dir, subject, facet, source_id, quotes, absent, region, request, 
         raise Refused("absent_phrase_found",
                       f"{present} of {len(checks[1])} absent phrases are on the page")
     page_sha = sha256(page)
-    del page, shown, everything
+    del page, shown, lines, everything
 
     ref = SourceRef(source_id=source_id, snapshot_ref=f"sha256:{page_sha}",
                     cited_regions=regions, retrieved_at=read_at, resolved_urls=list(resolved))
