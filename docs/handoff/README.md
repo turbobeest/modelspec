@@ -130,7 +130,11 @@ Learned expensively during 2026-09-09/10.
     and cites the rendered page's sha256 (MODEL-664). The checks show
     the spans are on the page; you still read what the facet's rules require.
     The value does not change, no page text or quote is written, and the queue
-    gets `collected` and `checked` (`cited`). Lifecycle facts are mostly
+    gets `collected` and `checked` (`cited`). An `offering.*` fact takes the same
+    path with `--subject` its offering id, and is written into its offering file
+    instead of the card (MODEL-668); the tool refuses an offering that does not
+    exist, a facet that is not an offering facet, and a filed value not of the
+    facet's type, so such facts are not filed by hand. Lifecycle facts are mostly
     cited from labs' deprecations pages, so the weekly rolling re-read
     (`scripts/evidence_reread.py`, `WATCHED_FACETS`) reads every page a
     `model.lifecycle` fact cites, keeps only the hash of its visible text

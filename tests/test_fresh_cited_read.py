@@ -274,8 +274,10 @@ def test_a_derived_fact_keeps_its_own_path(data):
     refused(data, "fact_has_derivation", facet="licence.fine_tuning")
 
 
-def test_only_card_facts(data):
-    refused(data, "not_a_card_fact", subject="openai/openai/gpt-x/global/standard")
+def test_only_card_and_offering_facts(data):
+    refused(data, "not_a_card_fact", subject="not a subject")
+    refused(data, "unknown_offering", subject="openai/openai/gpt-x/global/standard",
+            facet="offering.data.zero_retention")
     refused(data, "registry_lookup_failed", subject="example/missing")
     refused(data, "registry_lookup_failed", facet="licence.patent_grant")
 
@@ -805,3 +807,195 @@ def test_repeated_rendered_self_redirects_are_each_counted(data, firecrawl):
                                   "final_url": URL}
     caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
     assert "too many redirects" in caught.detail
+
+
+# MODEL-668: an offering fact takes the card fact's path and is written into its offering file.
+OFFERING = "example-cloud/example/model-1/global/standard"
+ZDR = "offering.data.zero_retention"
+RETENTION = "offering.data.retention"
+HEAD = "# Scope: a note in the writer's own words, kept above the rows.\n"
+
+
+def offering_fact(subject, facet, value, state="known"):
+    return {"id": f"{subject}#{facet}", "subject": {"kind": "offering", "id": subject},
+            "facet": facet, "value": value, "state": state, "sources": [ref("terms", "4")],
+            "checked_sources": ["old-page"]}
+
+
+class Offerings:
+    def __init__(self, data):
+        self.data = data
+        (data.root / "registry/providers.yaml").write_text(yaml.safe_dump(
+            {"providers": [{"id": "example-cloud", "name": "Example Cloud"}]}))
+        other = OFFERING.replace("/global/", "/eu/")
+        self.rows = [
+            {"model": SUBJECT, "provider": "example-cloud", "region": "global",
+             "tier": "standard", "facts": [offering_fact(OFFERING, ZDR, False),
+                                           offering_fact(OFFERING, RETENTION, "thirty days")]},
+            {"model": SUBJECT, "provider": "example-cloud", "region": "eu", "tier": "standard",
+             "facts": [offering_fact(other, ZDR, False)]},
+        ]
+        self.write()
+
+    @property
+    def path(self):
+        return self.data.root / "offerings/example-cloud/example/model-1.yaml"
+
+    def write(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(HEAD + yaml.safe_dump(self.rows, sort_keys=False))
+
+    def fact(self, facet=ZDR, region="global"):
+        (row,) = [r for r in yaml.safe_load(self.path.read_text()) if r["region"] == region]
+        return next(f for f in row["facts"] if f["facet"] == facet)
+
+
+@pytest.fixture
+def offerings(data):
+    return Offerings(data)
+
+
+def run_offering(data, **kw):
+    return run(data, **{"subject": OFFERING, "facet": ZDR, **kw})
+
+
+def test_an_offering_fact_is_filed_with_the_same_events_as_a_card_fact(data, offerings):
+    before, card = offerings.path.read_text(), data.card.read_bytes()
+    planned = run_offering(data)
+    assert offerings.path.read_text() == before  # planning writes nothing
+    assert tool.apply(planned) == offerings.path
+    assert data.card.read_bytes() == card
+
+    fact = offerings.fact()
+    assert fact["value"] is False and fact["state"] == "known"
+    assert fact["id"] == f"{OFFERING}#{ZDR}"
+    assert fact["subject"] == {"kind": "offering", "id": OFFERING}
+    (source,) = fact["sources"]
+    assert source == {"source_id": "terms", "snapshot_ref": f"sha256:{sha256(PAGE)}",
+                      "cited_regions": ["audit"], "retrieved_at": "2026-12-01T15:30:45Z"}
+    assert fact["checked_sources"] == ["terms", "old-page"]
+    # The head comment, the fact's siblings and the other row are kept byte for byte.
+    after = offerings.path.read_text()
+    assert after.startswith(HEAD + before[len(HEAD):before.index(f"- id: {OFFERING}#{ZDR}")])
+    assert after.endswith(before[before.index(f"  - id: {OFFERING}#{RETENTION}"):])
+    assert offerings.fact(region="eu") == offerings.rows[1]["facts"][0]
+
+    collected, checked = data.events()[-2:]
+    assert len(data.events()) == 3
+    claim = collected["claim"]
+    assert claim["target"] == checked["target"] == {"kind": "fact", "id": f"{OFFERING}#{ZDR}"}
+    assert claim["subject"] == OFFERING and claim["field"] == ZDR
+    assert claim["names"] == ["Example Model 1"]
+    assert claim["value"] is False and claim["state"] == "known"
+    assert claim["label"] == "Zero retention available"
+    assert claim["collector"] == {"agent": tool.AGENT, "model_family": "deterministic",
+                                  "method": tool.METHOD}
+    (claimed,) = claim["sources"]
+    assert claimed["snapshot_ref"] == source["snapshot_ref"]
+    assert checked["outcome"] == "cited" and checked["diff"] == []
+    assert not (data.root / "verification/log.jsonl").exists()
+
+    # A card fact's filing makes the same two events, in the same shape.
+    tool.apply(run(data))
+    card_collected, card_checked = data.events()[-2:]
+    assert [e["event"] for e in data.events()[-4:]] == ["collected", "checked"] * 2
+    assert set(card_collected) == set(collected) and set(card_checked) == set(checked)
+    assert set(card_collected["claim"]) == set(claim)
+    assert card_collected["claim"]["collector"] == claim["collector"]
+
+
+def test_the_offering_command_writes_the_offering_file(data, offerings, tmp_path, capsys):
+    argv = ["--data-dir", str(data.root), "--subject", OFFERING, "--facet", ZDR,
+            "--source", "terms", "--spans", spans(tmp_path), "--write"]
+    assert tool.main(argv, request=serve()) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["outcome"] == "cited" and out["fact_id"] == f"{OFFERING}#{ZDR}"
+    assert out["written"] == "offerings/example-cloud/example/model-1.yaml"
+
+
+def test_a_half_done_offering_filing_is_finished_without_a_read(data, offerings, monkeypatch):
+    planned = run_offering(data)
+    monkeypatch.setattr(tool, "write_atomic", lambda *a: (_ for _ in ()).throw(OSError("ro")))
+    with pytest.raises(tool.Refused) as caught:
+        tool.apply(planned)
+    assert caught.value.reason == "half_done"
+    monkeypatch.undo()
+    monkeypatch.delenv("MODELSPEC_DATA_DIR", raising=False)
+    assert tool.finish(data_dir=data.root, subject=OFFERING, facet=ZDR) == offerings.path
+    assert offerings.fact()["sources"][0]["snapshot_ref"] == f"sha256:{sha256(PAGE)}"
+
+
+def test_an_unknown_offering_is_refused_before_any_request(data, offerings):
+    request = serve()
+    error = refused(data, "unknown_offering", subject=OFFERING.replace("/global/", "/us/"),
+                    facet=ZDR, request=request)
+    assert "row" in error.detail
+    refused(data, "unknown_offering", subject="nowhere/example/model-1/global/standard",
+            facet=ZDR, request=request)
+    refused(data, "unknown_offering", subject="example-cloud/subscription/pro", facet=ZDR,
+            request=request)
+    assert request.calls == []
+
+
+def test_a_card_facet_on_an_offering_is_refused(data, offerings):
+    request = serve()
+    refused(data, "not_an_offering_facet", subject=OFFERING, facet=FACET, request=request)
+    refused(data, "unknown_facet", subject=OFFERING, facet="offering.no_such_facet",
+            request=request)
+    assert request.calls == []
+
+
+def test_an_offering_facet_not_filed_on_the_offering_is_refused(data, offerings):
+    refused(data, "registry_lookup_failed", subject=OFFERING, facet="offering.price.input",
+            source_id="guide")
+
+
+def test_a_value_not_of_the_facets_type_is_refused(data, offerings):
+    request = serve()
+    refused(data, "value_not_of_facet", subject=OFFERING, facet=RETENTION, request=request)
+    offerings.rows[0]["facts"][0].update(value=None, state="known")
+    offerings.write()
+    refused(data, "value_not_of_facet", subject=OFFERING, facet=ZDR, request=request)
+    offerings.rows[0]["facts"][0].update(value=True, state="not_disclosed")
+    offerings.write()
+    refused(data, "value_not_of_facet", subject=OFFERING, facet=ZDR, request=request)
+    assert request.calls == []
+    offerings.rows[0]["facts"][0].update(value=None, state="not_disclosed")
+    offerings.write()
+    tool.apply(run_offering(data))
+    assert offerings.fact()["state"] == "not_disclosed" and offerings.fact()["value"] is None
+
+
+def test_a_cite_only_offering_page_keeps_no_bytes(data, offerings, firecrawl, tmp_path,
+                                                  capsys):
+    argv = ["--data-dir", str(data.root), "--subject", OFFERING, "--facet", ZDR,
+            "--source", "terms", "--spans", spans(tmp_path), "--write"]
+    assert tool.main(argv, request=serve({URL: SHELL}), render=firecrawl()) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["fetch"] == "rendered"
+    assert offerings.fact()["sources"][0]["snapshot_ref"] == f"sha256:{sha256(PAGE)}"
+    for text in (printed.out, printed.err):
+        assert MARKER not in text and "widget in paid" not in text
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert MARKER.encode() not in path.read_bytes(), path
+    for name, blob in data.files().items():
+        assert b"widget in paid" not in blob, name
+
+
+def test_an_offering_fact_with_a_derivation_or_comment_is_refused(data, offerings):
+    text = offerings.path.read_text()
+    offerings.path.write_text(text.replace(f"  - id: {OFFERING}#{RETENTION}",
+                                           f"  # a note\n  - id: {OFFERING}#{RETENTION}"))
+    refused(data, "card_not_plain", subject=OFFERING, facet=ZDR)
+    offerings.rows[0]["facts"][0]["derivation"] = {"owner_ruling": {"ruled_by": "someone"}}
+    offerings.write()
+    refused(data, "fact_has_derivation", subject=OFFERING, facet=ZDR)
+
+
+def test_an_offering_file_with_yaml_aliases_is_not_edited(data, offerings):
+    text = offerings.path.read_text()
+    assert "region: eu\n" in text
+    offerings.path.write_text(text.replace("region: eu\n", "region: &r eu\n  zone: *r\n"))
+    error = refused(data, "registry_lookup_failed", subject=OFFERING, facet=ZDR)
+    assert "aliases" in error.detail
