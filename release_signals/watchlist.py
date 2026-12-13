@@ -30,7 +30,13 @@ from urllib.parse import urlsplit
 import yaml
 
 from decision.excluded import excluded_publisher, excluded_sources
-from release_signals.contract import SIGNAL_ONLY_HOSTS, WATCH_PREFIX, X_HOSTS
+from release_signals.contract import (
+    SIGNAL_ONLY_HOSTS,
+    WATCH_PREFIX,
+    X_HOSTS,
+    ReleaseSignal,
+    SignalError,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 WATCHLIST = ROOT / "registry" / "grok-bot-accounts.yaml"
@@ -310,6 +316,41 @@ def dispatch(signal, watchlist: Watchlist | None = None) -> Dispatch:
                         "the stated provider is not the account's own lab")
     return Dispatch("grok-bot", "fast", account.lab, account.handle,
                     "an official lab account announcing its own model")
+
+
+def lanes(pending: object, watchlist: Watchlist | None = None) -> dict[str, Lane]:
+    """The lane of every queued signal in a `/v1/signals/pending` body, by signal ID.
+
+    The release-signal matrix runs `fast` signals before `standard` ones, so this is `dispatch`
+    itself, the rule the processor records, and not a guess from the signal ID. A row that does
+    not parse is `standard`: the processor reports it, and the lane never stops a signal. An ID
+    that appears twice is `fast` only if every row of it is. Re-checks keep their own slots and
+    are not here. A body that is not the queue's shape is refused.
+    """
+    if not isinstance(pending, Mapping):
+        raise WatchlistError("the pending work is not a JSON object")
+    rows = pending.get("signals") or []
+    if not isinstance(rows, list):
+        raise WatchlistError("the pending signals are not a list")
+    if watchlist is None:
+        try:
+            watchlist = load_watchlist()
+        except (OSError, WatchlistError, yaml.YAMLError):
+            watchlist = None  # dispatch's own fallback: every signal is standard
+    found: dict[str, Lane] = {}
+    for row in rows:
+        signal_id = row.get("signal_id") if isinstance(row, Mapping) else None
+        if not isinstance(signal_id, str):
+            continue
+        try:
+            signal = ReleaseSignal.from_queue(row)
+        except SignalError:
+            lane: Lane = "standard"
+        else:
+            lane = "standard" if watchlist is None else dispatch(signal, watchlist).lane
+        found[signal_id] = "fast" if lane == "fast" and found.get(signal_id, "fast") == "fast" \
+            else "standard"
+    return found
 
 
 Fetch = Callable[[str], bytes]

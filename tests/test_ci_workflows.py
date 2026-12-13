@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -1445,58 +1446,134 @@ def test_daily_research_scratch_files_are_the_ones_prepare_data_writer_ignores()
 
 # ── MODEL-697: Grok Bot signals before release watcher discoveries ──────────
 
+LANE_STEP = "Name the lane of each pending signal"
+RELEASE_SIGNALS = REPO_ROOT / ".github" / "private-writers" / "release-signals.yml"
+LANE_RUN = (
+    'python -I -m scripts.release_signal_lanes "$RUNNER_TEMP/pending.json" '
+    '"$RUNNER_TEMP/lanes.json"'
+)
+
+
 def _matrix_ids(tmp_path: Path, name: str, pending: dict, limit: str = "10",
-                run: str = "0") -> list[str]:
+                run: str = "0", lanes: dict[str, str] | None = None) -> list[str]:
     from tests.test_release_signals import _run_pending_matrix
 
     directory = tmp_path / name
     directory.mkdir()
-    parsed = _run_pending_matrix(directory, pending, limit, run)
+    parsed = _run_pending_matrix(directory, pending, limit, run, lanes=lanes)
     work = json.loads(parsed["matrix"])["work"]
     assert parsed["count"] == str(len(work))
     return [item["signal_id"] for item in work]
 
 
-def _grok(index: int) -> dict:
-    return {"signal_id": f"grok-2026121{index % 10}-{index}",
-            "timestamp": f"2026-12-{10 + index:02d}T00:00:00Z"}
+def _run_lane_step(directory: Path, pending: dict) -> dict[str, str]:
+    """The pending job's lane step, as the workflow runs it, on this checkout's engine."""
+    import subprocess
+    import sys
+
+    steps = yaml.safe_load(RELEASE_SIGNALS.read_text(encoding="utf-8"))["jobs"]["pending"]["steps"]
+    step = next(item for item in steps if item.get("name") == LANE_STEP)
+    assert step["run"].strip() == LANE_RUN
+    directory.mkdir()
+    (directory / "pending.json").write_text(json.dumps(pending), encoding="utf-8")
+    # `-I` would import whichever engine is installed; the workflow installs the pinned one.
+    # Here the module runs from this checkout with the same two arguments.
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.release_signal_lanes",
+         str(directory / "pending.json"), str(directory / "lanes.json")],
+        cwd=REPO_ROOT, capture_output=True, text=True,
+        env=os.environ | {"PYTHONPATH": str(REPO_ROOT)},
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads((directory / "lanes.json").read_text(encoding="utf-8"))
 
 
-def _watch(index: int) -> dict:
-    # Older than every Grok Bot signal: age alone would put these first.
-    return {"signal_id": f"watch:acme-news:orbit-{index}",
-            "timestamp": f"2026-11-{1 + index:02d}T00:00:00Z"}
+def _post(signal_id: str, handle: str, provider: str, day: int) -> dict:
+    return {
+        "signal_id": signal_id, "model_name": "Orbit 2", "provider": provider,
+        "first_seen_url": f"https://x.com/{handle}/status/19000000000000000{day:02d}",
+        "timestamp": f"2026-12-{day:02d}T00:00:00Z", "confidence": 0.95,
+    }
 
 
-def test_grok_bot_signals_run_before_older_watcher_discoveries(tmp_path: Path) -> None:
-    grok = [_grok(index) for index in range(3)]
-    watch = [_watch(index) for index in range(8)]
-    recheck = {"day": 1, "due": "2026-12-01", "pr_url": None,
-               "signal": {"signal_id": "grok-r", "timestamp": "2026-11-01T00:00:00Z"}}
-
-    ids = _matrix_ids(tmp_path, "mixed", {"signals": watch + grok, "rechecks": [recheck]})
-
-    assert ids[:3] == [row["signal_id"] for row in grok]
-    assert all(item.startswith("watch:") for item in ids[3:-1])
-    assert ids[-1] == "grok-r", "re-checks keep their reserved slots"
-    assert len(ids) == 10
+def test_the_lane_step_runs_on_the_verified_engine_before_the_matrix() -> None:
+    steps = yaml.safe_load(RELEASE_SIGNALS.read_text(encoding="utf-8"))["jobs"]["pending"]["steps"]
+    names = [step.get("name") for step in steps]
+    install = names.index("Install lane dependencies")
+    lane = names.index(LANE_STEP)
+    matrix = next(index for index, step in enumerate(steps) if step.get("id") == "matrix")
+    assert install < lane < matrix
+    assert names.index("Check out the pinned public engine") < install
+    assert '--slurpfile lanes "$RUNNER_TEMP/lanes.json"' in steps[matrix]["run"]
+    assert 'startswith("watch:")' not in steps[matrix]["run"]
 
 
-def test_the_watcher_keeps_one_slot_while_grok_bot_fills_the_rest(tmp_path: Path) -> None:
-    grok = [_grok(index) for index in range(12)]
-    watch = [_watch(index) for index in range(3)]
+def test_an_unlisted_or_mismatched_grok_bot_signal_waits_behind_fast_lane_signals(
+    tmp_path: Path,
+) -> None:
+    # Codex review: only `dispatch(...).lane == "fast"` earns priority. A Grok Bot post from
+    # an account not on the watchlist, or from a listed account naming another lab, is
+    # standard like a watcher discovery. All three are older, so age alone would run them first.
+    unlisted = _post("grok-20261201-unlisted", "orbit_leaks", "OpenAI", 1)
+    mismatch = _post("grok-20261202-mismatch", "OpenAI", "Anthropic", 2)
+    watch = {**_post("watch:openai-news:orbit-2", "OpenAI", "OpenAI", 3),
+             "first_seen_url": "https://openai.com/index/orbit-2/"}
+    fast = [_post("grok-20261210-openai", "OpenAI", "OpenAI", 10),
+            _post("grok-20261211-anthropic", "AnthropicAI", "Anthropic", 11)]
+    pending = {"signals": [unlisted, mismatch, watch, *fast], "rechecks": []}
+
+    lanes = _run_lane_step(tmp_path / "lanes", pending)
+
+    assert lanes == {
+        "grok-20261210-openai": "fast", "grok-20261211-anthropic": "fast",
+        "grok-20261201-unlisted": "standard", "grok-20261202-mismatch": "standard",
+        "watch:openai-news:orbit-2": "standard",
+    }
+    every = _matrix_ids(tmp_path, "all", pending, lanes=lanes)
+    assert every == ["grok-20261210-openai", "grok-20261211-anthropic",
+                     "grok-20261201-unlisted", "grok-20261202-mismatch",
+                     "watch:openai-news:orbit-2"]
+    # Three signal slots: both fast signals, then one standard slot for the oldest.
+    scarce = _matrix_ids(tmp_path, "scarce", pending, limit="3", lanes=lanes)
+    assert scarce == ["grok-20261210-openai", "grok-20261211-anthropic",
+                      "grok-20261201-unlisted"]
+
+
+def test_the_standard_lane_keeps_one_slot_while_fast_signals_fill_the_rest(
+    tmp_path: Path,
+) -> None:
+    fast = [{"signal_id": f"fast-{index:02d}",
+             "timestamp": f"2026-12-{10 + index:02d}T00:00:00Z"} for index in range(12)]
+    standard = [{"signal_id": f"standard-{index}",
+                 "timestamp": f"2026-11-{1 + index:02d}T00:00:00Z"} for index in range(3)]
+    lanes = {row["signal_id"]: "fast" for row in fast} | {
+        row["signal_id"]: "standard" for row in standard}
 
     for run in ("0", "1", "7"):
-        ids = _matrix_ids(tmp_path, f"run{run}", {"signals": watch + grok, "rechecks": []},
-                          run=run)
+        ids = _matrix_ids(tmp_path, f"run{run}", {"signals": standard + fast, "rechecks": []},
+                          run=run, lanes=lanes)
         assert len(ids) == 10
-        assert [item for item in ids if item.startswith("watch:")] == ids[-1:]
-        assert not ids[0].startswith("watch:")
+        assert [item for item in ids if item.startswith("standard-")] == ids[-1:]
 
 
-def test_with_one_channel_the_selection_is_unchanged(tmp_path: Path) -> None:
-    watch = [_watch(index) for index in range(12)]
+def test_an_id_the_lane_file_does_not_name_is_standard(tmp_path: Path) -> None:
+    # No lane file entry, whatever the ID looks like: age order, as before lanes existed.
+    grok = [{"signal_id": f"grok-2026121{index}-{index}",
+             "timestamp": f"2026-12-{10 + index:02d}T00:00:00Z"} for index in range(3)]
+    watch = [{"signal_id": f"watch:acme-news:orbit-{index}",
+              "timestamp": f"2026-11-{1 + index:02d}T00:00:00Z"} for index in range(3)]
 
-    ids = _matrix_ids(tmp_path, "watch-only", {"signals": watch, "rechecks": []}, run="1")
+    ids = _matrix_ids(tmp_path, "unnamed", {"signals": grok + watch, "rechecks": []})
 
-    assert ids == [row["signal_id"] for row in watch[1:11]]
+    assert ids == [row["signal_id"] for row in watch + grok]
+
+
+@pytest.mark.parametrize("lane", ["standard", "fast"])
+def test_with_one_lane_the_selection_is_unchanged(tmp_path: Path, lane: str) -> None:
+    rows = [{"signal_id": f"s-{index:02d}", "timestamp": f"2026-11-{1 + index:02d}T00:00:00Z"}
+            for index in range(12)]
+
+    ids = _matrix_ids(tmp_path, lane, {"signals": rows, "rechecks": []}, run="1",
+                      lanes={row["signal_id"]: lane for row in rows})
+
+    assert ids == [row["signal_id"] for row in rows[1:11]]

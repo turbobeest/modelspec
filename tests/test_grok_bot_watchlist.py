@@ -30,6 +30,7 @@ from release_signals.watchlist import (
     Watchlist,
     WatchlistError,
     dispatch,
+    lanes,
     links_account,
     load_watchlist,
     on_lab_site,
@@ -39,7 +40,7 @@ from release_signals.watchlist import (
     x_account,
 )
 from scripts import process_release_signals as processor
-from scripts import release_watch
+from scripts import release_signal_lanes, release_watch
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).parent / "fixtures" / "release_signals"
@@ -302,6 +303,86 @@ def test_an_unreadable_registry_routes_to_the_standard_lane(
     lane = dispatch(_signal())
 
     assert (lane.lane, lane.account) == ("standard", None)
+
+
+def _row(signal_id: str, url: str = POST, provider: str = "OpenAI") -> dict:
+    return _signal(url=url, provider=provider, signal_id=signal_id).to_dict()
+
+
+def test_lanes_are_dispatch_for_every_queued_signal() -> None:
+    pending = {"signals": [
+        _row("grok-1"),
+        _row("grok-2", provider="Anthropic"),
+        _row("grok-3", url="https://x.com/someone/status/1900000000000000001"),
+        _row("watch:openai-news:orbit-2", url="https://openai.com/index/orbit-2/"),
+    ], "rechecks": [{"day": 1, "signal": _row("grok-r")}]}
+
+    assert lanes(pending) == {"grok-1": "fast", "grok-2": "standard", "grok-3": "standard",
+                              "watch:openai-news:orbit-2": "standard"}
+
+
+def test_an_id_queued_twice_is_fast_only_if_every_row_is() -> None:
+    pending = {"signals": [_row("grok-1"), _row("grok-1", provider="Anthropic"), _row("grok-2"),
+                           _row("grok-2")]}
+
+    assert lanes(pending) == {"grok-1": "standard", "grok-2": "fast"}
+
+
+def test_a_row_that_does_not_parse_is_standard_and_one_without_an_id_is_skipped() -> None:
+    broken = {**_row("grok-1"), "confidence": "high"}
+    pending = {"signals": [broken, {"provider": "OpenAI"}, "grok-2", _row("grok-3")]}
+
+    assert lanes(pending) == {"grok-1": "standard", "grok-3": "fast"}
+
+
+def test_an_unreadable_registry_makes_every_lane_standard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from release_signals import watchlist
+
+    def unreadable():
+        raise OSError("gone")
+
+    monkeypatch.setattr(watchlist, "load_watchlist", unreadable)
+
+    assert lanes({"signals": [_row("grok-1")]}) == {"grok-1": "standard"}
+
+
+@pytest.mark.parametrize("body", [[], "signals", None, {"signals": {"grok-1": {}}}])
+def test_a_body_that_is_not_the_queue_shape_is_refused(body) -> None:
+    with pytest.raises(WatchlistError):
+        lanes(body)
+
+
+@pytest.mark.parametrize("body", ["{", '{"signals": {"x": 1}}', '["private-fixture-content"]'])
+def test_the_lane_script_refuses_a_malformed_body_without_echoing_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], body: str,
+) -> None:
+    (tmp_path / "pending.json").write_text(body, encoding="utf-8")
+
+    status = release_signal_lanes.main([str(tmp_path / "pending.json"),
+                                        str(tmp_path / "lanes.json")])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert not (tmp_path / "lanes.json").exists()
+    assert "private-fixture-content" not in captured.out + captured.err
+    assert captured.err.startswith("the pending work is malformed")
+
+
+def test_the_lane_script_writes_the_lanes_and_prints_only_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    pending = {"signals": [_row("grok-1"), _row("grok-2", provider="Anthropic")]}
+    (tmp_path / "pending.json").write_text(json.dumps(pending), encoding="utf-8")
+
+    status = release_signal_lanes.main([str(tmp_path / "pending.json"),
+                                        str(tmp_path / "lanes.json")])
+
+    assert status == 0
+    assert json.loads((tmp_path / "lanes.json").read_text()) == {"grok-1": "fast",
+                                                                 "grok-2": "standard"}
+    assert capsys.readouterr().out == "1 fast, 1 standard\n"
 
 
 @pytest.mark.parametrize("signal", [

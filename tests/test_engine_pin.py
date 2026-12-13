@@ -34,7 +34,8 @@ NAMES = (
 )
 ENGINE_JOBS = {
     "recall-private": 1,
-    "release-signals": 1,
+    # MODEL-697: the pending job names each signal's lane with the engine; process drafts.
+    "release-signals": 2,
     "price-reread": 3,
     "leaderboard-refresh": 1,
     "daily-research": 1,
@@ -716,7 +717,7 @@ def test_a_pull_request_cannot_move_the_pin_backwards(
 
 
 def _descend_step() -> dict:
-    steps = _engine_job(_document("release-signals"))["steps"]
+    steps = _document("release-signals")["jobs"]["process"]["steps"]
     return steps[_index(steps, lambda step: step.get("name") == DESCEND)]
 
 
@@ -746,7 +747,7 @@ def test_the_descent_check_runs_only_on_the_release_signals_process_job() -> Non
 
 
 def test_release_signals_process_pushes_without_persisted_credentials() -> None:
-    job = _engine_job(_document("release-signals"))
+    job = _document("release-signals")["jobs"]["process"]
     checkout = next(
         step
         for step in job["steps"]

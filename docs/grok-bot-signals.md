@@ -87,10 +87,13 @@ account's own lab is the `fast` lane; any other post, and every release watcher
 discovery, is the `standard` lane. The watcher report and the processor result
 carry the lane under `dispatch`, with the registry's handle and lab and never
 the post URL, and so does the result of a signal attached to an open card pull
-request. The release-signal workflow gives Grok Bot signals their matrix slots
-before release watcher discoveries, keeping one slot for the watcher while it
-has work. The lane routes work only: it decides no fact, and the post is
-still a trigger, not evidence (A6). The Worker also refuses an acknowledgement
+request. The release-signal workflow names each pending signal's lane with the
+same `dispatch`, on the verified engine, before it builds the work matrix
+(`scripts/release_signal_lanes.py`). Fast-lane signals take their matrix slots
+before standard ones: a post from an unlisted account, a listed account naming
+another lab, and a release watcher discovery all wait in the standard lane,
+which keeps one slot while it has work. The lane routes work only: it decides
+no fact, and the post is still a trigger, not evidence (A6). The Worker also refuses an acknowledgement
 whose `pr_url` is an X URL.
 
 Run the watch every 10 minutes. Keep Grok Bot's existing budget. Give the bot
