@@ -304,16 +304,18 @@ def _sentences(paragraph: str) -> list[str]:
     return found
 
 
-def test_a_long_region_value_is_clipped_on_code_points(service, snapshot):
-    """MCP default fields project a bounded summary. A region value full of
-    ". " already shortened with "…" must not split a code point."""
+def test_a_long_set_value_is_clipped_on_code_points(service, snapshot):
+    """MCP default fields project a bounded summary. A set value full of
+    ". " already shortened with "…" must not split a code point. An open list
+    holds it: a region value must be a region name or a country code
+    (MODEL-659)."""
     import json
 
     value = ". ".join(["x" * 38] * 13)
     payload = mcp_default_request({
         "spec_version": 1,
         "optimize": {"min": "offering.cost_per_task"},
-        "where": [f"offering.region in {{{json.dumps(value)}}}"],
+        "where": [f"model.languages in {{{json.dumps(value)}}}"],
     })
     assert payload["fields"] == list(DEFAULT_FIELDS)
     status, body = service.decide(payload, snapshot)

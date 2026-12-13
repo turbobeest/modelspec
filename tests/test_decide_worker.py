@@ -867,6 +867,61 @@ def test_real_decide_body_is_identical_cold_and_warm(entry, monkeypatch, snapsho
     assert 'isolate;desc="warm"' in warm.headers["Server-Timing"]
 
 
+def _cold_worker(entry, monkeypatch, snapshot_bytes, name):  # noqa: F811
+    bundle = SimpleNamespace(read=lambda path: snapshot_bytes
+                             if path == "/api/decision/snapshot.json.gz" else None)
+    monkeypatch.setitem(sys.modules, "bundled_data", bundle)
+    spec = importlib.util.spec_from_file_location(name, entry.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    worker = module.Default()
+    worker.env = _entry_env(MODELSPEC_SNAPSHOT_KEY=KEY.decode(), X402_ENABLED="false")
+    return worker
+
+
+def _region_payload(condition: str) -> dict:
+    return _payload("none") | {"where": ["model.max_output_tokens >= 8000", condition]}
+
+
+def test_worker_region_membership_ranks_what_equality_ranks(
+    entry, monkeypatch, snapshot_bytes,  # noqa: F811
+):
+    """MODEL-659: the offering's region name is `global`; `in {global}` ranks it."""
+    worker = _cold_worker(entry, monkeypatch, snapshot_bytes, "region_member_entry")
+    bodies = {}
+    for condition in ("offering.region in {global}", "offering.region = global",
+                      "offering.region not in {global}", "offering.region != global"):
+        response = asyncio.run(worker.fetch(_Req("/v1/decide", _region_payload(condition))))
+        assert response.status == 200, response.body
+        body = response.json()
+        bodies[condition] = (body["status"],
+                             [row["offering"]["model"] for row in body["results"]])
+    assert bodies["offering.region in {global}"] == bodies["offering.region = global"]
+    assert bodies["offering.region in {global}"][1] == ["lab/b"]
+    assert bodies["offering.region not in {global}"] == bodies["offering.region != global"]
+    assert bodies["offering.region not in {global}"] == ("no_feasible", [])
+
+
+@pytest.mark.parametrize("value", ["us", "USA", "Singapore"])
+def test_worker_refuses_a_region_value_the_vocabulary_does_not_know(
+    entry, monkeypatch, snapshot_bytes, value,  # noqa: F811
+):
+    worker = _cold_worker(entry, monkeypatch, snapshot_bytes, "region_refusal_entry")
+    condition = f"offering.region in {{{value}}}"
+    response = asyncio.run(worker.fetch(_Req("/v1/decide", _region_payload(condition))))
+    assert response.status == 400, response.body
+    error = response.json()["error"]
+    assert error["code"] == "invalid_spec"
+    [issue] = error["issues"]
+    assert issue["field"] == "offering.region"
+    assert issue["path"] == "where[1]"
+    assert issue["value"] == value
+    assert issue["value_type"] == "set"
+    assert "allowed_values" not in issue
+    assert issue["next"].endswith("?section=facets&id=offering.region")
+    assert repr(value) in issue["reason"]
+
+
 @pytest.mark.parametrize("key", [None, "", b"", "wrong-key"])
 def test_prepared_bundle_still_requires_runtime_authentication(service, snapshot_bytes, key):
     prepared = load_snapshot_bytes(snapshot_bytes, key=None, public_keys={})

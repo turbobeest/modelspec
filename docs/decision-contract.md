@@ -122,7 +122,9 @@ model ID is `lab/model`. A harness ID is `name@major.minor`
 **Values.** Every value a condition or preference names must fit its facet
 (MODEL-318). An enum or set value must be one of the facet's registered values,
 unless the list is open, such as ISO 3166 codes; `offering.provider` also
-takes a registered vendor, the owner of a subscription plan. A boolean takes `true` or
+takes a registered vendor, the owner of a subscription plan. `offering.region`
+takes a region name the vocabulary lists, such as `global` or `singapore`, or
+an ISO 3166-1 alpha-2 code, such as `SG`, spelled in that case (MODEL-659). A boolean takes `true` or
 `false`, a number facet takes a number (or `unbounded` or `not_offered` where
 the facet admits it), and a date facet takes an ISO date. Anything else is
 refused with `invalid_spec`. The issue names the `field`, the `value` sent, the
@@ -260,6 +262,13 @@ not(licence.commercial_use = prohibited)
   not `in {US}` alone: `{US, CN}` overlaps `{US}` and passes. That policy
   also needs `not in` for every other country it refuses. This note does not
   change how `in` and `not in` are evaluated.
+- **Regions:** on `offering.region`, a region name in `in {…}` or
+  `not in {…}` compares the offering's region name, exactly as `=` and `!=`
+  do: `in {singapore}` passes what `= singapore` passes. A country code asks
+  which countries the offering's region name guarantees: `in {SG}` passes a
+  `singapore` offering. A name that guarantees no country, such as `global`,
+  is unknown against a code, never a pass or a fail. `=` and `!=` always
+  compare the name (MODEL-659).
 - **Existence:** `known(facet)` passes when the value is known. It is never
   unknown itself, so it takes no unknown policy.
 - **Relative:** `facet op model(<model ID>)` compares against another model's
@@ -2338,6 +2347,20 @@ that used to be accepted is a major change; accepting more is not.
   that `local[].runtime`, `local[].hardware` and `harnesses` are recorded
   with the profile and do not constrain a decision. See
   [The inventory profile](#the-inventory-profile).
+- **MODEL-659, under 3.0 without a version change:** On `offering.region`, a
+  region name in `in {…}` or `not in {…}` compares the offering's region
+  name, as `=` and `!=` do. Before, it was read as a country code and matched
+  no offering, so `in {singapore}` answered `no_feasible` while
+  `= singapore` ranked the Singapore offering. A country code still asks which
+  countries the name guarantees, and `=` and `!=` are unchanged. A region
+  value that is neither a name the vocabulary lists nor an ISO 3166-1
+  alpha-2 code, such as `us`, `USA` or `Singapore`, is refused with
+  `invalid_spec` and the MODEL-318 issue keys (`value`, `value_type` and
+  `next`; no `allowed_values`, because the code list is open). Its `reason`
+  names the spelling that differs only in case, when there is one. This closes
+  the offering identity gap that the MODEL-318 exception named for a
+  follow-up; the error-code enum, the issue keys and successful responses keep
+  their ranges.
 - **MODEL-657, under 3.0 without a version change:** an inventory profile's
   `budget` and `offerings` (with `local`) now constrain the decision; they
   were accepted and not read. The budget is the condition
