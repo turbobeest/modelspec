@@ -472,6 +472,12 @@ def _not_collected(decision: Decision, spec: Spec | None, limits: dict[str, int]
     return [_NOT_COLLECTED.format(facets=_bounded(names, limits["missing"]))]
 
 
+def not_collected_sentence(decision: Decision, spec: Spec | None = None) -> str:
+    """MODEL-633: the data_not_collected sentence, or empty. For with_estate,
+    whose own probe decision carries the warning and the facets."""
+    return " ".join(_not_collected(decision, spec, {"missing": 12}))
+
+
 def _qualify_sentence(count: int) -> str:
     if count == 1:
         return (

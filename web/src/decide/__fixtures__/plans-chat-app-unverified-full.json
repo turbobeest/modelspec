@@ -186,9 +186,12 @@
     "gap": {
       "same_answer": true,
       "unreachable_models": [],
-      "summary": "What you hold reaches no model that qualifies. Unrestricted, the best is none."
+      "summary": "What you hold reaches no model that qualifies. Unrestricted, the best is none. ModelSpec has no data yet that settles offering.subscription.models_covered for the candidates that could qualify, so it cannot evaluate that requirement and does not guess."
     },
-    "gain": []
+    "gain": [],
+    "warnings": [
+      "data_not_collected"
+    ]
   },
   "feedback": {
     "endpoint": "https://api.modelspec.dev/v1/feedback",

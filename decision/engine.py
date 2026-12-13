@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
-from math import inf, isfinite, sqrt
+from math import inf, isfinite, ldexp, sqrt
 
 from decision import bands as bands_module
 from decision import estate as estate_module
@@ -448,8 +448,12 @@ def _answer(rows: list[OptimisedResult], banded, snapshot, cost=_candidate_cost)
     )
 
 
-def _score_distribution(row: OptimisedResult):
-    """The weighted score posterior, with exact facets contributing zero variance."""
+def _score_distribution(row: OptimisedResult, shift: int = 0):
+    """The weighted score posterior, with exact facets contributing zero variance.
+
+    Its value, interval and spread are the score's divided by ``2**shift``
+    (``bands.spread_shift``), which leaves every probability unchanged.
+    """
     if row.score is None or row.score_interval is None:
         return None
     variance = 0.0
@@ -466,15 +470,16 @@ def _score_distribution(row: OptimisedResult):
             low, high = normalisation.minimum, normalisation.maximum
             span = None if low is None or high is None else high - low
         if span is not None and span >= SPAN_EPSILON:
-            variance += (contribution.weight * estimate.sd / span) ** 2
+            weight = bands_module.scaled_weight(row, contribution.weight, shift)
+            variance += (weight * estimate.sd / span) ** 2
     if not has_capability:
         return None
     from decision.capability import CapabilityEstimate
 
     return CapabilityEstimate(
-        row.score,
-        row.score_interval[0],
-        row.score_interval[1],
+        ldexp(row.score, -shift),
+        ldexp(row.score_interval[0], -shift),
+        ldexp(row.score_interval[1], -shift),
         sqrt(variance),
     )
 
@@ -734,7 +739,7 @@ def decide(
     unrestricted = estate_module.Ran(
         decision, capture["models"], capture["rows"], capture["computed"])
     decision.with_estate = estate_module.with_estate(
-        spec.estate, snapshot, unrestricted, run, spec.limit, spec.access, catalogue)
+        spec.estate, snapshot, unrestricted, run, spec.limit, spec.access, catalogue, spec)
     reading_inputs = capture["reading_inputs"]
     if spec.estate.devices and (spec.access is None or spec.access.kind == "own_hardware"):
         reading_inputs["hardware_fit"] = True
@@ -846,11 +851,13 @@ def _decide(
     banded = None
     blend = []
     scalar = spec.optimize.lexicographic is None and spec.optimize.pareto is None
+    # Scaled to stay finite; zero for ordinary weights (MODEL-661).
+    spread_shift = bands_module.spread_shift(representative_rows)
     if scalar:
         from decision.capability import deterministic_probabilities, unrounded_probabilities
 
         for row in representative_rows:
-            distribution = _score_distribution(row)
+            distribution = _score_distribution(row, spread_shift)
             if distribution is not None:
                 model_estimates[snapshot.model_of(row.candidate_id)] = distribution
         probabilities = deterministic_probabilities(model_estimates)
@@ -864,9 +871,10 @@ def _decide(
             representative_rows,
             {
                 snapshot.model_of(row.candidate_id): bands_module.Distribution(
-                    row.score,
+                    row.score if row.score is None else ldexp(row.score, -spread_shift),
                     sqrt(getattr(model_estimates.get(snapshot.model_of(row.candidate_id)),
-                                 "sd", 0.0) ** 2 + bands_module.published_variance(row)),
+                                 "sd", 0.0) ** 2
+                         + bands_module.published_variance(row, spread_shift)),
                 )
                 for row in representative_rows
             },

@@ -31,8 +31,49 @@ PROVIDER_REGIONS: dict[str, frozenset[str] | None] = {
 }
 
 
+#: The 249 officially assigned ISO 3166-1 alpha-2 codes (ISO 3166-1:2020 and its
+#: Maintenance Agency newsletters). Reserved codes (``EU``, ``UK``, ``EL``), user-assigned
+#: codes (``AA``, ``ZZ``, ``X*``) and withdrawn codes are not countries (MODEL-663).
+ISO_3166_1_ALPHA_2: frozenset[str] = frozenset("""
+    AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ
+    BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ
+    CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ
+    DE DJ DK DM DO DZ
+    EC EE EG EH ER ES ET
+    FI FJ FK FM FO FR
+    GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY
+    HK HM HN HR HT HU
+    ID IE IL IM IN IO IQ IR IS IT
+    JE JM JO JP
+    KE KG KH KI KM KN KP KR KW KY KZ
+    LA LB LC LI LK LR LS LT LU LV LY
+    MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ
+    NA NC NE NF NG NI NL NO NP NR NU NZ
+    OM
+    PA PE PF PG PH PK PL PM PN PR PS PT PW PY
+    QA
+    RE RO RS RU RW
+    SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ
+    TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ
+    UA UG UM US UY UZ
+    VA VC VE VG VI VN VU
+    WF WS
+    YE YT
+    ZA ZM ZW
+""".split())
+
+#: A reserved code a client may mean, and the assigned code for that country.
+_RESERVED_HINTS = {"UK": "GB"}
+
+
 def is_alpha2(value: str) -> bool:
+    """The two-capital-letter shape the offering region path accepts (MODEL-659)."""
     return _ALPHA2.fullmatch(value) is not None
+
+
+def is_country_code(value: str) -> bool:
+    """An officially assigned ISO 3166-1 alpha-2 code (MODEL-663)."""
+    return value in ISO_3166_1_ALPHA_2
 
 
 def accepted_identity_region(region: str) -> bool:
@@ -48,6 +89,16 @@ def unknown_region_reason(value: str, facet_id: str = "offering.region") -> str:
     hint = next((name for name in sorted(PROVIDER_REGIONS) if name.casefold() == folded), None)
     if hint is None and is_alpha2(value.upper()):
         hint = value.upper()
+    return reason if hint is None else f"{reason}; did you mean {hint!r}?"
+
+
+def unknown_country_reason(value: str, facet_id: str) -> str:
+    """Why a condition value is not an assigned ISO 3166-1 alpha-2 code (MODEL-663),
+    with the code it differs from only in case, or the assigned code a reserved one
+    stands for (``UK`` for ``GB``), when there is one."""
+    reason = f"{value!r} is not an ISO 3166-1 alpha-2 code of {facet_id}"
+    upper = value.upper()
+    hint = upper if is_country_code(upper) else _RESERVED_HINTS.get(upper)
     return reason if hint is None else f"{reason}; did you mean {hint!r}?"
 
 

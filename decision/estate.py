@@ -45,6 +45,7 @@ from decision.contract import (
     EstateMark,
     EstateResult,
     GainItem,
+    NOT_COLLECTED_WARNING,
     Issue,
     PlanExclusion,
     SpecError,
@@ -367,6 +368,7 @@ def with_estate(
     limit: int,
     access: Access | None = None,
     catalogue: Catalogue | None = None,
+    spec: Any = None,
 ) -> WithEstate:
     """The reply's ``with_estate`` block."""
     catalogue = catalogue or Catalogue(snapshot)
@@ -401,6 +403,7 @@ def with_estate(
         plan = catalogue.plans[plan_id]
         gap.summary += f" {plan.name} ({plan_id}) is closed to new buyers; your existing subscription remains usable."
     gain = _gain(catalogue, estate, (providers, plans, devices), current, ran, run, access)
+    # MODEL-633: the estate's own probe names what is unrecorded for the rows it reaches.
     warnings = [warning for warning in decision.warnings if warning == CITE_ONLY_WARNING]
     cited = getattr(snapshot, "cited_facts", None)
     if (CITE_ONLY_WARNING not in warnings and cited is not None
@@ -412,6 +415,14 @@ def with_estate(
         for plan_id in plans
     ):
         warnings.append(PLAN_EXCLUDES_OWN_SOFTWARE)
+    if NOT_COLLECTED_WARNING in decision.warnings:
+        from decision.summary import not_collected_sentence
+
+        # The warning never depends on whether a sentence can be rendered.
+        warnings.append(NOT_COLLECTED_WARNING)
+        sentence = not_collected_sentence(decision, spec)
+        if sentence:
+            gap.summary += f" {sentence}"
     return WithEstate(
         status=decision.status, answer=decision.answer, results=results,
         may_qualify=decision.may_qualify, truncated=decision.truncated, gap=gap, gain=gain,
