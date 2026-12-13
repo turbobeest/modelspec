@@ -15,7 +15,8 @@ when the stored id is absent (``fact_id_missing``), is not the location id
 ``<offering id>#<facet>`` with the offering as stored subject (``fact_id_not_location``), or
 is carried by another offering fact in any offering file (``fact_id_reused``); and when its
 filed value is not one of the facet's (``value_not_of_facet``: a ``known`` fact needs a value
-of the facet's type, any other state none). The value still never changes; a scope comment stays the writer's to add.
+of the facet's type, any other state none). The value still never changes; a scope comment
+stays the writer's to add.
 
 Handoff rule 14 files a fact whose only stating page is on a cite-only host as a cited fact,
 with the page and the time it was read, and no machine verification. A fact cited from a
