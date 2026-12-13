@@ -368,6 +368,7 @@ def with_estate(
     limit: int,
     access: Access | None = None,
     catalogue: Catalogue | None = None,
+    spec: Any = None,
 ) -> WithEstate:
     """The reply's ``with_estate`` block."""
     catalogue = catalogue or Catalogue(snapshot)
@@ -417,9 +418,10 @@ def with_estate(
     if NOT_COLLECTED_WARNING in decision.warnings:
         from decision.summary import not_collected_sentence
 
-        sentence = not_collected_sentence(decision)
+        # The warning never depends on whether a sentence can be rendered.
+        warnings.append(NOT_COLLECTED_WARNING)
+        sentence = not_collected_sentence(decision, spec)
         if sentence:
-            warnings.append(NOT_COLLECTED_WARNING)
             gap.summary += f" {sentence}"
     return WithEstate(
         status=decision.status, answer=decision.answer, results=results,
