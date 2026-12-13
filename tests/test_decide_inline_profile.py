@@ -403,3 +403,27 @@ def test_runtime_hardware_and_harnesses_do_not_change_the_answer(snapshot) -> No
     assert with_fields.relax == without.relax
     assert ([(s.condition, s.before, s.after) for s in with_fields.eliminated.funnel]
             == [(s.condition, s.before, s.after) for s in without.eliminated.funnel])
+
+
+# ── an inventory under an access reach (MODEL-662) ───────────────────────────
+
+
+def _with_access(payload: dict, access: str) -> dict:
+    return {**payload, "access": access}
+
+
+def test_an_inventory_with_no_snapshot_row_is_named_under_an_access_reach(snapshot) -> None:
+    decision = _decide(snapshot, _with_access(_payload(
+        profile={"offerings": [{"model": "lab/zz", "provider": "nobody"}]}), "own_hardware"))
+    assert decision.status == "no_feasible"
+    assert decision.relax == [NO_INVENTORY_RELAX]
+
+
+def test_an_inventory_the_access_reach_excludes_is_not_named(snapshot) -> None:
+    # own_hardware reaches self-hosted rows only, so it excludes this offering:
+    # the reach, not the inventory, emptied the lineup.
+    decision = _decide(snapshot, _with_access(_payload(
+        profile={"offerings": [{"model": "lab/a", "provider": "fireworks-ai"}]}), "own_hardware"))
+    assert decision.status == "no_feasible"
+    assert not decision.results
+    assert NO_INVENTORY_RELAX not in decision.relax
