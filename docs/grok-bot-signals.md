@@ -72,7 +72,9 @@ the ModelSpec release-signal v1 schema.
 
 The configured account list is `registry/grok-bot-accounts.yaml` (MODEL-697).
 It names each catalogue lab's own X accounts and, for each, the page the lab
-publishes that links it. `release_signals/watchlist.py` refuses a list that
+publishes that links it. That page must be on one of the lab's own domains, or
+under its own GitHub or Hugging Face organisation, as `LAB_SITES` in
+`release_signals/watchlist.py` lists them. `release_signals/watchlist.py` refuses a list that
 names a reporter, leaker, aggregator, leaderboard, platform, product bot,
 person or excluded publisher, or a lab the release watcher does not name, and
 `tests/test_grok_bot_watchlist.py` runs that check on every pull request.
@@ -84,7 +86,10 @@ Each queued signal gets a lane. A post from a listed account that names that
 account's own lab is the `fast` lane; any other post, and every release watcher
 discovery, is the `standard` lane. The watcher report and the processor result
 carry the lane under `dispatch`, with the registry's handle and lab and never
-the post URL. The lane routes work only: it decides no fact, and the post is
+the post URL, and so does the result of a signal attached to an open card pull
+request. The release-signal workflow gives Grok Bot signals their matrix slots
+before release watcher discoveries, keeping one slot for the watcher while it
+has work. The lane routes work only: it decides no fact, and the post is
 still a trigger, not evidence (A6). The Worker also refuses an acknowledgement
 whose `pr_url` is an X URL.
 
@@ -158,14 +163,20 @@ is not paid for again in the same run. The release-signal workflow passes no
 cap today, so it spends nothing; turning it on is a separate decision.
 
 Excluded publishers and X are refused before any read, and a rendered page that
-lands on one is refused too. When the Finder keeps a copy it goes through
-`CopyStore`, which keeps only a citation for a cite-only host (S7). The draft
+passes through one is refused too. Every hop of a rendered page's redirect chain
+must be a host the terms register classes, or the rendered page is not used.
+When the Finder keeps a copy it passes the whole redirect chain to `CopyStore`,
+which keeps only a citation when any hop is a cite-only host (S7). The draft
 keeps no page text.
 
 The gate admits a lab's day-0 benchmark claim only through
 `admit_day0_scores`. The claim's source must be an allowed page on the lab's
-own host that the Finder read in this run, the page must name the benchmark and
-print the score, and the benchmark must not be excluded. An admitted claim
+own host that the Finder read in this run, and the benchmark must not be
+excluded. The page must give the benchmark that score and no other. A score
+counts for a benchmark only when it is the nearest number before or after the
+benchmark's name, in the same sentence of the same line (a table row's cells
+share a line) and within 80 characters. Shot counts, `pass@k` and the model's
+own name are not scores. An admitted claim
 becomes a `benchmarks.evidence` row with `source_kind: provider_self_report`,
 `date_type: published`, and a `limitations` note that marks it provisional
 until the +1, +7 and +30 day re-checks. The card is validated through

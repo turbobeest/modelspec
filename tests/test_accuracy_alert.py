@@ -745,7 +745,7 @@ _PRIVATE_JOB_TAILS = {
     ('rank-api.yml', 'deploy-staging'): (
         (
             ('env_sha256', '8976983088cce184bbb41ffd3cadb8edcf7da41809ac8ac6eb9f1368558779a0'),
-            ('if_sha256', 'a36c564c97d8e5767258ee1d2d62c2d1870cf789e3b747a8fdc21c211c1548da'),
+            ('if_sha256', '2c93df9fac698281a1bfa9519a7d469d81d982d290722fc831a5e617a087355d'),
             ('name', 'Read the private data'),
             ('run_sha256', 'eeb9d387bdf89a7bcaedb2ea273dc18dba85579b9f6628d17a66fba3ba5f6140'),
         ),
@@ -790,7 +790,7 @@ _PRIVATE_JOB_TAILS = {
     ('rank-api.yml', 'deploy'): (
         (
             ('env_sha256', '8976983088cce184bbb41ffd3cadb8edcf7da41809ac8ac6eb9f1368558779a0'),
-            ('if_sha256', 'a36c564c97d8e5767258ee1d2d62c2d1870cf789e3b747a8fdc21c211c1548da'),
+            ('if_sha256', '2c93df9fac698281a1bfa9519a7d469d81d982d290722fc831a5e617a087355d'),
             ('name', 'Read the private data'),
             ('run_sha256', 'eeb9d387bdf89a7bcaedb2ea273dc18dba85579b9f6628d17a66fba3ba5f6140'),
         ),
@@ -1261,9 +1261,9 @@ _SURROUNDING_PINS = {
     ("data-lag.yml", "lag"):
         "7db49425242445ef12b118583fcc8a6be0a448eadcf1e8ef1088dc42ff6f9fff",
     ("rank-api.yml", "deploy-staging"):
-        "afb3c4c094984241beeda52317316c33b5a98be1ad76e66ff604c7e16b0cee78",
+        "8c1fcfbb8cf28c932f8cfedbadccaa2ed701b24e91ec7d9bfb48f1fe347ecbb7",
     ("rank-api.yml", "deploy"):
-        "f809ef878d45b08f8a0960a8faafe24f4565d3cbd94773221e796eba5501339b",
+        "ef98e6c9ca10adb2f1c41d1bfade6131fcdf13b79f169c4e9f50b8fe574a8875",
 }
 _STEP_PINS = {
     ("accuracy-nightly.yml", "accuracy"):
@@ -1271,9 +1271,9 @@ _STEP_PINS = {
     ("data-lag.yml", "lag"):
         "4073d896920e594663d02fadb66fe4e029259f3436f32ab9f2d95602e1c9f835",
     ("rank-api.yml", "deploy-staging"):
-        "de6510f8f6a8324cfd67bfbed3aa0945d49580ce79229dd9438e0ec55f62e733",
+        "6caeca076bed298d879854f639999954610939b1dc3efdee49d15b2a092bcac8",
     ("rank-api.yml", "deploy"):
-        "21ed6149d7c85e5c2d738f169ebdc42971d9947be99c6d99d0da3c9afe28cbdb",
+        "cb9062d8296a706b4c22334c87d23f4a10f94607a4ef34a11dd17b5635857751",
 }
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 _DOCKER_PIN = re.compile(r"^docker://[^@\s]+@sha256:[0-9a-f]{64}$")

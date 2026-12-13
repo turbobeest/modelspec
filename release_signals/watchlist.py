@@ -38,7 +38,42 @@ RELEASE_WATCH = ROOT / "registry" / "release-watch.yaml"
 SCHEMA_VERSION = 1
 #: X's own handle rule: 1 to 15 letters, digits or underscores.
 HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
-TIERS = ("frontier", "open-weight")
+#: Where a lab's `official_page` may be (MODEL-697): the lab's own domains, and its own
+#: organisations on GitHub and Hugging Face. A page anywhere else is refused, so a registry
+#: edit alone cannot vouch for an account with an unrelated site. Every watchlisted lab needs an
+#: entry here, added in this code where review sees it. Each site is one of: a domain whose
+#: home page links the lab's account, or that `scripts.admission_drafter.LAB_HOSTS` names; a
+#: GitHub organisation whose profile names the lab's account; or a Hugging Face organisation
+#: that `registry/release-watch.yaml` registers for the lab (checked by a test). 2026-12-13.
+LAB_SITES: dict[str, tuple[str, ...]] = {
+    "openai": ("openai.com", "huggingface.co/openai"),
+    "anthropic": ("anthropic.com", "claude.com"),
+    "google": ("deepmind.google", "ai.google.dev", "cloud.google.com", "huggingface.co/google"),
+    "xai": ("x.ai", "spacexsi.com", "github.com/xai-org"),
+    "thinkingmachines": ("thinkingmachines.ai",),
+    "reka": ("reka.ai",),
+    "inception": ("inceptionlabs.ai",),
+    "meta": ("llama.com", "ai.meta.com", "ai.developer.meta.com", "huggingface.co/meta-llama"),
+    "mistral": ("mistral.ai", "huggingface.co/mistralai"),
+    "deepseek": ("deepseek.com", "huggingface.co/deepseek-ai"),
+    "Alibaba / Qwen Team": ("github.com/QwenLM", "huggingface.co/Qwen"),
+    "moonshot": ("moonshot.ai", "huggingface.co/moonshotai"),
+    "zhipu": ("github.com/zai-org", "huggingface.co/zai-org"),
+    "minimax": ("minimax.io", "github.com/MiniMax-AI", "huggingface.co/MiniMaxAI"),
+    "stepfun": ("stepfun.ai", "huggingface.co/stepfun-ai"),
+    "xiaomi": ("github.com/XiaomiMiMo", "huggingface.co/XiaomiMiMo"),
+    "cohere": ("cohere.com", "github.com/cohere-ai", "huggingface.co/CohereLabs"),
+    "nvidia": ("nvidia.com", "huggingface.co/nvidia"),
+    "allen-ai": ("allenai.org", "huggingface.co/allenai"),
+    "liquid": ("liquid.ai", "github.com/Liquid4All", "huggingface.co/LiquidAI"),
+    "black-forest-labs": ("bfl.ai", "huggingface.co/black-forest-labs"),
+    "stability": ("stability.ai", "github.com/Stability-AI", "huggingface.co/stabilityai"),
+    "ai21": ("ai21.com", "huggingface.co/ai21labs"),
+    "nous-research": ("nousresearch.com", "github.com/NousResearch"),
+    "upstage": ("upstage.ai", "github.com/UpstageAI"),
+}
+#: Hosts shared by many owners: a page there counts only under the lab's own organisation.
+ORG_HOSTS = frozenset({"github.com", "huggingface.co"})
 #: Accounts that post about model releases but are not a lab announcing its own model:
 #: reporters, leakers, aggregators, leaderboards, platforms, product bots and people.
 #: Casefolded. A handle here is refused wherever it is listed (S1 publishers are refused by
@@ -63,7 +98,6 @@ class WatchlistError(ValueError):
 class Account:
     handle: str
     lab: str
-    tier: str
     official_page: str
     verified: str
 
@@ -71,7 +105,6 @@ class Account:
 @dataclass(frozen=True)
 class Lab:
     lab: str
-    tier: str
     names: tuple[str, ...]
     accounts: tuple[Account, ...]
 
@@ -134,6 +167,22 @@ def _day(value: object, where: str) -> str:
         raise WatchlistError(f"{where} must be a YYYY-MM-DD date") from None
 
 
+def on_lab_site(url: str, lab: str) -> bool:
+    """True when `url` is on one of `lab`'s own domains, or under its own GitHub or Hugging
+    Face organisation (`LAB_SITES`). Organisations compare case-insensitively."""
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").casefold().removeprefix("www.")
+    org = parsed.path.strip("/").split("/", 1)[0].casefold()
+    for site in LAB_SITES.get(lab, ()):
+        domain, _, owner = site.casefold().partition("/")
+        if domain in ORG_HOSTS:
+            if host == domain and owner and org == owner:
+                return True
+        elif host == domain or host.endswith("." + domain):
+            return True
+    return False
+
+
 def _official_page(url: object, where: str) -> str:
     if not isinstance(url, str):
         raise WatchlistError(f"{where}: official_page must be an https URL")
@@ -168,15 +217,15 @@ def parse_watchlist(raw: object, *, providers: Iterable[str]) -> Watchlist:
     handles: set[str] = set()
     names: dict[str, str] = {}
     for index, row in enumerate(raw["labs"] or []):
-        row = _keys(row, {"lab", "tier", "names", "accounts"}, f"labs[{index}]")
+        row = _keys(row, {"lab", "names", "accounts"}, f"labs[{index}]")
         lab = row["lab"]
         if not isinstance(lab, str) or lab not in known:
             raise WatchlistError(
                 f"labs[{index}]: {lab!r} is not a provider registry/release-watch.yaml names")
         if any(existing.lab == lab for existing in labs):
             raise WatchlistError(f"{lab}: listed twice")
-        if row["tier"] not in TIERS:
-            raise WatchlistError(f"{lab}: tier must be one of {list(TIERS)}")
+        if lab not in LAB_SITES:
+            raise WatchlistError(f"{lab}: no lab sites are registered for it in LAB_SITES")
         spelled = row["names"]
         if not isinstance(spelled, list) or not spelled or not all(
                 isinstance(name, str) and name.strip() == name and name for name in spelled):
@@ -199,13 +248,17 @@ def parse_watchlist(raw: object, *, providers: Iterable[str]) -> Watchlist:
             if handle.casefold() in handles:
                 raise WatchlistError(f"{where}: @{handle} is listed twice")
             handles.add(handle.casefold())
+            page = _official_page(entry["official_page"], where)
+            if not on_lab_site(page, lab):
+                raise WatchlistError(
+                    f"{where}: official_page is not on one of {lab}'s own sites (LAB_SITES)")
             accounts.append(Account(
-                handle, lab, row["tier"], _official_page(entry["official_page"], where),
+                handle, lab, page,
                 _day(entry["verified"], f"{where}.verified"),
             ))
         if not accounts:
             raise WatchlistError(f"{lab}: a lab needs at least one account")
-        labs.append(Lab(lab, row["tier"], tuple(spelled), tuple(accounts)))
+        labs.append(Lab(lab, tuple(spelled), tuple(accounts)))
     if not labs:
         raise WatchlistError("the watchlist lists no lab")
     return Watchlist(revision, tuple(labs))

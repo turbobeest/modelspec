@@ -33,8 +33,10 @@ from release_signals.pipeline import (
     FirecrawlBudget,
     admit_day0_scores,
     clear_catalogue_cache,
+    day0_scores,
     draft_signal,
     looks_like_shell,
+    page_lines,
 )
 from schema.card import ModelCard
 from scripts import process_release_signals as processor
@@ -78,10 +80,12 @@ class FakeFirecrawl:
     """The two Firecrawl routes the fetcher calls: the team balance, then one scrape."""
 
     def __init__(self, pages: dict[str, bytes], *, balance: int = 1000,
-                 final: dict[str, str] | None = None) -> None:
+                 final: dict[str, str] | None = None,
+                 chain: dict[str, list[str]] | None = None) -> None:
         self.pages = pages
         self.balance = balance
         self.final = final or {}
+        self.chain = chain or {}
         self.calls: list[tuple[str, str]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -92,9 +96,12 @@ class FakeFirecrawl:
                 "success": True, "data": {"remainingCredits": self.balance}})
         url = json.loads(request.content)["url"]
         self.calls.append(("scrape", url))
+        metadata = {"statusCode": 200, "sourceURL": url, "url": self.final.get(url, url)}
+        if url in self.chain:
+            *middle, last = self.chain[url]
+            metadata.update(url=last, resolved_urls=middle, final_url=last)
         return httpx.Response(200, json={"success": True, "data": {
-            "rawHtml": self.pages[url].decode(),
-            "metadata": {"statusCode": 200, "sourceURL": url, "url": self.final.get(url, url)},
+            "rawHtml": self.pages[url].decode(), "metadata": metadata,
         }})
 
     @property
@@ -433,6 +440,90 @@ def test_a_publicly_listed_cite_only_host_keeps_no_bytes_without_a_register(
     assert b"Acme announces Orbit 2" not in _cache_bytes(tmp_path / "copies")
 
 
+# ── S7 and S8 on every hop of a redirect chain ──────────────────────────────
+
+MIDDLE = "https://mirror.example/orbit-2"
+FINAL = "https://acme.example/news/orbit-2"
+
+
+def _three_hops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, middle_class: str | None,
+                ) -> tuple[Finder, FakeFirecrawl, CopyStore]:
+    classes = {"acme.example": "permits"}
+    if middle_class is not None:
+        classes["mirror.example"] = middle_class
+    _register(tmp_path, monkeypatch, classes)
+    fake = FakeFirecrawl({PAGE: FULL}, chain={PAGE: [MIDDLE, FINAL]})
+    store = CopyStore(tmp_path / "copies")
+    finder = Finder(Plain({PAGE: _html(PAGE, SHELL)}), _budget(3, fake), store=store,
+                    read_date=date(2026, 12, 13))
+    return finder, fake, store
+
+
+def test_a_cite_only_middle_hop_keeps_no_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    finder, fake, store = _three_hops(tmp_path, monkeypatch, "cite-only")
+
+    page = finder(PAGE)
+
+    assert page.body == FULL
+    assert page.url == FINAL
+    assert page.resolved_urls == (PAGE, MIDDLE, FINAL)
+    assert finder.rendered == [PAGE]
+    assert not store.path(finder.retained[PAGE]).exists()
+    assert b"Acme announces Orbit 2" not in _cache_bytes(tmp_path / "copies")
+
+
+def test_the_same_chain_through_a_permitted_middle_hop_keeps_a_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    finder, _fake, store = _three_hops(tmp_path, monkeypatch, "permits")
+
+    finder(PAGE)
+
+    assert store.path(finder.retained[PAGE]).read_bytes() == FULL
+
+
+def test_an_unclassed_middle_hop_refuses_the_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    finder, fake, store = _three_hops(tmp_path, monkeypatch, None)
+
+    page = finder(PAGE)
+
+    assert page.body == SHELL, "the rendered page is not used; the plain read stands"
+    assert fake.scrapes == [PAGE]
+    assert finder.budget.spent == 1, "the credit was reserved before the chain was known"
+    assert finder.rendered == []
+    assert FULL not in _cache_bytes(tmp_path / "copies")
+
+
+def test_a_plain_redirect_chain_reaches_the_store_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _register(tmp_path, monkeypatch, {"acme.example": "permits", "mirror.example": "cite-only"})
+    store = CopyStore(tmp_path / "copies")
+    moved = FetchResult(FINAL, FULL, "text/html", resolved_urls=(PAGE, MIDDLE, FINAL))
+    finder = Finder(Plain({PAGE: moved}), store=store, read_date=date(2026, 12, 13))
+
+    finder(PAGE)
+
+    assert not store.path(finder.retained[PAGE]).exists()
+    assert FULL not in _cache_bytes(tmp_path / "copies")
+
+
+def test_the_processor_read_carries_every_hop(monkeypatch: pytest.MonkeyPatch) -> None:
+    hops = [httpx.Response(302, request=httpx.Request("GET", url)) for url in (PAGE, MIDDLE)]
+    final = httpx.Response(200, content=FULL, headers={"content-type": "text/html"},
+                           request=httpx.Request("GET", FINAL))
+    final.history = hops
+    monkeypatch.setattr(processor, "get_source_response", lambda *_a, **_k: final)
+
+    page = processor._fetch(PAGE)
+
+    assert (page.url, page.resolved_urls) == (FINAL, (PAGE, MIDDLE, FINAL))
+
+
 # ── the day-0 gate ──────────────────────────────────────────────────────────
 
 ANNOUNCEMENT = (
@@ -520,6 +611,75 @@ def test_a_page_that_moved_off_the_lab_host_is_refused() -> None:
                                  lab_hosts=LAB, read_date=READ)
 
     assert admitted.refused == ("gpqa_diamond: the source moved off the lab's own host",)
+
+
+def _text(body: str) -> dict[str, FetchResult]:
+    return {NEWS: FetchResult(NEWS, body.encode(), "text/plain")}
+
+
+def _admit(claims, pages) -> tuple[list[str], tuple[str, ...]]:
+    admitted = admit_day0_scores(claims, model_id="acme/orbit-2", pages=pages,
+                                 lab_hosts=LAB, read_date=READ)
+    return [f"{row.benchmark_id}={row.score}" for row in admitted.rows], admitted.refused
+
+
+@pytest.mark.parametrize("pages", [
+    pytest.param(_text("GPQA 10.0\nSWE-bench 71.5"), id="text-lines"),
+    pytest.param({NEWS: _html(NEWS, b"<p>GPQA 10.0</p><p>SWE-bench 71.5</p>")}, id="paragraphs"),
+    pytest.param({NEWS: _html(NEWS, b"<table><tr><td>GPQA</td><td>10.0</td></tr>"
+                              b"<tr><td>SWE-bench</td><td>71.5</td></tr></table>")}, id="rows"),
+    pytest.param({NEWS: _html(NEWS, b"<ul><li>GPQA <b>10.0</b></li>"
+                              b"<li>SWE-bench <b>71.5</b></li></ul>")}, id="list"),
+    pytest.param(_text("GPQA 10.0. SWE-bench 71.5."), id="sentences"),
+])
+def test_a_score_belongs_only_to_the_benchmark_beside_it(pages) -> None:
+    admitted, refused = _admit(
+        [_claim(benchmark_id="gpqa", score=71.5), _claim(benchmark_id="gpqa", score=10.0),
+         _claim(benchmark_id="swe_bench", score=71.5)], pages)
+
+    assert admitted == ["gpqa=10.0", "swe_bench=71.5"]
+    assert refused == ("gpqa: the page does not state this score",)
+
+
+def test_a_score_in_an_adjacent_cell_counts_and_a_competitor_column_does_not() -> None:
+    table = (b"<table><tr><th>Benchmark</th><th>Orbit 2</th><th>Rival 5</th></tr>"
+             b"<tr><td><div>GPQA Diamond</div></td><td><span>84.2</span></td>"
+             b"<td>80.1</td></tr></table>")
+
+    admitted, refused = _admit([_claim(), _claim(score=80.1)], {NEWS: _html(NEWS, table)})
+
+    assert admitted == ["gpqa_diamond=84.2"]
+    assert refused == ("gpqa_diamond: the page does not state this score",)
+
+
+def test_a_number_beyond_the_window_does_not_count() -> None:
+    line = "GPQA Diamond " + "x" * 81 + " 84.2"
+
+    assert day0_scores(page_lines(_text(line)[NEWS]), "gpqa_diamond") == set()
+    assert day0_scores(page_lines(_text(line.replace("x" * 81, "x" * 70))[NEWS]),
+                       "gpqa_diamond") == {84.2}
+
+
+def test_shot_counts_pass_at_k_and_the_model_name_are_not_scores() -> None:
+    lines = page_lines(_text("Orbit 2 on GPQA Diamond (0-shot, pass@1): 84.2%")[NEWS])
+
+    assert day0_scores(lines, "gpqa_diamond", "acme/orbit-2") == {84.2}
+
+
+def test_a_benchmark_given_two_scores_is_refused() -> None:
+    page = _text("GPQA Diamond 84.2\nOrbit 1 reached 80.0 on GPQA Diamond")
+
+    admitted, refused = _admit([_claim()], page)
+
+    assert admitted == []
+    assert refused == ("gpqa_diamond: the page gives this benchmark more than one score",)
+
+
+def test_the_benchmark_name_must_be_one_mention_not_scattered_words() -> None:
+    page = _text("GPQA results below.\nDiamond tier pricing: 84.2")
+
+    assert _admit([_claim()], page) == (
+        [], ("gpqa_diamond: the page does not state this score",))
 
 
 # ── end to end through draft_signal and ModelCard ───────────────────────────

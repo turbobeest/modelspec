@@ -81,7 +81,17 @@ jobs:
             | (if $left2 > 0 and (($rechecks | length) > $rec0)
                 then [$left2, (($rechecks | length) - $rec0)] | min else 0 end) as $rec_extra
             | ($rec0 + $rec_extra) as $rec_slots
-            | ($signals | take_window($sig_slots; $run))
+            # MODEL-697: Grok Bot signals (posts from lab accounts) take signal slots
+            # before release watcher discoveries ("watch:" ids), and run first. One slot
+            # stays with the watcher while it has work, so neither channel blocks the other.
+            # No apostrophes in this program: it is a single-quoted shell argument.
+            | [$signals[] | select(.signal_id | startswith("watch:") | not)] as $grok
+            | [$signals[] | select(.signal_id | startswith("watch:"))] as $watch
+            | (if ($watch | length) > 0 and $sig_slots > 1 then 1 else 0 end) as $watch_reserve
+            | ([($grok | length), ($sig_slots - $watch_reserve)] | min) as $grok_slots
+            | ([($watch | length), ($sig_slots - $grok_slots)] | min) as $watch_slots
+            | ($grok | take_window($grok_slots; $run))
+              + ($watch | take_window($watch_slots; $run))
               + ($rechecks | take_window($rec_slots; $run))
           ' "$RUNNER_TEMP/pending.json")"
           matrix="$(jq -nc --argjson work "$selected" '{work: $work}')"
@@ -418,6 +428,7 @@ jobs:
           python -I - "$RUNNER_TEMP/pending.json" "$RUNNER_TEMP/result.json" "$model_id" "$pr_url" <<'PY'
           import json, os, sys
           from pathlib import Path
+          from release_signals.watchlist import dispatch
           from scripts.process_release_signals import _select_signal
 
           pending, result_path = map(Path, sys.argv[1:3])
@@ -436,6 +447,8 @@ jobs:
               "recheck_due": recheck.get("due") if recheck else None,
               "pr_url": pr_url,
               "reason": "the model's card pull request is open; this signal is re-checked on it",
+              # MODEL-697: the lane, as the processor reports it; never the post URL (A6).
+              "dispatch": dispatch(signal).to_dict(),
           }
           result_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
           PY

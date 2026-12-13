@@ -23,6 +23,7 @@ from decision.excluded import PUBLISHER_NAMES, REMOVED_HOSTS
 from release_signals.contract import ReleaseSignal
 from release_signals.pipeline import FetchResult, clear_catalogue_cache, draft_signal
 from release_signals.watchlist import (
+    LAB_SITES,
     NOT_LAB_ACCOUNTS,
     RELEASE_WATCH,
     WATCHLIST,
@@ -31,6 +32,7 @@ from release_signals.watchlist import (
     dispatch,
     links_account,
     load_watchlist,
+    on_lab_site,
     parse_watchlist,
     verify,
     watched_providers,
@@ -73,7 +75,14 @@ def test_the_registry_loads_and_names_only_watched_labs() -> None:
     assert watchlist.revision == str(_raw()["revision"])
     assert len(watchlist.accounts) >= 20
     assert {lab.lab for lab in watchlist.labs} <= providers
-    assert {lab.tier for lab in watchlist.labs} == {"frontier", "open-weight"}
+    assert all(on_lab_site(account.official_page, account.lab)
+               for account in watchlist.accounts)
+
+
+def test_the_registry_carries_no_tier() -> None:
+    """No unapproved taxonomy: a lab row is its id, its names and its accounts."""
+    assert all(set(row) == {"lab", "names", "accounts"} for row in _raw()["labs"])
+    assert "tier" not in WATCHLIST.read_text(encoding="utf-8")
 
 
 def test_every_account_is_a_lab_account_with_a_lab_page() -> None:
@@ -117,7 +126,20 @@ MUTATIONS = {
     "unknown lab key": lambda raw: raw["labs"][0].update(rumours=True),
     "unknown account key": lambda raw: _first_account(raw).update(followers=1),
     "unwatched lab": lambda raw: raw["labs"][0].update(lab="not-a-watched-lab"),
-    "bad tier": lambda raw: raw["labs"][0].update(tier="rumour"),
+    "a tier": lambda raw: raw["labs"][0].update(tier="frontier"),
+    "unrelated site": lambda raw: _first_account(raw).update(
+        official_page="https://example.com/openai-fans"),
+    "lookalike domain": lambda raw: _first_account(raw).update(
+        official_page="https://openai.com.example.net/"),
+    "suffix lookalike": lambda raw: _first_account(raw).update(
+        official_page="https://notopenai.com/"),
+    "another lab's site": lambda raw: _first_account(raw).update(
+        official_page="https://www.anthropic.com/"),
+    "someone else's github org": lambda raw: _first_account(raw).update(
+        official_page="https://github.com/openai-fan-club"),
+    "bare github": lambda raw: _first_account(raw).update(official_page="https://github.com/"),
+    "another lab's hugging face org": lambda raw: _first_account(raw).update(
+        official_page="https://huggingface.co/mistralai"),
     "bad handle": lambda raw: _first_account(raw).update(handle="not a handle"),
     "long handle": lambda raw: _first_account(raw).update(handle="a" * 16),
     "reporter": lambda raw: _first_account(raw).update(handle="testingcatalog"),
@@ -156,6 +178,59 @@ def test_a_watchlist_that_breaks_a_rule_is_refused(mutation: str) -> None:
 
 def test_the_unmutated_registry_passes_the_same_parser() -> None:
     assert _parse(_raw()).accounts == load_watchlist().accounts
+
+
+def test_an_unrelated_official_page_is_refused_by_name() -> None:
+    raw = _mutated(lambda raw: _first_account(raw).update(official_page="https://example.com/"))
+
+    with pytest.raises(WatchlistError, match="not on one of openai's own sites"):
+        _parse(raw)
+
+
+def test_a_lab_with_no_registered_sites_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delitem(LAB_SITES, "openai")
+
+    with pytest.raises(WatchlistError, match="no lab sites are registered"):
+        _parse(_raw())
+
+
+@pytest.mark.parametrize(("url", "lab", "expected"), [
+    ("https://openai.com/", "openai", True),
+    ("https://www.openai.com/index", "openai", True),
+    ("https://docs.ai21.com/", "ai21", True),
+    ("https://github.com/xai-org", "xai", True),
+    ("https://github.com/XAI-ORG/grok-1", "xai", True),
+    ("https://huggingface.co/Qwen", "Alibaba / Qwen Team", True),
+    ("https://openai.com.example.net/", "openai", False),
+    ("https://notopenai.com/", "openai", False),
+    ("https://github.com/xai-org-fans", "xai", False),
+    ("https://github.com/", "xai", False),
+    ("https://gist.github.com/xai-org", "xai", False),
+    ("https://huggingface.co/Qwen", "openai", False),
+    ("https://openai.com/", "no-such-lab", False),
+])
+def test_on_lab_site(url: str, lab: str, expected: bool) -> None:
+    assert on_lab_site(url, lab) is expected
+
+
+def test_the_lab_sites_agree_with_the_registries_that_already_name_them() -> None:
+    """Hugging Face orgs are the release watcher's; every first-party host code names is in."""
+    from release_signals.pipeline import registered_huggingface_orgs
+    from scripts.admission_drafter import LAB_HOSTS
+
+    assert {lab.lab for lab in load_watchlist().labs} <= set(LAB_SITES)
+    assert set(LAB_SITES) <= watched_providers()
+    for lab, sites in LAB_SITES.items():
+        orgs = {site.split("/", 1)[1].casefold() for site in sites
+                if site.startswith("huggingface.co/")}
+        assert orgs == set(registered_huggingface_orgs(ROOT, lab)), lab
+        assert set(LAB_HOSTS.get(lab, ())) <= set(sites), lab
+        for site in sites:
+            host, _, org = site.partition("/")
+            assert host not in {"x.com", "twitter.com", "t.co"}
+            assert not any(host == removed or host.endswith("." + removed)
+                           for removed in REMOVED_HOSTS)
+            assert bool(org) == (host in {"github.com", "huggingface.co"}), site
 
 
 # ── reading an X URL for its account, and nothing else ──────────────────────
@@ -307,6 +382,33 @@ def test_the_processor_result_names_the_lane_and_not_the_post(tmp_path: Path) ->
     assert result["dispatch"]["account"] == "OpenAI"
     assert POST not in json.dumps(result)
     assert POST not in result_path.read_text(encoding="utf-8")
+
+
+def test_the_attach_path_names_the_lane_and_not_the_post(tmp_path: Path) -> None:
+    """A signal attached to an open card PR reports its lane, like a processed one."""
+    from tests import test_release_signal_attach as attach
+    from tests.test_release_signals import _write_card
+
+    _write_card(tmp_path / "engine", "openai", "orbit-1", display="Orbit 1", version="orbit-1")
+    attach._pending(tmp_path, {"signals": [_signal().to_dict()], "rechecks": []})
+    card = "models/openai/orbit-2.md"
+
+    done, outputs = attach._attach(
+        tmp_path, signal_id=_signal().signal_id,
+        pages=[[attach._open_pr(title="data: add or identify openai/orbit-2 (MODEL-113)")]],
+        files={9002: [[card]]},
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert outputs == {"pr_url": attach.PR_URL}
+    written = (tmp_path / "result.json").read_text(encoding="utf-8")
+    result = json.loads(written)
+    assert result["status"] == "attached"
+    assert result["dispatch"] == {
+        "channel": "grok-bot", "lane": "fast", "lab": "openai", "account": "OpenAI",
+        "reason": "an official lab account announcing its own model", "trigger_only": True,
+    }
+    assert POST not in written and "x.com" not in written
 
 
 # ── the Worker never stores an X URL as a result ────────────────────────────

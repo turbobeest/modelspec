@@ -11,6 +11,7 @@ normal suite, so the repository never contains a permanently failing test.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -1440,3 +1441,62 @@ def test_daily_research_scratch_files_are_the_ones_prepare_data_writer_ignores()
     assert pr["with"]["add-paths"].split() == ["models/**"], \
         "scratch never reaches the pull request"
     assert "rm -f stale-guides.md" in runs and "rm -f attribution.md" in runs
+
+
+# ── MODEL-697: Grok Bot signals before release watcher discoveries ──────────
+
+def _matrix_ids(tmp_path: Path, name: str, pending: dict, limit: str = "10",
+                run: str = "0") -> list[str]:
+    from tests.test_release_signals import _run_pending_matrix
+
+    directory = tmp_path / name
+    directory.mkdir()
+    parsed = _run_pending_matrix(directory, pending, limit, run)
+    work = json.loads(parsed["matrix"])["work"]
+    assert parsed["count"] == str(len(work))
+    return [item["signal_id"] for item in work]
+
+
+def _grok(index: int) -> dict:
+    return {"signal_id": f"grok-2026121{index % 10}-{index}",
+            "timestamp": f"2026-12-{10 + index:02d}T00:00:00Z"}
+
+
+def _watch(index: int) -> dict:
+    # Older than every Grok Bot signal: age alone would put these first.
+    return {"signal_id": f"watch:acme-news:orbit-{index}",
+            "timestamp": f"2026-11-{1 + index:02d}T00:00:00Z"}
+
+
+def test_grok_bot_signals_run_before_older_watcher_discoveries(tmp_path: Path) -> None:
+    grok = [_grok(index) for index in range(3)]
+    watch = [_watch(index) for index in range(8)]
+    recheck = {"day": 1, "due": "2026-12-01", "pr_url": None,
+               "signal": {"signal_id": "grok-r", "timestamp": "2026-11-01T00:00:00Z"}}
+
+    ids = _matrix_ids(tmp_path, "mixed", {"signals": watch + grok, "rechecks": [recheck]})
+
+    assert ids[:3] == [row["signal_id"] for row in grok]
+    assert all(item.startswith("watch:") for item in ids[3:-1])
+    assert ids[-1] == "grok-r", "re-checks keep their reserved slots"
+    assert len(ids) == 10
+
+
+def test_the_watcher_keeps_one_slot_while_grok_bot_fills_the_rest(tmp_path: Path) -> None:
+    grok = [_grok(index) for index in range(12)]
+    watch = [_watch(index) for index in range(3)]
+
+    for run in ("0", "1", "7"):
+        ids = _matrix_ids(tmp_path, f"run{run}", {"signals": watch + grok, "rechecks": []},
+                          run=run)
+        assert len(ids) == 10
+        assert [item for item in ids if item.startswith("watch:")] == ids[-1:]
+        assert not ids[0].startswith("watch:")
+
+
+def test_with_one_channel_the_selection_is_unchanged(tmp_path: Path) -> None:
+    watch = [_watch(index) for index in range(12)]
+
+    ids = _matrix_ids(tmp_path, "watch-only", {"signals": watch, "rechecks": []}, run="1")
+
+    assert ids == [row["signal_id"] for row in watch[1:11]]

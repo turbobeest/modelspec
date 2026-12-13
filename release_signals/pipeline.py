@@ -88,6 +88,9 @@ class FetchResult:
     url: str
     body: bytes
     content_type: str
+    #: Every URL the read passed through, requested URL first and `url` last, when the reader
+    #: knows them. Empty means no redirect is known. S7 and S8 are checked on every hop.
+    resolved_urls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -809,22 +812,32 @@ class Finder:
         result = self.budget.render(url)
         if result is None or result.outcome != "ok" or not result.body:
             return None
-        origins = tuple(result.resolved_urls) or (url,)
+        from decision.retention import ending_at_final
+
+        # Requested URL first, every hop Firecrawl reports, and the page's final URL last.
+        origins = ending_at_final((url, *result.resolved_urls))
         for origin in origins:
+            # X or an excluded publisher anywhere in the chain is a gate refusal (S1, A6).
             require_allowed_source(origin)
+        if not all(firecrawl_host_allowed(origin) for origin in origins):
+            # A hop the terms register does not class (S8): the rendered page is not used.
+            return None
         self.rendered.append(url)
-        return FetchResult(origins[-1], result.body, result.content_type or "text/html")
+        return FetchResult(origins[-1], result.body, result.content_type or "text/html",
+                           resolved_urls=origins)
 
     def _keep(self, requested: str, page: FetchResult) -> FetchResult:
         self.pages[requested] = page
         if page.url != requested:
             self.pages.setdefault(page.url, page)
         if self.store is not None:
-            moved = (page.url,) if page.url != requested else ()
+            # The whole chain, so a cite-only hop anywhere keeps no bytes (S7).
+            chain = tuple(dict.fromkeys(
+                hop for hop in (*page.resolved_urls, page.url) if hop != requested))
             when = (datetime.combine(self.read_date, time(), tzinfo=UTC)
                     if self.read_date else None)
             self.retained[requested] = self.store.put(
-                page.body, source_url=requested, resolved_urls=moved, retrieved_at=when,
+                page.body, source_url=requested, resolved_urls=chain, retrieved_at=when,
             )
         return page
 
@@ -836,7 +849,13 @@ DAY0_LIMITATION = (
     "provisional: the lab's own day-0 announcement, not an independent reading; "
     "rechecked at +1, +7 and +30 days"
 )
-_NUMBER = re.compile(r"(?<![\w.])\d{1,5}(?:\.\d{1,4})?(?![\w])")
+#: A number on the page: not inside a word, a version or `pass@k`.
+_NUMBER = re.compile(r"(?<![\w.@])\d{1,5}(?:\.\d{1,4})?(?![\w])")
+#: A number this close to a benchmark's name, on the same line and in the same sentence, is
+#: read as that benchmark's score. Nothing farther, and nothing across a line, counts.
+DAY0_WINDOW = 80
+_SHOTS = re.compile(r"\s*-?\s*shots?\b")
+_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
 
 
 @dataclass(frozen=True)
@@ -862,19 +881,65 @@ def _on_lab_host(url: str, lab_hosts: frozenset[str]) -> bool:
     return any(host == lab or host.endswith("." + lab) for lab in lab_hosts)
 
 
-def _folded(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text).casefold()
-    return re.sub(r"[^a-z0-9.]+", " ", text)
+def page_lines(page: FetchResult) -> list[str]:
+    """The page as a reader sees it, one line per block or table row. Read in memory only.
+
+    The cells of a table row share a line, so a benchmark and its score in adjacent cells
+    stay together; separate rows, paragraphs and list items never do.
+    """
+    if "html" in page.content_type.casefold():
+        parser = _TextLines()
+        try:
+            parser.feed(page.body.decode("utf-8", errors="replace"))
+            parser.close()
+        except Exception:  # noqa: BLE001 - a page that does not parse states nothing
+            return []
+        text = "".join(parser.parts)
+    else:
+        text = page.body.decode("utf-8", errors="replace")
+    return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
 
 
-def _states(page_text: str, claim: Day0Claim) -> bool:
-    """The page names the benchmark and prints the score. Read in memory, never kept."""
-    folded = _folded(page_text)
-    words = [word for word in re.split(r"[^a-z0-9]+", claim.benchmark_id.casefold()) if word]
-    if not words or any(re.search(rf"(?<![a-z0-9]){re.escape(word)}", folded) is None
-                        for word in words):
-        return False
-    return any(abs(float(number) - claim.score) < 1e-9 for number in _NUMBER.findall(folded))
+def _words_pattern(text: str) -> re.Pattern[str] | None:
+    """`gpqa_diamond` matches "GPQA Diamond" and "GPQA-Diamond", as one mention."""
+    words = [word for word in re.split(r"[^a-z0-9]+", text.casefold()) if word]
+    if not words:
+        return None
+    joined = r"[^a-z0-9]{0,3}".join(re.escape(word) for word in words)
+    return re.compile(rf"(?<![a-z0-9]){joined}(?![a-z0-9])")
+
+
+def day0_scores(lines: Sequence[str], benchmark_id: str, model_id: str = "") -> set[float]:
+    """Every score the page gives `benchmark_id`.
+
+    For each mention of the benchmark, the nearest number before it and the nearest after it
+    count, when they are in the same sentence of the same line and within DAY0_WINDOW
+    characters. A shot count, a `pass@k`, a number inside the benchmark's name and the model's
+    own name (Orbit 2) are not scores.
+    """
+    mention = _words_pattern(benchmark_id)
+    if mention is None:
+        return set()
+    model = _words_pattern(model_id.rpartition("/")[2]) if model_id else None
+    found: set[float] = set()
+    for line in lines:
+        for sentence in _SENTENCE_END.split(unicodedata.normalize("NFKC", line).casefold()):
+            if model is not None:
+                sentence = model.sub(lambda m: " " * len(m.group(0)), sentence)
+            numbers = [match for match in _NUMBER.finditer(sentence)
+                       if not _SHOTS.match(sentence, match.end())]
+            for named in mention.finditer(sentence):
+                before = [n for n in numbers if n.end() <= named.start()
+                          and named.start() - n.end() <= DAY0_WINDOW]
+                after = [n for n in numbers if n.start() >= named.end()
+                         and n.start() - named.end() <= DAY0_WINDOW]
+                for nearest in (before[-1:] + after[:1]):
+                    found.add(float(nearest.group(0)))
+    return found
+
+
+def _same_score(left: float, right: float) -> bool:
+    return abs(left - right) < 1e-9
 
 
 def read_claim_sources(
@@ -912,10 +977,11 @@ def admit_day0_scores(
 
     The gate trusts nothing in a claim. A claim is admitted only when its source is an allowed
     source (not X, not an excluded publisher: S1, A6), on the lab's own host, read by the Finder
-    this run, and that page names the benchmark and prints the score. An excluded benchmark is
-    refused. Each row is built through `BenchmarkEvidence`, dated `published`, and says it is
-    provisional; the card it joins is validated through `ModelCard` by the caller. No page text
-    is kept: the row carries the URL and the number, never a quote.
+    this run, and that page gives the benchmark this score and no other: the score must sit
+    beside the benchmark's name, on its line and in its sentence (`day0_scores`). An excluded
+    benchmark is refused. Each row is built through `BenchmarkEvidence`, dated `published`,
+    and says it is provisional; the card it joins is validated through `ModelCard` by the
+    caller. No page text is kept: the row carries the URL and the number, never a quote.
     """
     rows: list[BenchmarkEvidence] = []
     refused: list[str] = []
@@ -940,10 +1006,12 @@ def admit_day0_scores(
         if not _on_lab_host(page.url, lab_hosts):
             refused.append(f"{name}: the source moved off the lab's own host")
             continue
-        text = visible_text(page.body) if "html" in page.content_type.casefold() \
-            else page.body.decode("utf-8", errors="replace")
-        if not _states(text, claim):
+        stated = day0_scores(page_lines(page), name, model_id)
+        if not any(_same_score(score, claim.score) for score in stated):
             refused.append(f"{name}: the page does not state this score")
+            continue
+        if any(not _same_score(score, claim.score) for score in stated):
+            refused.append(f"{name}: the page gives this benchmark more than one score")
             continue
         if name in seen:
             refused.append(f"{name}: claimed twice")
@@ -1093,6 +1161,46 @@ class _JsonLd(HTMLParser):
             return
         values = value if isinstance(value, list) else [value]
         self.documents.extend(item for item in values if isinstance(item, dict))
+
+
+class _TextLines(HTMLParser):
+    """Visible text with a line per block and per table row; a row's cells share its line."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hidden = 0
+        self.cells = 0
+        self.parts: list[str] = []
+
+    def _boundary(self, tag: str, *, opening: bool = True) -> None:
+        if tag in {"td", "th"}:
+            self.parts.append(" | " if opening else " ")
+        elif tag == "tr":
+            self.parts.append("\n")
+        elif tag in _VisibleText._BLOCK_TAGS:
+            self.parts.append(" " if self.cells else "\n")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.casefold()
+        if tag in {"script", "style"}:
+            self.hidden += 1
+        elif not self.hidden:
+            self._boundary(tag)
+            if tag in {"td", "th"}:
+                self.cells += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.casefold()
+        if tag in {"script", "style"}:
+            self.hidden = max(0, self.hidden - 1)
+        elif not self.hidden:
+            if tag in {"td", "th"}:
+                self.cells = max(0, self.cells - 1)
+            self._boundary(tag, opening=False)
+
+    def handle_data(self, data: str) -> None:
+        if not self.hidden:
+            self.parts.append(" ".join(data.split()) if self.cells else data)
 
 
 class _VisibleText(HTMLParser):

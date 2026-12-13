@@ -83,10 +83,13 @@ def _fetch(url: str) -> FetchResult:
             timeout=60,
         )
     response.raise_for_status()
+    hops = tuple(str(hop.url) for hop in response.history)
     result = FetchResult(
         url=str(response.url),
         body=response.content,
         content_type=response.headers.get("content-type", "application/octet-stream"),
+        # Every hop, so a cite-only one keeps no bytes downstream (S7).
+        resolved_urls=(*hops, str(response.url)) if hops else (),
     )
     require_allowed_source(result.url)
     return result
