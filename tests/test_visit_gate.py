@@ -12,6 +12,7 @@ import pytest
 from tests.test_human_gate import (Storage, ORIGIN, KEY, IP, PRIMARY, PLOT, INTENT,
                                   human_gate_do, verified)
 from tests.test_x402 import entry, _Req, _entry_env, _decision_worker  # noqa: F401
+from tests.test_sandbox_endpoints import generated  # noqa: F401 - pytest fixture
 import visit_token
 from pipeline.worker_flags import production_vars
 
@@ -123,9 +124,11 @@ def test_exchange_and_replay(entry, monkeypatch):
     (None, "absent", "true", 401), (None, "absent", "false", 200),
     (None, "invalid", "true", 401), (None, "invalid", "false", 200),
     ("unknown-key", "valid", "true", 401), ("unknown-key", "valid", "false", 401),
-    ("unknown-key", "invalid", "true", 401), ("test_fixture", "valid", "true", 400),
+    ("unknown-key", "invalid", "true", 401), ("test_fixture", "valid", "true", 200),
 ])
-def test_precedence_matrix(entry, key, token_kind, enforced, expected):
+def test_precedence_matrix(entry, generated, monkeypatch, key, token_kind, enforced, expected):
+    monkeypatch.setitem(sys.modules, "sandbox_data", generated)
+    monkeypatch.setattr(entry.access_sandbox, "_decision_data", None)
     env = environment(ACCESS_ENFORCED=enforced, X402_ENABLED="false")
     worker = _decision_worker(entry, env)
     token = mint(env) if token_kind == "valid" else "tampered" if token_kind == "invalid" else None
@@ -133,6 +136,9 @@ def test_precedence_matrix(entry, key, token_kind, enforced, expected):
     assert response.status == expected
     if key == "unknown-key":
         assert response.json()["error"]["code"] == "invalid_api_key"
+    if key == "test_fixture":
+        # The key outranks the valid visit token: the sandbox answers, not the visit path.
+        assert response.headers["x-modelspec-tier"] == "sandbox"
     if key or token_kind != "valid":
         assert not env.HUMAN_GATE.objects
 
