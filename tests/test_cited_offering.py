@@ -15,6 +15,7 @@ from decision.cited_reader import (
     ATTEMPTS_FILE, MAX_PAGE_CHARS, Reader, build_prompt, facet_definition, sha256,
 )
 from decision.log_segments import read_log
+from decision.model import DETERMINISTIC
 from scripts import cited_offering as writer
 
 SUBJECT = "openai/openai/gpt-x/global/standard"
@@ -244,6 +245,8 @@ def test_the_writer_keeps_the_offering_reference_and_the_claim_on_one_copy(data)
     claim = collected["claim"]
     assert claim["target"] == {"kind": "fact", "id": FACT_ID} and claim["value"] == 30
     assert claim["unit"] == "days" and claim["names"] == ["GPT X"] and claim["state"] == "known"
+    assert claim["collector"] == {"agent": writer.AGENT, "model_family": DETERMINISTIC,
+                                  "method": writer.RULE}
     (ref_,), (claimed,) = fact["sources"], claim["sources"]
     # the MODEL-542 check: the same snapshot_ref and the same retrieved_at instant
     assert ref_["snapshot_ref"] == claimed["snapshot_ref"] == out.record["source"]["snapshot_ref"]

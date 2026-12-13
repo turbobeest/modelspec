@@ -3182,6 +3182,12 @@ class Reread:
     ``changed``: two readers agree on another value; ``record`` carries it. ``flagged``:
     the readers disagree, are not two, or a condition failed; the fact stays as filed and
     is listed for review. ``reason`` names the refusal.
+
+    A fact whose epoch reads under template @2 is read by ``proof_gate.prove``: ``confirmed``
+    and ``changed`` compare the proved value with the filed one, by ``proof.value_key`` for a
+    value filed with a proof block and by ``cited_reader.canonical`` for one filed under @1. A
+    ruled, cleared or released fact, which the proof gate does not admit, is ``flagged``
+    ``proof_not_admitted``, its ``detail`` saying it is held for the owner.
     """
 
     outcome: Literal["current", "confirmed", "changed", "flagged"]
@@ -3212,6 +3218,12 @@ def reread(fact: Mapping[str, Any], *, source_id: str, readers: Sequence[Reader]
     block = cited_change_block(found.fact)
     if block is None:
         return Reread("flagged", "not_a_cited_change", None, "the filed fact carries no block")
+    now = datetime.now(UTC)
+    proved = _reads_v2(found.fact, subject, facet, now)
+    if isinstance(proved, Reread):
+        return proved
+    if proved:
+        return _reread_proof(found, subject, facet, source_id, readers, request, now)
     from decision.retained_correction import RULE as CORRECTION_RULE
 
     # A correction's block (MODEL-573) is re-read on the retaining gate too, and re-filed as a
@@ -3235,19 +3247,107 @@ def reread(fact: Mapping[str, Any], *, source_id: str, readers: Sequence[Reader]
     return Reread("confirmed" if same else "changed", None, outcome.record)
 
 
+def _reads_v2(fact: Mapping[str, Any], subject: str, facet: str, now: datetime
+              ) -> bool | Reread:
+    """Whether the fact's epoch (``fact_epoch``) reads under template @2
+    (``cited_reader.template_for`` on that epoch's attempt lines, on the day of ``now``). The
+    attempt log is read only for a facet whose proof block is open; a log that cannot be read
+    is a ``flagged`` ``Reread``."""
+    from decision.cited_reader import TEMPLATE_V2, template_for
+
+    epoch = fact_epoch(fact)
+    if template_for(facet, epoch, (), at=now) != TEMPLATE_V2:
+        return False
+    try:
+        logged = attempts(subject, facet, epoch)
+    except (OSError, ValueError, ReaderError) as error:
+        return Reread("flagged", "registry_lookup_failed", None,
+                      f"attempt log: {type(error).__name__}")
+    return template_for(facet, epoch, logged, at=now) == TEMPLATE_V2
+
+
+#: The detail of a re-read of a fact the proof gate does not admit (``proof_not_admitted``).
+HELD_FOR_OWNER = "held for the owner"
+
+
+def _proved(outcome: CitedChange, filed: Mapping[str, Any], facet: str) -> Reread:
+    """The ``Reread`` of a ``proof_gate.prove`` result. A record is ``confirmed`` when its value
+    is the filed value: by ``proof.value_key`` for a fact filed with a proof block
+    (``proof_record.is_proof``), by ``cited_reader.canonical`` for a value filed under @1; any
+    other record is ``changed``. A refusal is ``flagged`` with its reason; a ``proof_not_admitted``
+    refusal of a ruled, cleared or released fact says it is held for the owner."""
+    from decision.proof import value_key
+    from decision.proof_record import is_proof
+
+    if not outcome.changed:
+        if outcome.reason == "proof_not_admitted" and _held_for_owner(filed):
+            return Reread("flagged", "proof_not_admitted", None,
+                          f"{HELD_FOR_OWNER}: {outcome.detail}")
+        return Reread("flagged", outcome.reason, None, outcome.detail)
+    agreed = outcome.record["value"] if outcome.record else None
+    if is_proof(filed):
+        same = value_key(agreed, facet) == value_key(filed.get("value"), facet)
+    else:
+        same = canonical(agreed, facet) == canonical(filed.get("value"), facet)
+    return Reread("confirmed" if same else "changed", None, outcome.record)
+
+
+def _held_for_owner(fact: Mapping[str, Any]) -> bool:
+    """The fact carries an owner's ruling, a clearing or a release block: the facts the proof
+    gate refuses ``proof_not_admitted`` until the owner opens them."""
+    from decision.owner_ruling import has_ruling
+    from decision.quarantine_clearing import is_cleared
+    from decision.stale_hold_release import release_block
+
+    return has_ruling(fact) or is_cleared(fact) or release_block(fact) is not None
+
+
+def _reread_proof(found: Lookup, subject: str, facet: str, source_id: str,
+                  readers: Sequence[Reader], request: Request | None, now: datetime) -> Reread:
+    """``reread`` of a fact whose epoch reads under template @2, whatever its block's rule. The
+    page is fetched as ``proof_gate.prove`` fetches it, by its host's class (a host that lets us
+    keep copies is read on the retaining path), and an unchanged visible text is ``current``.
+    Otherwise ``prove`` reads the fetched page."""
+    from decision.proof_gate import prove
+
+    url = found.sources[source_id]["url"]
+    retaining = cite_only_status(url) is False
+    fetched = _fetch(url, request or _http_once, retaining=retaining)
+    if isinstance(fetched, CitedChange):
+        return Reread("flagged", fetched.reason, None, fetched.detail)
+    if not reread_required(found.fact, fetched[0]):
+        return Reread("current")
+    outcome = prove(subject=subject, facet=facet, source_id=source_id, readers=readers,
+                    request=request, page=fetched, now=now, own_page=request is None,
+                    accept_not_disclosed=is_state(found.fact.get("state"), "not_disclosed"))
+    return _proved(outcome, found.fact, facet)
+
+
 def _reread_ruled(found: Lookup, subject: str, facet: str, source_id: str,
                   readers: Sequence[Reader], request: Request | None) -> Reread:
     """``reread`` of an owner-ruled fact (MODEL-562). The page is compared with what the ruling's
     resolved disagreement read (``decision.ruling_reread.page_status``), never with the cited-change block
     the fact kept: a page back at the text before the ruling is not ``current``. ``current``
     only for the ruled page or a change outside the cited region; otherwise the gate decides,
-    reading the page itself, in the epoch that page names."""
+    reading the page itself, in the epoch that page names.
+
+    A ruled fact whose epoch reads under template @2 is refused ``proof_not_admitted`` by
+    ``proof_gate.prove`` before any fetch, and held for the owner."""
     import os
 
     from decision.cited_reader import ATTEMPTS_FILE
     from decision.owner_ruling import read_lines
     from decision.ruling_reread import Records, _inputs, page_status, standing_ruling
 
+    now = datetime.now(UTC)
+    proved = _reads_v2(found.fact, subject, facet, now)
+    if isinstance(proved, Reread):
+        return proved
+    if proved:
+        from decision.proof_gate import prove
+
+        return _proved(prove(subject=subject, facet=facet, source_id=source_id, readers=readers,
+                             request=request, now=now), found.fact, facet)
     row = found.sources[source_id]
     fetched = _fetch(row["url"], request or _http_once)
     if isinstance(fetched, CitedChange):

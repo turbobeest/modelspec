@@ -453,8 +453,12 @@ def test_a_later_conflict_in_the_epoch_takes_the_fact_out(data, filed):
 
 
 def test_a_conflict_in_the_facts_own_epoch_takes_the_fact_out(data, filed):
+    from decision.proof_gate import prove as entry
+
     before = data.raws()
-    prove(source_id="s2", readers=pair(BIG, BIG), request=serve({OTHER_URL: OTHER_PAGE}))
+    out = entry(subject=SUBJECT, facet=FACET, source_id="s2", readers=pair(BIG, BIG),
+                request=serve({OTHER_URL: OTHER_PAGE}))
+    assert out.reason == "conflict"  # the gate counts the block's epoch too
     assert entries(data)[-1]["epoch"] == fact_epoch(filed) != EPOCH
     assert problem(data, filed) is not None
     assert problem(data, filed, raws=before) is None
