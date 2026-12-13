@@ -304,6 +304,47 @@ def test_a_private_load_without_the_terms_register_refuses(tmp_path, monkeypatch
     assert public.withheld_facets == ()
 
 
+def test_the_private_export_refuses_without_the_register_and_passes_with_it(tmp_path, monkeypatch):
+    """MODEL-669 at the entry point: ``vendor.export_data(private=True)`` on a synthetic root."""
+    import importlib.util
+    from pathlib import Path
+
+    from decision import retention
+    from pipeline.load import LoadError
+
+    path = Path(__file__).resolve().parents[1] / "api/worker/vendor.py"
+    spec = importlib.util.spec_from_file_location("vendor_under_test", path)
+    vendor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vendor)
+
+    class Reached(Exception):
+        pass
+
+    def stop(*_a, **_k):
+        raise Reached  # past the loader: the register check passed
+
+    from decision import registry
+
+    monkeypatch.setattr(registry, "REPO_ROOT", registry.REPO_ROOT)  # restored after use_root
+    monkeypatch.setattr(registry, "REGISTRY_DIR", registry.REGISTRY_DIR)
+    monkeypatch.setattr("schema.card.ModelCard.from_yaml_file", stop)  # the step after the load
+    monkeypatch.setattr(vendor, "_show_coverage_log", lambda: None)
+    root, _ = held_data_root(tmp_path / "bare", register=False)
+    (root / "benchmarks").mkdir()
+    (root / "registry/sources.yaml").write_text("schema_version: 1\nsources: []\n")
+    monkeypatch.setattr("decision.held_list.standing", lambda *a, **k: (set(), []))
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(root))
+    with pytest.raises(LoadError, match="MODELSPEC_DATA_DIR"):
+        vendor.export_data(tmp_path / "out", root, private=True)
+    (root / "registry/source-terms.json").write_text("{}")
+    retention.cite_only_hosts.cache_clear()
+    try:
+        with pytest.raises(Reached):
+            vendor.export_data(tmp_path / "out", root, private=True)
+    finally:
+        registry.default.cache_clear()
+
+
 def test_the_snapshot_refuses_a_private_build_without_the_terms_register(tmp_path, monkeypatch):
     from decision import retention
     from decision.snapshot import SnapshotBuildError, _Compiler
