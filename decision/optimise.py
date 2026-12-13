@@ -149,6 +149,9 @@ class OptimisedResult:
     penalties: tuple[tuple[str, float], ...]
     warnings: tuple[str, ...] = ()
     score_interval: tuple[float, float] | None = None
+    #: ``score`` and ``score_interval`` are in units of 2**shift, scaled to
+    #: stay finite; zero for ordinary weights (MODEL-661).
+    shift: int = 0
 
 
 @dataclass(frozen=True)
@@ -578,7 +581,7 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
                     sum(c.interval[1] * c.weight for c in values) - penalty,
                 )
         row = OptimisedResult(cid, tuple(values), score, penalty, parts,
-                              warnings, score_interval)
+                              warnings, score_interval, shift)
         (missing if unknown else complete).append(row)
     missing_ids = tuple(row.candidate_id for row in missing)
     unknown = {row.candidate_id: tuple(c.dimension.removeprefix("-")
