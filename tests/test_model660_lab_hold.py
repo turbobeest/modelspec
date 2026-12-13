@@ -54,6 +54,9 @@ LAB = Lab(
 )
 
 
+pytestmark = pytest.mark.usefixtures("private_mode_register")
+
+
 def card(mid: str, *, jurisdiction: bool = True) -> dict:
     """A card that states its own verified ``origin.lab_jurisdiction`` (the lab's set)."""
     base = model(mid)
