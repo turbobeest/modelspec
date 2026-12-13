@@ -83,6 +83,33 @@ def test_weights_normalise_only_feasible_set_and_record_contributions():
     assert result.results[0].contributions[1].normalisation.maximum == 20
 
 
+def _ranked_view(result):
+    """Each ranked row: its ID, score, and each term's value and range."""
+    return [(row.candidate_id, row.score,
+             [(c.dimension, c.value, c.normalisation) for c in row.contributions])
+            for row in result.results if row.candidate_id not in result.missing]
+
+
+@pytest.mark.parametrize("objective", [
+    {"weights": {"quality": 0.6, "-cost": 0.4}},
+    {"lexicographic": [{"max": "quality", "within": 0.5}, {"min": "cost"}]},
+])
+def test_a_row_missing_a_value_sets_no_range_for_the_ranked_rows(objective):
+    """MODEL-658: a row the objective cannot rank (no cost) has an extreme quality. It waits
+    in may_qualify, and must not stretch the quality range: the ranked rows score and order
+    exactly as they do without it."""
+    ranked = {"a": {"quality": 90, "cost": 10}, "b": {"quality": 70, "cost": 2}}
+    alone = run(ranked, objective)
+    beside = run({**ranked, "outlier": {"quality": 1000}}, objective)
+    assert beside.missing == ("outlier",)
+    assert _ranked_view(beside) == _ranked_view(alone)
+    quality = beside.results[0].contributions[0 if "lexicographic" in objective else 1]
+    assert (quality.normalisation.minimum, quality.normalisation.maximum) == (70, 90)
+    if "weights" in objective:
+        # The stretched range would have put b first (0.4 to 0.013).
+        assert ids(beside)[:2] == ["a", "b"]
+
+
 def test_value_preference_reorders_without_excluding_and_flags_unknown() -> None:
     result = run(
         {

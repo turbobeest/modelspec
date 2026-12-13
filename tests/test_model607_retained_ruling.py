@@ -324,7 +324,7 @@ def ruling_line(data, **kw):
 
 def test_the_builds_test_admits_the_filers_line(data):
     assert ruling_problem(ruling_line(data), attempts=resolved(data), sources=urls(data),
-                          today=date.today()) is None
+                          today=datetime.now(UTC).date()) is None
 
 
 @pytest.mark.parametrize("change", [
@@ -338,7 +338,7 @@ def test_the_builds_test_refuses_a_tampered_section(data, change):
     line = ruling_line(data)
     change(line[SECTION])
     assert ruling_problem(line, attempts=resolved(data), sources=urls(data),
-                          today=date.today()) is not None
+                          today=datetime.now(UTC).date()) is not None
 
 
 def test_a_rehashed_section_without_the_value_is_refused(data):
@@ -347,14 +347,14 @@ def test_a_rehashed_section_without_the_value_is_refused(data):
     line[SECTION].update(text=text, sha256=hashlib.sha256(text.encode()).hexdigest(),
                          end=line[SECTION]["start"] + len(text.encode()))
     assert ruling_problem(line, attempts=resolved(data), sources=urls(data),
-                          today=date.today())[0] == "section_invalid"
+                          today=datetime.now(UTC).date())[0] == "section_invalid"
 
 
 def test_a_section_on_a_cite_only_ruling_is_refused(data):
     line = ruling_line(data)
     line.pop(SECTION)
     assert ruling_problem(line, attempts=resolved(data), sources=urls(data),
-                          today=date.today())[0] == "source_mismatch"
+                          today=datetime.now(UTC).date())[0] == "source_mismatch"
 
 
 def test_section_problem_refuses_a_ruling_both_readers_contradict(data):
@@ -375,10 +375,10 @@ def test_fabricated_text_with_the_value_is_refused_where_the_copy_is_held(data, 
     store = CopyStore()
     store.put(COPY, source_url=URL)
     assert ruling_problem(line, attempts=resolved(data), sources=urls(data),
-                          today=date.today())[0] == "section_invalid"
+                          today=datetime.now(UTC).date())[0] == "section_invalid"
     good = ruling_line(data)
     assert ruling_problem(good, attempts=resolved(data), sources=urls(data),
-                          today=date.today()) is None
+                          today=datetime.now(UTC).date()) is None
 
 
 def test_the_filer_picks_the_latest_split_by_instant_not_by_spelling(data):
@@ -411,4 +411,4 @@ def test_resolved_splits_at_one_instant_must_have_read_one_copy(data):
     line = ruling_line(data, resolves=[attempt_id(a) for a in resolved(data)])
     line[SECTION] = cut_section(newer, START, END)
     assert ruling_problem(line, attempts=resolved(data), sources=urls(data),
-                          today=date.today())[0] == "section_invalid"
+                          today=datetime.now(UTC).date())[0] == "section_invalid"
