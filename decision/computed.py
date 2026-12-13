@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 
 from decision.contract import TaskTokens
@@ -125,6 +126,9 @@ class ComputedFacets:
             return None
         tokens = self.task_tokens
         value = round((price_in * tokens.input + price_out * tokens.output) / 1_000_000, 12)
+        if not isfinite(value):
+            # Too large to price: unknown, like a missing price (MODEL-661).
+            return None
         formula = (
             f"({_number(price_in)} USD per 1M input tokens × {tokens.input:,} input tokens"
             f" + {_number(price_out)} USD per 1M output tokens × {tokens.output:,} output tokens)"

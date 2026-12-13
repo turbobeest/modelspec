@@ -51,10 +51,8 @@ def public_snapshot():
 
 
 def mcp_bytes(service, body):
-    # Same compact origin envelope and summary sent by the actual MCP tool.
-    import json
-    envelope = {"origin": "https://api.modelspec.dev/v1/decide", "status": 200, "body": body}
-    return len(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()) + 400
+    # Same compact origin envelope and real summary paragraph sent by the actual MCP tool.
+    return mcp_text_bytes(body)
 
 
 @pytest.mark.parametrize("level,budget", [("none", 8_000), ("summary", 28_000), ("full", 80_000)])

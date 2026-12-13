@@ -266,8 +266,8 @@ def test_the_best_band_orders_on_unrounded_p_best(budget_snapshot, monkeypatch) 
 
     real = engine._score_distribution
 
-    def wider(row):
-        distribution = real(row)
+    def wider(row, *args):
+        distribution = real(row, *args)
         if budget_snapshot.model_of(row.candidate_id) == "lab/frontier":
             return replace(distribution, sd=0.21292)
         return distribution
