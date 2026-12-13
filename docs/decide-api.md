@@ -90,7 +90,8 @@ vocabulary lookup for the facet (MODEL-318). An `offering.region` value must be
 a region name the vocabulary lists or an ISO 3166-1 alpha-2 code: `us`, `USA`
 and `Singapore` are refused. An `origin.lab_jurisdiction`,
 `origin.base_lineage` or `origin.weights_hosting` value must be an ISO 3166-1
-alpha-2 code: `us` and `USA` are refused (MODEL-663). A region name in `in {…}` or `not in {…}`
+alpha-2 code the standard assigns: `us`, `USA`, `EU` and `UK` are refused
+(MODEL-663). A region name in `in {…}` or `not in {…}`
 matches as `=` and `!=` do; a country code asks which countries the name
 guarantees (MODEL-659, see
 [Conditions](decision-contract.md#the-compact-form)). Free-text `task` remains

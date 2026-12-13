@@ -171,6 +171,11 @@ def _origin_spec(where: str):
     ("USA", None),
     ("china", None),
     ("U", None),
+    ("EU", None),
+    ("UK", "GB"),
+    ("uk", "GB"),
+    ("ZZ", None),
+    ("AA", None),
 ])
 @pytest.mark.parametrize("form", [
     "{f} in {{{v}}}",
@@ -244,3 +249,39 @@ def test_a_stored_origin_value_that_is_not_a_country_code_is_kept_out(facet_id):
                             context={"registry": default_registry()})
     Fact.model_validate({**fact("model", "lab/x", facet_id, ["US"]), "verification": None},
                         context={"registry": default_registry()})
+
+
+def test_the_code_list_is_the_249_assigned_codes():
+    from decision.regions import ISO_3166_1_ALPHA_2
+
+    assert len(ISO_3166_1_ALPHA_2) == 249
+    assert {"US", "CN", "GB", "SG", "SS", "BQ", "AX", "XK"} & ISO_3166_1_ALPHA_2 == {
+        "US", "CN", "GB", "SG", "SS", "BQ", "AX"}
+    assert not {"EU", "UK", "EL", "ZZ", "AA", "XK", "UN"} & ISO_3166_1_ALPHA_2
+
+
+@pytest.mark.parametrize("facet_id", ORIGIN_FACETS)
+def test_every_assigned_code_is_accepted(facet_id):
+    from decision.regions import ISO_3166_1_ALPHA_2
+
+    for code in sorted(ISO_3166_1_ALPHA_2):
+        _origin_spec(f"{facet_id} in {{{code}}}")
+
+
+@pytest.mark.parametrize("bad", ["UK", "EU", "ZZ", "us"])
+@pytest.mark.parametrize("facet_id", ORIGIN_FACETS)
+def test_the_snapshot_build_keeps_a_stored_non_code_out(facet_id, bad):
+    """Through build_snapshot, not Fact alone: the bad value is never served."""
+    from decision.snapshot import SnapshotInputs, build_snapshot, load_built_snapshot
+    from tests.snapshot_records import SOURCES, fact, model
+
+    def card(mid, value):
+        return model(mid, facts=[*model(mid)["facts"], fact("model", mid, facet_id, value)])
+
+    built = build_snapshot(SnapshotInputs(
+        models=[card("lab/bad", ["US", bad]), card("lab/good", ["US"])], sources=SOURCES),
+        gate=False)
+    index = load_built_snapshot(built, include_archive=True, source="origin build test")
+    assert index.fact("lab/good", facet_id).value == ["US"]
+    stored = index.fact("lab/bad", facet_id)
+    assert stored.value is None and stored.state != "known"
