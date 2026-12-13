@@ -124,13 +124,17 @@ def _objective_names(spec: Spec) -> list[str]:
 def offering_ref(snapshot, cid: str) -> OfferingRef:
     if snapshot.kind(cid) == "model":
         return OfferingRef(model=cid)
-    return OfferingRef(
-        model=snapshot.model_of(cid),
-        **{
-            key: snapshot.fact(cid, "offering." + key).value
-            for key in ("provider", "region", "tier", "api_model_id", "router_slug")
-        },
-    )
+    ref = {
+        key: snapshot.fact(cid, "offering." + key).value
+        for key in ("provider", "region", "tier", "api_model_id", "router_slug")
+    }
+    if not isinstance(ref["region"], str | None):
+        # A stored country set (MODEL-326) is not a name; the reference keeps the
+        # region name from the offering's identity (MODEL-671).
+        from decision.regions import identity_region
+
+        ref["region"] = identity_region(cid)
+    return OfferingRef(model=snapshot.model_of(cid), **ref)
 
 
 def split_missing(ordered):
