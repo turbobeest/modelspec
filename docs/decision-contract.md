@@ -137,6 +137,20 @@ the vocabulary lookup for that facet in the section that lists it: `facets`,
 `benchmarks` or `domains`
 (`https://api.modelspec.dev/v1/vocabulary?section=facets&id=<facet>`).
 
+**Size limits** (MODEL-661). So that every spec is answered in bounded time,
+a spec is refused with `invalid_spec`, naming the path, when:
+
+- `where` and an inline profile's `rules` together hold more than 64
+  conditions, each condition inside `any`, `all` and `not` counted once;
+- conditions nest more than 8 levels deep (a top-level condition is level 1);
+- its `in` and `not in` sets hold more than 256 values together;
+- a lexicographic objective has more than 64 steps;
+- a `task_tokens` count is larger than a float can hold.
+
+Should a spec inside these limits still be too large to evaluate, it is
+refused with `invalid_spec` too, never a server error. A cost per task too
+large to compute is unknown, like a cost with no listed price.
+
 ### Cost per task
 
 The design's unit of cost is one task. `task_tokens` says how many input and
@@ -1412,8 +1426,11 @@ offering rows, not unique models, and never changes the full `answer.members`.
   `estimates`, `refinement_estimates`, `p_best`, `top3_stability`, `soft_penalty`,
   `contributions`, `warnings` and `plans`. Unknown names and invalid shapes
   return HTTP 400 `invalid_spec`. `rank`, `model`, `offering` and row `warnings`
-  are always included. Unselected fields are absent only in the separate
-  `ProjectedResult` type. The complete `Result` type keeps its required fields.
+  are always included; a bounded row can leave `cite_only_not_machine_verified`
+  out of its `warnings` when the answer
+  [states it once](#a-separate-representation-versioned-on-its-own).
+  Unselected fields are absent only in the separate `ProjectedResult` type.
+  The complete `Result` type keeps its required fields.
 - `evidence_for`: one `lab/model` ID in the snapshot's active lineup. Resend
   the same structured spec to inspect that model, even outside `limit`, or
   when it was eliminated. A missing model returns HTTP 400 `invalid_spec`.
@@ -1488,6 +1505,23 @@ decision has availability exclusions. Its byte budget can remove whole
 records, counted in `explanation.omitted.excluded_plans`, before the reporting
 guidance is removed. Estate exclusion records can be removed with the other
 estate lists. A drill-down can remove exclusion records to fit its own budget.
+
+**Cited facts in a bounded answer (MODEL-647).** A bounded answer states
+`cite_only_not_machine_verified` once rather than on every row. When a block's
+`warnings` carry the code (the top level for `results` and `may_qualify`,
+`with_estate.warnings` for `with_estate.results` and
+`with_estate.may_qualify`) and two or more rows of one of those lists each
+carry it too, those rows leave it out of their `warnings`, and
+`explanation.omitted` counts the rows under
+`<list>.warnings.cite_only_not_machine_verified`, for example
+`results.warnings.cite_only_not_machine_verified`. That count is the number of
+rows the list shows, and each of them relies on a cited input. A list in which
+any row does not carry the code keeps the code on each row that does, with no
+such count, so a row without it relies on no cited input. A result row keeps
+its `warnings` list, possibly empty; a may-qualify row omits an empty list.
+The complete Decision, the drill-down's `model_evidence` and the top-level
+`warnings` are unchanged, and `summary_for_user` and `must_mention` state the
+notice once, as before.
 
 `decision_url` is an optional HTTPS link to a read-only human summary page
 (MODEL-353, experimental). The Worker issues it only when
@@ -1688,6 +1722,13 @@ three current explanation levels. Regenerate the MCP public fixture with
 `python -m qa.decide_budget`; pytest also checks fresh public Worker responses against these budgets.
 
 #### Bounded representation change log
+
+- **bounded 2.0, MODEL-647:** rows of a list that each carry
+  `cite_only_not_machine_verified`, when their block's `warnings` carry it,
+  leave it out, counted under `<list>.warnings.cite_only_not_machine_verified`
+  in `explanation.omitted`. No field, enum value or range is widened, so
+  `bounded_version` stays 2.0. The public MCP default answer measures 2,932
+  estimated tokens, under its 3,000 ceiling.
 
 - **bounded 2.0, MODEL-639:** A major. The `preference_status` of a
   contribution gains the value `not_applicable`, and `model_evidence` adds
@@ -1925,6 +1966,9 @@ Other cited rows, including rest, eliminated and may-qualify rows, carry the
 row warning only. Result and estate rows retain their warnings. Band entries,
 eliminations, may-qualify rows and grouped offerings may add `warnings`; this
 field is omitted when empty. Plan routes state the limitation in `basis`.
+A bounded answer states the row warning once when every row of a list
+carries it; see
+[cited facts in a bounded answer](#a-separate-representation-versioned-on-its-own).
 
 A shown fact may add `citation` (`FactCitation`). Its `status` is `cited`,
 and its nonempty `sources` list contains `CitationSource` objects with
@@ -2361,6 +2405,23 @@ that used to be accepted is a major change; accepting more is not.
   snapshot build now keeps out a stored origin value that is not an assigned
   code, on every path, so a refused value could never have matched. This is the MODEL-318 exception; the error-code
   enum, the issue keys and successful responses keep their ranges.
+- **MODEL-647, under 3.0 without a version change:** a bounded answer states
+  `cite_only_not_machine_verified` once rather than on every row: when the
+  top-level (or `with_estate`) `warnings` carry it and every row of a list of
+  two or more carries it, the rows leave it out and `explanation.omitted`
+  counts them under `<list>.warnings.cite_only_not_machine_verified`. See
+  [cited facts in a bounded answer](#a-separate-representation-versioned-on-its-own).
+  A code is removed from a row's `warnings` list, and `explanation.omitted`,
+  a map of counts, gains a key: no field, enum value or range is widened. The complete
+  Decision is unchanged. Bounded stays 2.0.
+- **MODEL-661, under 3.0 without a version change:** a spec past the size
+  limits in [Size limits](#the-spec) is refused with `invalid_spec`, naming the
+  path: conditions nested more than 8 levels deep, more than 64 conditions,
+  more than 256 set values, more than 64 lexicographic steps, or a
+  `task_tokens` count larger than a float can hold. Before, such a spec
+  answered. Jamie accepted this as an exception to the MODEL-59 rule on
+  2026-12-12, as he accepted MODEL-318's; it is recorded in
+  `docs/cli-contract.md`. No field, enum value, error code or range changes.
 - **MODEL-662, under 3.0 without a version change:** an inventory profile
   that leaves no candidate gives `no_feasible` with the one `relax` entry
   `the inventory profile holds no candidate: no row its offerings or local name is in the lineup`;

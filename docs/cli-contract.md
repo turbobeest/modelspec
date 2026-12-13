@@ -356,6 +356,25 @@ the exception below on 2026-10-04 at 11:21 ET, when the contract was at 2.13:
   signals an addition, which this is not. `error.recovery` (MODEL-285) set the
   precedent of adding optional error keys without a bump.
 
+MODEL-661 refuses a spec past the decision contract's size limits with HTTP
+400 `invalid_spec`, naming the path: conditions nested more than 8 levels
+deep, more than 64 conditions in `where` and an inline profile's `rules`
+together, more than 256 values across a spec's sets, more than 64
+lexicographic steps, or a `task_tokens` count larger than a float can hold.
+Before, a spec past one of these limits answered. This change needs no
+version bump of its own; the decision contract stays at 3.0. Jamie accepted
+the exception below on 2026-12-12:
+
+- The response side is unchanged. `error.code` stays `invalid_spec`, the
+  status stays 400, and an issue carries no new key. Successful responses do
+  not change.
+- The input side is an exception to the rule that refusing a spec that used
+  to be accepted is a major change, as MODEL-318's is. The limits keep every
+  spec answered in bounded time. Each is far above any published template or
+  test spec, and no correct client comes near one.
+- A major bump would make every 3.x decoder refuse every answer, to cover
+  input no correct client sends.
+
 The new client error contract is 2.0 because it replaces the retired offline
 CLI. It does not change the decision API contract, the legacy CLI envelope
 1.0, or `build.export_schema_version` 3.0. Those remain separately versioned.

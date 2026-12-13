@@ -17,8 +17,9 @@ import hashlib
 import json
 import math
 import re
+import sys
 import typing
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sized
 from dataclasses import dataclass
 from datetime import date
 from functools import cache
@@ -189,10 +190,40 @@ def _iso_date(value: Any) -> Any:
             return date.fromisoformat(value)
         except ValueError:
             raise ValueError(f"{value} is not a real date") from None
+    return _float_range_int(value)
+
+
+def _float_range_int(value: Any) -> Any:
+    """A whole number beyond the float range, as the unbounded value it compares like.
+
+    Facet values are floats, so the comparison is unchanged (MODEL-661).
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) > _FLOAT_MAX:
+        return math.inf if value > 0 else -math.inf
     return value
 
 
+_FLOAT_MAX = sys.float_info.max
+
 Scalar = Annotated[bool | int | float | date | str, BeforeValidator(_iso_date)]
+
+# ── bounds on a spec's size (MODEL-661) ────────────────────────────────────
+# The filter, the relaxations and the explanation walk every condition once per
+# relaxation they try, so their work grows with these sizes multiplied together.
+# Each limit is far above any published template or test spec, and keeps the
+# largest spec they admit well under a second. A spec past one is invalid_spec.
+
+#: Deepest nesting of ``any``, ``all`` and ``not``: a top-level condition is
+#: level 1, a condition inside it level 2.
+MAX_CONDITION_DEPTH = 8
+#: Conditions in ``where`` and an inline profile's ``rules`` together, each
+#: group and each condition inside a group counted once.
+MAX_CONDITIONS = 64
+#: Values in every ``in`` and ``not in`` set of a spec together.
+MAX_SET_VALUES = 256
+#: Steps in a lexicographic objective.
+MAX_LEXICOGRAPHIC_STEPS = 64
+
 #: For a field named ``date``, whose default would shadow the type in its class.
 Day = date
 
@@ -350,6 +381,8 @@ class InSet(_Strict):
             return None
         if not value:
             raise ValueError("the set is empty")
+        if len(value) > MAX_SET_VALUES:
+            raise ValueError(f"a set holds more than {MAX_SET_VALUES} values")
         unique = {json.dumps(v, default=str, sort_keys=True): v for v in value}
         return [unique[k] for k in sorted(unique)]
 
@@ -426,19 +459,33 @@ for _group in (AnyOf, AllOf, NotOf):
 # ── parsing conditions ─────────────────────────────────────────────────────
 
 
-def parse_condition(raw: str | Mapping[str, Any], _path: str = "") -> Any:
-    """Parse one condition in either form. Raises ``ConditionError``."""
+def parse_condition(raw: str | Mapping[str, Any], _path: str = "", _level: int = 1) -> Any:
+    """Parse one condition in either form. Raises ``ConditionError``.
+
+    ``_level`` is how deep the condition sits: 1 at the top of ``where``.
+    """
+    if _level > MAX_CONDITION_DEPTH:
+        raise ConditionError(_describe(raw) if not isinstance(raw, str) else raw, None,
+                             f"conditions are nested deeper than {MAX_CONDITION_DEPTH} levels "
+                             "of any, all and not", _path)
     if isinstance(raw, str):
-        return _parse_compact(raw, _path)
+        return _parse_compact(raw, _path, _level)
     if isinstance(raw, Mapping):
-        return _from_mapping(raw, _path, text=None)
+        return _from_mapping(raw, _path, text=None, level=_level)
     raise ConditionError(repr(raw), None, "a condition is a string or a mapping", _path)
+
+
+def _group_size(children: list[Any], text: str, path: str) -> None:
+    """Refuse a group wider than a whole spec may be before parsing its members."""
+    if len(children) > MAX_CONDITIONS:
+        raise ConditionError(text, None, f"a group holds more than {MAX_CONDITIONS} conditions",
+                             path)
 
 
 _STRUCTURAL_KEYS = {"facet", "known", "any", "all", "not"}
 
 
-def _from_mapping(raw: Mapping[str, Any], path: str, text: str | None) -> Any:
+def _from_mapping(raw: Mapping[str, Any], path: str, text: str | None, level: int = 1) -> Any:
     text = text if text is not None else _describe(raw)
     keys = set(raw)
     if len(keys) == 1 and not keys & _STRUCTURAL_KEYS:
@@ -452,11 +499,12 @@ def _from_mapping(raw: Mapping[str, Any], path: str, text: str | None) -> Any:
             children = raw[group]
             if not isinstance(children, list):
                 raise ConditionError(text, None, f"{group} takes a list of conditions", path)
-            built = [parse_condition(child, _join(path, f"{group}[{i}]"))
+            _group_size(children, text, path)
+            built = [parse_condition(child, _join(path, f"{group}[{i}]"), level + 1)
                      for i, child in enumerate(children)]
             return _build(cls, {**raw, group: built}, text, None, path)
     if "not" in keys:
-        child = parse_condition(raw["not"], _join(path, "not"))
+        child = parse_condition(raw["not"], _join(path, "not"), level + 1)
         return _build(NotOf, {**raw, "not": child}, text, None, path)
     if "known" in keys:
         field = raw["known"] if isinstance(raw["known"], str) else None
@@ -595,7 +643,7 @@ def _classify(word: str) -> Any:
     return word
 
 
-def _parse_compact(text: str, path: str) -> Any:
+def _parse_compact(text: str, path: str, level: int = 1) -> Any:
     stripped = text.strip()
     try:
         reader = _Reader(stripped)
@@ -604,15 +652,15 @@ def _parse_compact(text: str, path: str) -> Any:
         if head is None:
             raise _SyntaxError(None, "empty condition")
         if head.kind == "word" and head.text in ("any", "all", "not") and nxt and nxt.text == "(":
-            return _compact_group(reader, stripped, path)
+            return _compact_group(reader, stripped, path, level)
         raw = _compact_leaf(reader)
         _compact_modifiers(reader, raw)
     except _SyntaxError as bad:
         raise ConditionError(text, bad.field, bad.reason, path) from None
-    return _from_mapping(raw, path, text=text)
+    return _from_mapping(raw, path, text=text, level=level)
 
 
-def _compact_group(reader: _Reader, text: str, path: str) -> Any:
+def _compact_group(reader: _Reader, text: str, path: str, level: int) -> Any:
     name = reader.take().text  # type: ignore[union-attr]
     reader.take()  # "("
     children: list[str] = []
@@ -639,11 +687,12 @@ def _compact_group(reader: _Reader, text: str, path: str) -> Any:
     if name == "not":
         if len(children) != 1 or not children[0]:
             raise _SyntaxError(None, "not( takes exactly one condition")
-        child = parse_condition(children[0], _join(path, "not"))
+        child = parse_condition(children[0], _join(path, "not"), level + 1)
         return _build(NotOf, {"not": child, **modifiers}, text, None, path)
     if any(not child for child in children):
         raise _SyntaxError(None, f"{name}( has an empty condition")
-    built = [parse_condition(child, _join(path, f"{name}[{i}]"))
+    _group_size(children, text, path)
+    built = [parse_condition(child, _join(path, f"{name}[{i}]"), level + 1)
              for i, child in enumerate(children)]
     return _build(AnyOf if name == "any" else AllOf, {name: built, **modifiers}, text, None, path)
 
@@ -1017,6 +1066,8 @@ class Objective(_Strict):
             return None
         if len(steps) < 2:
             raise ValueError("lexicographic needs at least two steps; use max or min for one")
+        if len(steps) > MAX_LEXICOGRAPHIC_STEPS:
+            raise ValueError(f"lexicographic takes at most {MAX_LEXICOGRAPHIC_STEPS} steps")
         if steps[-1].within is not None:
             raise ValueError("the last lexicographic step has nothing after it to break ties, "
                              "so it takes no within")
@@ -1127,6 +1178,13 @@ class TaskTokens(_Strict):
 
     input: int = Field(ge=0)
     output: int = Field(ge=0)
+
+    @field_validator("input", "output")
+    @classmethod
+    def _priceable(cls, value: int) -> int:
+        if value > _FLOAT_MAX:
+            raise ValueError("a token count larger than a float can hold cannot be priced")
+        return value
 
 
 #: What ``offering.cost_per_task`` is priced at when a spec gives no ``task_tokens``.
@@ -2858,6 +2916,9 @@ def load_yaml(text: str) -> Any:
         return yaml.load(text, Loader=_StrictLoader)  # noqa: S506 - SafeLoader subclass
     except yaml.YAMLError as exc:
         raise SpecError([Issue(None, None, f"not valid YAML: {exc}", "")]) from None
+    except RecursionError:
+        # Far past the nesting limit; refused like any spec past it (MODEL-661).
+        raise SpecError([Issue(None, None, DEPTH_REASON, "")]) from None
 
 
 # task_type is not offered as a substitute: the engine never applies it (MODEL-351).
@@ -2876,6 +2937,11 @@ def parse_spec(raw: str | Mapping[str, Any], *, facets: FacetLookup | None) -> S
     data = load_yaml(raw) if isinstance(raw, str) else raw
     if not isinstance(data, Mapping):
         raise SpecError([Issue(None, None, "a spec is a mapping", "")])
+    # The size limits first, on the raw body, so an oversized spec is refused
+    # before any condition is built or checked against the registry (MODEL-661).
+    oversized = raw_size_issues(data)
+    if oversized:
+        raise SpecError(oversized)
     try:
         spec = Spec.model_validate(data)
     except ValidationError as exc:
@@ -2883,9 +2949,210 @@ def parse_spec(raw: str | Mapping[str, Any], *, facets: FacetLookup | None) -> S
     issues = check_facets(spec, facets) if facets is not None else []
     if spec.task is not None:
         issues.append(Issue(None, "task", TASK_REASON, "task"))
+    issues.extend(_size_issues(spec))
     if issues:
         raise SpecError(issues)
     return spec
+
+
+@dataclass
+class _Size:
+    """What the size limits count, gathered from a raw spec."""
+
+    nodes: int = 0
+    values: int = 0
+    deepest: int = 0
+
+
+def _scan_compact(text: str, level: int, size: _Size) -> None:
+    """Count one compact condition's groups, leaves and set values in one pass.
+
+    ``level`` is the level the condition sits at. Tokens are read one at a
+    time, and the scan stops as soon as the depth or a count passes its limit.
+    Nothing is built; a string that is not a valid condition is reported later
+    by the parser.
+    """
+    size.deepest = max(size.deepest, level)
+    # One entry per open bracket: [opener, separators, child groups, commas, filled].
+    stack: list[list[Any]] = []
+    groups = leaves = open_groups = separators = 0
+    previous: _Tok | None = None
+    for tok in _scan_tokens(text):
+        if size.nodes + groups + separators + 1 > MAX_CONDITIONS:
+            size.nodes = MAX_CONDITIONS + 1
+            return
+        if size.deepest > MAX_CONDITION_DEPTH:
+            size.nodes += 1
+            return
+        top = stack[-1] if stack else None
+        if tok.kind != "punct":
+            if top is not None and top[0] == "{":
+                top[4] = True
+        elif tok.text in "([{":
+            opener = tok.text
+            if (opener == "(" and previous is not None and previous.kind == "word"
+                    and previous.text in ("any", "all", "not")):
+                opener = "group"
+                groups += 1
+                open_groups += 1
+                size.deepest = max(size.deepest, level + open_groups)
+                if top is not None and top[0] == "group":
+                    top[2] += 1
+            stack.append([opener, 0, 0, 0, False])
+        elif tok.text in ")]}" and top is not None:
+            stack.pop()
+            if top[0] == "group":
+                open_groups -= 1
+                leaves += top[1] + 1 - top[2]
+            elif top[0] == "{" and top[4]:
+                size.values += top[3] + 1
+        elif tok.text == ";" and top is not None and top[0] == "group":
+            top[1] += 1
+            separators += 1
+        elif tok.text == "," and top is not None and top[0] == "{":
+            top[3] += 1
+            if size.values + top[3] + 1 > MAX_SET_VALUES:
+                size.values = MAX_SET_VALUES + 1
+                return
+        previous = tok
+    size.nodes += groups + leaves if groups else 1
+
+
+def _scan_tokens(text: str):
+    """The compact grammar's tokens one at a time, ending early at a bad character."""
+    position, end = 0, len(text)
+    while position < end:
+        match = _TOKEN.match(text, position)
+        if not match:
+            return
+        if match.lastgroup != "space":
+            yield _Tok(match.lastgroup or "", match.group(), match.start(), match.end())
+        position = match.end()
+
+
+def _over(size: _Size) -> bool:
+    return size.nodes > MAX_CONDITIONS or size.values > MAX_SET_VALUES
+
+
+def _scan_condition(raw: Any, size: _Size) -> bool:
+    """Count one condition into ``size`` without recursion; False once it nests too deep.
+
+    Stops as soon as a count passes its limit, so the work is bounded by the
+    limits, however the raw data repeats or nests.
+    """
+    stack = [(raw, 1)]
+    while stack and not _over(size):
+        node, level = stack.pop()
+        if level > MAX_CONDITION_DEPTH:
+            return False
+        if isinstance(node, str):
+            deepest, size.deepest = size.deepest, 0
+            _scan_compact(node, level, size)
+            too_deep = size.deepest > MAX_CONDITION_DEPTH
+            size.deepest = max(deepest, size.deepest)
+            if too_deep:
+                return False
+            continue
+        size.nodes += 1
+        if not isinstance(node, Mapping):
+            continue
+        group = next((key for key in ("any", "all") if isinstance(node.get(key), list)), None)
+        if group is not None:
+            children = node[group]
+            if len(children) > MAX_CONDITIONS:
+                size.nodes += len(children)
+                break
+            stack.extend((child, level + 1) for child in children)
+        elif "not" in node:
+            stack.append((node["not"], level + 1))
+        else:
+            for side in ("in", "not_in"):
+                values = node.get(side)
+                if values is None or isinstance(values, str | Mapping):
+                    continue
+                # A set without a length, such as a generator, cannot be counted.
+                size.values += len(values) if isinstance(values, Sized) else MAX_SET_VALUES + 1
+    return True
+
+
+def raw_size_issues(data: Mapping[str, Any]) -> list[Issue]:
+    """The size limits, checked on the raw spec before anything is built (MODEL-661).
+
+    One bounded pass over ``where``, an inline profile's ``rules`` and the
+    objective, stopping once a count passes its limit; the parser checks
+    everything else about them afterwards.
+    """
+    lists = [("where", data.get("where"))]
+    profile = data.get("profile")
+    if isinstance(profile, Mapping):
+        lists.append(("profile.rules", profile.get("rules")))
+    issues: list[Issue] = []
+    total = _Size()
+    for name, conditions in lists:
+        if _not_a_list(conditions):
+            issues.append(Issue(None, None, f"{name} takes a list of conditions", name))
+            continue
+        if not isinstance(conditions, list | tuple):
+            continue  # a scalar, string or mapping: the parser refuses it by type
+        for index, raw in enumerate(conditions):
+            if _over(total):
+                break
+            if not _scan_condition(raw, total):
+                issues.append(Issue(None, None, DEPTH_REASON, f"{name}[{index}]"))
+    if total.nodes > MAX_CONDITIONS:
+        issues.append(Issue(None, None, CONDITIONS_REASON, "where"))
+    if total.values > MAX_SET_VALUES:
+        issues.append(Issue(None, None, SET_VALUES_REASON, "where"))
+    optimize = data.get("optimize")
+    steps = optimize.get("lexicographic") if isinstance(optimize, Mapping) else None
+    if _not_a_list(steps):
+        issues.append(Issue(None, None, "lexicographic takes a list of steps",
+                            "optimize.lexicographic"))
+    elif isinstance(steps, list | tuple) and len(steps) > MAX_LEXICOGRAPHIC_STEPS:
+        issues.append(Issue(None, None, LEXICOGRAPHIC_REASON, "optimize.lexicographic"))
+    return issues
+
+
+def _not_a_list(value: Any) -> bool:
+    """A collection other than a list or tuple, such as a generator or a set.
+
+    It is refused by type, because it cannot be counted without being consumed.
+    A string, a mapping or a scalar is left to the parser, which refuses it.
+    """
+    return not (value is None or isinstance(value, list | tuple | str | bytes | Mapping)
+                or not isinstance(value, Iterable))
+
+
+DEPTH_REASON = (f"conditions are nested deeper than {MAX_CONDITION_DEPTH} levels "
+                "of any, all and not")
+CONDITIONS_REASON = (f"where and the profile's rules hold more than {MAX_CONDITIONS} "
+                     "conditions, counting each one inside any, all and not")
+SET_VALUES_REASON = (f"the sets in where and the profile's rules hold more than "
+                     f"{MAX_SET_VALUES} values")
+LEXICOGRAPHIC_REASON = f"lexicographic takes at most {MAX_LEXICOGRAPHIC_STEPS} steps"
+
+
+def _size_issues(spec: Spec) -> list[Issue]:
+    """The parsed conditions' total size; ``raw_size_issues`` normally refuses first."""
+    conditions = spec.where + (
+        spec.profile.rules if isinstance(spec.profile, InventoryProfile) else [])
+    nodes = values = 0
+    stack = list(conditions)
+    while stack:
+        cond = stack.pop()
+        nodes += 1
+        if isinstance(cond, AnyOf | AllOf):
+            stack.extend(cond.any if isinstance(cond, AnyOf) else cond.all)
+        elif isinstance(cond, NotOf):
+            stack.append(cond.not_)
+        elif isinstance(cond, InSet):
+            values += len(cond.in_ if cond.in_ is not None else cond.not_in or ())
+    issues = []
+    if nodes > MAX_CONDITIONS:
+        issues.append(Issue(None, None, CONDITIONS_REASON, "where"))
+    if values > MAX_SET_VALUES:
+        issues.append(Issue(None, None, SET_VALUES_REASON, "where"))
+    return issues
 
 
 # ── the canonical hash ─────────────────────────────────────────────────────
