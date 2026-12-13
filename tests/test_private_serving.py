@@ -115,6 +115,13 @@ def test_private_model_is_absent_from_every_public_file(private, tmp_path, monke
         assert holding.violations(tmp_path / "holding/modelspec", "modelspec") == []
     assert not (out / "modelspec/graph").exists()
     assert live.dead_links(tmp_path / "live/modelspec") == []
+    # MODEL-677: the live tree answers withdrawn routes 410 through one Pages
+    # Function routed to them alone; the holding tree keeps no Function.
+    from pipeline import public_data
+    assert (tmp_path / "live/modelspec/_worker.js").read_text() == public_data.gone_worker()
+    assert (tmp_path / "live/modelspec/_routes.json").read_text() == public_data.gone_routes()
+    assert not (tmp_path / "holding/modelspec/_worker.js").exists()
+    assert not (tmp_path / "holding/modelspec/_routes.json").exists()
 
 
 def test_private_bundle_contains_the_model_and_private_registry(private, tmp_path, monkeypatch):

@@ -33,7 +33,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from pipeline.data_source import DATA_PATHS  # noqa: E402
+# MODEL-677: `LAGGED_PATHS` is `DATA_PATHS` without the private-only records.
+from pipeline.data_source import LAGGED_PATHS  # noqa: E402
 
 LAG_MONTHS = 9
 MANIFEST = "data-image.json"
@@ -89,7 +90,7 @@ def commit_at_or_before(private: Path, cutoff: date) -> tuple[str, date] | None:
 
 def _existing_paths(private: Path, commit: str) -> list[str]:
     return [
-        p for p in DATA_PATHS
+        p for p in LAGGED_PATHS
         if _git(private, "ls-tree", "--name-only", commit, "--", p).stdout.strip()
     ]
 
@@ -106,7 +107,7 @@ def sync(private: Path, commit: str, committed: date, public: Path, cutoff: date
     with tempfile.TemporaryDirectory() as tmp:
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(tmp, filter="data")
-        for name in DATA_PATHS:
+        for name in LAGGED_PATHS:
             target = public / name
             if target.is_dir():
                 shutil.rmtree(target)

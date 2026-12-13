@@ -528,6 +528,63 @@ def test_worker_snapshot_callers_stay_on_the_hmac_path() -> None:
             service.load_snapshot(b"unused", key=empty)
 
 
+#: What reaches the sandbox decision data in entry.py: the gate's `sandbox`
+#: callables, which it calls for a sandbox key alone, and the vocabulary
+#: route's sandbox answer.
+_SANDBOX_DATA_CALLERS = frozenset({"sandbox", "_sandbox_vocabulary"})
+
+
+def test_the_sandbox_snapshot_site_loads_only_synthetic_data() -> None:
+    """MODEL-675. The one load off the HMAC path reads the generated sandbox
+    module, with no key and no public keys, so nothing it loads can verify as
+    signed; and only a `test_` key's path reaches it."""
+    tree = ast.parse((WORKER_ROOT / "src" / "access_sandbox.py").read_text(encoding="utf-8"))
+    loader = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_load_decision_data"
+    )
+    calls = [
+        node for node in ast.walk(loader)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "load_snapshot_bytes"
+    ]
+    assert len(calls) == 1
+    key = _keyword(calls[0], "key")
+    public_keys = _keyword(calls[0], "public_keys")
+    assert key is not None and isinstance(key.value, ast.Constant) and key.value.value is None
+    assert public_keys is not None and isinstance(public_keys.value, ast.Dict)
+    assert public_keys.value.keys == []
+    (raw,) = calls[0].args
+    assert ast.unparse(raw) == "base64.b64decode(sandbox_data.SNAPSHOT)"
+    imported = {alias.name for node in ast.walk(loader) if isinstance(node, ast.Import)
+                for alias in node.names}
+    assert imported == {"sandbox_data"}
+
+    entry_tree = ast.parse((WORKER_ROOT / "src" / "entry.py").read_text(encoding="utf-8"))
+    reached: list[str] = []
+    branches: list[str] = []
+
+    def walk(node: ast.AST, scope: str, guard: str | None) -> None:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            target = ast.unparse(node.func)
+            if target.startswith("access_sandbox.") and node.func.attr in {
+                    "decision_snapshot", "vocabulary", "_load_decision_data"}:
+                reached.append(scope)
+            if target == "self._sandbox_vocabulary":
+                branches.append(guard or "")
+        for child in ast.iter_child_nodes(node):
+            child_scope = (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                           else scope)
+            child_guard = (ast.unparse(node.test)
+                           if isinstance(node, ast.If) and child in node.body else guard)
+            walk(child, child_scope, child_guard)
+
+    walk(entry_tree, "<module>", None)
+    assert reached and set(reached) <= _SANDBOX_DATA_CALLERS
+    assert branches == ["sandboxed"]
+
+
 _SNAPSHOT_LOADERS = frozenset({
     "load_snapshot_bytes",
     "load_snapshot",
@@ -666,6 +723,9 @@ def _worker_snapshot_call_sites() -> list[tuple[str, str, str]]:
 
 def test_every_worker_snapshot_call_is_a_site_the_hmac_test_checks() -> None:
     assert sorted(_worker_snapshot_call_sites()) == [
+        # MODEL-675: the synthetic sandbox snapshot, unsigned and for test_ keys
+        # only; held by test_the_sandbox_snapshot_site_loads_only_synthetic_data.
+        ("access_sandbox.py", "_load_decision_data", "load_snapshot_bytes"),
         ("decide_service.py", "load_snapshot", "load_snapshot_bytes"),
         ("decision/snapshot.py", "load_built_snapshot", "load_snapshot_bytes"),
         ("decision/snapshot.py", "load_snapshot", "load_snapshot_bytes"),

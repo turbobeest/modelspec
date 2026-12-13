@@ -186,6 +186,7 @@ def build(destination: Path | None = None, *, data_dir: Path | None = None,
                        else REPO_ROOT)
         shutil.copyfile(source_root / source, dest)
     write_tier_policy(out)
+    write_sandbox_data(out)
     embedded = out / "bundled_data.py"
     embedded.unlink(missing_ok=True)
     if data_dir is not None:
@@ -208,6 +209,21 @@ def write_tier_policy(out: Path) -> None:
         + "TEXT = " + repr(text) + "\n",
         encoding="utf-8",
     )
+
+
+def write_sandbox_data(out: Path) -> None:
+    """Embed the decision sandbox's synthetic snapshot and vocabulary (MODEL-675).
+
+    The snapshot compiler never runs in the isolate, so `sandbox_build` runs
+    here, on the public checkout alone, and writes the `sandbox_data` module
+    that answers `test_` keys on decide and vocabulary. Every bundle gets it,
+    with or without `--data-dir`: it holds no catalogue data.
+    """
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from api.worker import sandbox_build
+
+    sandbox_build.write(out)
 
 
 def snapshot_metadata(raw: bytes) -> dict:
@@ -424,13 +440,10 @@ def export_data(out: Path, data_dir: Path, *, private: bool = False) -> None:
                 private=private,
             ).write(successor)
             vocabularies.insert(0, (successor, successor_vocabulary))
-        from api.worker.src.display_vocabulary import trim
+        from api.worker.src.display_vocabulary import facet_values, trim
         display_models = {model.model_id for model in models
                           if model.front.get("lifecycle") != "retired"}
-        values = {}
-        for facet in registry.default().facets():
-            if facet.value_type.kind in {"enum", "boolean"}:
-                values[facet.id] = [True, False] if facet.value_type.kind == "boolean" else sorted(registry.default().allowed_values(facet) or ())
+        values = facet_values(registry.default())
         for snapshot_path, target in vocabularies:
             write_decision_vocabulary(root, snapshot_path, key=snapshot.env_key())
             vocabulary = trim(json.loads(vocabulary_path.read_text()), model_ids=display_models, facet_values=values)

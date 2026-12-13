@@ -853,10 +853,10 @@ def test_every_access_refusal_is_documented_in_both_references(
                        (policy_reference, "docs/api-policy-check.md")):
         fixes = _error_table(text)
         missing = sorted(set(generator.access.REFUSALS) - set(fixes))
-        if name == "docs/api.md":
-            # The sandbox answers /v1/rank, so rank never refuses a test_ key.
-            missing = sorted(set(missing) - {"sandbox_not_available"})
-        else:
+        # The sandbox answers rank and policy-check (MODEL-675), so neither
+        # refuses a test_ key; api.md's prose names the endpoints that do.
+        missing = sorted(set(missing) - {"sandbox_not_available"})
+        if name != "docs/api.md":
             # Its reference points at api.md's table for the shared ones.
             missing = sorted(set(missing) - {"missing_api_key", "invalid_api_key",
                                              "key_revoked", "rate_limited",
@@ -967,7 +967,7 @@ def test_the_spec_records_the_access_layer_as_wired_and_enforced(
         responses = spec["paths"][path]["post"]["responses"]
         for status in {str(s) for s in generator.access.REFUSALS.values()}:
             if path == "/v1/rank" and status == "400":
-                continue  # sandbox_not_available is policy-check's only
+                continue  # rank answers a test_ key; policy-check's 400 is its request refusal
             assert status in responses, f"{path} does not describe {status}"
 
 

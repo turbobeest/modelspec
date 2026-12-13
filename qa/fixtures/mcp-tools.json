@@ -1,13 +1,13 @@
 {
   "source_hashes": {
     "api/worker/openapi.yaml":
-      "2e5506a5c0c58e43e643b74dc77e1512bb7d7354325eb158404fa0c77a564574",
+      "f7e61764b2a138e505ed63e3aab02eaa3b1058b2cd37e07a82f41d90ba7fe73d",
     "docs/agents.md":
-      "ba45d1e97274ec948ec1d09f6ebe44d22f2b96c1120a2f1a1ff2d1d0e78db0c5",
+      "c04761518dd8779d4d59a164e7cee4ca14af302b13f658c517fc9e63b7e2f486",
     "docs/decision-contract.schema.json":
       "7864e7a24d15f5ffee0b71fae36690fc5e092edf84a03bb07dfbffc2709ba49f",
     "mcp/src/agent-copy.json":
-      "8c5597eb0ea300db7c230626929ea187378d57ce0ed28ec1ee92c2ae4c4a8cb8",
+      "6dc17a9f3bc28cf784215994ad5cffd1c064ede8dcec7502f12405071e38cd0e",
     "mcp/src/server.ts":
       "85c341eee0b00b56916a5620cc360c745713f5df0126dcaa87fbb751f80c0ff7",
     "mcp/src/vocabulary.ts":

@@ -60,9 +60,10 @@ def test_policy_reference_pagination_defaults_match_parser(field):
         policy.parse_request({**request, field: -1}, set())
 
 
-def test_policy_reference_sandbox_recovery_requires_a_live_key():
+def test_policy_reference_says_a_test_key_is_answered_from_the_sandbox():
+    """MODEL-675: policy-check answers a `test_` key; live verdicts need a live key."""
     text = POLICY_REFERENCE.read_text(encoding="utf-8")
-    row = next(line for line in text.splitlines() if "| `sandbox_not_available` |" in line)
-    recovery = row.split("|")[-2]
-    assert "without a key" not in recovery
-    assert "live key" in recovery
+    assert "| `sandbox_not_available` |" not in text
+    assert "**A `test_` key is answered from the sandbox**" in text
+    assert '"sandbox": true' in text
+    assert "live key" in text

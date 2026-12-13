@@ -45,7 +45,29 @@ DATA_PATHS: tuple[str, ...] = (
     "registry/harnesses.yaml",
     "registry/labs.yaml",
     "registry/release-watch-baseline.json",
+    # MODEL-677: kept by the private checkout only (`PRIVATE_ONLY`).
+    "registry/source-terms.json",
+    "registry/source-redirects.json",
+    "registry/rendered-reread-state.json",
+    "registry/derived-copies.json",
 )
+
+#: Data paths that exist only in the private checkout (MODEL-677). They are
+#: operational records, not catalogue data: per-host terms rulings, URL
+#: redirects, re-read state and the ledger of derived copies. They are data
+#: paths, so the overlay links them from the private checkout (before this, a
+#: job run from the overlay could not see them, and a write through it landed
+#: nowhere) and the data freeze refuses them in this repository. But the
+#: delayed public image (`scripts/data_lag.py`) never carries them.
+PRIVATE_ONLY: tuple[str, ...] = (
+    "registry/source-terms.json",
+    "registry/source-redirects.json",
+    "registry/rendered-reread-state.json",
+    "registry/derived-copies.json",
+)
+
+#: What the nine-month lag copies into the public image.
+LAGGED_PATHS: tuple[str, ...] = tuple(p for p in DATA_PATHS if p not in PRIVATE_ONLY)
 
 DATA_DIR_ENV = "MODELSPEC_DATA_DIR"
 REQUIRE_DATA_ENV = "MODELSPEC_REQUIRE_DATA_DIR"

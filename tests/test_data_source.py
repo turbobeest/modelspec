@@ -69,6 +69,24 @@ def test_a_data_path_missing_from_private_is_absent_not_public(pair, tmp_path):
     assert not (root / "hosts").exists()
 
 
+def test_the_private_only_registry_records_come_from_the_private_checkout(pair, tmp_path):
+    """MODEL-677: absent from the public checkout, linked from the private one,
+    and a write through the overlay lands there."""
+    from pipeline.data_source import PRIVATE_ONLY
+
+    public, private = pair
+    present, missing = PRIVATE_ONLY[0], PRIVATE_ONLY[1]
+    _tree(private, {present: '{"docs.example": "permits"}'})
+    root = overlay(public, private, tmp_path / "root")
+    assert (root / present).read_text() == '{"docs.example": "permits"}'
+    assert (root / present).is_symlink()
+    assert not (root / missing).exists()
+    assert (root / "registry" / "facets.yaml").read_text() == "vocab"
+    (root / present).write_text("{}")
+    assert (private / present).read_text() == "{}"
+    assert not (public / present).exists()
+
+
 def test_a_checkout_without_models_fails_instead_of_falling_back(pair, tmp_path):
     public, _ = pair
     empty = tmp_path / "empty"
@@ -99,6 +117,11 @@ def test_a_used_target_is_refused(pair, tmp_path):
     ("registry/facets.yaml", False),
     ("registry/sources.yaml", True),
     ("registry/release-watch-baseline.json", True),
+    ("registry/source-terms.json", True),
+    ("registry/source-redirects.json", True),
+    ("registry/rendered-reread-state.json", True),
+    ("registry/derived-copies.json", True),
+    ("registry/source-retention.json", False),
     ("registry/sources.yaml.bak", False),
     ("decision/bands.py", False),
     ("modelsx/a.md", False),

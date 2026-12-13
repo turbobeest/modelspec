@@ -138,6 +138,43 @@ describe("MCP API-key headers and discovery", () => {
     });
   });
 
+  describe("MODEL-675: a test_ sandbox key", () => {
+    const sandboxKey = { authorization: "Bearer test_mcp_sandbox" };
+    const snapshot = "snap_0000000000000000";
+    it.each([
+      {
+        params: { name: "decide", arguments: { spec_version: 1, optimize: { min: "offering.cost_per_task" } } },
+        path: "/v1/decide", method: "POST",
+        body: { contract_version: "3.0", snapshot, signature_verified: false, status: "partial",
+          answer: { leader: "sandbox/fixture-small" }, results: [], warnings: [] },
+      },
+      {
+        params: { name: "policy_check", arguments: { policy: { licence: { prohibited: ["cc-by-nc-4.0"] } } } },
+        path: "/v1/policy-check", method: "POST",
+        body: { schema_version: "2.0", sandbox: true, result: [{ model_id: "sandbox/fixture-open" }] },
+      },
+      {
+        params: { name: "vocab", arguments: { section: "models" } },
+        path: "/v1/vocabulary", method: "GET",
+        body: { snapshot, models: { "sandbox/fixture-open": { name: "Sandbox Open" } } },
+      },
+    ])("$params.name reaches the Worker sandbox through RANK and is answered", async ({ params, path, method, body }) => {
+      via.fetch.mockImplementation(async () => Response.json(body, { headers: { "x-modelspec-tier": "sandbox" } }));
+      const { payload } = await rpc({ params, headers: sandboxKey, env: { ...ENV, DATA_SPLIT_ENABLED: "true", RANK: via } });
+      const { result, value } = readEnvelope(payload);
+      expect(result.isError).toBe(false);
+      expect(value.status).toBe(200);
+      expect(JSON.stringify(value.body)).toContain("sandbox/fixture-");
+      expect(via.fetch).toHaveBeenCalledOnce();
+      const [input, init] = via.fetch.mock.calls[0] ?? [];
+      const request = input instanceof Request ? input : new Request(String(input), init);
+      expect(new URL(request.url).pathname).toBe(path);
+      expect(request.method).toBe(method);
+      expect(request.headers.get("authorization")).toBe("Bearer test_mcp_sandbox");
+      expect(originFetch).not.toHaveBeenCalled();
+    });
+  });
+
   describe.each([
     { name: "list_use_cases", arguments: {}, split: "true" },
     { name: "list_use_cases", arguments: {}, split: "false" },

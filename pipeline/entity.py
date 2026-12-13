@@ -19,6 +19,7 @@ together by ``tests/test_legal.py``; claims link to it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 NAME = "ModelSpec"
 SITE = "https://modelspec.dev"
@@ -67,10 +68,43 @@ class Claim:
 MACHINE_KEY = "with a key"
 
 
-#: What ModelSpec may say about itself. Each is true over HTTP today; each
-#: proof is where a reader checks it. Nothing here mentions payment rails that
-#: are switched off (x402 is off until Jamie turns it on).
-CLAIMS = (
+#: The x402 networks a claim may name, by CAIP-2 id. MODEL-677.
+X402_NETWORKS = {"eip155:8453": "Base", "eip155:84532": "Base Sepolia"}
+
+
+def x402_claim(network: str) -> Claim:
+    """The x402 top-up, as /about/ and the /pricing/ agents panel both say it.
+
+    One sentence in one place, so the claim and the pricing page cannot drift
+    apart (MODEL-677). ``network`` is the Worker's `X402_NETWORK`.
+    """
+    return Claim(
+        "x402-top-up",
+        "When a key runs out of credits, an agent can buy a credit pack in USDC on "
+        f"{X402_NETWORKS.get(network, network)} over x402.",
+        f"{SITE}/pricing/#agents")
+
+
+def claims_for(variables: dict) -> tuple[Claim, ...]:
+    """The claims a site built on these Worker vars may make.
+
+    The x402 claim is made only while production takes keyed x402 payments on
+    mainnet, so switching x402 off takes it off every surface with no copy
+    change. `CLAIMS` is this over the production vars; the surface lint applies
+    it to the vars it lints against.
+    """
+    from pipeline import worker_flags
+
+    live = all(worker_flags.enabled(dict(variables), name)
+               for name in ("X402_ENABLED", "X402_MAINNET", "ACCESS_ENFORCED"))
+    x402 = (x402_claim(str(variables.get("X402_NETWORK", ""))),) if live else ()
+    return BASE_CLAIMS + x402
+
+
+#: What ModelSpec may say about itself whatever the Worker's flags. Each is true
+#: over HTTP today; each proof is where a reader checks it. A payment rail is
+#: claimed only while production has it switched on: see `claims_for`.
+BASE_CLAIMS = (
     Claim("evidence-not-payment",
           "The decision comes from your requirements, every admitted benchmark and real cost. "
           "Nobody pays to rank higher.",
@@ -92,6 +126,17 @@ CLAIMS = (
           f"{MACHINE_KEY}.",
           f"{SITE}/pricing/"),
 )
+
+
+def production_claims(root: Path | None = None) -> tuple[Claim, ...]:
+    """`claims_for` the production vars in `api/worker/wrangler.jsonc`."""
+    from pipeline import worker_flags
+
+    return claims_for(worker_flags.production_vars(root or Path(__file__).resolve().parents[1]))
+
+
+#: The claims production makes: `BASE_CLAIMS`, plus x402 while it is live.
+CLAIMS = production_claims()
 
 
 @dataclass(frozen=True)

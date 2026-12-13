@@ -88,8 +88,9 @@ def test_flag_off_agent_copy_matches_reviewed_catalogue():
     # MODEL-458 refreshed the guide hash when hosted snapshot replay was qualified.
     # MODEL-470 refreshed the rendered copy and the guide when the one sentence changed.
     # MODEL-639 refreshed both when the copy gained how a fact that does not apply reads.
-    assert hashlib.sha256(agent_copy.render(copy).encode()).hexdigest() == "8c5597eb0ea300db7c230626929ea187378d57ce0ed28ec1ee92c2ae4c4a8cb8"
-    assert hashlib.sha256(agent_copy.guide()[1].encode()).hexdigest() == "ba45d1e97274ec948ec1d09f6ebe44d22f2b96c1120a2f1a1ff2d1d0e78db0c5"
+    # MODEL-675 refreshed both when the guide gained its sandbox section.
+    assert hashlib.sha256(agent_copy.render(copy).encode()).hexdigest() == "6dc17a9f3bc28cf784215994ad5cffd1c064ede8dcec7502f12405071e38cd0e"
+    assert hashlib.sha256(agent_copy.guide()[1].encode()).hexdigest() == "c04761518dd8779d4d59a164e7cee4ca14af302b13f658c517fc9e63b7e2f486"
     # MODEL-631 refreshed the CLI text when the bundled coverage line gained its image date.
     raw = json.dumps(agent_copy.cli_text(), sort_keys=True).encode()
     assert hashlib.sha256(raw).hexdigest() == "03f3656efdfb3e85a1c1f938a45a287f8e42e4fb0c1acab6db3505924c096bea"

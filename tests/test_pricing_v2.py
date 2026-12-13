@@ -7,6 +7,7 @@ Webhooks still grant those rows. Tests inject HTTP; none of them call Stripe.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import re
 import sys
@@ -687,7 +688,15 @@ def test_a_refused_vocabulary_read_is_not_charged(bundled_entry):
     assert env.CREDITS.state.accounts[holder].read_count == 0
 
 
-def test_vocabulary_free_paths_are_not_charged(bundled_entry):
+def test_vocabulary_free_paths_are_not_charged(bundled_entry, monkeypatch):
+    from api.worker import sandbox_build
+
+    # MODEL-675: a `test_` key reads the sandbox vocabulary, which vendor.py embeds.
+    raw, vocabulary = sandbox_build.build()
+    monkeypatch.setitem(sys.modules, "sandbox_data", SimpleNamespace(
+        SNAPSHOT=base64.b64encode(raw).decode("ascii"),
+        VOCABULARY=sandbox_build.encode_vocabulary(vocabulary)))
+    monkeypatch.setattr(sys.modules["access_sandbox"], "_decision_data", None)
     env = environment(HUMAN_GATE_ENABLED="false", X402_ENABLED="false")
     worker = _decision_worker(bundled_entry, env)
     visit = run(worker.fetch(_vocab(token=mint(env))))
@@ -703,8 +712,8 @@ def test_vocabulary_free_paths_are_not_charged(bundled_entry):
     assert x402.holder_from_key(exempt) not in env.CREDITS.state.accounts
 
     sandbox = run(worker.fetch(_vocab("test_read_sandbox")))
-    assert sandbox.status == 400
-    assert sandbox.json()["error"]["code"] == "sandbox_not_available"
+    assert sandbox.status == 200
+    assert sandbox.headers["x-modelspec-tier"] == "sandbox"
     assert env.CREDITS.state.accounts == {}
 
     open_env = environment(

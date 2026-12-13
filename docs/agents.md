@@ -1,6 +1,6 @@
 # ModelSpec agent guide
 
-Guide version: 1-f96f3f41dd7de2b1.
+Guide version: 1-def62d77e6ecfe66.
 Canonical URL: https://modelspec.dev/agents.md
 Full API reference: https://modelspec.dev/openapi.yaml
 Coverage: https://modelspec.dev/api/coverage.json
@@ -255,3 +255,12 @@ The client must read initialize.result.instructions and inject that text plus
 Keep the guide outside individual tool results. Reuse it for subsequent calls;
 refresh if a new initialize advertises a different version. The MCP server cannot
 write client files or force a client to honor instructions.
+
+## Build and test: the sandbox
+
+A key starting `test_` is the sandbox: unlimited, no signup, never billed. The HTTP
+API and the MCP answer it on decide, vocab (`/v1/vocabulary`), policy_check and rank with the real engines over five
+synthetic `sandbox/fixture-…` models. Answers carry `x-modelspec-tier: sandbox`;
+decide reports `signature_verified: false`, rank and policy-check bodies carry
+`sandbox: true`. Other keyed calls refuse it with `sandbox_not_available`. Build
+and test an integration with it; never report a sandbox answer as a recommendation.

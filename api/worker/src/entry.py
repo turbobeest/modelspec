@@ -804,6 +804,48 @@ def _known_hardware_for_sandbox(payload) -> set[str]:
     return {hardware} if isinstance(hardware, str) else set()
 
 
+_VOCABULARY_LOOKUP_KEYS = ("section", "search", "id", "ids", "detail", "offset", "limit")
+
+
+def _sandbox_key_presented(request, env) -> bool:
+    """Does the request carry a sandbox (`test_`) key? By the prefix alone, as the gate decides.
+
+    No KV read and no data. A bundle built without the catalogue (no `--data-dir`)
+    still answers `GET /v1/vocabulary` for such a key from the sandbox data, which
+    every bundle carries (MODEL-675); any other caller there gets the generic 404.
+    A policy that fails to load counts as no: the route stays absent.
+    """
+    key = access_keys.normalise(access_keys.extract(lambda name: request.headers.get(name)))
+    if key is None:
+        return False
+    try:
+        return access_keys.is_sandbox(key, access_config.load_policy(env))
+    except Exception:
+        return False
+
+
+def _vocabulary_lookup(vocabulary: dict, text: str, request) -> str:
+    """The served vocabulary text, narrowed by the request's lookup parameters.
+
+    ``text`` is returned unchanged without one. A malformed lookup raises
+    ``ValueError``, answered as ``400 invalid_request``. Shared by the live and
+    the sandbox vocabulary (MODEL-675), so both refuse the same lookups.
+    """
+    query = parse_qs(urlparse(str(request.url)).query, keep_blank_values=True)
+    if not any(key in query for key in _VOCABULARY_LOOKUP_KEYS):
+        return text
+    selected = display_vocabulary.lookup(
+        vocabulary, section=query.get("section", ["starter"])[0],
+        search=query.get("search", [""])[0],
+        ids=[*query.get("id", []), *(item for value in query.get("ids", []) for item in value.split(","))],
+        detail=query.get("detail", ["compact"])[0],
+        offset=int(query.get("offset", ["0"])[0]),
+        limit=int(query.get("limit", ["20"])[0]),
+    )
+    return json.dumps({"facets": [], "domains": [], "templates": [], "models": {}, "estate": {},
+                       **selected}, ensure_ascii=False)
+
+
 async def _verify_turnstile(secret: str, token: str) -> dict:
     response = await _stripe_http(
         human_gate.SITEVERIFY, method="POST",
@@ -1068,7 +1110,8 @@ class Default(WorkerEntrypoint):
             return _json_response(status, body, cors)
 
         if path == "/v1/vocabulary":
-            if globals().get("bundled_data") is not None:
+            if (globals().get("bundled_data") is not None
+                    or _sandbox_key_presented(request, self.env)):
                 cache_control = "no-store" if visit_token.enabled(self.env) else "private, max-age=3600"
                 cors = _cors_headers(request, self.env)
                 if method == "OPTIONS":
@@ -1085,6 +1128,15 @@ class Default(WorkerEntrypoint):
                             return _json_response(status, {"error": {"code": code, "message": message}}, {**cors, **headers})
                         if admitted:
                             cors.update(headers)
+                sandboxed = False
+
+                def sandbox_vocabulary():
+                    # MODEL-675: answered below from the sandbox snapshot's own
+                    # vocabulary, with no snapshot holder, meter or ledger.
+                    nonlocal sandboxed
+                    sandboxed = True
+                    return 200, {}
+
                 if not admitted:
                     async def allowed(*args):
                         return 200, {}
@@ -1107,12 +1159,14 @@ class Default(WorkerEntrypoint):
                         kv=_access_store(self.env), load_policy=lambda: access_config.load_policy(self.env),
                         authority=_key_authority(self.env),
                         anonymous=allowed, live=allowed,
-                        sandbox=lambda: access.refusal(access.SANDBOX_NOT_AVAILABLE, "Use a live key for vocabulary.", envelope={}),
+                        sandbox=sandbox_vocabulary,
                         skip_limits=skip_catalog_limits,
                     )
                     if not outcome.served:
                         return _json_response(outcome.status, outcome.body, {**cors, **outcome.headers})
                     cors.update(outcome.headers)
+                    if sandboxed:
+                        return self._sandbox_vocabulary(request, method, cors)
                 if api_key is None and not visit_token.enabled(self.env) and human_gate.enabled(self.env):
                     try:
                         stub = human_gate.stub_for(request, self.env)
@@ -1146,22 +1200,10 @@ class Default(WorkerEntrypoint):
                     return _json_response(service.HTTP_BAD_GATEWAY, {"error": {
                         "code": "export_unavailable", "message": "bundled vocabulary is missing",
                     }}, cors)
-                query = parse_qs(urlparse(str(request.url)).query, keep_blank_values=True)
-                if any(key in query for key in ("section", "search", "id", "ids", "detail", "offset", "limit")):
-                    try:
-                        selected = display_vocabulary.lookup(
-                            vocabulary, section=query.get("section", ["starter"])[0],
-                            search=query.get("search", [""])[0],
-                            ids=[*query.get("id", []), *(item for value in query.get("ids", []) for item in value.split(","))],
-                            detail=query.get("detail", ["compact"])[0],
-                            offset=int(query.get("offset", ["0"])[0]),
-                            limit=int(query.get("limit", ["20"])[0]),
-                        )
-                    except ValueError as exc:
-                        return _json_response(400, {"error": {"code": "invalid_request", "message": str(exc)}}, cors)
-                    text = json.dumps({"facets": [], "domains": [], "templates": [], "models": {}, "estate": {},
-                                       **selected}, ensure_ascii=False)
-                    del selected
+                try:
+                    text = _vocabulary_lookup(vocabulary, text, request)
+                except ValueError as exc:
+                    return _json_response(400, {"error": {"code": "invalid_request", "message": str(exc)}}, cors)
                 del vocabulary
                 if not admitted:
                     refusal = await self._meter_catalog_read(api_key, outcome, cors)
@@ -1286,6 +1328,8 @@ class Default(WorkerEntrypoint):
             path == "/v1/decide" and isinstance(payload, dict)
             and payload.get("router_config") is not None
         )
+        #: Set when a `test_` key is answered from the sandbox decision snapshot.
+        decision_sandboxed: list[bool] = []
         if path == "/v1/policy-check":
             envelope = policy_service._envelope({}, service_commit, origin)
 
@@ -1302,11 +1346,9 @@ class Default(WorkerEntrypoint):
                                                  _entitlement(tier, funded=False))
 
             def sandbox():
-                return access.refusal(
-                    access.SANDBOX_NOT_AVAILABLE,
-                    "the sandbox answers POST /v1/rank only; it holds no synthetic "
-                    "policy data. Call /v1/policy-check with a live key.",
-                    envelope=envelope)
+                # MODEL-675: the real check over a synthetic catalogue and store.
+                return access_sandbox.policy_response(
+                    payload, service_commit=service_commit, origin=origin)
         elif path == "/v1/hardware-fit":
             envelope = {
                 "hardware_fit_version": hardware_fit.VERSION,
@@ -1373,11 +1415,21 @@ class Default(WorkerEntrypoint):
                 return await _answer()
 
             def sandbox():
-                return access.refusal(
-                    access.SANDBOX_NOT_AVAILABLE,
-                    "the sandbox has no synthetic signed decision snapshot; use a live request",
-                    envelope=envelope,
-                )
+                if path != "/v1/decide":
+                    return access.refusal(
+                        access.SANDBOX_NOT_AVAILABLE,
+                        "the sandbox answers " + ", ".join(access_sandbox.ENDPOINTS)
+                        + f"; {path} needs a live key",
+                        envelope=envelope,
+                    )
+                # MODEL-675: the shared engine over the synthetic snapshot.
+                # Its body names that snapshot, so the response headers do too.
+                decision_sandboxed.append(True)
+                try:
+                    snapshot = access_sandbox.decision_snapshot()
+                except access_sandbox.SandboxDataMissing as exc:
+                    return decider.no_snapshot(str(exc))
+                return decider.decide(payload, snapshot, expected_snapshot=expected)
         else:
             envelope = service._envelope({}, service_commit, origin)
 
@@ -1467,9 +1519,12 @@ class Default(WorkerEntrypoint):
             if outcome.status == decider.HTTP_SERVICE_UNAVAILABLE \
                     and outcome.body.get("error") == "no_snapshot":
                 headers["retry-after"] = str(decider.RETRY_AFTER_SECONDS)
+            # A sandbox answer names the sandbox snapshot; the live holder's
+            # headers (its snapshot, a stale refresh) describe another one.
+            holder_headers = {} if decision_sandboxed else _decision_holder(origin).headers()
             return _decision_response(
                 outcome.status, outcome.body,
-                {**headers, **_decision_holder(origin).headers(), **_cors_headers(request, self.env)},
+                {**headers, **holder_headers, **_cors_headers(request, self.env)},
                 decision_transport,
             )
         if path == "/v1/hardware-fit":
@@ -2061,6 +2116,27 @@ class Default(WorkerEntrypoint):
                 "snapshot_unavailable", f"could not read the published decision snapshot: {exc}",
                 status=502)
         return hardware_fit.check(payload, snapshot, expected_snapshot=expected)
+
+    def _sandbox_vocabulary(self, request, method: str, headers: dict) -> Response:
+        """``GET /v1/vocabulary`` for a ``test_`` key (MODEL-675).
+
+        The vocabulary of the sandbox decision snapshot, narrowed and refused by
+        the same lookup rules as the live one. No snapshot holder, meter, KV or
+        ledger is touched, and nothing is cached: a client cache must never
+        hand a later live-key request the synthetic vocabulary.
+        """
+        try:
+            vocabulary, text = access_sandbox.vocabulary()
+        except access_sandbox.SandboxDataMissing as exc:
+            return _json_response(service.HTTP_BAD_GATEWAY, {"error": {
+                "code": "export_unavailable", "message": str(exc)}}, headers)
+        try:
+            text = _vocabulary_lookup(vocabulary, text, request)
+        except ValueError as exc:
+            return _json_response(400, {"error": {"code": "invalid_request", "message": str(exc)}}, headers)
+        return Response("" if method == "HEAD" else text, status=200,
+                        headers={**headers, "content-type": "application/json; charset=utf-8",
+                                 "cache-control": "no-store", "vary": "Origin"})
 
     async def _decide(self, payload, origin: str, expected: str | None = None,
                       transport: _DecisionTransport | None = None, *, compare_models: bool = False):

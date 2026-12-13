@@ -114,7 +114,7 @@ def test_smoke_aggregates_network_failures_and_exits_nonzero(monkeypatch, capsys
 
     failed = public_data.smoke("https://modelspec.dev", fail)
     assert len(failed) == len(public_data.PROBES)
-    monkeypatch.setattr(public_data, "smoke", lambda _: failed)
+    monkeypatch.setattr(public_data, "smoke", lambda _, **options: failed)
     assert public_data.main(["smoke", "--origin", "https://modelspec.dev"]) == 1
     assert "secret response detail" not in capsys.readouterr().err
 
@@ -126,5 +126,102 @@ def test_production_workflow_smokes_bare_custom_domain_after_every_enabled_deplo
     assert "needs.deploy.outputs.deployed == 'true'" in smoke["if"]
     step = next(step for step in smoke["steps"] if "withdrawn bulk routes" in step.get("name", ""))
     assert step["if"] == "${{ !cancelled() && vars.DATA_SPLIT_ENABLED == 'true' }}"
-    assert step["run"] == "python -m pipeline.public_data smoke --origin https://modelspec.dev"
+    # MODEL-677: the live tree carries the 410 Function, so live mode requires
+    # 410; holding mode has no Function and still accepts a 200 tombstone.
+    assert step["run"] == (
+        "python -m pipeline.public_data smoke --origin https://modelspec.dev"
+        " ${{ vars.SITE_MODE == 'live' && '--require-gone' || '' }}")
     assert "mode" not in step["if"]
+
+
+# ── MODEL-677: 410 Gone from the live tree's Pages Function ──────────────────
+
+GONE = {"cache-control": "no-store", "content-type": "application/json; charset=utf-8"}
+
+
+@pytest.mark.parametrize("status,headers,body", [
+    (410, GONE, BODY),
+    (410, {"Cache-Control": "no-store"}, BODY + b"\n"),
+])
+def test_strict_smoke_accepts_only_an_uncached_410_tombstone(status, headers, body):
+    assert public_data.smoke("https://modelspec.dev", lambda _: (status, headers, body),
+                             require_gone=True) == []
+
+
+@pytest.mark.parametrize("status,headers,body", [
+    (200, {"cache-control": "no-store"}, BODY),
+    (404, {}, b"not found"),
+    (410, {}, BODY),
+    (410, {"cache-control": "no-store"}, b'{"models":[{"id":"old"}]}'),
+    (410, {"cache-control": "no-store"}, b"gone"),
+])
+def test_strict_smoke_rejects_anything_but_an_uncached_410_tombstone(status, headers, body):
+    failed = public_data.smoke("https://modelspec.dev", lambda _: (status, headers, body),
+                               require_gone=True)
+    assert len(failed) == len(public_data.PROBES)
+    assert all("old" not in line for line in failed)
+
+
+def test_the_gone_routes_cover_every_probe_and_fit_pages_limits():
+    routes = json.loads(public_data.gone_routes())
+    assert routes["version"] == 1 and routes["exclude"] == []
+    assert routes["include"] == list(public_data.GONE_ROUTES)
+    # Cloudflare Pages: at most 100 include and exclude rules, each at most 100 characters.
+    assert len(routes["include"]) <= 100
+    assert all(len(rule) <= 100 and rule.startswith("/") for rule in routes["include"])
+    for probe in public_data.PROBES:
+        assert any(probe == rule or (rule.endswith("*") and probe.startswith(rule[:-1]))
+                   for rule in routes["include"]), probe
+    # Nothing a visitor or an agent reads is routed to the Function.
+    for kept in ("/", "/api/build.json", "/api/coverage.json", "/api/removed.json",
+                 "/decide/", "/llms.txt", "/openapi.yaml"):
+        assert not any(kept == rule or (rule.endswith("*") and kept.startswith(rule[:-1]))
+                       for rule in routes["include"]), kept
+
+
+def test_the_gone_worker_answers_410_with_the_tombstone_and_passes_the_rest(tmp_path):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required to run the generated Pages Function")
+    public_data.write_gone(tmp_path)
+    worker = (tmp_path / "_worker.js").resolve().as_uri()
+    probes = [*public_data.PROBES, "/api/build.json", "/decide/"]
+    program = """
+const worker = (await import(process.argv[1])).default;
+const env = { ASSETS: { fetch: async () => new Response("static", { status: 200 }) } };
+const out = [];
+for (const path of JSON.parse(process.argv[2])) {
+  for (const method of ["GET", "HEAD"]) {
+    const response = await worker.fetch(new Request("https://modelspec.dev" + path, { method }), env);
+    out.push({ path, method, status: response.status,
+               headers: Object.fromEntries(response.headers), body: await response.text() });
+  }
+}
+console.log(JSON.stringify(out));
+"""
+    result = subprocess.run([node, "--input-type=module", "-e", program, worker, json.dumps(probes)],
+                            text=True, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    for row in json.loads(result.stdout):
+        if row["path"] in public_data.PROBES:
+            assert row["status"] == public_data.GONE_STATUS, row
+            assert row["headers"]["cache-control"] == "no-store"
+            assert row["headers"]["content-type"].startswith("application/json")
+            assert row["headers"]["access-control-allow-origin"] == "*"
+            if row["method"] == "GET":
+                assert json.loads(row["body"]) == public_data.TOMBSTONE
+            else:
+                assert row["body"] == ""
+        else:
+            assert (row["status"], row["body"]) == (200, "static"), row
+    # The strict smoke accepts exactly what the Function answers.
+    answers = {row["path"]: row for row in json.loads(result.stdout) if row["method"] == "GET"}
+    assert public_data.smoke(
+        "https://modelspec.dev",
+        lambda url: (answers[url.removeprefix("https://modelspec.dev")]["status"],
+                     answers[url.removeprefix("https://modelspec.dev")]["headers"],
+                     answers[url.removeprefix("https://modelspec.dev")]["body"].encode()),
+        require_gone=True) == []
