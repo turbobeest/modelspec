@@ -615,3 +615,193 @@ def test_a_noscript_inline_word_is_not_absent(data):
             f"</body></html>").encode()
     refused(data, "absent_phrase_found", facet="licence.user_cap", quotes=[ANCHOR],
             absent=["username"], request=serve({URL: page}))
+
+
+def _proof_on_page(page: bytes, quote: str) -> bool:
+    """Whether the proof check finds ``quote`` on ``page`` (its step 1)."""
+    from decision.page_lines import page_lines
+    from decision.proof import Answer, Context, check_answer
+
+    model = Context(facet="model.context_window", names=("Example Model 1", "model-1"),
+                    others=(), lab_source=True, related={}, today=date(2026, 12, 1),
+                    keeps_copies=False)
+    got = check_answer(Answer(quote, (), None), page_lines(page), model)
+    return (got.reason, got.check) != ("no_proof", "on_page")
+
+
+def test_a_quote_is_taken_where_the_proof_check_takes_it(data):
+    # MODEL-655: within one line of the page, before the cut of the reader's text
+    page = f"<html><body><p>{FILLER}</p><p>{QUOTE}</p></body></html>".encode()
+    run(data, request=serve({URL: page}))
+    assert _proof_on_page(page, QUOTE)
+
+
+def test_a_quote_past_the_cut_is_refused_by_the_read_and_the_proof_check(data):
+    long = "".join(f"<p>{FILLER} {n}</p>" for n in range(200))
+    page = f"<html><body>{long}<p>{QUOTE}</p></body></html>".encode()
+    assert len(tool.visible_text(page)) > 90000
+    refused(data, "quote_not_found", request=serve({URL: page}))
+    assert not _proof_on_page(page, QUOTE)
+
+
+def test_a_quote_across_two_lines_is_refused_by_the_read_and_the_proof_check(data):
+    first, second = QUOTE.split(" in paid ")
+    for parted in (f"<p>{first} in paid</p><p>{second}</p>",
+                   f"<table><tr><td>{first} in paid</td><td>{second}</td></tr></table>"):
+        page = f"<html><body><p>{FILLER}</p>{parted}</body></html>".encode()
+        refused(data, "quote_not_found", request=serve({URL: page}))
+        assert not _proof_on_page(page, QUOTE), parted
+# MODEL-664: a page rendered by JavaScript is read through the capped Firecrawl path.
+SHELL = f"<html><body><div id='app'></div><script>{FILLER * 3}</script></body></html>".encode()
+
+
+@pytest.fixture
+def firecrawl(monkeypatch):
+    """``FirecrawlFetcher`` itself over a stub transport: no network, no key from the host."""
+    import httpx
+    from decision import firecrawl as fc
+
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "test-key-not-real")
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS", frozenset({"terms.cite.example"}))
+    calls, pages = [], {"html": PAGE, "origins": {"sourceURL": URL}}
+
+    def handler(request):
+        calls.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(200, json={"success": True, "data": {"remainingCredits": 500}})
+        metadata = {"statusCode": 200, **pages["origins"]}
+        return httpx.Response(200, json={"success": True, "data": {
+            "rawHtml": pages["html"].decode(), "metadata": metadata}})
+
+    def make(allowance=1):
+        return tool.FirecrawlRender(allowance=allowance, transport=httpx.MockTransport(handler))
+    make.calls, make.pages = calls, pages
+    return make
+
+
+def test_a_short_plain_page_is_rendered_and_read(data, firecrawl):
+    render = firecrawl()
+    tool.apply(planned := run(data, request=serve({URL: SHELL}), render=render))
+    assert planned.fetch == "rendered" and firecrawl.calls == ["GET", "POST"]
+    assert render.fetcher.credits_spent == 1
+    (source,) = data.fact()["sources"]
+    # The hash is of the rendered page the quotes were read from.
+    assert source["snapshot_ref"] == f"sha256:{sha256(PAGE)}" != f"sha256:{sha256(SHELL)}"
+    assert "resolved_urls" not in source
+    collected = data.events()[-2]
+    assert collected["claim"]["collector"]["method"] == tool.RENDERED_METHOD
+
+
+def test_a_plain_page_long_enough_is_never_rendered(data):
+    def render(url):
+        pytest.fail("rendered a page the plain fetch could read")
+    assert run(data, render=render).fetch == "plain"
+
+
+def test_a_rendered_page_still_too_short_is_refused(data, firecrawl):
+    firecrawl.pages["html"] = SHELL
+    refused(data, "page_too_short", request=serve({URL: SHELL}), render=firecrawl())
+    assert firecrawl.calls == ["GET", "POST"]
+
+
+def test_a_cite_only_rendered_page_is_written_nowhere(data, firecrawl, tmp_path, capsys):
+    argv = ["--data-dir", str(data.root), "--subject", SUBJECT, "--facet", FACET,
+            "--source", "terms", "--spans", spans(tmp_path), "--write"]
+    assert tool.main(argv, request=serve({URL: SHELL}), render=firecrawl()) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["fetch"] == "rendered"
+    for text in (printed.out, printed.err):
+        assert MARKER not in text and "widget in paid" not in text
+    for path in tmp_path.rglob("*"):  # the data checkout and the operator's spans file
+        if path.is_file():
+            assert MARKER.encode() not in path.read_bytes(), path
+    for name, blob in data.files().items():
+        assert b"widget in paid" not in blob, name
+
+
+def test_the_render_cap_is_honoured(data, firecrawl):
+    spent = firecrawl(allowance=0)
+    caught = refused(data, "page_too_short", request=serve({URL: SHELL}), render=spent)
+    assert "allowance exhausted" in caught.detail and firecrawl.calls == []
+    once = firecrawl()  # one credit: the second read in the run is refused, not sent
+    run(data, request=serve({URL: SHELL}), render=once)
+    caught = refused(data, "page_too_short", request=serve({URL: SHELL}), render=once)
+    assert "allowance exhausted" in caught.detail and firecrawl.calls == ["GET", "POST"]
+
+
+def test_the_default_render_is_firecrawl_with_its_host_list(data, monkeypatch):
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "test-key-not-real")
+    caught = refused(data, "page_too_short", request=serve({URL: SHELL}))
+    assert "host is not allowed" in caught.detail
+
+
+def test_a_rendered_redirect_is_checked_as_a_plain_one(data, firecrawl, monkeypatch):
+    from decision import firecrawl as fc
+
+    firecrawl.pages["origins"] = {"sourceURL": URL, "final_url": KEEP}
+    refused(data, "redirect_to_retaining_host", request=serve({URL: SHELL}), render=firecrawl())
+    # On the allow-list but not cited by the fact: not kept, as on the plain path.
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS",
+                        frozenset({"terms.cite.example", "other.cite.example"}))
+    firecrawl.pages["origins"] = {"sourceURL": URL, "final_url": LOOP}
+    refused(data, "redirect_not_citable", request=serve({URL: SHELL}), render=firecrawl())
+
+
+def test_a_rendered_redirect_off_the_allow_list_is_refused(data, firecrawl):
+    # LOOP is cite-only and cited by the fact, but its host is not on the allow-list.
+    data.facts[1]["sources"].append(ref("moved", "5"))
+    data.write()
+    firecrawl.pages["origins"] = {"sourceURL": URL, "final_url": LOOP}
+    caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
+    assert "allow-list" in caught.detail
+
+
+def test_an_allowed_rendered_redirect_is_read_and_recorded(data, firecrawl, monkeypatch):
+    from decision import firecrawl as fc
+
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS",
+                        frozenset({"terms.cite.example", "other.cite.example"}))
+    data.facts[1]["sources"].append(ref("moved", "5"))
+    data.write()
+    firecrawl.pages["origins"] = {"sourceURL": URL, "final_url": LOOP}
+    tool.apply(planned := run(data, request=serve({URL: SHELL}), render=firecrawl()))
+    assert planned.fetch == "rendered"
+    assert data.fact()["sources"][0]["resolved_urls"] == [LOOP]
+
+
+def test_a_rendered_chain_longer_than_the_plain_limit_is_refused(data, firecrawl, monkeypatch):
+    from decision import firecrawl as fc
+    from decision.cited_change import MAX_HOPS
+
+    hops = [f"https://terms.cite.example/hop-{i}" for i in range(MAX_HOPS + 1)]
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS", frozenset({"terms.cite.example"}))
+    firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": hops[:-1],
+                                  "final_url": hops[-1]}
+    caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
+    assert "too many redirects" in caught.detail
+
+
+def test_repeated_rendered_hops_count_before_deduplication(data, firecrawl, monkeypatch):
+    # A -> B -> A -> B -> A: four redirects, which Firecrawl's de-duplicated origins hide.
+    from decision import firecrawl as fc
+
+    monkeypatch.setattr(fc, "FIRECRAWL_HOSTS",
+                        frozenset({"terms.cite.example", "other.cite.example"}))
+    data.facts[1]["sources"].append(ref("moved", "5"))
+    data.write()
+    firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": [LOOP, URL, LOOP],
+                                  "final_url": URL}
+    caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
+    assert "too many redirects" in caught.detail
+    # Three redirects (the plain fetch's limit) still read.
+    firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": [LOOP, URL],
+                                  "final_url": LOOP}
+    assert run(data, request=serve({URL: SHELL}), render=firecrawl()).fetch == "rendered"
+
+
+def test_repeated_rendered_self_redirects_are_each_counted(data, firecrawl):
+    # A -> A -> A -> A -> A: four self-redirects, each one a hop.
+    firecrawl.pages["origins"] = {"sourceURL": URL, "resolved_urls": [URL] * 4,
+                                  "final_url": URL}
+    caught = refused(data, "page_unreadable", request=serve({URL: SHELL}), render=firecrawl())
+    assert "too many redirects" in caught.detail

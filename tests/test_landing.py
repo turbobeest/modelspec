@@ -17,15 +17,17 @@ from decision.engine import decide
 from decision.registry import default
 from decision.snapshot import build_from_repo, load_built_snapshot
 from decision.templates import load_catalogue
+from decision import lifecycle_notices
 from pipeline import coverage, entity, landing
 from pipeline.load import load_models
+from tests.build_day import BUILD_DAY
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(scope="module")
 def data() -> landing.LandingData:
-    return landing.build_data(str(ROOT), date.today())
+    return landing.build_data(str(ROOT), date.today(), withdrawn_on=BUILD_DAY)
 
 
 def test_landing_figures_are_derived_from_the_snapshot(data: landing.LandingData) -> None:
@@ -65,7 +67,8 @@ def test_landing_copy_uses_the_computed_figures(data: landing.LandingData) -> No
 def test_every_published_template_route_is_an_engine_result(data: landing.LandingData) -> None:
     registry = default()
     snapshot = build_from_repo(
-        ROOT, premier=None, as_of=date.fromisoformat(data.as_of), gate=False)
+        ROOT, premier=None, as_of=date.fromisoformat(data.as_of), gate=False,
+        prepare=lifecycle_notices.public_filter(ROOT, BUILD_DAY))
     loaded = load_built_snapshot(snapshot, source="landing test build")
     cards = {model.model_id: model for model in load_models(ROOT)}
     expected: list[tuple[str, str, str, float]] = []

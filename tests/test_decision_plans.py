@@ -457,7 +457,8 @@ def test_the_contract_drops_what_exclude_if_drops_on_any_pydantic(undisclosed) -
     ``_Strict`` falls back to there; CI also runs this file under that version."""
     decision = decide(parse_spec(NO_ACCESS_SPECS[3], facets=None), undisclosed)
     result = decision.results[0]
-    held = decision.with_estate
+    # MODEL-633: this answer now carries data_not_collected; the rule is about an empty list.
+    held = decision.with_estate.model_copy(update={"warnings": []})
 
     native = result.model_dump(mode="json")
     assert "plans" not in native

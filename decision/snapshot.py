@@ -1138,6 +1138,24 @@ class _Compiler:
         members = [json.dumps(member, sort_keys=True) for member in value]
         return len(set(members)) != len(members)
 
+    def _names_a_non_country(self, facet_id: str, value: Any) -> bool:
+        """A country-code set names only assigned ISO 3166-1 alpha-2 codes, on every path,
+        cited or not (MODEL-663): a spec refuses any other value, so none may be served.
+        ``offering.region`` also takes a provider's region name, which the identity check reads.
+        """
+        if facet_id == "offering.region" or not isinstance(value, list):
+            return False
+        registry = self.registry if self.registry is not None else default_registry()
+        try:
+            value_type = registry.facet(facet_id).value_type
+        except KeyError:
+            return False
+        if getattr(value_type, "values_from", None) != "iso_3166_1_alpha_2":
+            return False
+        from decision.regions import is_country_code
+
+        return any(not isinstance(member, str) or not is_country_code(member) for member in value)
+
     def _verdicts(self, kind: str, rid: Any, inline: Any, value: Any,
                   facet: Any = None) -> tuple[dict | None, bool]:
         """The winning verification record (or ``None``), and whether it is unsure: see
@@ -1262,7 +1280,14 @@ class _Compiler:
                 self._held_listed = set()
             else:
                 from decision.held_list import standing, summary
+                from decision.retention import TermsRegisterUnreadable, require_terms_register
+                from schema import private_data
 
+                if private_data():  # MODEL-669: refuse up front, not as an ended-listing problem
+                    try:
+                        require_terms_register()
+                    except TermsRegisterUnreadable as error:
+                        raise SnapshotBuildError(str(error)) from None
                 facts: dict[tuple[str, str], dict] = {}
 
                 def card_facts(rows: Iterable[Any], owner: Callable[[Any], str | None] | None = None
@@ -1772,6 +1797,9 @@ class _Compiler:
                 continue
             if has_value(state) and self._repeats_a_member(facet_id, f.get("value")):
                 self._reject((sid, facet_id), "quarantined (repeated member)", source_ids)
+                continue
+            if has_value(state) and self._names_a_non_country(facet_id, f.get("value")):
+                self._reject((sid, facet_id), "quarantined (not a country code)", source_ids)
                 continue
             if is_reconfirmation(f) and reconfirmation_problem(
                     f, sid, log=self._clearing_log(), verdicts=self.log, sources=self.sources,

@@ -223,12 +223,70 @@ def project(decision: contract.Decision, options: contract.ResponseOptions, *,
         shown = [by_model[model_id] for model_id in members if model_id in by_model]
         if shown:
             body["member_evidence"] = _bounded_member_evidence(body, shown)
+    _state_cite_once(body)
     if detail:
         _bound_detail(body)
     else:
         _fit_agent_budget(body)
+    _recount_cite_once(body)
     # Validate the new representation without weakening the legacy Decision/Result types.
     return contract.BoundedDecision.model_validate(body).model_dump(mode="json", exclude_unset=True)
+
+
+# Row lists whose cite-only copies are stated once (MODEL-647), as (block, list):
+# the block's own ``warnings`` must carry the code. An empty block is the body.
+_CITE_ONCE_LISTS = (("", "results"), ("", "may_qualify"),
+                    ("with_estate", "results"), ("with_estate", "may_qualify"))
+
+
+def _cite_once_key(block: str, name: str) -> str:
+    return f"{block + '.' if block else ''}{name}.warnings.{contract.CITE_ONLY_WARNING}"
+
+
+def _cite_once_rows(body: dict, block: str, name: str) -> tuple[dict | None, list | None]:
+    container = body.get(block) if block else body
+    if not isinstance(container, dict):
+        return None, None
+    rows = container.get(name)
+    return container, rows if isinstance(rows, list) else None
+
+
+def _state_cite_once(body: dict) -> None:
+    """State the cite-only warning once, not on every row (MODEL-647).
+
+    When a block's ``warnings`` carry ``cite_only_not_machine_verified`` and each of
+    two or more rows of one of its lists carries it too, those rows drop their copy and
+    ``explanation.omitted`` counts the copies under ``<list>.warnings.<code>``. A list
+    in which any row lacks it keeps every copy, so the rows still say which rely on a
+    cited input. The complete Decision is unchanged.
+    """
+    warning = contract.CITE_ONLY_WARNING
+    omitted = body["explanation"]["omitted"]
+    for block, name in _CITE_ONCE_LISTS:
+        container, rows = _cite_once_rows(body, block, name)
+        if (rows is None or len(rows) < 2 or warning not in (container.get("warnings") or ())
+                or not all(warning in (row.get("warnings") or ()) for row in rows)):
+            continue
+        for row in rows:
+            row["warnings"] = [code for code in row["warnings"] if code != warning]
+            if name == "may_qualify" and not row["warnings"]:
+                del row["warnings"]  # MayQualify omits an empty list.
+        omitted[_cite_once_key(block, name)] = len(rows)
+
+
+def _recount_cite_once(body: dict) -> None:
+    """After a budget removed rows, count only the copies of rows still shown."""
+    omitted = body["explanation"]["omitted"]
+    for block, name in _CITE_ONCE_LISTS:
+        key = _cite_once_key(block, name)
+        if key not in omitted:
+            continue
+        _, rows = _cite_once_rows(body, block, name)
+        if rows:
+            omitted[key] = len(rows)
+        else:
+            del omitted[key]
+    _note_fetch(body)
 
 
 def _withhold_tie_breakers(body: dict) -> None:
