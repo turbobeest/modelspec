@@ -3608,9 +3608,11 @@ class LoadedSnapshot:
         ``known`` itself is never unknown. ``unbounded`` exceeds every number;
         ``not_offered`` fails every ordered comparison.
 
-        Membership on ``offering.region`` uses the countries the stored name
-        guarantees. A name that guarantees none is unknown, not a fail.
-        ``known``, ``=`` and ``!=`` still compare the identity name.
+        Membership on ``offering.region`` compares a requested region name with
+        the stored name, as ``=`` does, and a requested country code with the
+        countries the stored name guarantees. A name that guarantees none is
+        unknown on a code, not a fail. ``known``, ``=`` and ``!=`` compare the
+        identity name.
         """
         if facet_id == "offering.region":
             from decision.regions import is_membership_op
@@ -3641,11 +3643,12 @@ class LoadedSnapshot:
         return Bitset3(passing, failing, unknown, not_applicable)
 
     def _region_membership(self, op: str, arg: Any) -> Bitset3:
-        """Pass, fail, unknown or not applicable for a residency test on ``offering.region``.
+        """Pass, fail, unknown or not applicable for a membership test on ``offering.region``.
 
         A missing fact stays unknown, and one that does not apply stays not applicable. A
-        known name with no country guarantee is unknown too, so a global offering is not
-        eliminated. A known country set that misses the request fails.
+        requested region name matches the stored name (MODEL-659). On a requested country
+        code, a known name with no country guarantee is unknown too, so a global offering
+        is not eliminated, and a known country set that misses the request fails.
         """
         from decision.regions import countries_of, region_matches
 
@@ -3656,11 +3659,11 @@ class LoadedSnapshot:
         passing = failing = unguaranteed = 0
         for row in self._rows(known):
             bit = 1 << row
-            countries = countries_of(by_row[row].value)
-            if countries is None:
+            stored = by_row[row].value
+            matched = region_matches(stored, countries_of(stored), op, arg)
+            if matched is None:
                 unguaranteed |= bit
-                continue
-            if region_matches(countries, op, arg):
+            elif matched:
                 passing |= bit
             else:
                 failing |= bit
