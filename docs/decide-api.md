@@ -83,7 +83,15 @@ log the estate: it lives in the request body and the reply. An estate ID the
 vocabulary does not list is a `400 invalid_spec` naming its path
 (`estate.providers[0]`). The estate is part of `spec_hash`.
 
-Unknown fields and unknown facet IDs are errors. Free-text `task` remains
+Unknown fields and unknown facet IDs are errors. A condition value outside its
+facet's vocabulary is a `400 invalid_spec` whose issue names the `value`, the
+`value_type`, `allowed_values` when the list is finite, and `next`, the
+vocabulary lookup for the facet (MODEL-318). An `offering.region` value must be
+a region name the vocabulary lists or an ISO 3166-1 alpha-2 code: `us`, `USA`
+and `Singapore` are refused. A region name in `in {…}` or `not in {…}`
+matches as `=` and `!=` do; a country code asks which countries the name
+guarantees (MODEL-659, see
+[Conditions](decision-contract.md#the-compact-form)). Free-text `task` remains
 unsupported in slice 1. A Spec may request `latest` or the ID of the loaded
 Snapshot. Any other ID returns `409 snapshot_not_loaded` rather than silently
 using different data.

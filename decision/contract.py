@@ -2620,6 +2620,15 @@ def _value_issue(info: Any, kind: str, value: Any, registered: frozenset[Any] | 
     """
     facet_id = info.id
     allowed: tuple[Any, ...] | None = None
+    if facet_id == "offering.region" and isinstance(value, str):
+        # An open list, but only a region name or a country code can match
+        # (MODEL-659): anything else would gate silently to no_feasible.
+        from decision.regions import accepted_identity_region, unknown_region_reason
+
+        if accepted_identity_region(value):
+            return None
+        return Issue(condition, facet_id, unknown_region_reason(_clip(value), facet_id), path,
+                     value=_clip(value), value_type=kind, allowed_values=None)
     if kind in {"enum", "set"}:
         if isinstance(value, str) and (registered is None or value in registered):
             return None

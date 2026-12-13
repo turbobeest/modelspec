@@ -4,6 +4,11 @@ An offering's identity keeps the provider's region name
 (``offering.provider`` / ``offering.region`` / ``offering.tier``).
 A residency condition asks which countries that name guarantees.
 A name that guarantees none is unknown: never a pass, never a hard fail.
+
+A membership test names regions or countries (MODEL-659). A registered region
+name compares the stored name, exactly as ``=`` and ``!=`` do. An ISO 3166-1
+alpha-2 code asks where inference runs. Any other value is refused when the
+spec is checked.
 """
 
 from __future__ import annotations
@@ -32,6 +37,18 @@ def is_alpha2(value: str) -> bool:
 
 def accepted_identity_region(region: str) -> bool:
     return region in PROVIDER_REGIONS or is_alpha2(region)
+
+
+def unknown_region_reason(value: str, facet_id: str = "offering.region") -> str:
+    """Why a condition value is not a region name or a country code, with the
+    spelling it differs from only in case when there is one."""
+    reason = (f"{value!r} is not a registered region name or an ISO 3166-1 "
+              f"alpha-2 code of {facet_id}")
+    folded = value.casefold()
+    hint = next((name for name in sorted(PROVIDER_REGIONS) if name.casefold() == folded), None)
+    if hint is None and is_alpha2(value.upper()):
+        hint = value.upper()
+    return reason if hint is None else f"{reason}; did you mean {hint!r}?"
 
 
 def require_identity_region(region: str) -> None:
@@ -94,14 +111,29 @@ def _wanted(arg: object) -> frozenset[str]:
     return frozenset({str(arg)})
 
 
-def region_matches(countries: frozenset[str], op: str, arg: object) -> bool:
-    """Whether ``countries`` satisfies a residency membership test."""
-    if op == "contains":
-        return isinstance(arg, str) and arg in countries
-    if op in ("contains_any", "in"):
-        return bool(countries & _wanted(arg))
+def region_matches(stored: object, countries: frozenset[str] | None, op: str,
+                   arg: object) -> bool | None:
+    """Whether a stored region satisfies a membership test, or ``None`` when unknown.
+
+    ``stored`` is the offering's region name and ``countries`` what it guarantees
+    (``countries_of``). A requested region name matches the stored name, as ``=``
+    does. A requested country code matches the guaranteed countries; a name that
+    guarantees none cannot settle a code, so that test is unknown.
+    """
+    if op not in _MEMBERSHIP:
+        raise ValueError(f"not a region membership operator: {op!r}")
+    wanted = _wanted(arg)
+    names = frozenset(value for value in wanted if value in PROVIDER_REGIONS)
+    codes = wanted - names
     if op == "contains_all":
-        return _wanted(arg) <= countries
-    if op == "not_in":
-        return not (countries & _wanted(arg))
-    raise ValueError(f"not a region membership operator: {op!r}")
+        if names - {stored}:
+            return False
+        if not codes:
+            return True
+        return None if countries is None else codes <= countries
+    if op == "contains" and not isinstance(arg, str):
+        return False
+    hit = stored in names or (countries is not None and bool(countries & codes))
+    if not hit and countries is None and codes:
+        return None
+    return not hit if op == "not_in" else hit
