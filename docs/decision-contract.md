@@ -121,10 +121,12 @@ model ID is `lab/model`. A harness ID is `name@major.minor`
 
 **Values.** Every value a condition or preference names must fit its facet
 (MODEL-318). An enum or set value must be one of the facet's registered values,
-unless the list is open, such as ISO 3166 codes; `offering.provider` also
+unless the list is open, such as model IDs; `offering.provider` also
 takes a registered vendor, the owner of a subscription plan. `offering.region`
 takes a region name the vocabulary lists, such as `global` or `singapore`, or
-an ISO 3166-1 alpha-2 code, such as `SG`, spelled in that case (MODEL-659). A boolean takes `true` or
+an ISO 3166-1 alpha-2 code, such as `SG`, spelled in that case (MODEL-659).
+`origin.lab_jurisdiction`, `origin.base_lineage` and `origin.weights_hosting`
+take ISO 3166-1 alpha-2 codes in upper case, such as `US` (MODEL-663). A boolean takes `true` or
 `false`, a number facet takes a number (or `unbounded` or `not_offered` where
 the facet admits it), and a date facet takes an ISO date. Anything else is
 refused with `invalid_spec`. The issue names the `field`, the `value` sent, the
@@ -2344,6 +2346,17 @@ that used to be accepted is a major change; accepting more is not.
 
 ## Change log
 
+- **MODEL-663, under 3.0 without a version change:** `origin.lab_jurisdiction`,
+  `origin.base_lineage` and `origin.weights_hosting` take ISO 3166-1 alpha-2
+  codes. A condition value that is not one, such as `us`, `USA` or `china`,
+  is refused with `invalid_spec` and the MODEL-318 issue keys (`value`,
+  `value_type` and `next`; no `allowed_values`, because the code list is not
+  enumerated). Before, it matched no model, so `in {us}` answered
+  `no_feasible` and `not in {us}` constrained nothing. Its `reason` names the
+  code that differs only in case, when there is one. The snapshot build now
+  keeps out a stored origin value that is not a code, so a refused value
+  could never have matched. This is the MODEL-318 exception; the error-code
+  enum, the issue keys and successful responses keep their ranges.
 - **MODEL-662, under 3.0 without a version change:** an inventory profile
   that leaves no candidate gives `no_feasible` with the one `relax` entry
   `the inventory profile holds no candidate: no row its offerings or local name is in the lineup`;

@@ -51,6 +51,13 @@ def unknown_region_reason(value: str, facet_id: str = "offering.region") -> str:
     return reason if hint is None else f"{reason}; did you mean {hint!r}?"
 
 
+def unknown_country_reason(value: str, facet_id: str) -> str:
+    """Why a condition value is not an ISO 3166-1 alpha-2 code (MODEL-663), with the
+    code it differs from only in case when there is one."""
+    reason = f"{value!r} is not an ISO 3166-1 alpha-2 code of {facet_id}"
+    return f"{reason}; did you mean {value.upper()!r}?" if is_alpha2(value.upper()) else reason
+
+
 def require_identity_region(region: str) -> None:
     if not accepted_identity_region(region):
         raise ValueError(

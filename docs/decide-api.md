@@ -88,7 +88,9 @@ facet's vocabulary is a `400 invalid_spec` whose issue names the `value`, the
 `value_type`, `allowed_values` when the list is finite, and `next`, the
 vocabulary lookup for the facet (MODEL-318). An `offering.region` value must be
 a region name the vocabulary lists or an ISO 3166-1 alpha-2 code: `us`, `USA`
-and `Singapore` are refused. A region name in `in {…}` or `not in {…}`
+and `Singapore` are refused. An `origin.lab_jurisdiction`,
+`origin.base_lineage` or `origin.weights_hosting` value must be an ISO 3166-1
+alpha-2 code: `us` and `USA` are refused (MODEL-663). A region name in `in {…}` or `not in {…}`
 matches as `=` and `!=` do; a country code asks which countries the name
 guarantees (MODEL-659, see
 [Conditions](decision-contract.md#the-compact-form)). Free-text `task` remains

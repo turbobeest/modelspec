@@ -128,3 +128,119 @@ def test_next_names_the_section_that_lists_the_facet(service, snapshot, conditio
     field = condition.split()[0]
     issue = _only_issue(*_decide(service, snapshot, where=[condition]))
     assert issue["next"] == (f"https://api.modelspec.dev/v1/vocabulary?section={section}&id={field}")
+
+
+# MODEL-663: the origin facets take ISO 3166-1 alpha-2 codes, a registered code
+# list. A value that is not one (`us`, `USA`) can match no stored fact, so it is
+# refused under MODEL-318 as offering.region is (MODEL-659), not gated into an
+# empty answer.
+
+ORIGIN_FACETS = ("origin.lab_jurisdiction", "origin.base_lineage", "origin.weights_hosting")
+
+
+def _origin_index():
+    from decision.snapshot import SnapshotInputs, build_snapshot, load_built_snapshot
+    from tests.snapshot_records import SOURCES, fact, model
+
+    def card(mid, jurisdiction, lineage, hosting):
+        return model(mid, facts=[
+            *model(mid)["facts"],
+            fact("model", mid, "origin.lab_jurisdiction", jurisdiction),
+            fact("model", mid, "origin.base_lineage", lineage),
+            fact("model", mid, "origin.weights_hosting", hosting),
+        ])
+
+    built = build_snapshot(SnapshotInputs(
+        models=[card("lab/us", ["US"], [], ["US"]), card("lab/cn", ["CN"], ["US"], ["CN"])],
+        sources=SOURCES), gate=False)
+    return load_built_snapshot(built, include_archive=True, source="origin test")
+
+
+def _origin_spec(where: str):
+    from decision.contract import parse_spec
+    from decision.registry import facet as facets
+
+    return parse_spec({"spec_version": 1, "where": [where],
+                       "optimize": {"max": "model.context_window"}}, facets=facets)
+
+
+@pytest.mark.parametrize("value,hint", [
+    ("us", "US"),
+    ("cn", "CN"),
+    ("Us", "US"),
+    ("USA", None),
+    ("china", None),
+    ("U", None),
+])
+@pytest.mark.parametrize("form", [
+    "{f} in {{{v}}}",
+    "{f} not in {{{v}}}",
+    "{f} in {{US, {v}}}",
+    "{f} = {v}",
+])
+@pytest.mark.parametrize("facet_id", ORIGIN_FACETS)
+def test_an_origin_value_that_is_not_a_country_code_is_refused(facet_id, form, value, hint):
+    from decision.contract import SpecError
+
+    where = form.format(f=facet_id, v=value)
+    with pytest.raises(SpecError) as caught:
+        _origin_spec(where)
+    (issue,) = caught.value.issues
+    row = issue.as_dict()
+    assert row["field"] == facet_id
+    assert row["path"] == "where[0]"
+    assert row["value"] == value
+    assert row["value_type"] == "set"
+    assert "allowed_values" not in row
+    assert row["reason"].startswith(
+        f"{value!r} is not an ISO 3166-1 alpha-2 code of {facet_id}")
+    if hint is None:
+        assert "did you mean" not in row["reason"]
+    else:
+        assert row["reason"].endswith(f"did you mean {hint!r}?")
+
+
+@pytest.mark.parametrize("facet_id", ORIGIN_FACETS)
+def test_the_worker_refuses_an_origin_typo(service, snapshot, facet_id):
+    issue = _only_issue(*_decide(service, snapshot, where=[f"{facet_id} in {{us}}"]))
+    assert issue == {
+        "path": "where[0]",
+        "condition": f"{facet_id} in {{us}}",
+        "field": facet_id,
+        "reason": f"'us' is not an ISO 3166-1 alpha-2 code of {facet_id}; did you mean 'US'?",
+        "value": "us",
+        "value_type": "set",
+        "next": LOOKUP + facet_id,
+    }
+
+
+@pytest.mark.parametrize("where,feasible", [
+    ("origin.lab_jurisdiction in {US}", ["lab/us"]),
+    ("origin.lab_jurisdiction not in {CN, RU}", ["lab/us"]),
+    ("origin.base_lineage in {US}", ["lab/cn"]),
+    ("origin.base_lineage not in {US}", ["lab/us"]),
+    ("origin.weights_hosting in {CN}", ["lab/cn"]),
+    ("origin.weights_hosting in {US, CN}", ["lab/cn", "lab/us"]),
+    ("origin.weights_hosting not in {DE}", ["lab/cn", "lab/us"]),
+])
+def test_an_origin_country_code_still_ranks_what_it_matches(where, feasible):
+    from decision.engine import decide
+    from decision.registry import facet as facets
+
+    decision = decide(_origin_spec(where), _origin_index(), facets=facets)
+    assert sorted(row.offering.model for row in decision.results) == feasible
+
+
+@pytest.mark.parametrize("facet_id", ORIGIN_FACETS)
+def test_a_stored_origin_value_that_is_not_a_country_code_is_kept_out(facet_id):
+    """The refusal hides no match: the build keeps such a fact out (MODEL-318's premise)."""
+    from decision.model import Fact
+    from decision.registry import default as default_registry
+    from tests.snapshot_records import fact
+
+    row = fact("model", "lab/x", facet_id, ["us"])
+    with pytest.raises(ValueError, match="ISO 3166-1 alpha-2"):
+        Fact.model_validate({**row, "verification": None},
+                            context={"registry": default_registry()})
+    Fact.model_validate({**fact("model", "lab/x", facet_id, ["US"]), "verification": None},
+                        context={"registry": default_registry()})

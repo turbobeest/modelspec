@@ -922,6 +922,31 @@ def test_worker_refuses_a_region_value_the_vocabulary_does_not_know(
     assert repr(value) in issue["reason"]
 
 
+@pytest.mark.parametrize("facet_id", [
+    "origin.lab_jurisdiction", "origin.base_lineage", "origin.weights_hosting"])
+def test_worker_refuses_an_origin_value_that_is_not_a_country_code(
+    entry, monkeypatch, snapshot_bytes, facet_id,  # noqa: F811
+):
+    """MODEL-663: `{us}` is refused with a hint, not answered no_feasible; `{US}` is answered."""
+    worker = _cold_worker(entry, monkeypatch, snapshot_bytes, "origin_refusal_entry")
+    response = asyncio.run(worker.fetch(_Req("/v1/decide",
+                                             _region_payload(f"{facet_id} in {{us}}"))))
+    assert response.status == 400, response.body
+    error = response.json()["error"]
+    assert error["code"] == "invalid_spec"
+    [issue] = error["issues"]
+    assert issue["field"] == facet_id
+    assert issue["path"] == "where[1]"
+    assert issue["value"] == "us"
+    assert issue["value_type"] == "set"
+    assert "allowed_values" not in issue
+    assert issue["next"].endswith(f"?section=facets&id={facet_id}")
+    assert issue["reason"].endswith("did you mean 'US'?")
+    known = asyncio.run(worker.fetch(_Req("/v1/decide",
+                                          _region_payload(f"{facet_id} in {{US}}"))))
+    assert known.status == 200, known.body
+
+
 @pytest.mark.parametrize("key", [None, "", b"", "wrong-key"])
 def test_prepared_bundle_still_requires_runtime_authentication(service, snapshot_bytes, key):
     prepared = load_snapshot_bytes(snapshot_bytes, key=None, public_keys={})

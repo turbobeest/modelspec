@@ -36,6 +36,7 @@ from pydantic import (
 
 from decision.contract import NATIVE_EXCLUDE_IF, apply_exclude_if
 from decision.fact_state import AuthoredFactState, has_value, is_state
+from decision.regions import is_alpha2
 from schema.evidence import BenchmarkEvidence
 
 Text = Annotated[str, Field(min_length=1, pattern=r"\S", strict=True)]
@@ -369,6 +370,13 @@ def _check_value(value: JsonValue, facet, registry) -> None:
     members = value if kind in ("set", "string_set") else [value]
     if allowed is not None and any(member not in allowed for member in members):
         raise ValueError(f"value must use the facet's registered values: {sorted(allowed)}")
+    if (getattr(value_type, "values_from", None) == "iso_3166_1_alpha_2"
+            and facet.id != "offering.region"
+            and any(not is_alpha2(member) for member in members)):
+        # An open code list is still a list (MODEL-663): a spec refuses a value that is
+        # not a code, so no stored value may be one. A region also takes a provider's
+        # region name, which the identity check reads (decision.regions).
+        raise ValueError("value must use ISO 3166-1 alpha-2 codes")
 
 
 def value_hash(value: JsonValue) -> str:
