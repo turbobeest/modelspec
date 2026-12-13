@@ -123,7 +123,11 @@ Learned expensively during 2026-09-09/10.
     fresh read, use `scripts/fresh_cited_read.py` (MODEL-586): it reads the page
     in memory with the gate's fetch, checks the spans you read (a spans file:
     quotes, or absent phrases for a value read from an absence) on its visible
-    text, and cites the one page with its sha256 and read time. The checks show
+    text, and cites the one page with its sha256 and read time. When the plain
+    fetch shows too little text (a page rendered by JavaScript), the tool renders
+    the page once through the capped Firecrawl path (`decision/firecrawl.py`: its
+    host allow-list, its balance floor, one credit a run), applies the same checks,
+    and cites the rendered page's sha256 (MODEL-664). The checks show
     the spans are on the page; you still read what the facet's rules require.
     The value does not change, no page text or quote is written, and the queue
     gets `collected` and `checked` (`cited`). Lifecycle facts are mostly
