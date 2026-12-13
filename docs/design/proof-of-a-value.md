@@ -1,6 +1,6 @@
 # Design: proof of a value
 
-Status: adopted on 2026-12-09 (MODEL-646). It is being built in phases, the steps of section 10. Phase 1 (step 1) is built: the registry holds the rules as data. Phase 2 (step 2) is built: the page as lines, and the code check, which nothing in the product calls yet; the cited read (`scripts/fresh_cited_read.py`) shares `fold`. Phase 3 (step 3) is built: the second reader template, the attempt line it logs and the card block, which no fact uses yet. Everything else in this document is designed and not built yet. Sections 13 to 15 say exactly what exists.
+Status: adopted on 2026-12-09 (MODEL-646). It is being built in phases, the steps of section 10. Phase 1 (step 1) is built: the registry holds the rules as data. Phase 2 (step 2) is built: the page as lines, and the code check; the cited read (`scripts/fresh_cited_read.py`) shares `fold`. Phase 3 (step 3) is built: the second reader template, the attempt line it logs and the card block. Phases 4 and 5 (step 4) are built: the gate entry for a proof (`decision/proof_gate.py`, `prove`) with the outcomes, the blocking rule, the page limits, the confirmation step and stale lines; the build's and the site loader's test of a proof block (`proof_record.proof_problem`); the engine writer (`scripts/prove_fact.py`); the rolling re-read through `prove`; the owner's ruling on an `@2` conflict; and the review screen (`scripts/show_proof.py`). No fact type is open: all ten proof blocks are pending, so every fact reads under `@1`. Steps 5 and 6 (the acceptance run on a private copy of the data, then the facts moving one type at a time) are not built. Sections 13 to 15 say exactly what phases 1 to 3 built; handoff rule 17 (`docs/handoff/README.md`) states phases 4 and 5 as built.
 
 It is the second of three designs. The first is `docs/design/not-applicable-state.md`. The third, still to come, covers where to look, when to stop looking and what to read next.
 
@@ -33,6 +33,8 @@ Four conventions, ruled on 2026-12-09 and recorded under MODEL-646:
 - **R4**: The release date is the date the lab itself gives for the model's release, never a cloud provider's or reseller's date.
 
 These sentences are the registry's own text (section 9.2), word for word.
+
+Beside R4, an entry convention ruled by the owner on 2026-12-12 and recorded under MODEL-646: when the lab's own release post prints no date, the date the lab's own blog index gives for that post is the release date. A reseller's or cloud provider's date never is. A second entry convention of that day covers the modalities (section 9.4, sets). The registry holds R1 to R4, and those four are what the reader's prompt and the code check read.
 
 Two standing rules in `docs/handoff/README.md` also bind:
 
@@ -147,7 +149,7 @@ Template `cited-reader-prompt@2`. Template `cited-reader-prompt@1` stays exactly
 
 ### 9.4 The code check
 
-Built in phase 2 (section 10, step 2; section 14 lists what exists). The check is `check_answer(answer, page, ctx, registry=None) -> Checked` in `decision/proof.py`. The page comes as numbered lines from `decision/page_lines.py`. Nothing in the product calls the check yet; phases 3 and 4 do. The rule names it implements are those of `PROOF_TYPE_RULES` and `PROOF_CONVENTION_RULES` in `decision/registry.py`.
+Built in phase 2 (section 10, step 2; section 14 lists what exists). The check is `check_answer(answer, page, ctx, registry=None) -> Checked` in `decision/proof.py`. The page comes as numbered lines from `decision/page_lines.py`. The gate entry for a proof (`proof_gate.prove`, through `read_page_v2`) calls it. The rule names it implements are those of `PROOF_TYPE_RULES` and `PROOF_CONVENTION_RULES` in `decision/registry.py`.
 
 For each reader's answer, in order; the first failure decides. An answer that is not well formed (a quote over 300 characters, more than two support lines, a value that is not JSON) is "no proof" before step 1.
 
@@ -167,13 +169,14 @@ For each reader's answer, in order; the first failure decides. An answer that is
    - **Yes/no features** (`yes_no@1`). A row is read as a row: the feature named in the header cell or the row's first cell, the value in the value's cell. Prose is read clause by clause, and a clause that only names the feature says nothing. "Yes" needs a value word ("yes", "supported", "available", a check mark) and no denial. "No" needs a denial bound to the feature ("not supported", "no", a cross) (R2). For effort controls, a request parameter that switches thinking, or two or more effort levels after the label, is a "yes" (R3); thinking that is always on, or a switch in a chat app, is no control. "Cannot tell": a dash, "n/a" or an empty value, wording about the future or about no effect, two denials, value words of both kinds, one effort level alone, and for effort controls a "no" from text that holds the word "none" (it may be a level). A complete capability list is not a route to "no" in version 1 (section 11).
    - **Dates** (`date@1`). For a release date, only on a page whose publisher is the model's lab (`Context.lab_source`), never a cloud provider's or reseller's (R4); else "no proof". Exactly one full day, in a sentence that holds the release wording. A month and a day take the year of the bound heading, when that heading holds only a year and words such as "updates" or "changelog". "Cannot tell": two days, a day whose order cannot be told ("03/05/2026"), a denial or a plan beside the release wording ("not", "delayed", "will be"). "No proof": a month with no day, a day with no year, digits inside a version or an id.
    - **Sets** (`set@1`). It reads value words, as whole words, in the clauses that hold an `io` word of this fact's direction, or in the value's cell under such a header. The value is the whole list, so it is read only from a statement of the list: a label, then ":", a cell edge, "is" or "are", then only value words ("Input modalities: text, image"); or a whole value cell under the fact's header. "Cannot tell": the other direction's words in the text, a value word in a clause with a denial or the future, a model-type phrase (`kind_labels`, such as "embedding model"), a verb before the values ("Accepts text and image input").
+     By the owner's entry convention of 2026-12-12 (MODEL-646), input and output modalities may be filed from a model-type label only when the label is on the lab's own page and the type fixes the modalities unambiguously (embedding and reranker models). The check reads such a label as above: a `kind_labels` phrase is "cannot tell".
 6. **Sanity.** The value must fall in the fact's registered limits, a date may not be after `Context.today`, and registered relations must hold. A relation is held against the model's filed value of the other fact (`Context.related`); a filed value that is not a whole number fails it. The check writes and logs nothing; the gate that calls it (phase 4) logs a failure as a refusal with its reason. It does not lock the fact. It is cleared by a reviewed change to the registered limits, or the fact stays unfilled.
 
 A reader's result is `proved`, `silent` (a `null` quote with a `null` value and no support) or `failed`. A failure's reason is `no_proof`, `cannot_tell` or `sanity`. The gate (phase 4) logs each with its reason. Together they are the list from which the next conventions and binding rules are written. Version 1 refuses some true values, by design (section 14).
 
 ### 9.5 Outcomes
 
-The table is built in phase 3, as `outcome_of` (section 15). The gate that acts on an outcome is not built yet (section 10, step 4).
+The table is built in phase 3, as `outcome_of` (section 15). The gate that acts on an outcome is built in phase 4 (`proof_gate.prove`; handoff rule 17).
 
 Two blind readers of different families, as today. The outcome is written on the attempt line as `outcome`:
 
@@ -191,20 +194,20 @@ Two blind readers of different families, as today. The outcome is written on the
 
 ### 9.6 What a miss does
 
-Not built yet (section 10, step 4).
+Built in phase 4 (section 10, step 4): `proof_gate.prove` at the gate, and `proof_record.proof_problem` in the build.
 
 Today any complete attempt that did not agree blocks every later read of that fact in the epoch, and the build fails a block filed after one where it applies the epoch test (section 7). Under the new template:
 
 - **Only a conflict blocks**: two proved values that differ, in one attempt or across attempts and pages, in the fact's epoch. It blocks at the gate and in the build's epoch test.
 - **Found by one, not found and silence do not block**, at the gate or in the build. A proof found later on the same page or on another page files normally.
-- **The limit moves from the fact to the page**: at most 2 reads of one page (URL) for one fact in an epoch, and at most 5 pages for one fact in an epoch. Both are constants in code, planned for `decision/proof_gate.py` (`MAX_PAGE_READS`, `MAX_PAGES`). No limit is read from the environment, a file or an argument. `MAX_ATTEMPTS = 3` stays for every `@1` epoch.
+- **The limit moves from the fact to the page**: at most 2 reads of one page (URL) for one fact in an epoch, and at most 5 pages for one fact in an epoch. Both are constants in code, in `decision/proof_gate.py` (`MAX_PAGE_READS`, `MAX_PAGES`). No limit is read from the environment, a file or an argument. `MAX_ATTEMPTS = 3` stays for every `@1` epoch.
 - **A reader that never answered is not a read**, and does not count toward the page limit.
 
 This changes the attempt limits set earlier (MODEL-552, MODEL-573). Those limits stop a re-run from reading again until two readers happen to agree. With proof, a value cannot be reached by chance agreement, because each reader's words must be on the page and carry the value under a rule.
 
 ### 9.7 Found by one
 
-The confirmation question and the function that asks it and logs the answer are built in phase 3 (section 15). The step that decides to ask is not built yet (section 10, step 4).
+The confirmation question and the function that asks it and logs the answer are built in phase 3 (section 15). The step that decides to ask is built in phase 4 (`proof_gate.prove`).
 
 When one reader proves a value and the other finds nothing, the pair reads the page once more, blind. If it is found by one again:
 
@@ -215,7 +218,7 @@ This step is not blind, so it changes handoff rule 15 for these facts.
 
 ### 9.8 What is stored
 
-The attempt line and the card block are built in phase 3 (section 15). The engine command that writes a card is not built yet (section 10, step 4).
+The attempt line and the card block are built in phase 3 (section 15). The engine command that writes a card is built in phase 5 (`scripts/prove_fact.py`), and the screen that shows a logged proof again in phase 5 (`scripts/show_proof.py`).
 
 - **Attempt log, every host**: per reader, each span's line number and length, the result of the check (its status and, for a failure, the reason and the check that refused), the rule that read the value, the value code read, and the reader's own value when it is of the fact's type and, where the registry lists the fact's values, one of them. Never the words. The log can never be edited, so it holds no page text from any host.
 - **Span hashes**: a span's `sha256` (of the folded text) is logged only for a page whose host lets us keep copies. A short span's hash ("Yes", "128K") can be guessed back to its words, so a span hash from a cite-only page counts as keeping the words.
@@ -226,18 +229,20 @@ The attempt line and the card block are built in phase 3 (section 15). The engin
 
 ### 9.9 The engine writes the fact
 
-Not built yet (section 10, step 4).
+Built in phase 5 (section 10, step 4); the build's test is built in phase 4.
 
-One engine command, planned as `scripts/prove_fact.py`, reads the page, proves the answers, logs the attempt and writes the card fact with its block. Only it writes such a block. The build and the site loader bind every block filed under the new template to its logged agreement, on both kinds of page, and refuse a block that names no logged agreement. They bind a block's quoted words to its line only on a page we may keep. No hand-written or outside-written fact under the new template can pass the build.
+One engine command, `scripts/prove_fact.py`, reads the page, proves the answers, logs the attempt and writes the card fact with its block. Only it writes such a block. The build and the site loader bind every block filed under the new template to its logged agreement, on both kinds of page, and refuse a block that names no logged agreement. They bind a block's quoted words to its line only on a page we may keep. No hand-written or outside-written fact under the new template can pass the build.
 
 - A proof may change a value already filed as known. The previous value is recorded beside the new one.
 - The writer refuses a fact that has no row on the card. The row is added by a data change first.
 
 ### 9.10 Conflicts and rulings
 
-Not built yet (section 10, step 4).
+Built: the stale line in phase 4 (`proof_gate.prove`), the ruling on an `@2` conflict in phase 5 (`scripts/file_owner_ruling.py`, `decision/owner_ruling.py`).
 
 A conflict is the only outcome that needs a ruling. A ruling picks one of the two proved values, with a ticket, as today. The ruling step shows both lines by fetching the page again (section 9.8). If a line is no longer on the page, the conflict is stale. The gate records that from its own fresh read, as a log line, and the fact is read again. No tool outside the engine says a conflict is stale.
+
+An `@2` owner ruling resolves the conflict's lines by their line hashes, exactly the lines the conflict names; a line a stale line names is never resolved, and the ruled value is one a reader proved. On a page whose host lets us keep copies, the ruling's section is bound by the quote hash and by the `text_sha256` of the filer's own fresh fetch at filing: the filer cuts the section from the gate's own fetch of the proving read's page, only when that fetch's visible text hashes to the read's `text_sha256`, and the section's `page_sha256` is that fetch's page hash. The build checks the section's shape and its own hash, that its page lines hold the proving reader's quote by the quote span's length and hash, and, where a copy store is configured, that its text is the stored copy's bytes in its range. Filing the ruling drops the fact's proof block, and the build tests the fact by its ruling. Handoff rule 17 gives the commands.
 
 For a plain fact, splits logged under `@1` need no ruling under this design: once the fact's new epoch opens they no longer apply, and the fact is read again. Until then the `@1` ruling step works as it does today. A fact that already carries an old cited-change block sits in its re-read epoch, which an `epoch_versions` entry does not move. Such a fact finishes under `@1` (section 9.1) or goes to a ruling.
 
@@ -264,7 +269,7 @@ Built in phase 3 (section 15), as follows: a block filed under `@1` validates th
 1. Registry: the conventions, the proof blocks with their labels and limits, and the relation, with the test that ties registry and code rule names together. No behaviour change. **Built.**
 2. The page as lines, and the code check on those lines as a library with no reader attached, tested on a fixed corpus of invented page text built from the classes of mistake in section 1. **Built** (section 14).
 3. Template `@2`, the attempt log fields and the version-aware block shape. Still no fact uses them. **Built** (section 15).
-4. Two pull requests, in this order: first the gate outcomes of 9.5, the blocking rule and limits of 9.6, the confirmation step of 9.7 and the build's epoch test; then the engine writer of 9.9.
+4. Two pull requests, in this order: first the gate outcomes of 9.5, the blocking rule and limits of 9.6, the confirmation step of 9.7 and the build's epoch test; then the engine writer of 9.9. **Built** (phases 4 and 5; handoff rule 17), with the rolling re-read through the gate, the owner's ruling on an `@2` conflict and the review screen.
 5. An acceptance run outside public CI: the trial's facts are read again through the new gate on a scratch copy of the data, with the logs written to the copy. On the same copy it opens each type's epoch, builds, and counts the held listings that stop resolving (section 9.11).
 6. Token counts move first: the engine change that opens their epochs, then the data change that re-reads their held facts. Then yes/no features, dates and sets, each the same way.
 
@@ -297,7 +302,7 @@ Tests never call a model, a vendor or the network.
 - **A sanity failure refuses the value and locks nothing** (section 9.4, step 6).
 - **Version 1 refuses some true values.** A date in a byline apart from the release sentence, and a date from a list of posts, have no binding rule yet.
 
-Open, outside this design: a convention for model-type labels, and the facts of section 5's non-goals.
+Ruled on 2026-12-12: the entry conventions for model-type labels (section 9.4, sets) and for a release post that prints no date (section 3). Open, outside this design: the facts of section 5's non-goals.
 
 Calls made while planning:
 
@@ -331,7 +336,7 @@ What exists now:
 - **All ten blocks are pending.** Each `opens` is its fact's `definition_version` plus one, so `proof_open` is false for each. No epoch has moved: `model.context_window` stays at definition version 2 and the other nine at 1.
 - **No response, schema or page changes.** In phase 1 nothing outside the loader and its tests read the three records; the code check of phase 2 reads the proof blocks and the relations, and holds the convention ids in a table of its own (section 14). The definition each reader is shown is unchanged, and a test pins its hash for the ten facts. The generated schema and OpenAPI files are unchanged.
 
-Sections 14 and 15 say what phases 2 and 3 built. Everything else in this document is not built yet.
+Sections 14 and 15 say what phases 2 and 3 built. Handoff rule 17 states phases 4 and 5 as built.
 
 ## 14. As built: phase 2
 
@@ -636,5 +641,5 @@ Each reader holds `reader_id`, `family`, `version`, `value` (code's), `reader_va
 
 - Template `@1` (`TEMPLATE`, `INPUT_FIELDS`), its manifest and the functions that use it (`build_prompt`, `input_manifest`, `parse_answer`, `read_page`, `facet_definition`) are as they were. A test pins the `@1` prompt and manifest by hash.
 - All ten proof blocks are still pending, so `template_for` gives `TEMPLATE` for every epoch, and no fact is read under `@2`.
-- Nothing in the product calls the new functions, but for one call: `owner_ruling.has_internal` calls `is_proof`. It also compares a block's `template` with `TEMPLATE_V2`.
-- The build's test of a proof block against the log is step 4 of section 10 and is not built. No card in this repository holds a proof block.
+- In phase 3, nothing in the product called the new functions, but for one call: `owner_ruling.has_internal` calls `is_proof`. It also compares a block's `template` with `TEMPLATE_V2`. Phases 4 and 5 call them from the gate entry for a proof, the build and the engine writer (handoff rule 17).
+- The build's test of a proof block against the log is built in phase 4 (`proof_record.proof_problem`). No card in this repository holds a proof block.

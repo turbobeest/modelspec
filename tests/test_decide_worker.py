@@ -21,7 +21,7 @@ WORKER_SRC = WORKER_ROOT / "src"
 sys.path.insert(0, str(REPO_ROOT))
 
 from cli.modelspec import legacy as cli_mod  # noqa: E402
-from decision.contract import CONTRACT_VERSION  # noqa: E402
+from decision.contract import CONTRACT_VERSION, MAX_CONDITIONS  # noqa: E402
 from decision.excluded import excluded_sources  # noqa: E402
 from decision.registry import default as default_registry  # noqa: E402
 from decision.snapshot import (  # noqa: E402
@@ -415,13 +415,14 @@ def test_recovery_path_preserves_a_signed_weight_key(service, snapshot):
     assert body["error"]["recovery"][0]["path"] == 'optimize.weights["-model.weights_openness"]'
 
 
-def test_recovery_work_and_size_are_bounded_for_2000_unknown_facets(
+def test_recovery_work_and_size_are_bounded_for_many_unknown_facets(
     monkeypatch, service, snapshot,
 ):
     from unittest.mock import patch
     from decision import recovery
 
-    payload = _payload() | {"where": [{"known": f"bad_{i}"} for i in range(2000)]}
+    # As many unknown facets as the size limit admits (MODEL-661), each its own issue.
+    payload = _payload() | {"where": [{"known": f"bad_{i}"} for i in range(MAX_CONDITIONS)]}
     assert len(json.dumps(payload).encode()) < 64 * 1024
 
     def measured_hints(*args, **kwargs):
@@ -440,9 +441,9 @@ def test_recovery_work_and_size_are_bounded_for_2000_unknown_facets(
     status, body = service.decide(payload, snapshot)
     assert status == 400
     error = body["error"]
-    assert len(error["issues"]) == 2000
+    assert len(error["issues"]) == MAX_CONDITIONS
     assert len(error["recovery"]) == 5
-    assert error["recovery_omitted"] == 1995
+    assert error["recovery_omitted"] == MAX_CONDITIONS - 5
     assert [hint["path"] for hint in error["recovery"]] == [f"where[{i}]" for i in range(5)]
     assert len(json.dumps(error["recovery"]).encode()) < 8 * 1024
 

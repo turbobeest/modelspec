@@ -149,6 +149,9 @@ class OptimisedResult:
     penalties: tuple[tuple[str, float], ...]
     warnings: tuple[str, ...] = ()
     score_interval: tuple[float, float] | None = None
+    #: ``score`` and ``score_interval`` are in units of 2**shift, scaled to
+    #: stay finite; zero for ordinary weights (MODEL-661).
+    shift: int = 0
 
 
 @dataclass(frozen=True)
@@ -421,13 +424,34 @@ def _overflow_shift(
     return max(1, shift)
 
 
+def _ranked(cids: Sequence[str],
+            dimensions: list[tuple[str, float, Tolerance | None, Preference | None]],
+            readings: Mapping[str, Mapping[str, tuple]], objective: Objective) -> frozenset[str]:
+    """The candidates ``optimise`` ranks: none is missing a value on a number term, and
+    none is removed because the fact ``max``, ``min`` or the first lexicographic step
+    orders on does not apply. The same test ``optimise`` applies to each row's contributions:
+    a value preference never makes a row missing."""
+    removes = objective.weights is None and objective.pareto is None
+    first = dimensions[0][0]
+    ranked = set()
+    for cid in cids:
+        if removes and first in readings and readings[first][cid][5]:
+            continue
+        if any(reading[cid][0] is None and not reading[cid][5] for reading in readings.values()):
+            continue
+        ranked.add(cid)
+    return frozenset(ranked)
+
+
 def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Objective, *,
              penalties: Mapping[str, Mapping[str, float]] | None = None,
              evidence_selectors: Mapping[str, EvidenceSelector] | None = None,
              domains: set[str] | frozenset[str] = frozenset()) -> Optimisation:
     """Order complete candidates first; ID breaks exact ties without adding a bonus.
 
-    All dimensions use feasible-set min-max values, which are dimensionless.
+    All dimensions use feasible-set min-max values, which are dimensionless. The
+    range is taken over the ranked rows only: a row missing a value on any term, or
+    removed, sets no term's range, so it cannot move the rows that are ranked.
     A zero span maps to 1 when the dimension is maximised and to 0 when it is
     minimised, matching the reference ranker. The interval then uses that
     candidate's own raw width, so uncertainty does not collapse to a point.
@@ -465,10 +489,19 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
             unknown={cid: tuple(gaps) for cid in missing},
         )
     cids = sorted(set(candidates))
-    contributions: dict[str, list[DimensionContribution]] = {cid: [] for cid in cids}
-    for signed, weight, _, preference in dimensions:
+    for _, weight, _, _ in dimensions:
         if not isfinite(weight):
             raise ValueError("weights must be finite")
+    # Every number term is read before any range is set: which rows are ranked depends on
+    # all of them.
+    readings_by_facet = {
+        signed: {cid: _read(snapshot, cid, facet, selectors.get(facet), domains) for cid in cids}
+        for signed, _, _, preference in dimensions if preference is None
+        for facet in (signed.removeprefix("-"),)
+    }
+    ranked = _ranked(cids, dimensions, readings_by_facet, objective)
+    contributions: dict[str, list[DimensionContribution]] = {cid: [] for cid in cids}
+    for signed, weight, _, preference in dimensions:
         facet = signed.removeprefix("-")
         if preference is not None:
             norm = Normalisation(0.0, 1.0, "max")
@@ -500,11 +533,14 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
                     inapplicable,
                 ))
             continue
-        readings = {
-            cid: _read(snapshot, cid, facet, selectors.get(facet), domains) for cid in cids
-        }
+        readings = readings_by_facet[signed]
         raw = {cid: reading[0] for cid, reading in readings.items()}
-        known = [v for v in raw.values() if v is not None]
+        # The range is the ranked rows' alone: a row the objective cannot rank (a missing
+        # value, or removed) never stretches it, so a condition that removes no ranked row
+        # cannot move one (MODEL-658). With no ranked value there is nothing to rank on this
+        # term, and the range falls back to every known value as before.
+        known = ([raw[cid] for cid in cids if cid in ranked and raw[cid] is not None]
+                 or [v for v in raw.values() if v is not None])
         low, high = (min(known), max(known)) if known else (None, None)
         norm = Normalisation(
             low, high, "min" if signed.startswith("-") else "max",
@@ -578,7 +614,7 @@ def optimise(snapshot: SnapshotIndex, candidates: Sequence[str], objective: Obje
                     sum(c.interval[1] * c.weight for c in values) - penalty,
                 )
         row = OptimisedResult(cid, tuple(values), score, penalty, parts,
-                              warnings, score_interval)
+                              warnings, score_interval, shift)
         (missing if unknown else complete).append(row)
     missing_ids = tuple(row.candidate_id for row in missing)
     unknown = {row.candidate_id: tuple(c.dimension.removeprefix("-")

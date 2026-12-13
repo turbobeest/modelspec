@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import gzip
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 
 import httpx
 from decision.excluded import REMOVED_HOSTS
@@ -1532,14 +1532,14 @@ def ruled(tmp_path, monkeypatch):
     fact = card_fact(data, ruling.CW)
     assert fact["derivation"]["owner_ruling"]["section"]  # a ruling on a retaining page
     entry = listing(ruling.CW, value_hash=bound(262144, ruling.CW))
-    row = end_row(entry=entry, fact=fact, on=date.today().isoformat())
+    row = end_row(entry=entry, fact=fact, on=datetime.now(UTC).date().isoformat())
     (data.root / "verification/log.jsonl").write_text(row.model_dump_json() + "\n")
     return data, fact
 
 
 def audit_ruled(data, registry):
     c = load(data.root, private=True)
-    calibrate(c, data.root, registry, date.today())
+    calibrate(c, data.root, registry, datetime.now(UTC).date())
     return c, [f for f in c.facts if f["field"] == "model.context_window"]
 
 
@@ -1551,7 +1551,7 @@ def test_owner_ruling_on_a_retaining_page_is_dated_by_its_sources_retrieval(rule
     assert served["value"] == 1000000
     assert served["read_date"] == read[:10]
     assert "read_date_required" not in {
-        f["rule"] for f in invariants.run(c, registry, date.today())["findings"]
+        f["rule"] for f in invariants.run(c, registry, datetime.now(UTC).date())["findings"]
     }
 
 
@@ -1565,5 +1565,5 @@ def test_owner_ruling_stays_undated_when_its_sources_give_no_retrieval_date(
     c, [served] = audit_ruled(data, registry)
     assert served["read_date"] is None
     assert "read_date_required" in {
-        f["rule"] for f in invariants.run(c, registry, date.today())["findings"]
+        f["rule"] for f in invariants.run(c, registry, datetime.now(UTC).date())["findings"]
     }

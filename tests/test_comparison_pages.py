@@ -230,11 +230,13 @@ def test_real_image_is_public_offline_deterministic_and_bounded(tmp_path, monkey
     finally:
         registry.use_root(saved)
     assert first == second
-    assert len(first["sitemap_paths"]) == 40
+    # MODEL-658: the normalisation range ignores rows the objective cannot rank, so the
+    # best band shrinks for some jobs; 3 fewer comparison pages (40 to 37).
+    assert len(first["sitemap_paths"]) == 37
     assert set(first["sitemap_dates"].values()) == {build.use_case_image_date(ROOT).isoformat()}
     pages = {p.relative_to(tmp_path / "first"): p.read_bytes()
              for p in (tmp_path / "first").rglob("*.html")}
-    assert len(pages) == 40
+    assert len(pages) == 37
     index = Page(pages[Path("compare/index.html")].decode())
     assert "Claude Opus 5.5 vs Claude Sonnet 5.5" in index.visible
     assert "anthropic/claude-opus-5-5" not in index.visible

@@ -64,7 +64,7 @@ def held(data):
 
 
 EARLY = "2026-11-01T00:00:00+00:00"
-CUTOFF = date.today() + timedelta(days=1)
+CUTOFF = datetime.now(UTC).date() + timedelta(days=1)
 
 
 def bound(value, facet=FACET, state="known"):
