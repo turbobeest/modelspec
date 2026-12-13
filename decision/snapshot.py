@@ -1262,7 +1262,14 @@ class _Compiler:
                 self._held_listed = set()
             else:
                 from decision.held_list import standing, summary
+                from decision.retention import TermsRegisterUnreadable, require_terms_register
+                from schema import private_data
 
+                if private_data():  # MODEL-669: refuse up front, not as an ended-listing problem
+                    try:
+                        require_terms_register()
+                    except TermsRegisterUnreadable as error:
+                        raise SnapshotBuildError(str(error)) from None
                 facts: dict[tuple[str, str], dict] = {}
 
                 def card_facts(rows: Iterable[Any], owner: Callable[[Any], str | None] | None = None
