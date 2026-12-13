@@ -1097,6 +1097,9 @@ class Budget(_Strict):
 
 
 class InventoryProfile(_Strict):
+    # How a profile constrains a decision: docs/decision-contract.md, "The
+    # inventory profile" (MODEL-657). A comment, not a docstring, so the
+    # published schemas stay within their size budgets.
     profile_version: Literal[1]
     id: ProfileId | None = None
     offerings: list[ProfileOffering] = Field(default_factory=list)
