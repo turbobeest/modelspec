@@ -1294,6 +1294,10 @@ class _Compiler:
                         narrowed.get(name, ()), lambda r, n=name: _card_identity(n, r)).items()
                         if key[0] not in kept_subjects})
                 facts.update(kept)
+                # MODEL-660: a lab-level record (``decision.labs``) is listed at its own location,
+                # ``lab:<id>``, never at a model that inherits it.
+                for key, record in self._lab_records().items():
+                    facts.setdefault(key, record)
                 # MODEL-607: a ruled fact's listing ends on its ruling, by the same test.
                 try:
                     self.log.ruling_inputs = self._ruling_inputs()
@@ -1312,6 +1316,31 @@ class _Compiler:
                         f"({summary(problems)})")
                 self._held_listed = listed
         return self._held_listed
+
+    def _lab_records(self) -> dict[tuple[str, str], dict]:
+        """Each known lab-level record (``decision.labs.Lab.fact``) by its own subject and facet."""
+        out: dict[tuple[str, str], dict] = {}
+        for lab in self.labs.values():
+            if lab.codes is None:
+                continue
+            record = lab.fact()
+            out[(str(record["subject"]["id"]), str(record["facet"]))] = record
+        return out
+
+    def _holder(self, sid: str, record: Mapping[str, Any]) -> str:
+        """The subject a hold must name to hold ``record`` as filed at ``sid`` (MODEL-660).
+
+        A card's own fact names its card (``_authored_facts`` refuses any other subject), so its
+        holder is ``sid``. A lab-level record the model inherits (``_inherit_jurisdiction``)
+        names its lab, ``lab:<id>``: a hold on the model's own fact does not hold it, and a hold
+        that names the lab record holds it on every model that inherits it."""
+        from decision.labs import FACET, lab_id_of
+
+        subject = (record.get("subject") or {}).get("id")
+        if (record.get("facet") == FACET and subject == f"lab:{lab_id_of(sid)}"
+                and lab_id_of(sid) in self.labs):
+            return str(subject)
+        return sid
 
     def _held_at_cutoff(self, sid: str, facet_id: str) -> bool:
         """Whether a held listing of this fact stands at this build's cutoff
@@ -1697,11 +1726,14 @@ class _Compiler:
         row = self.facts.setdefault(sid, {})
         for f in self._resolve_prices(sid, facts):
             facet_id, state = str(f["facet"]), str(f["state"])
+            # Holds are keyed by the record's own subject: a lab record a model inherits is held
+            # by a hold that names the lab, not by one on the model's own fact (MODEL-660).
+            holder = self._holder(sid, f)
             self.seen_ids.add(("fact", f"{sid}#{facet_id}"))
             if f.get("id"):
                 self.seen_ids.add(("fact", str(f["id"])))
             if not self._ruling_known(sid, f):
-                if self._held_at_cutoff(sid, facet_id):
+                if self._held_at_cutoff(holder, facet_id):
                     # A listing recorded by this build's cutoff that stands at it (#1242) wins
                     # (MODEL-610): the fact is held as of that date, not a gap. Its sources are
                     # never read, as for the gap below.
@@ -1729,7 +1761,7 @@ class _Compiler:
             if facet_id in row or (sid, facet_id) in self.rejected:
                 raise SnapshotBuildError(f"{sid}: {facet_id} is stated twice")
             source_ids = self._source_ids(f.get("sources"))
-            if (sid, facet_id) in self.held_listed():
+            if (holder, facet_id) in self.held_listed():
                 # A listed held fact (MODEL-491, ``decision.held_list``) is served as held: never
                 # cited or verified, whatever its references or verdicts; not a gap.
                 self._reject((sid, facet_id), HELD_LISTED, source_ids)
@@ -1809,7 +1841,7 @@ class _Compiler:
                 else self._admit(
                     "fact", f.get("id"), f.get("verification"),
                     fact_verification_value(f), source_ids, citation=citation, facet=facet_id,
-                    refs=f.get("sources") or (), record=f, subject=sid,
+                    refs=f.get("sources") or (), record=f, subject=holder,
                     extra_urls=[url for ref in f.get("sources") or ()
                                 for url in ref.get("resolved_urls") or ()])
             )
