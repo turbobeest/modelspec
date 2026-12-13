@@ -34,6 +34,27 @@ def _verified_record(index: LoadedSnapshot, record_id: str | None) -> bool:
     )
 
 
+def _admitted_score(index: LoadedSnapshot, evidence) -> bool:
+    """A board score counts when it is verified, or cited from a cite-only host.
+
+    MODEL-437 (2026-10-21) counts cited scores; ``docs/design/cite-only-sources.md``
+    admits cite-only facts to the premier lineup. The snapshot marks a cited row
+    (``EvidenceValue.cited``) and its record carries ``citation.status: cited``
+    with no verification. An uncited row still needs its own ``verified`` record
+    (MODEL-670).
+    """
+    if evidence.record_id is None:
+        return False
+    if evidence.verified:
+        return _verified_record(index, evidence.record_id)
+    record = index.record(evidence.record_id)
+    return (
+        evidence.cited
+        and (record.get("citation") or {}).get("status") == "cited"
+        and (record.get("verification") or {}).get("outcome") in (None, "verified")
+    )
+
+
 def _cited_or_verified(index: LoadedSnapshot, record_id: str | None) -> bool:
     if record_id is None:
         return False
@@ -173,6 +194,9 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
     earliest = as_of - timedelta(days=365)
     pinned_domain = {board["id"]: board["domain"] for board in leaderboards()}
     boards = {}
+    # MODEL-670: a pinned board's reading that is older than a year, kept so a
+    # removed seat can say its reading fell outside the window.
+    stale_readings: dict[str, dict[str, str]] = {}
     evidence_by_model = {}
     for model_id, evidence in index.corpus_evidence():
         card = cards.get(model_id)
@@ -180,17 +204,19 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
             card is None
             or card["class_id"] not in SLICE_CLASSES
             or (evidence.date is not None and evidence.date > as_of)
-            or not evidence.verified
-            or not _verified_record(index, evidence.record_id)
+            or not _admitted_score(index, evidence)
         ):
             continue
         record = index.record(evidence.record_id)
         if model_id in active:
             evidence_by_model.setdefault(model_id, evidence)
-        if evidence.date is None or evidence.date < earliest:
+        if evidence.date is None:
             continue
         metric = inputs.benchmark_metadata.get(evidence.benchmark_id)
         if metric is None or not inputs.benchmark_domains.get(evidence.benchmark_id):
+            continue
+        stale = evidence.date < earliest
+        if stale and not (record.get("source_url") or evidence.source_ids):
             continue
         url = record.get("source_url") or index.source_url(evidence.source_ids[0])
         board_id = slice1_board_id(
@@ -201,6 +227,11 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
             configuration=record.get("configuration"),
         )
         if board_id not in pinned_domain:
+            continue
+        if stale:
+            readings = stale_readings.setdefault(board_id, {})
+            day = evidence.date.isoformat()
+            readings[model_id] = max(readings.get(model_id, day), day)
             continue
         board = boards.setdefault(board_id, {
             "id": board_id,
@@ -269,4 +300,5 @@ def load_inputs(root: Path, as_of: date, *, private: bool = False) -> dict:
         "aliases": {},
         "completeness_audit": completeness_audit,
         "unregistered_offerings": unregistered if completeness_audit != "full" else [],
+        "stale_readings": stale_readings,
     }
