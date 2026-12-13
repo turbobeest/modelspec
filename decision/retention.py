@@ -93,6 +93,25 @@ def _registered_hosts(data_dir: str) -> frozenset[str] | None:
         return None
 
 
+def require_terms_register() -> None:
+    """Refuse a private build that cannot read the source-terms register (MODEL-669).
+
+    A held listing that ended is reported as a problem when the register is missing, so a private
+    build says so up front. Raises ``TermsRegisterUnreadable`` naming ``MODELSPEC_DATA_DIR`` and
+    the expected path; a public build never calls this.
+    """
+    data_dir = os.environ.get(DATA_DIR_ENV, "").strip()
+    if not data_dir:
+        raise TermsRegisterUnreadable(
+            f"private data build: {DATA_DIR_ENV} is not set; it must name the data directory "
+            f"holding registry/source-terms.json")
+    if _register_classes(data_dir) is None:
+        raise TermsRegisterUnreadable(
+            f"private data build: the source-terms register is missing or unreadable at "
+            f"{Path(data_dir) / 'registry' / 'source-terms.json'} ({DATA_DIR_ENV} must name the "
+            f"data directory that holds it)")
+
+
 def registered_source_hosts() -> frozenset[str] | None:
     """Hosts of the sources the private registry lists; None with no data directory.
 
