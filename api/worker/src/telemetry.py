@@ -30,19 +30,21 @@ _ROUTE: contextvars.ContextVar[str | None] = contextvars.ContextVar("telemetry_r
 _METHOD: contextvars.ContextVar[str | None] = contextvars.ContextVar("telemetry_method", default=None)
 
 _SAFE_CODE_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,64}$")
+_SAFE_CF_RAY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 _CONTROL_WS_RE = re.compile(r"[\r\n\t]+")
 
 # Defense-in-depth scrubbers applied to every free-form detail string so that
-# accidental upstream error messages cannot leak credentials or PII.
+# accidental upstream error messages cannot leak credentials, PII, or cards.
 _REDACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Authorization headers / bearer or basic tokens.
     re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}"),
-    # Explicit key/token/secret/password key-value pairs.
+    # Explicit key/token/secret/password/customer/card key-value pairs (quoted or unquoted).
     re.compile(
-        r"(?i)\b(?:api[_-]?key|access[_-]?token|visit[_-]?token|turnstile|secret|"
-        r"password|authorization|x-api-key|x-payment|x-modelspec-visit-token|"
-        r"x-modelspec-turnstile|stripe-signature|cookie)"
-        r"\s*[:=]\s*[^\s,;}\"\']+"
+        r"(?i)\b(?:api[_-]?key|access[_-]?token|visit[_-]?token|token|turnstile|secret|"
+        r"password|passwd|authorization|x-api-key|x-payment|x-modelspec-visit-token|"
+        r"x-modelspec-turnstile|stripe-signature|cookie|set-cookie|"
+        r"customer[_-]?id|client[_-]?secret|cvc|cvv|card[_-]?number|pan|ssn)"
+        r"\s*[:=]\s*(?:'[^']*'|\"[^\"]*\"|[^\s,;}\"\']+)"
     ),
     # ModelSpec live/test keys and Stripe / billing / feedback identifiers.
     re.compile(r"\b(?:live|test)_[A-Za-z0-9_-]{4,}\b"),
@@ -56,7 +58,9 @@ _REDACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
     # IPv4 addresses.
     re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
-    # Long opaque hex or base64url tokens (32+ chars) that are not safe paths.
+    # Payment card-like digit sequences (13 to 19 digits, optionally spaced/hyphenated).
+    re.compile(r"\b(?:\d[ -]?){13,19}\b"),
+    # Long opaque hex tokens (32+ chars) that are not safe paths.
     re.compile(r"\b[A-Fa-f0-9]{32,}\b"),
 )
 
@@ -110,41 +114,71 @@ def _clean_single_line(value: Any, *, max_len: int) -> str | None:
         return None
     try:
         text = str(value)
+        text = _CONTROL_WS_RE.sub(" ", text).strip()
+        if not text:
+            return None
+        for pattern in _REDACT_PATTERNS:
+            text = pattern.sub("[REDACTED]", text)
+        if len(text) > max_len:
+            text = text[:max_len]
+        return text
     except Exception:
         return None
-    text = _CONTROL_WS_RE.sub(" ", text).strip()
-    if not text:
+
+
+def _clean_cf_ray(value: Any) -> str | None:
+    if value is None:
         return None
-    for pattern in _REDACT_PATTERNS:
-        text = pattern.sub("[REDACTED]", text)
-    if len(text) > max_len:
-        text = text[:max_len]
-    return text
+    try:
+        text = _CONTROL_WS_RE.sub(" ", str(value)).strip()
+        if not text or not _SAFE_CF_RAY_RE.fullmatch(text):
+            return None
+        return text
+    except Exception:
+        return None
+
+
+def _safe_exc_type(exc: Any) -> str | None:
+    """Safely derive an exception class name without ever raising."""
+    if exc is None:
+        return None
+    try:
+        cls = type(exc)
+        name = getattr(cls, "__name__", None)
+        return sanitize_code(name) if isinstance(name, str) else None
+    except Exception:
+        return None
 
 
 def sanitize_detail(value: Any, *, max_len: int = MAX_DETAIL_CHARS) -> str | None:
-    """Return a single-line, secret-scrubbed, length-bounded detail string."""
-    return _clean_single_line(value, max_len=max_len)
+    """Return a single-line, secret-scrubbed, length-bounded detail string. Never raises."""
+    try:
+        return _clean_single_line(value, max_len=int(max_len))
+    except Exception:
+        return None
 
 
 def sanitize_code(value: Any) -> str | None:
-    """Return a safe short identifier code, or ``None`` if unsafe/empty."""
-    if not isinstance(value, str):
+    """Return a safe short identifier code, or ``None`` if unsafe/empty. Never raises."""
+    try:
+        if not isinstance(value, str):
+            return None
+        stripped = value.strip()
+        if not stripped or not _SAFE_CODE_RE.fullmatch(stripped):
+            return None
+        return stripped
+    except Exception:
         return None
-    stripped = value.strip()
-    if not stripped or not _SAFE_CODE_RE.fullmatch(stripped):
-        return None
-    return stripped
 
 
 def cf_ray_from(request: Any) -> str | None:
-    """Extract the Cloudflare ``CF-Ray`` header from a request, or ``None``."""
+    """Extract the Cloudflare ``CF-Ray`` header from a request, or ``None``. Never raises."""
     try:
         headers = getattr(request, "headers", None)
         if headers is None:
             return None
         raw = headers.get("cf-ray") or headers.get("CF-Ray")
-        return _clean_single_line(raw, max_len=64)
+        return _clean_cf_ray(raw)
     except Exception:
         return None
 
@@ -229,10 +263,10 @@ def infer_auth_mode(request: Any, *, path: str = "", response_headers: dict[str,
 
 
 def extract_error_code(status: int, body: Any) -> str | None:
-    """Extract only a safe ``error.code`` identifier from an error JSON body."""
-    if status < 400 or body is None:
-        return None
+    """Extract only a safe ``error.code`` identifier from an error JSON body. Never raises."""
     try:
+        if not isinstance(status, int) or status < 400 or body is None:
+            return None
         if isinstance(body, bytes):
             if len(body) > 65_536:
                 return None
@@ -261,16 +295,29 @@ def extract_error_code(status: int, body: Any) -> str | None:
 @contextmanager
 def request_context(*, cf_ray: str | None = None, route: str | None = None,
                     method: str | None = None) -> Iterator[None]:
-    """Bind request correlation fields for downstream ``log_error`` calls."""
-    t_ray = _CF_RAY.set(_clean_single_line(cf_ray, max_len=64))
-    t_route = _ROUTE.set(_clean_single_line(route, max_len=MAX_FIELD_CHARS))
-    t_method = _METHOD.set(_clean_single_line(method, max_len=16))
+    """Bind request correlation fields for downstream ``log_error`` calls.
+
+    Context setup and teardown are fail-safe so telemetry never breaks a request.
+    """
+    t_ray = t_route = t_method = None
+    try:
+        t_ray = _CF_RAY.set(_clean_cf_ray(cf_ray))
+        t_route = _ROUTE.set(_clean_single_line(route, max_len=MAX_FIELD_CHARS))
+        t_method = _METHOD.set(_clean_single_line(method, max_len=16))
+    except Exception:
+        t_ray = t_route = t_method = None
     try:
         yield
     finally:
-        _CF_RAY.reset(t_ray)
-        _ROUTE.reset(t_route)
-        _METHOD.reset(t_method)
+        try:
+            if t_ray is not None:
+                _CF_RAY.reset(t_ray)
+            if t_route is not None:
+                _ROUTE.reset(t_route)
+            if t_method is not None:
+                _METHOD.reset(t_method)
+        except Exception:
+            return None
 
 
 def emit(
@@ -293,7 +340,7 @@ def emit(
         record: dict[str, Any] = {
             "event": _clean_single_line(event, max_len=64) or "worker_event",
             "level": level if level in ("info", "warning", "error") else "info",
-            "cf_ray": _clean_single_line(cf_ray, max_len=64) if cf_ray is not None else _CF_RAY.get(),
+            "cf_ray": _clean_cf_ray(cf_ray) if cf_ray is not None else _CF_RAY.get(),
             "route": _clean_single_line(route, max_len=MAX_FIELD_CHARS) if route is not None else _ROUTE.get(),
             "method": _clean_single_line(method, max_len=16) if method is not None else _METHOD.get(),
             "status": int(status) if isinstance(status, int) and not isinstance(status, bool) else None,
@@ -333,19 +380,22 @@ def log_request(
     auth_mode: str,
     error_code: str | None = None,
 ) -> str | None:
-    """Emit a single-line structured JSON access/completion log for a Worker request."""
-    level = "error" if status >= 500 else "info"
-    return emit(
-        event="request",
-        level=level,
-        cf_ray=cf_ray,
-        route=route,
-        method=method,
-        status=status,
-        latency_ms=latency_ms,
-        auth_mode=auth_mode,
-        error_code=error_code,
-    )
+    """Emit a single-line structured JSON access/completion log for a Worker request. Never raises."""
+    try:
+        level = "error" if (isinstance(status, int) and status >= 500) else "info"
+        return emit(
+            event="request",
+            level=level,
+            cf_ray=cf_ray,
+            route=route,
+            method=method,
+            status=status,
+            latency_ms=latency_ms,
+            auth_mode=auth_mode,
+            error_code=error_code,
+        )
+    except Exception:
+        return None
 
 
 def log_error(
@@ -361,21 +411,23 @@ def log_error(
     status: int | None = None,
     auth_mode: str | None = None,
 ) -> str | None:
-    """Emit a structured JSON error log without leaking sensitive values."""
-    exc_type = type(exc).__name__ if exc is not None else None
-    return emit(
-        event=event,
-        level="error",
-        cf_ray=cf_ray,
-        route=route,
-        method=method,
-        status=status,
-        auth_mode=auth_mode,
-        error_code=error_code,
-        where=where,
-        exc_type=exc_type,
-        detail=detail,
-    )
+    """Emit a structured JSON error log without leaking sensitive values. Never raises."""
+    try:
+        return emit(
+            event=event,
+            level="error",
+            cf_ray=cf_ray,
+            route=route,
+            method=method,
+            status=status,
+            auth_mode=auth_mode,
+            error_code=error_code,
+            where=where,
+            exc_type=_safe_exc_type(exc),
+            detail=detail,
+        )
+    except Exception:
+        return None
 
 
 def log_dead_letter(
@@ -389,16 +441,18 @@ def log_dead_letter(
     route: str | None = None,
     method: str | None = None,
 ) -> str | None:
-    """Emit a structured JSON dead-letter event for failed background/settlement work."""
-    exc_type = type(exc).__name__ if exc is not None else None
-    return emit(
-        event=event,
-        level="error",
-        cf_ray=cf_ray,
-        route=route,
-        method=method,
-        error_code=error_code or "dead_letter",
-        where=where,
-        exc_type=exc_type,
-        detail=detail,
-    )
+    """Emit a structured JSON dead-letter event for failed background/settlement work. Never raises."""
+    try:
+        return emit(
+            event=event,
+            level="error",
+            cf_ray=cf_ray,
+            route=route,
+            method=method,
+            error_code=error_code or "dead_letter",
+            where=where,
+            exc_type=_safe_exc_type(exc),
+            detail=detail,
+        )
+    except Exception:
+        return None

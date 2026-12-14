@@ -121,10 +121,18 @@ def test_secret_and_pii_redaction_in_telemetry(caplog, capsys) -> None:
         "fbr_20261214_0123456789abcdef0123456789abcdef "
         "user@example.com "
         "203.0.113.42 "
+        "api_key='shortSecret' "
+        'token="opaqueSecretVal" '
+        'authorization="raw-auth-hdr" '
+        "cookie='session=xyz987' "
+        "customer_id='cust-4242' "
+        "cvc='987' "
+        "card_number='4111 1111 1111 1111' "
+        "4242-4242-4242-4242 "
         "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart\n"
         "next-line"
     )
-    scrubbed = telemetry.sanitize_detail(secrets_payload, max_len=500)
+    scrubbed = telemetry.sanitize_detail(secrets_payload, max_len=1000)
     assert scrubbed is not None
     assert "\n" not in scrubbed
     for forbidden in (
@@ -138,6 +146,14 @@ def test_secret_and_pii_redaction_in_telemetry(caplog, capsys) -> None:
         "fbr_20261214_",
         "user@example.com",
         "203.0.113.42",
+        "shortSecret",
+        "opaqueSecretVal",
+        "raw-auth-hdr",
+        "session=xyz987",
+        "cust-4242",
+        "987",
+        "4111 1111 1111 1111",
+        "4242-4242-4242-4242",
         "eyJhbGciOiJIUzI1NiJ9",
     ):
         assert forbidden not in scrubbed
@@ -152,13 +168,11 @@ def test_secret_and_pii_redaction_in_telemetry(caplog, capsys) -> None:
     records, raw = _caplog_telemetry(caplog)
     assert len(records) == 1
     assert "[REDACTED]" in records[0]["detail"]
-    assert "live_abc1234567890" not in raw
-    assert "sk_live_9999999999" not in raw
-    assert "cus_ABC123456789" not in raw
-    assert "user@example.com" not in raw
+    for forbidden in ("live_abc1234567890", "sk_live_9999999999", "cus_ABC123456789", "user@example.com", "shortSecret"):
+        assert forbidden not in raw
 
 
-def test_telemetry_never_raises_even_when_stderr_or_objects_fail() -> None:
+def test_telemetry_never_raises_even_when_stderr_or_objects_fail(caplog) -> None:
     class BrokenStream:
         def write(self, _data: str) -> int:
             raise OSError("stderr broken")
@@ -170,6 +184,16 @@ def test_telemetry_never_raises_even_when_stderr_or_objects_fail() -> None:
         def __str__(self) -> str:
             raise RuntimeError("boom on str")
 
+    class HostileNameMeta(type):
+        @property
+        def __name__(cls) -> str:
+            raise RuntimeError("boom on __name__")
+
+    class HostileExc(Exception, metaclass=HostileNameMeta):
+        def __str__(self) -> str:
+            raise RuntimeError("boom on exc str")
+
+    hostile_exc = HostileExc()
     handler = next(h for h in telemetry.LOGGER.handlers if isinstance(h, telemetry._SafeStderrHandler))
     prev_stream = handler.setStream(BrokenStream())  # type: ignore[arg-type]
     try:
@@ -177,18 +201,35 @@ def test_telemetry_never_raises_even_when_stderr_or_objects_fail() -> None:
         assert telemetry.cf_ray_from(object()) is None
         assert telemetry.infer_auth_mode(object(), path="/v1/health") == "anonymous"
         assert telemetry.extract_error_code(500, object()) is None
-        telemetry.log_request(
-            cf_ray=None,
-            route="/v1/health",
-            method="GET",
-            status=200,
-            latency_ms=1.0,
-            auth_mode="anonymous",
-        )
-        telemetry.log_error(event="fail_safe", detail=HostileStr(), exc=RuntimeError("x"))
-        telemetry.log_dead_letter(event="fail_safe_dlq", detail=HostileStr())
+        with caplog.at_level(logging.INFO, logger=telemetry.LOGGER_NAME):
+            telemetry.log_request(
+                cf_ray=None,
+                route="/v1/health",
+                method="GET",
+                status=200,
+                latency_ms=1.0,
+                auth_mode="anonymous",
+            )
+            telemetry.log_request(
+                cf_ray=HostileStr(),  # type: ignore[arg-type]
+                route=HostileStr(),  # type: ignore[arg-type]
+                method=HostileStr(),  # type: ignore[arg-type]
+                status="not-an-int",  # type: ignore[arg-type]
+                latency_ms="not-a-float",  # type: ignore[arg-type]
+                auth_mode="anonymous",
+            )
+            telemetry.log_error(event="fail_safe", detail=HostileStr(), exc=hostile_exc)
+            telemetry.log_dead_letter(event="fail_safe_dlq", detail=HostileStr(), exc=hostile_exc)
     finally:
         handler.setStream(prev_stream)
+
+    records, _ = _caplog_telemetry(caplog)
+    events = {r["event"] for r in records}
+    assert {"request", "fail_safe", "fail_safe_dlq"} <= events
+    for rec in records:
+        if rec["event"] in ("fail_safe", "fail_safe_dlq"):
+            assert "exc_type" not in rec
+            assert "detail" not in rec
 
 
 def test_worker_fetch_emits_request_telemetry_and_strips_query_secrets(entry, caplog, capsys) -> None:
@@ -249,6 +290,31 @@ def test_human_gate_log_unavailable_emits_structured_json(caplog, capsys) -> Non
     assert records[0]["where"] == "admit"
     assert records[0]["exc_type"] == "RuntimeError"
     assert records[0]["detail"] == "no_turnstile_secret"
+
+
+def test_human_gate_log_unavailable_never_logs_raw_exc_str_or_raises_on_hostile_str(
+    caplog, capsys
+) -> None:
+    class HostileStrError(Exception):
+        def __str__(self) -> str:
+            raise AssertionError("str(exc) must never be called by log_unavailable")
+
+    capsys.readouterr()
+    with caplog.at_level(logging.ERROR, logger=telemetry.LOGGER_NAME):
+        human_gate.log_unavailable(
+            "admit",
+            RuntimeError("api_key='shortSecret' customer=cus_raw123 card=4111111111111111 cvc=999"),
+        )
+        human_gate.log_unavailable("status", HostileStrError("not-an-allowlisted-reason"))
+    assert capsys.readouterr().out == ""
+    records, raw = _caplog_telemetry(caplog)
+    assert len(records) == 2
+    assert records[0]["exc_type"] == "RuntimeError"
+    assert "detail" not in records[0]
+    assert records[1]["exc_type"] == "HostileStrError"
+    assert "detail" not in records[1]
+    for forbidden in ("shortSecret", "cus_raw123", "4111111111111111", "999", "not-an-allowlisted-reason"):
+        assert forbidden not in raw
 
 
 def test_x402_settlement_and_release_failures_emit_structured_telemetry(caplog) -> None:
@@ -428,36 +494,75 @@ def test_no_silent_broad_except_or_print_in_worker_src() -> None:
     assert silent_broad == [], f"silent broad except blocks remain in Worker source: {silent_broad}"
 
 
+def test_no_worker_caller_passes_raw_str_exc_to_telemetry() -> None:
+    """AST guard: no caller in `api/worker/src/*.py` may pass `str(...)` to telemetry `detail`."""
+    offenders: list[str] = []
+    for path in sorted(WORKER_SRC.glob("*.py")):
+        if path.name == "telemetry.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "telemetry"
+            ):
+                for kw in node.keywords:
+                    if kw.arg == "detail" and isinstance(kw.value, ast.Call):
+                        if isinstance(kw.value.func, ast.Name) and kw.value.func.id == "str":
+                            offenders.append(f"{path.name}:{node.lineno}")
+    assert offenders == [], f"telemetry callers must not pass raw str(...): {offenders}"
+
+
 @pytest.mark.parametrize(
-    ("path", "expected_methods", "disallowed_status"),
+    ("path", "expected_methods", "disallowed_status", "extra_env"),
     [
-        ("/v1/decide", "POST, OPTIONS", 404),
-        ("/v1/compare", "POST, OPTIONS", 404),
-        ("/v1/compare-models", "POST, OPTIONS", 404),
-        ("/v1/rank", "POST, OPTIONS", 403),
-        ("/v1/policy-check", "POST, OPTIONS", 403),
-        ("/v1/hardware-fit", "POST, OPTIONS", 403),
-        ("/v1/feedback", "POST, DELETE, OPTIONS", 403),
-        ("/v1/vocabulary", "GET, HEAD, OPTIONS", 403),
-        ("/v1/health", "GET, HEAD, OPTIONS", 403),
-        ("/v1/credits", "GET, HEAD, OPTIONS", 403),
-        ("/v1/auth-check", "GET, OPTIONS", 403),
-        ("/v1/human-status", "GET, OPTIONS", 403),
-        ("/v1/billing/checkout", "POST, OPTIONS", 403),
-        ("/v1/billing/claim", "GET, POST, OPTIONS", 403),
-        ("/v1/billing/rotate", "POST, OPTIONS", 403),
-        ("/v1/billing/stripe-webhook", "POST, OPTIONS", 403),
+        # Decision endpoints retain 404 `origin_not_allowed` on disallowed-origin OPTIONS
+        # because `api/worker/openapi.yaml` pins `x-transport-error-statuses.origin_not_allowed: 404`
+        # (verified against `entry.py` by `tests/test_api_docs.py`).
+        ("/v1/decide", "POST, OPTIONS", 404, {}),
+        ("/v1/compare", "POST, OPTIONS", 404, {}),
+        ("/v1/compare-models", "POST, OPTIONS", 404, {}),
+        ("/v1/rank", "POST, OPTIONS", 403, {}),
+        ("/v1/policy-check", "POST, OPTIONS", 403, {}),
+        ("/v1/hardware-fit", "POST, OPTIONS", 403, {}),
+        ("/v1/feedback", "POST, DELETE, OPTIONS", 403, {}),
+        ("/v1/vocabulary", "GET, HEAD, OPTIONS", 403, {}),
+        ("/v1/visit-token", "POST, OPTIONS", 403, {"VISIT_GATE_ENABLED": "true"}),
+        (
+            "/v1/decision-link",
+            "POST, OPTIONS",
+            403,
+            {
+                "VISIT_GATE_ENABLED": "true",
+                "DECISION_LINK_ENABLED": "true",
+                "DECISION_LINK_HMAC_KEY": "k" * 32,
+            },
+        ),
+        ("/v1/health", "GET, HEAD, OPTIONS", 403, {}),
+        ("/v1/credits", "GET, HEAD, OPTIONS", 403, {}),
+        ("/v1/auth-check", "GET, OPTIONS", 403, {}),
+        ("/v1/human-status", "GET, OPTIONS", 403, {}),
+        ("/v1/billing/checkout", "POST, OPTIONS", 403, {}),
+        ("/v1/billing/claim", "GET, POST, OPTIONS", 403, {}),
+        ("/v1/billing/rotate", "POST, OPTIONS", 403, {}),
+        ("/v1/billing/stripe-webhook", "POST, OPTIONS", 403, {}),
     ],
 )
 def test_options_cors_preflight_normalized_across_worker_routes(
-    monkeypatch, path: str, expected_methods: str, disallowed_status: int
+    monkeypatch,
+    path: str,
+    expected_methods: str,
+    disallowed_status: int,
+    extra_env: dict[str, str],
 ) -> None:
     bundle = SimpleNamespace(
         read=lambda p: b'{"facets":[]}' if p == "/api/decision/vocabulary.json" else None
     )
     monkeypatch.setitem(sys.modules, "bundled_data", bundle)
     module = entry.__wrapped__(monkeypatch)
-    worker = _decision_worker(module, _entry_env())
+    worker = _decision_worker(module, _entry_env(**extra_env))
 
     allowed = asyncio.run(
         worker.fetch(_Req(path, body=None, method="OPTIONS", headers={"origin": SITE_ORIGIN}))
@@ -473,6 +578,46 @@ def test_options_cors_preflight_normalized_across_worker_routes(
     )
     assert disallowed.status == disallowed_status
     assert "access-control-allow-origin" not in {k.lower() for k in disallowed.headers}
+
+
+@pytest.mark.parametrize(
+    ("path", "enabled_env", "disabled_env"),
+    [
+        ("/v1/signals", {"SIGNALS_ENABLED": "true"}, {"SIGNALS_ENABLED": "false"}),
+        ("/v1/signals/discovered", {"SIGNALS_ENABLED": "true"}, {"SIGNALS_ENABLED": "false"}),
+        ("/v1/signals/pending", {"SIGNALS_ENABLED": "true"}, {"SIGNALS_ENABLED": "false"}),
+        ("/v1/signals/ack", {"SIGNALS_ENABLED": "true"}, {"SIGNALS_ENABLED": "false"}),
+        (
+            "/internal/keys/state",
+            {"OPERATOR_KEY_SECRET": "op-secret-fixture-0123456789abcdef"},
+            {},
+        ),
+    ],
+)
+def test_options_on_machine_only_signals_and_operator_routes_never_exposes_cors(
+    monkeypatch,
+    path: str,
+    enabled_env: dict[str, str],
+    disabled_env: dict[str, str],
+) -> None:
+    module = entry.__wrapped__(monkeypatch)
+    enabled_worker = _decision_worker(module, _entry_env(**enabled_env))
+    for origin_hdr in ({"origin": SITE_ORIGIN}, {"origin": EVIL_ORIGIN}, {}):
+        resp = asyncio.run(
+            enabled_worker.fetch(_Req(path, body=None, method="OPTIONS", headers=origin_hdr))
+        )
+        assert resp.status == 403
+        lower_headers = {k.lower() for k in resp.headers}
+        assert "access-control-allow-origin" not in lower_headers
+        assert "access-control-allow-methods" not in lower_headers
+        assert resp.body is None or resp.body == ""
+
+    disabled_worker = _decision_worker(module, _entry_env(**disabled_env))
+    resp_off = asyncio.run(
+        disabled_worker.fetch(_Req(path, body=None, method="OPTIONS", headers={"origin": SITE_ORIGIN}))
+    )
+    assert resp_off.status == 404
+    assert "access-control-allow-origin" not in {k.lower() for k in resp_off.headers}
 
 
 def test_bundle_check_includes_telemetry_in_worker_graph() -> None:

@@ -1357,6 +1357,8 @@ class Default(WorkerEntrypoint):
         if operator_secret is not None:
             # MODEL-627: operator scripts write the authoritative key state.
             # Unlisted; with the operator secret unset it is the plain 404 below.
+            if method == "OPTIONS":
+                return Response("", status=403, headers={})
             outcome = await access_operator.handle(
                 method=method, authorization=request.headers.get("authorization"),
                 request=request, secret=operator_secret,
@@ -1846,6 +1848,12 @@ class Default(WorkerEntrypoint):
             outcome = signals_service._error(
                 404, "not_found", "release-signal intake is disabled"
             )
+        elif (
+            path in ("/v1/signals", "/v1/signals/discovered", "/v1/signals/pending", "/v1/signals/ack")
+            and method == "OPTIONS"
+        ):
+            # Machine-only release-signal routes never expose CORS.
+            return Response("", status=403, headers={})
         elif path == "/v1/signals":
             if method != "POST":
                 return self._method_not_allowed(service_commit, path, "POST", method)

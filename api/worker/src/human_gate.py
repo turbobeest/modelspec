@@ -69,18 +69,41 @@ def unconfigured_reason(request, env) -> str:
     return "no_turnstile_secret"
 
 
+_KNOWN_UNAVAILABLE_REASONS = frozenset({
+    "no_visitor_identity",
+    "no_human_gate_binding",
+    "no_turnstile_secret",
+    "visitor identity unavailable",
+    "visit signing secret unavailable",
+    "visit gate unavailable",
+    "invalid visit allowance",
+})
+
+
+def _known_reason(exc: BaseException) -> str | None:
+    """Return an allowlisted static cause string without ever calling ``str(exc)``."""
+    try:
+        args = getattr(exc, "args", None)
+        if isinstance(args, tuple) and len(args) == 1 and isinstance(args[0], str):
+            if args[0] in _KNOWN_UNAVAILABLE_REASONS:
+                return args[0]
+    except Exception:
+        return None
+    return None
+
+
 def log_unavailable(where: str, exc: BaseException) -> None:
     """Log why the gate failed closed as structured JSON.
 
-    Never logs a request, spec, token, key or address. Messages come from the
-    runtime or `unconfigured_reason`, and are scrubbed and cut to 160 characters.
+    Never logs raw ``str(exc)``, requests, specs, tokens, keys or addresses.
+    Only allowlisted static cause names and the exception class name are emitted.
     """
     telemetry.log_error(
         event="human_gate_unavailable",
         where=where,
         exc=exc,
         error_code="human_gate_unavailable",
-        detail=str(exc),
+        detail=_known_reason(exc),
     )
 
 

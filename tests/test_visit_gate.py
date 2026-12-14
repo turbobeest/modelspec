@@ -497,12 +497,24 @@ def test_failure_logs_name_the_cause_but_never_a_credential(caplog, capsys):
         assert asyncio.run(visit_token.exchange(request(**{"x-modelspec-turnstile": turnstile}), env, {ORIGIN}, verified))[0] == 503
         token = mint(environment())
         assert asyncio.run(visit_token.admit(request(token=token), env, {ORIGIN}, "decide", PRIMARY))[0] == 503
+
+        async def exploding_siteverify(_secret, _token):
+            raise RuntimeError("upstream failed with api_key='shortSecret'")
+
+        assert asyncio.run(
+            visit_token.exchange(
+                request(**{"x-modelspec-turnstile": turnstile}),
+                environment(),
+                {ORIGIN},
+                exploding_siteverify,
+            )
+        )[0] == 503
     assert capsys.readouterr().out == ""
     messages = [r.getMessage() for r in caplog.records if r.name == "modelspec.worker"]
     logged = "\n".join(messages)
     records = [json.loads(m) for m in messages]
     assert sum(1 for r in records if r.get("detail") == "visit signing secret unavailable") == 2
-    for value in (secret, turnstile, token, KEY, IP):
+    for value in (secret, turnstile, token, KEY, IP, "shortSecret", "api_key"):
         assert value not in logged
 
 
