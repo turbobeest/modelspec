@@ -898,22 +898,47 @@ def _to_plain_json(value: Any) -> Any:
     return value
 
 
+def _is_boilerplate_stub(val: Any, def_val: Any) -> bool:
+    """True for default-valued placeholder stubs that should always be pruned.
+
+    Nulls (``None``), empty strings (``""``), default ``PlatformEntry`` stubs
+    (``available: false``), and default ``HardwareProfile`` stubs are template
+    boilerplate rather than authored claims. Explicitly authored default
+    booleans/numbers/collections (e.g., ``licensing.open_weights: false`` or
+    explicit ``[]``/``{}``) are NOT stubs and are preserved when present in
+    ``model_fields_set``.
+    """
+    if val is None and def_val is None:
+        return True
+    if val == "" and def_val == "":
+        return True
+    if isinstance(val, (PlatformEntry, HardwareProfile)) and _strict_eq(val, def_val):
+        return True
+    return False
+
+
 def _dump_pruned(model: BaseModel, default: BaseModel, *,
                  keep_fields: frozenset[str] = frozenset()) -> dict[str, Any]:
-    """Dump only fields that differ from ``default``, guaranteed lossless on reload.
+    """Dump authored and non-default fields, guaranteed lossless on reload.
 
-    Comparison is strictly against the parent model's schema default (using
-    ``_strict_eq`` so explicit ``False``/``0``/``[]`` never match ``None`` or
-    each other). When a nested ``BaseModel`` differs from its parent default,
-    its own fields are pruned against a fresh ``type(val)()`` instance so
-    reloading restores every subfield bit-for-bit identically.
+    Respects ``model.model_fields_set`` so explicitly authored default-valued
+    fields (such as ``licensing.open_weights: false`` or explicitly authored
+    empty lists/dicts) are preserved, while unauthored defaults and template
+    boilerplate stubs (``None``, ``""``, default ``PlatformEntry`` /
+    ``HardwareProfile`` entries) are omitted. Comparison uses ``_strict_eq``
+    so explicit ``False``/``0``/``[]`` never match ``None`` or each other.
     """
     out: dict[str, Any] = {}
+    fields_set = model.model_fields_set
     for name in type(model).model_fields:
         val = getattr(model, name)
         def_val = getattr(default, name)
-        if name not in keep_fields and _strict_eq(val, def_val):
-            continue
+        same_as_default = _strict_eq(val, def_val)
+        if name not in keep_fields and same_as_default:
+            if name not in fields_set or _is_boilerplate_stub(val, def_val):
+                continue
+            if name == "hardware_profiles" and isinstance(val, dict):
+                continue
         if isinstance(val, BaseModel):
             # Prune nested BaseModel against its own bare constructor defaults,
             # because Pydantic validates a present sub-dict with type(val)(**d).
@@ -923,7 +948,9 @@ def _dump_pruned(model: BaseModel, default: BaseModel, *,
                 # Required fields (e.g. PolicySource, AuthoringGuide): keep full dump.
                 out[name] = val.model_dump(mode="json")
             else:
-                out[name] = _dump_pruned(val, bare)
+                sub = _dump_pruned(val, bare)
+                if sub or not same_as_default or name in keep_fields:
+                    out[name] = sub
         elif name == "hardware_profiles" and isinstance(val, dict):
             out[name] = {
                 k: (_dump_pruned(v, HardwareProfile()) if isinstance(v, HardwareProfile)
@@ -1339,10 +1366,15 @@ class ModelCard(BaseModel):
                 else:
                     val = getattr(self, key)
                     def_val = getattr(default_card, key)
-                    if _strict_eq(val, def_val):
+                    same_as_default = _strict_eq(val, def_val)
+                    if same_as_default and (
+                        key not in self.model_fields_set or _is_boilerplate_stub(val, def_val)
+                    ):
                         continue
                     if isinstance(val, BaseModel):
-                        out[key] = _dump_pruned(val, type(val)())
+                        sub = _dump_pruned(val, type(val)())
+                        if sub or not same_as_default:
+                            out[key] = sub
                     else:
                         out[key] = _to_plain_json(val)
         yaml_str = yaml.dump(out, default_flow_style=False, sort_keys=False, allow_unicode=True)

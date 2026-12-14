@@ -187,6 +187,7 @@ class _Account:
     settled: dict[str, int] = field(default_factory=dict)
     issued_by: str = ""
     expired_reservations: dict[str, int] = field(default_factory=dict)
+    active_monthly_invoices: list[str] = field(default_factory=list)
 
     def overage_open(self) -> int:
         return sum(r.overage for r in self.reservations.values()
@@ -230,6 +231,8 @@ class _Account:
         for opt_map in ("settled", "expired_reservations"):
             if getattr(self, opt_map):
                 body[opt_map] = dict(getattr(self, opt_map))
+        if self.active_monthly_invoices:
+            body["active_monthly_invoices"] = list(self.active_monthly_invoices)
         return body
 
     @classmethod
@@ -260,6 +263,9 @@ class _Account:
             settled=_int_map_from_json(data.get("settled")),
             issued_by=str(data.get("issued_by") or ""),
             expired_reservations=_int_map_from_json(data.get("expired_reservations")),
+            active_monthly_invoices=[
+                str(inv) for inv in (data.get("active_monthly_invoices") or []) if str(inv or "").strip()
+            ],
         )
         return cls(**kw)
 
@@ -311,9 +317,37 @@ def _in_window(since: Any, at: str) -> bool:
     return 0 <= _elapsed(str(since), clock) <= REDELIVERY_SECONDS
 
 
+def account_protected_payments(acc: _Account, clock_iso: str) -> tuple[set[str], bool]:
+    """Return `(protected_payment_ids, protect_legacy_monthly)` for one account.
+
+    Protects:
+    - Live or disputed pack grants still holding remaining/held credits,
+    - Pack grants referenced by any open reservation or taken catalog read,
+    - Active monthly invoice ID(s) on the account (so replaying an active cycle's
+      invoice ID can never re-grant a spent monthly balance after pruning),
+    - Legacy accounts without `active_monthly_invoices` that still have active
+      monthly entitlement (`protect_legacy_monthly=True`, fail-safe).
+    """
+    refs: set[str] = set(acc.active_monthly_invoices)
+    for g in acc.packs:
+        if (g.remaining > 0 or g.held > 0) and not _expired(g.expires_at, clock_iso):
+            refs.add(g.grant_id)
+    for res in acc.reservations.values():
+        for gid, _ in res.packs:
+            refs.add(gid)
+    for tr in acc.taken_reads.values():
+        for gid, _ in tr.packs:
+            refs.add(gid)
+    protect_legacy_monthly = (
+        not acc.active_monthly_invoices and (acc.monthly > 0 or _implied_entitled(acc))
+    )
+    return refs, protect_legacy_monthly
+
+
 def is_payment_prunable(payment_id: str, rec: dict[str, Any], *,
                         clock: int, retention_seconds: int,
-                        referenced_grants: set[str]) -> bool:
+                        referenced_grants: set[str],
+                        protect_legacy_monthly: bool = False) -> bool:
     """Whether a settled payment is past the retention window and safe to prune."""
     if not isinstance(rec, dict) or rec.get("pending"):
         return False
@@ -327,6 +361,8 @@ def is_payment_prunable(payment_id: str, rec: dict[str, Any], *,
                 claim["shown_at"], datetime.fromtimestamp(clock, UTC)) <= REDELIVERY_SECONDS:
             return False
     if payment_id in referenced_grants:
+        return False
+    if protect_legacy_monthly and rec.get("kind") == "monthly":
         return False
     settled_at = int(rec.get("settled_at") or rec.get("recorded_at") or 0)
     return settled_at > 0 and (clock - settled_at) > int(retention_seconds)
@@ -388,9 +424,9 @@ class LedgerState:
         acc = self.accounts.get(funding)
         if acc is None or not acc.reservations:
             return 0
-        clock, explicit_now, reaped = _epoch_at(now), bool(now), 0
+        clock, reaped = _epoch_at(now), 0
         for rid, res in list(acc.reservations.items()):
-            if res.created_at <= 0 or (res.explicit_clock and not explicit_now):
+            if res.created_at <= 0:
                 continue
             ttl = res.ttl_seconds if res.ttl_seconds > 0 else self.reservation_ttl_seconds
             if ttl <= 0 or clock - res.created_at <= ttl:
@@ -668,6 +704,7 @@ class LedgerState:
         acc = self._acc(holder)
         self.expire_reservations(holder)
         acc.monthly, acc.monthly_entitled, acc.overage_used = int(units), True, 0
+        acc.active_monthly_invoices = [invoice_id]
         acc.allowance_generation += 1
         acc.entitlement_generation += 1
         if period_end:
@@ -759,6 +796,9 @@ class LedgerState:
         if existing.reservations or existing.taken_reads:
             _ensure_meter_id(existing)
         existing.monthly += acc.monthly
+        existing.active_monthly_invoices = list(dict.fromkeys([
+            *existing.active_monthly_invoices, *acc.active_monthly_invoices,
+        ]))
         existing.invoice_period_watermark = max(existing.invoice_period_watermark, acc.invoice_period_watermark)
         if acc.paid_period_start and acc.invoice_period_watermark >= existing.invoice_period_watermark:
             existing.paid_period_start = acc.paid_period_start
@@ -943,7 +983,7 @@ class LedgerState:
         rid, acc.next_res = acc.next_res, acc.next_res + 1
         acc.reservations[rid] = _Reservation(
             units, from_monthly, pack_draws, overage, allowance_generation=acc.allowance_generation,
-            created_at=_epoch_at(now), ttl_seconds=self.reservation_ttl_seconds, explicit_clock=bool(now),
+            created_at=_epoch_at(now), ttl_seconds=self.reservation_ttl_seconds,
         )
         return ReserveResult(True, rid, acc.available_at(clock), acc.reserved)
 
@@ -1250,16 +1290,22 @@ class LedgerState:
     def prune_payments(self, retention_seconds: int = PAYMENT_RETENTION_SECONDS, now: int = 0) -> int:
         clock = int(now) if int(now) else _unix_now()
         clock_iso = _now_iso(datetime.fromtimestamp(clock, UTC))
-        referenced = {
-            gid for acc in self.accounts.values() for gid in (
-                *(g.grant_id for g in acc.packs if (g.remaining > 0 or g.held > 0) and not _expired(g.expires_at, clock_iso)),
-                *(gid for r in acc.reservations.values() for gid, _ in r.packs),
-                *(gid for tr in acc.taken_reads.values() for gid, _ in tr.packs),
-            )
-        }
-        removed = [pid for pid, rec in self.payments.items()
-                   if is_payment_prunable(pid, rec, clock=clock, retention_seconds=retention_seconds,
-                                          referenced_grants=referenced)]
+        referenced: set[str] = set()
+        legacy_monthly_holders: set[str] = set()
+        for holder, acc in self.accounts.items():
+            refs, protect_legacy = account_protected_payments(acc, clock_iso)
+            referenced.update(refs)
+            if protect_legacy:
+                legacy_monthly_holders.add(holder)
+        removed = []
+        for pid, rec in self.payments.items():
+            holder = self._funding_holder(str(rec.get("holder") or ""))
+            if is_payment_prunable(
+                pid, rec, clock=clock, retention_seconds=retention_seconds,
+                referenced_grants=referenced,
+                protect_legacy_monthly=holder in legacy_monthly_holders,
+            ):
+                removed.append(pid)
         for pid in removed:
             self.payments.pop(pid, None)
         return len(removed)
@@ -1320,18 +1366,30 @@ class RpcSpec:
     mutates: bool = True
     scope: str = "account"
     params: tuple[tuple[str, Any], ...] = ()
+    sig: inspect.Signature | None = None
+    do_sig: inspect.Signature | None = None
 
 
 def _spec(name: str, coercers: tuple[Callable[[Any], Any], ...],
           decode: Callable[[Any], Any] = _none, unbound: Any = _RAISE, *,
           encoded_flag: bool = False, mutates: bool = True, scope: str = "account") -> RpcSpec:
-    sig = inspect.signature(getattr(LedgerState, name))
-    params = tuple(
-        (p.name, p.default)
-        for p in list(sig.parameters.values())[1:]
-        if p.name != "record_meter"
-    )[:len(coercers)]
-    return RpcSpec(name, coercers, decode, unbound, encoded_flag, mutates, scope, params)
+    src = inspect.signature(getattr(LedgerState, name))
+    raw_params = [p for p in src.parameters.values() if p.name != "record_meter"][:len(coercers) + 1]
+    sig = src.replace(parameters=raw_params)
+    # Durable Object RPC accepts positional calls from Workers JS stubs as well as Python kwargs.
+    do_params = [
+        p.replace(kind=inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        if p.kind is inspect.Parameter.KEYWORD_ONLY else p
+        for p in raw_params
+    ]
+    if encoded_flag:
+        do_params.append(
+            inspect.Parameter("encoded", inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                              default=False, annotation=bool)
+        )
+    do_sig = src.replace(parameters=do_params)
+    params = tuple((p.name, p.default) for p in raw_params[1:])
+    return RpcSpec(name, coercers, decode, unbound, encoded_flag, mutates, scope, params, sig, do_sig)
 
 
 RPC_SPECS: tuple[RpcSpec, ...] = (
@@ -1388,24 +1446,16 @@ RPC_SPECS: tuple[RpcSpec, ...] = (
 )
 
 
-def bind_rpc_args(spec: RpcSpec, args: tuple[Any, ...], kwargs: dict[str, Any]) -> list[Any]:
-    values, kw = [], dict(kwargs)
-    for idx, (pname, default) in enumerate(spec.params):
-        if idx < len(args):
-            if pname in kw:
-                raise TypeError(f"{spec.name}() got multiple values for argument {pname!r}")
-            values.append(args[idx])
-        elif pname in kw:
-            values.append(kw.pop(pname))
-        elif default is not _E:
-            values.append(default)
-        else:
-            raise TypeError(f"{spec.name}() missing required argument {pname!r}")
-    if len(args) > len(spec.params):
-        raise TypeError(f"{spec.name}() takes {len(spec.params)} positional arguments but {len(args)} were given")
-    if kw:
-        raise TypeError(f"{spec.name}() got unexpected keyword argument(s): {', '.join(kw)}")
-    return values
+def bind_rpc_args(spec: RpcSpec, args: tuple[Any, ...], kwargs: dict[str, Any],
+                  *, for_do: bool = False) -> tuple[list[Any], bool]:
+    """Bind args against `spec.sig` (or `spec.do_sig`), raising exact `TypeError` on mismatch."""
+    sig = spec.do_sig if for_do else spec.sig
+    assert sig is not None
+    bound = sig.bind(None, *args, **kwargs)
+    bound.apply_defaults()
+    vals = list(bound.arguments.values())[1:]
+    encoded = bool(vals.pop()) if (for_do and spec.encoded_flag) else False
+    return vals, encoded
 
 
 class Ledger(Protocol):
@@ -1487,12 +1537,6 @@ class MemoryLedger:
 class UnboundLedger:
     """No Durable Object on this deployment. Reads as empty; writes refuse."""
 
-    async def _unconfigured(self, *_args: Any, **_kwargs: Any) -> Any:
-        raise StoreNotConfigured("CREDITS Durable Object is not bound")
-
-    key_state = save_key_state = create_key_state = retire_key_state = set_key_tier = _unconfigured
-    claim_purchase = rotate_key = _unconfigured
-
 
 class DurableLedger:
     """RPC adapter over the `CREDITS` Durable Object binding."""
@@ -1536,31 +1580,54 @@ class DurableLedger:
 
 
 def _bind_adapter_methods() -> None:
+    for special in (
+        "key_state", "save_key_state", "create_key_state", "retire_key_state",
+        "set_key_tier", "claim_purchase", "rotate_key",
+    ):
+        sig = inspect.signature(getattr(MemoryLedger, special))
+
+        def _mk_unb_special(name: str, method_sig: inspect.Signature):
+            async def fn(self: UnboundLedger, *a: Any, **k: Any) -> Any:
+                method_sig.bind(self, *a, **k)
+                raise StoreNotConfigured("CREDITS Durable Object is not bound")
+            fn.__name__ = name
+            fn.__signature__ = method_sig  # type: ignore[attr-defined]
+            return fn
+
+        setattr(UnboundLedger, special, _mk_unb_special(special, sig))
+
     for spec in RPC_SPECS:
+        assert spec.sig is not None
+
         def _mk_mem(s: RpcSpec):
             async def fn(self: MemoryLedger, *a: Any, **k: Any) -> Any:
-                b = bind_rpc_args(s, a, k)
+                b, _ = bind_rpc_args(s, a, k)
                 async with self._lock:
                     target = getattr(self.state, s.name)
                     return target(b[0], b[1], kind=b[2], units=b[3], tx=b[4]) if s.name == "save_claim" else target(*b)
             fn.__name__ = s.name
+            fn.__signature__ = s.sig  # type: ignore[attr-defined]
             return fn
 
         def _mk_unb(s: RpcSpec):
             async def fn(self: UnboundLedger, *a: Any, **k: Any) -> Any:
+                b, _ = bind_rpc_args(s, a, k)
                 if s.unbound is _RAISE:
                     raise StoreNotConfigured("CREDITS Durable Object is not bound")
-                return s.unbound(*a, **k) if callable(s.unbound) else s.unbound
+                return s.unbound(*b) if callable(s.unbound) else s.unbound
             fn.__name__ = s.name
+            fn.__signature__ = s.sig  # type: ignore[attr-defined]
             return fn
 
         def _mk_dur(s: RpcSpec):
             async def fn(self: DurableLedger, *a: Any, **k: Any) -> Any:
-                wire = [c(v) for c, v in zip(s.coercers, bind_rpc_args(s, a, k))]
+                b, _ = bind_rpc_args(s, a, k)
+                wire = [c(v) for c, v in zip(s.coercers, b)]
                 if s.encoded_flag:
                     wire.append(True)
                 return s.decode(await self._call(s.name, *wire))
             fn.__name__ = s.name
+            fn.__signature__ = s.sig  # type: ignore[attr-defined]
             return fn
 
         setattr(MemoryLedger, spec.name, _mk_mem(spec))

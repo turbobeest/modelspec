@@ -5,9 +5,11 @@ settled payment pruning, reservation TTL expiry, and consolidated RPC dispatch.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import sqlite3
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -389,7 +391,10 @@ def test_stale_reservations_expire_automatically_and_fail_closed(backend, monkey
         assert _run(restarted.settlement(holder, res.reservation_id)) == "expired"
 
 
-def test_reservation_ttl_reaping_on_next_reserve_unblocks_capacity_and_respects_iso_clock():
+def test_reservation_ttl_reaping_on_next_reserve_unblocks_capacity_and_respects_iso_clock(monkeypatch):
+    clock = [int(datetime(2026, 10, 1, 12, 0, 0, tzinfo=UTC).timestamp())]
+    monkeypatch.setattr(credits, "_unix_now", lambda: clock[0])
+
     ledger = credits.MemoryLedger(reservation_ttl_seconds=60)
     holder = "key:iso-ttl"
     _run(ledger.credit(holder, "pack_iso", 5, "pi_iso", expires_at="2027-01-01T00:00:00Z", source="pack"))
@@ -398,15 +403,18 @@ def test_reservation_ttl_reaping_on_next_reserve_unblocks_capacity_and_respects_
     assert first.ok and first.reservation_id is not None
 
     # 30s later: still held, second reserve refuses.
+    clock[0] = int(datetime(2026, 10, 1, 12, 0, 30, tzinfo=UTC).timestamp())
     blocked = _run(ledger.reserve(holder, 5, now="2026-10-01T12:00:30Z"))
     assert not blocked.ok
 
     # 61s later: stale reservation is reaped on next reserve(), freeing all 5 units!
+    clock[0] = int(datetime(2026, 10, 1, 12, 1, 1, tzinfo=UTC).timestamp())
     second = _run(ledger.reserve(holder, 5, now="2026-10-01T12:01:01Z"))
     assert second.ok and second.reservation_id != first.reservation_id
     assert second.reserved == 5 and second.available == 0
 
     # Expired first reservation cannot commit or release, while active second commits cleanly.
+    clock[0] = int(datetime(2026, 10, 1, 12, 1, 2, tzinfo=UTC).timestamp())
     assert not _run(ledger.commit(holder, first.reservation_id))
     assert not _run(ledger.release(holder, first.reservation_id))
     assert _run(ledger.commit(holder, second.reservation_id)).ok
@@ -472,3 +480,287 @@ def test_rpc_specs_bind_every_adapter_and_unbound_contract():
         _run(unbound.credit("key:x", "p1", 1, "tx"))
     with pytest.raises(credits.StoreNotConfigured):
         _run(unbound.prune_payments())
+
+
+# ── Fix Round 1 Regressions (Codex review findings #1–#4) ────────────────────
+
+
+class _FaultyKVStorage(_AsyncKVStorage):
+    """Plain async KV (no `transaction`) that injects a one-shot failure on a target key."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail_put_prefix: str | None = None
+        self.fail_delete_prefix: str | None = None
+        self.write_log: list[tuple[str, str]] = []
+
+    async def put(self, key: str, value: Any) -> None:
+        self.write_log.append(("put", key))
+        if self.fail_put_prefix and key.startswith(self.fail_put_prefix):
+            self.fail_put_prefix = None
+            raise RuntimeError(f"injected put failure on {key}")
+        await super().put(key, value)
+
+    async def delete(self, key: str) -> bool:
+        self.write_log.append(("delete", key))
+        if self.fail_delete_prefix and key.startswith(self.fail_delete_prefix):
+            self.fail_delete_prefix = None
+            raise RuntimeError(f"injected delete failure on {key}")
+        return await super().delete(key)
+
+
+class _TransactionalKVStorage(_AsyncKVStorage):
+    """Cloudflare DO-style async KV supporting `transaction(fn)` and batch `put({...})`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.txn_calls = 0
+        self.batch_puts = 0
+        self.fail_next_delete = False
+
+    async def put(self, key_or_map: Any, value: Any = None) -> None:
+        if isinstance(key_or_map, dict):
+            self.batch_puts += 1
+            self.data.update(key_or_map)
+        else:
+            self.data[str(key_or_map)] = value
+
+    async def transaction(self, closure):
+        self.txn_calls += 1
+        snapshot = dict(self.data)
+        outer = self
+
+        class _Txn:
+            async def get(self, key: str) -> Any:
+                return outer.data.get(key)
+
+            async def put(self, key_or_map: Any, value: Any = None) -> None:
+                await outer.put(key_or_map, value)
+
+            async def delete(self, key: str) -> bool:
+                if outer.fail_next_delete:
+                    outer.fail_next_delete = False
+                    raise RuntimeError("injected txn delete failure")
+                return outer.data.pop(key, None) is not None
+
+        try:
+            return await closure(_Txn())
+        except BaseException:
+            self.data = snapshot
+            raise
+
+
+def test_kv_fallback_mid_write_failure_rolls_back_credit_and_transfer_consistently():
+    # 1. Plain KV (no transaction): credit fails AFTER pay:* write, BEFORE acct:* write.
+    kv = _FaultyKVStorage()
+    ledger = _durable(credits_do.CreditsObject(_KVCtx(kv), env=None))
+    assert _run(ledger.balance("key:u1")).available == 0  # run migration cleanly
+
+    kv.write_log.clear()
+    kv.fail_put_prefix = "acct:"
+    with pytest.raises(RuntimeError, match="injected put failure"):
+        _run(ledger.credit("key:u1", "pay_atomic_1", 10, "tx_atomic_1", source="pack"))
+
+    # Payment row was written BEFORE account row, then rolled back on failure.
+    put_keys = [k for op, k in kv.write_log if op == "put"]
+    assert put_keys[0] == "pay:pay_atomic_1"
+    assert "pay:pay_atomic_1" not in kv.data
+    assert _run(ledger.balance("key:u1")).available == 0
+
+    # Retrying the same credit succeeds exactly once (no lost credit, no double-credit).
+    res = _run(ledger.credit("key:u1", "pay_atomic_1", 10, "tx_atomic_1", source="pack"))
+    assert res.credited and res.units == 10
+    assert _run(ledger.balance("key:u1")).packs == 10
+    replay = _run(ledger.credit("key:u1", "pay_atomic_1", 10, "tx_atomic_1", source="pack"))
+    assert not replay.credited and replay.reason == "replay"
+    assert _run(ledger.balance("key:u1")).packs == 10
+
+    # 2. Plain KV: transfer fails during source delete AFTER dst/alias/payment puts.
+    kv.write_log.clear()
+    kv.fail_delete_prefix = "acct:key:u1"
+    with pytest.raises(RuntimeError, match="injected delete failure"):
+        _run(ledger.transfer("key:u1", "key:u2"))
+
+    # Full rollback: source account and balance intact, destination & alias absent.
+    assert _run(ledger.balance("key:u1")).packs == 10
+    assert _run(ledger.balance("key:u2")).packs == 0
+    assert "alias:key:u1" not in kv.data
+
+    # Retrying transfer succeeds cleanly with zero lost balance.
+    assert _run(ledger.transfer("key:u1", "key:u2")) is True
+    assert _run(ledger.balance("key:u2")).packs == 10
+    assert _run(ledger.balance("key:u1")).packs == 0
+    assert "alias:key:u1" in kv.data
+
+    # 3. Transactional KV: uses storage.transaction + batch put({...}) and rolls back atomically.
+    tkv = _TransactionalKVStorage()
+    tledger = _durable(credits_do.CreditsObject(_KVCtx(tkv), env=None))
+    assert _run(tledger.credit("key:t1", "p_t1", 25, "tx_t1", source="pack")).credited
+    assert tkv.txn_calls >= 2
+    assert tkv.batch_puts >= 2
+
+    tkv.fail_next_delete = True
+    with pytest.raises(RuntimeError, match="injected txn delete failure"):
+        _run(tledger.transfer("key:t1", "key:t2"))
+    assert _run(tledger.balance("key:t1")).packs == 25
+    assert _run(tledger.balance("key:t2")).packs == 0
+    assert _run(tledger.transfer("key:t1", "key:t2")) is True
+    assert _run(tledger.balance("key:t2")).packs == 25
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite", "kv_async"])
+def test_prune_payments_never_deletes_active_monthly_grant_idempotency(backend, monkeypatch):
+    t0 = 1_700_000_000
+    clock = [t0]
+    monkeypatch.setattr(credits, "_unix_now", lambda: clock[0])
+
+    if backend == "memory":
+        ledger: Any = credits.MemoryLedger()
+    elif backend == "sqlite":
+        ledger = _durable(credits_do.CreditsObject(_SqliteCtx(_RealSqlite()), env=None))
+    else:
+        ledger = _durable(credits_do.CreditsObject(_KVCtx(), env=None))
+
+    holder = "key:monthly-active"
+    # Grant 10 monthly credits, spend 4 -> remaining monthly = 6.
+    assert _run(ledger.set_monthly(holder, 10, "in_active_cycle", "Solo")).credited
+    r = _run(ledger.reserve(holder, 4))
+    assert r.ok and _run(ledger.commit(holder, r.reservation_id)).ok
+    assert _run(ledger.balance(holder)).monthly == 6
+
+    # Advance 181 days (> default 180-day retention) and prune.
+    t_after = t0 + 181 * 24 * 60 * 60
+    clock[0] = t_after
+    assert _run(ledger.prune_payments(credits.PAYMENT_RETENTION_SECONDS, t_after)) == 0
+    assert _run(ledger.seen("in_active_cycle")) is True
+
+    # Replaying the same invoice ID MUST be an idempotent no-op; balance stays 6!
+    replay = _run(ledger.set_monthly(holder, 10, "in_active_cycle", "Solo"))
+    assert replay.credited is False and replay.reason == "replay"
+    assert _run(ledger.balance(holder)).monthly == 6
+
+    # Even if all 6 remaining monthly credits are spent (monthly == 0), the active cycle's
+    # invoice ID remains protected until superseded by a new cycle.
+    r2 = _run(ledger.reserve(holder, 6))
+    assert r2.ok and _run(ledger.commit(holder, r2.reservation_id)).ok
+    assert _run(ledger.balance(holder)).monthly == 0
+    assert _run(ledger.prune_payments(credits.PAYMENT_RETENTION_SECONDS, t_after)) == 0
+    replay2 = _run(ledger.set_monthly(holder, 10, "in_active_cycle", "Solo"))
+    assert replay2.credited is False and replay2.reason == "replay"
+    assert _run(ledger.balance(holder)).monthly == 0
+
+    # Once superseded by a new monthly invoice, the old invoice becomes prunable past retention.
+    assert _run(ledger.set_monthly(holder, 10, "in_next_cycle", "Solo")).credited
+    assert _run(ledger.prune_payments(credits.PAYMENT_RETENTION_SECONDS, t_after)) == 1
+    assert _run(ledger.seen("in_active_cycle")) is False
+    assert _run(ledger.seen("in_next_cycle")) is True
+
+
+def test_prune_payments_protects_legacy_monthly_account_without_active_invoice_field(monkeypatch):
+    t0 = 1_700_000_000
+    clock = [t0]
+    monkeypatch.setattr(credits, "_unix_now", lambda: clock[0])
+
+    # Simulate a pre-fix persisted account lacking `active_monthly_invoices`.
+    state = credits.LedgerState()
+    state.set_monthly("key:legacy-m", 10, "in_legacy_m", "Solo")
+    raw = state.to_json()
+    raw["accounts"]["key:legacy-m"].pop("active_monthly_invoices", None)
+
+    sql = _RealSqlite()
+    sql.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
+    sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", "state", json.dumps(raw))
+    ledger = _durable(credits_do.CreditsObject(_SqliteCtx(sql), env=None))
+
+    r = _run(ledger.reserve("key:legacy-m", 4))
+    assert r.ok and _run(ledger.commit("key:legacy-m", r.reservation_id)).ok
+
+    t_after = t0 + 181 * 24 * 60 * 60
+    clock[0] = t_after
+    assert _run(ledger.prune_payments(credits.PAYMENT_RETENTION_SECONDS, t_after)) == 0
+    assert _run(ledger.seen("in_legacy_m")) is True
+    replay = _run(ledger.set_monthly("key:legacy-m", 10, "in_legacy_m", "Solo"))
+    assert replay.credited is False and replay.reason == "replay"
+    assert _run(ledger.balance("key:legacy-m")).monthly == 6
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite", "kv_async"])
+def test_explicit_clock_reservation_expires_on_commit_without_now(backend):
+    """Exact x402.py production pattern: reserve(..., now=clock) then commit(holder, rid)."""
+    if backend == "memory":
+        ledger: Any = credits.MemoryLedger(reservation_ttl_seconds=300)
+    elif backend == "sqlite":
+        ledger = _durable(credits_do.CreditsObject(_SqliteCtx(_RealSqlite()), env=None, reservation_ttl_seconds=300))
+    else:
+        ledger = _durable(credits_do.CreditsObject(_KVCtx(), env=None, reservation_ttl_seconds=300))
+
+    holder = "key:x402-ttl"
+    assert _run(ledger.credit(holder, "p_x402", 10, "tx_x402", source="pack")).credited
+
+    # A 6-minute-old explicit-clock reservation MUST fail closed when commit() omits `now`.
+    six_min_ago = credits._now_iso(datetime.now(UTC) - timedelta(seconds=360))
+    stale = _run(ledger.reserve(holder, 3, now=six_min_ago))
+    assert stale.ok and stale.reservation_id is not None
+
+    late = _run(ledger.commit(holder, stale.reservation_id))
+    assert late.ok is False and not late
+    assert _run(ledger.settlement(holder, stale.reservation_id)) == "expired"
+    assert _run(ledger.balance(holder)).available == 10
+    assert _run(ledger.balance(holder)).reserved == 0
+
+    # A fresh explicit-clock reservation (10s ago) commits normally when commit() omits `now`.
+    ten_sec_ago = credits._now_iso(datetime.now(UTC) - timedelta(seconds=10))
+    fresh = _run(ledger.reserve(holder, 3, now=ten_sec_ago))
+    assert fresh.ok and fresh.reservation_id is not None
+    assert _run(ledger.commit(holder, fresh.reservation_id)).ok is True
+    assert _run(ledger.balance(holder)).available == 7
+
+
+def test_rpc_wrappers_preserve_exact_signatures_and_raise_typeerror_on_malformed_calls():
+    # 1. Exact inspect.signature preservation across all adapters & CreditsObject.
+    for spec in credits.RPC_SPECS:
+        src_sig = spec.sig
+        assert src_sig is not None
+        for cls in (credits.MemoryLedger, credits.UnboundLedger, credits.DurableLedger):
+            sig = inspect.signature(getattr(cls, spec.name))
+            assert sig == src_sig, f"{cls.__name__}.{spec.name} signature mismatch: {sig} != {src_sig}"
+        do_sig = inspect.signature(getattr(credits_do.CreditsObject, spec.name))
+        assert do_sig == spec.do_sig
+        if spec.encoded_flag:
+            assert "encoded" in do_sig.parameters
+            assert do_sig.parameters["encoded"].default is False
+
+    # Keyword-only parameters on save_claim are preserved on Ledger adapters.
+    sc_sig = inspect.signature(credits.UnboundLedger.save_claim)
+    assert sc_sig.parameters["kind"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert sc_sig.parameters["units"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert sc_sig.parameters["tx"].kind is inspect.Parameter.KEYWORD_ONLY
+
+    # Special methods on UnboundLedger also preserve exact signatures.
+    for special in (
+        "key_state", "save_key_state", "create_key_state", "retire_key_state",
+        "set_key_tier", "claim_purchase", "rotate_key",
+    ):
+        assert inspect.signature(getattr(credits.UnboundLedger, special)) == inspect.signature(
+            getattr(credits.MemoryLedger, special)
+        )
+
+    # 2. Malformed calls raise TypeError (NEVER StoreNotConfigured) on every class.
+    unbound = credits.UnboundLedger()
+    mem = credits.MemoryLedger()
+    do_obj = credits_do.CreditsObject(_SqliteCtx(_RealSqlite()), env=None)
+    dur = _durable(do_obj)
+
+    for target in (unbound, mem, dur, do_obj):
+        with pytest.raises(TypeError):
+            _run(target.credit("key:only-one-arg"))  # type: ignore[call-arg]
+        with pytest.raises(TypeError):
+            _run(target.balance("key:x", bogus_kwarg=1))  # type: ignore[call-arg]
+        with pytest.raises(TypeError):
+            _run(target.key_state())  # type: ignore[call-arg]
+
+    # Passing keyword-only args positionally to Ledger adapters raises TypeError.
+    with pytest.raises(TypeError):
+        _run(unbound.save_claim("cs_1", {}, "pack"))  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        _run(unbound.claim_purchase(None, "cs_1", datetime.now(UTC), None))  # type: ignore[misc]

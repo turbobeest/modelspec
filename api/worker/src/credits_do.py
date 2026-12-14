@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -13,9 +14,9 @@ from credits import (
     LedgerState,
     RpcSpec,
     _Account,
-    _expired,
     _now_iso,
     _unix_now,
+    account_protected_payments,
     bind_rpc_args,
     expire_claim_redelivery,
     expire_rotation_redelivery,
@@ -114,18 +115,28 @@ def _payment_meta(rec: dict[str, Any]) -> tuple[str, str, str, int, int, int]:
     )
 
 
-def _account_referenced_grants(acc: _Account, clock_iso: str) -> set[str]:
-    refs: set[str] = set()
-    for g in acc.packs:
-        if (g.remaining > 0 or g.held > 0) and not _expired(g.expires_at, clock_iso):
-            refs.add(g.grant_id)
-    for res in acc.reservations.values():
-        for gid, _ in res.packs:
-            refs.add(gid)
-    for tr in acc.taken_reads.values():
-        for gid, _ in tr.packs:
-            refs.add(gid)
-    return refs
+def _kv_put_order(key: str) -> tuple[int, str]:
+    """Crash-safe write order: payment idempotency & aliases BEFORE accounts & meta."""
+    if key.startswith(_KV_PAY_PREFIX):
+        return (0, key)
+    if key.startswith(_KV_TX_PREFIX):
+        return (1, key)
+    if key.startswith(_KV_ALIAS_PREFIX):
+        return (2, key)
+    if key.startswith(_KV_ACCT_PREFIX):
+        return (3, key)
+    if key.startswith("meta:"):
+        return (4, key)
+    return (5, key)
+
+
+def _supports_batch_put(put_fn: Any) -> bool:
+    """True when `put_fn` accepts a single mapping argument (`storage.put({...})`)."""
+    try:
+        inspect.signature(put_fn).bind({})
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 def _reservation_pack_ids(acc: _Account) -> set[str]:
@@ -427,8 +438,8 @@ class CreditsObject(DurableObject):
         ))
         if not rows:
             return 0
-        # Collect grant references from loaded holder accounts lazily.
-        acct_cache: dict[str, set[str]] = {}
+        # Collect protected grant/monthly references from loaded holder accounts lazily.
+        acct_cache: dict[str, tuple[set[str], bool]] = {}
         pruned = 0
         for row in rows:
             pid = str(_cell(row, "payment_id", 0) or "")
@@ -438,17 +449,21 @@ class CreditsObject(DurableObject):
                 continue
             rec = json.loads(text)
             refs: set[str] = set()
-            if rec.get("kind") == "pack" and holder:
+            protect_legacy = False
+            if rec.get("kind") in ("pack", "monthly") and holder:
                 alias = self._sql_get_alias(holder)
                 live_holder = alias[0] if alias else holder
                 if live_holder not in acct_cache:
                     acc = self._sql_get_account(live_holder)
-                    acct_cache[live_holder] = (_account_referenced_grants(acc, clock_iso)
-                                               if acc is not None else set())
-                refs = acct_cache[live_holder]
+                    acct_cache[live_holder] = (
+                        account_protected_payments(acc, clock_iso)
+                        if acc is not None else (set(), False)
+                    )
+                refs, protect_legacy = acct_cache[live_holder]
             if is_payment_prunable(pid, rec, clock=clock,
                                    retention_seconds=retention_seconds,
-                                   referenced_grants=refs):
+                                   referenced_grants=refs,
+                                   protect_legacy_monthly=protect_legacy):
                 self.ctx.storage.sql.exec("DELETE FROM ledger_payments WHERE payment_id = ?", pid)
                 pruned += 1
         return pruned
@@ -564,6 +579,61 @@ class CreditsObject(DurableObject):
 
     # ── Per-key async KV fallback (when ctx.storage has no .sql) ──────────────
 
+    async def _kv_apply(self, puts: dict[str, str], deletes: list[str]) -> None:
+        """Apply KV mutations atomically via `storage.transaction` / batch `put`,
+        or in crash-safe order (`pay:*` before `acct:*`, all `puts` before `deletes`)
+        with full compensating rollback on mid-write failure.
+        """
+        storage = self.ctx.storage
+        ordered_puts = dict(sorted(puts.items(), key=lambda kv: _kv_put_order(kv[0])))
+        uniq_deletes = [k for k in dict.fromkeys(deletes) if k not in ordered_puts]
+        if not ordered_puts and not uniq_deletes:
+            return
+
+        async def _write_ops(target: Any, attempted: list[str] | None = None) -> None:
+            if ordered_puts:
+                put_fn = target.put
+                if _supports_batch_put(put_fn) and len(ordered_puts) <= 128:
+                    if attempted is not None:
+                        attempted.extend(ordered_puts.keys())
+                    await put_fn(ordered_puts)
+                else:
+                    for k, v in ordered_puts.items():
+                        if attempted is not None:
+                            attempted.append(k)
+                        await put_fn(k, v)
+            if uniq_deletes and callable(getattr(target, "delete", None)):
+                for k in uniq_deletes:
+                    if attempted is not None:
+                        attempted.append(k)
+                    await target.delete(k)
+
+        txn_fn = getattr(storage, "transaction", None)
+        if callable(txn_fn):
+            await txn_fn(lambda txn: _write_ops(txn))
+            return
+
+        # Plain KV fallback without native `transaction`: snapshot prior values
+        # so any mid-write failure rolls back completely before re-raising.
+        affected = list(dict.fromkeys([*ordered_puts.keys(), *uniq_deletes]))
+        prior = {k: await storage.get(k) for k in affected}
+        attempted: list[str] = []
+        try:
+            await _write_ops(storage, attempted)
+        except BaseException:
+            del_fn = getattr(storage, "delete", None)
+            for k in dict.fromkeys(reversed(attempted)):
+                old = prior.get(k)
+                try:
+                    if old is None:
+                        if callable(del_fn):
+                            await del_fn(k)
+                    else:
+                        await storage.put(k, old)
+                except Exception:
+                    pass
+            raise
+
     async def _ensure_kv_migrated(self) -> None:
         if getattr(self, "_kv_ready", False):
             return
@@ -576,19 +646,20 @@ class CreditsObject(DurableObject):
                 if val:
                     legacy_key, legacy_text = candidate, str(val)
                     break
+            puts: dict[str, str] = {}
             if legacy_text:
                 state = LedgerState.from_json(json.loads(legacy_text))
-                for holder, acc in state.accounts.items():
-                    await storage.put(_KV_ACCT_PREFIX + holder, json.dumps(acc.to_json()))
                 for pid, rec in state.payments.items():
-                    await storage.put(_KV_PAY_PREFIX + pid, json.dumps(rec))
+                    puts[_KV_PAY_PREFIX + pid] = json.dumps(rec)
                     if rec.get("kind") == "pack" and rec.get("tx"):
-                        await storage.put(_KV_TX_PREFIX + str(rec["tx"]), pid)
+                        puts[_KV_TX_PREFIX + str(rec["tx"])] = pid
                 for alias, pair in state.meter_aliases.items():
-                    await storage.put(_KV_ALIAS_PREFIX + alias, json.dumps(list(pair)))
-            await storage.put(_KV_META_KEY, _SCHEMA_VERSION)
-            if legacy_key and callable(getattr(storage, "delete", None)):
-                await storage.delete(legacy_key)
+                    puts[_KV_ALIAS_PREFIX + alias] = json.dumps(list(pair))
+                for holder, acc in state.accounts.items():
+                    puts[_KV_ACCT_PREFIX + holder] = json.dumps(acc.to_json())
+            puts[_KV_META_KEY] = _SCHEMA_VERSION
+            deletes = [legacy_key] if legacy_key else []
+            await self._kv_apply(puts, deletes)
         self._kv_ready = True
 
     async def _kv_load_holder(self, state: LedgerState, holder: str) -> None:
@@ -652,29 +723,35 @@ class CreditsObject(DurableObject):
             clock_iso = _now_iso(datetime.fromtimestamp(clock, UTC))
             retention = int(bound[0])
             pay_rows = await self._kv_list_prefix(_KV_PAY_PREFIX)
-            acct_cache: dict[str, set[str]] = {}
+            acct_cache: dict[str, tuple[set[str], bool]] = {}
+            to_delete: list[str] = []
             pruned = 0
             for key, raw in pay_rows.items():
                 pid = key.removeprefix(_KV_PAY_PREFIX)
                 rec = json.loads(str(raw))
                 refs: set[str] = set()
+                protect_legacy = False
                 holder = str(rec.get("holder") or "")
-                if rec.get("kind") == "pack" and holder:
+                if rec.get("kind") in ("pack", "monthly") and holder:
                     raw_a = await storage.get(_KV_ALIAS_PREFIX + holder)
                     live = str(json.loads(str(raw_a))[0]) if raw_a else holder
                     if live not in acct_cache:
                         raw_acc = await storage.get(_KV_ACCT_PREFIX + live)
                         acct_cache[live] = (
-                            _account_referenced_grants(_Account.from_json(json.loads(str(raw_acc))), clock_iso)
-                            if raw_acc else set()
+                            account_protected_payments(_Account.from_json(json.loads(str(raw_acc))), clock_iso)
+                            if raw_acc else (set(), False)
                         )
-                    refs = acct_cache[live]
+                    refs, protect_legacy = acct_cache[live]
                 if is_payment_prunable(pid, rec, clock=clock,
-                                       retention_seconds=retention, referenced_grants=refs):
-                    await storage.delete(key)
+                                       retention_seconds=retention,
+                                       referenced_grants=refs,
+                                       protect_legacy_monthly=protect_legacy):
+                    to_delete.append(key)
                     if rec.get("kind") == "pack" and rec.get("tx"):
-                        await storage.delete(_KV_TX_PREFIX + str(rec["tx"]))
+                        to_delete.append(_KV_TX_PREFIX + str(rec["tx"]))
                     pruned += 1
+            if to_delete:
+                await self._kv_apply({}, to_delete)
             return pruned
 
         state = LedgerState(reservation_ttl_seconds=self._reservation_ttl())
@@ -759,18 +836,20 @@ class CreditsObject(DurableObject):
                 expire_claim_redelivery(rec, clock)
             for acc in state.accounts.values():
                 expire_rotation_redelivery(acc, clock)
-            for holder in loaded_accounts - set(state.accounts):
-                await storage.delete(_KV_ACCT_PREFIX + holder)
-            for holder, acc in state.accounts.items():
-                await storage.put(_KV_ACCT_PREFIX + holder, json.dumps(acc.to_json()))
+            puts: dict[str, str] = {}
             for pid, rec in state.payments.items():
-                await storage.put(_KV_PAY_PREFIX + pid, json.dumps(rec))
+                puts[_KV_PAY_PREFIX + pid] = json.dumps(rec)
                 if rec.get("kind") == "pack" and rec.get("tx"):
-                    await storage.put(_KV_TX_PREFIX + str(rec["tx"]), pid)
-            for alias in loaded_aliases - set(state.meter_aliases):
-                await storage.delete(_KV_ALIAS_PREFIX + alias)
+                    puts[_KV_TX_PREFIX + str(rec["tx"])] = pid
             for alias, pair in state.meter_aliases.items():
-                await storage.put(_KV_ALIAS_PREFIX + alias, json.dumps(list(pair)))
+                puts[_KV_ALIAS_PREFIX + alias] = json.dumps(list(pair))
+            for holder, acc in state.accounts.items():
+                puts[_KV_ACCT_PREFIX + holder] = json.dumps(acc.to_json())
+            deletes = [
+                *(_KV_ACCT_PREFIX + h for h in loaded_accounts - set(state.accounts)),
+                *(_KV_ALIAS_PREFIX + a for a in loaded_aliases - set(state.meter_aliases)),
+            ]
+            await self._kv_apply(puts, deletes)
         return result
 
     # ── Legacy single-blob fallback (for minimal KV-only test Sql stubs) ──────
@@ -808,15 +887,7 @@ class CreditsObject(DurableObject):
     # ── Shared RPC dispatcher ─────────────────────────────────────────────────
 
     async def _dispatch(self, spec: RpcSpec, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-        encoded = False
-        if spec.encoded_flag:
-            if "encoded" in kwargs:
-                kwargs = dict(kwargs)
-                encoded = bool(kwargs.pop("encoded"))
-            elif len(args) == len(spec.params) + 1:
-                encoded = bool(args[-1])
-                args = args[:-1]
-        bound = bind_rpc_args(spec, args, kwargs)
+        bound, encoded = bind_rpc_args(spec, args, kwargs, for_do=True)
         coerced = [
             (bound[i] if spec.name in ("save_claim", "save_rotation") and i == 1
              else spec.coercers[i](bound[i]))
@@ -889,6 +960,8 @@ def _make_do_method(spec: RpcSpec):
         return await self._dispatch(spec, args, kwargs)
 
     method.__name__ = spec.name
+    if spec.do_sig is not None:
+        method.__signature__ = spec.do_sig  # type: ignore[attr-defined]
     return method
 
 

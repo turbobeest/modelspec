@@ -24,6 +24,7 @@ from schema.card import (  # noqa: E402
     Benchmarks,
     Cost,
     Deployment,
+    Downselect,
     EditorialNuance,
     FactEntry,
     HardwareProfile,
@@ -203,15 +204,70 @@ def test_real_frozen_cards_round_trip_losslessly_and_shrink_in_memory(card_rel):
     pruned = card.to_markdown()
     expanded = card.to_markdown(include_defaults=True)
 
-    # Pruning removes hundreds of lines of default boilerplate without dropping facts.
-    assert len(pruned) < len(expanded) * 0.80
-    assert "available: false" not in pruned
+    # Pruning removes >10 KB of default boilerplate (including default platform stubs) without dropping facts.
+    assert len(expanded) - len(pruned) > 10_000
+    assert not any(line.strip() == "available: false" for line in pruned.splitlines())
 
     reloaded = ModelCard.from_markdown(pruned)
     assert reloaded == card
     assert len(reloaded.facts) == len(card.facts)
     assert [f.to_yaml_dict() for f in reloaded.facts] == [f.to_yaml_dict() for f in card.facts]
     assert reloaded.prose_body == card.prose_body
+
+
+def test_pruning_preserves_explicitly_authored_default_fields_while_dropping_unauthored_stubs():
+    # 1. Python-constructed card with explicitly authored default-valued fields.
+    card = ModelCard(
+        identity=Identity(
+            model_id="acme/explicit-defaults",
+            display_name="Explicit Defaults",
+            provider="acme",
+            model_type=ModelType.LLM_CHAT,
+        ),
+        licensing=Licensing(open_weights=False),
+        downselect=Downselect(compliance_tags=[]),
+    )
+    pruned_yaml = card.to_yaml()
+    front = yaml.safe_load(pruned_yaml.split("---", 2)[1])
+
+    # Explicitly authored `licensing.open_weights: false` & `downselect.compliance_tags: []` survive!
+    assert front["licensing"] == {"open_weights": False}
+    assert front["downselect"] == {"compliance_tags": []}
+    # Unauthored default sections and platform stubs are still pruned.
+    assert "availability" not in front
+    assert "deployment" not in front
+    assert "not_for_all_audiences" not in front["licensing"]
+    assert ModelCard.from_markdown(pruned_yaml) == card
+
+    # 2. Sparse YAML-parsed card with explicitly authored `licensing.open_weights: false`.
+    sparse_md = (
+        "---\n"
+        "model_id: acme/sparse-closed\n"
+        "display_name: Sparse Closed\n"
+        "provider: acme\n"
+        "licensing:\n"
+        "  open_weights: false\n"
+        "---\n\n"
+        "Closed weights model.\n"
+    )
+    parsed = ModelCard.from_markdown(sparse_md)
+    re_emitted = parsed.to_yaml()
+    re_front = yaml.safe_load(re_emitted.split("---", 2)[1])
+    assert re_front["licensing"] == {"open_weights": False}
+    assert "availability" not in re_front
+    assert ModelCard.from_markdown(re_emitted) == parsed
+
+    # 3. Card where `licensing` was NOT authored omits `licensing` completely.
+    bare = ModelCard(
+        identity=Identity(
+            model_id="acme/bare-card",
+            display_name="Bare Card",
+            provider="acme",
+        ),
+    )
+    bare_front = yaml.safe_load(bare.to_yaml().split("---", 2)[1])
+    assert "licensing" not in bare_front
+    assert "downselect" not in bare_front
 
 
 # ── Editorial nuance separation & safe model_page() rendering ────────────────

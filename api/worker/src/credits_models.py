@@ -294,7 +294,6 @@ class _Reservation:
     allowance_generation: int = 0
     created_at: int = 0
     ttl_seconds: int = 0
-    explicit_clock: bool = False
 
     def to_json(self) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -309,8 +308,6 @@ class _Reservation:
             body["created_at"] = self.created_at
         if self.ttl_seconds:
             body["ttl_seconds"] = self.ttl_seconds
-        if self.explicit_clock:
-            body["explicit_clock"] = True
         return body
 
     @classmethod
@@ -328,7 +325,6 @@ class _Reservation:
             int(d.get("allowance_generation") or 0),
             int(d.get("created_at") or 0),
             int(d.get("ttl_seconds") or 0),
-            bool(d.get("explicit_clock", False)),
         )
 
 

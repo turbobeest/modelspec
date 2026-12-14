@@ -73,10 +73,9 @@ Sharding per account makes single-account hot-path operations (`reserve`, `commi
 
 Migration proceeds in four feature-flagged stages controlled by Worker env var `CREDITS_SHARD_MODE` (`singleton` | `dual_read` | `sharded`):
 
-### Stage 0 — Normalized Singleton (Implemented in MODEL-622)
-- `CREDITS_SHARD_MODE=singleton` (default).
-- All traffic hits `idFromName("ledger")`, now backed by normalized per-entity SQLite tables (`ledger_accounts`, `ledger_payments`, `ledger_aliases`).
-- Export helper on `"ledger"`: `export_holder(holder)` returns the exact serialized `{account, payments, aliases, key_state}` bundle for one holder and marks `migrated_to_shard = 1` when frozen.
+### Stage 0 — Normalized Singleton (Current Baseline; Migration Helpers Proposed)
+- **Implemented in MODEL-622:** All traffic hits `idFromName("ledger")`, now backed by normalized per-entity SQLite tables (`ledger_accounts`, `ledger_payments`, `ledger_aliases`) with an automatic async-KV fallback and one-time migration from the legacy whole-ledger `kv["state"]` blob.
+- **Proposed future work (before Stage 1):** Introduce the `CREDITS_SHARD_MODE` feature flag (`singleton` default) and add export/freeze helpers on `"ledger"` — `export_holder(holder)` / `freeze_and_export_holder(holder)` returning the serialized `{account, payments, aliases, key_state}` bundle for one holder and marking `migrated_to_shard = 1` when frozen. None of `CREDITS_SHARD_MODE`, `export_holder()`, or `freeze_and_export_holder()` are implemented yet in MODEL-622/MODEL-682.
 
 ### Stage 1 — Lazy Copy-on-Access (`dual_read`)
 1. On any request for `holder`, `DurableLedger` calls `acct:<holder>`.
@@ -118,5 +117,5 @@ Rollback safety depends on the stage:
 ## 6. Non-Goals & Constraints
 
 - `api/worker/wrangler.jsonc` is **not** modified by this design or by MODEL-682.
-- No change to public `Ledger` protocol signatures (`api/worker/src/credits.py`) is required; routing lives entirely inside `DurableLedger` and `CreditsObject`.
+- Public `Ledger` protocol signatures (`api/worker/src/credits.py`) — including `inspect.signature()` parameter names/defaults and `TypeError` argument validation across `MemoryLedger`, `UnboundLedger`, `DurableLedger`, and `CreditsObject` — remain unchanged; sharded routing lives entirely inside `DurableLedger` and `CreditsObject`.
 - Reservation TTL expiry (5-minute default, MODEL-682) and settled payment pruning (180-day default, MODEL-622) operate identically inside each per-account shard with zero cross-shard coordination.

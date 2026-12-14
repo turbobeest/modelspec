@@ -336,7 +336,8 @@ def test_a_legacy_pack_still_grants_1250(policy):
     assert bal.grants[0].expires_at.startswith("2027-09-17")
 
 
-def test_existing_credit_balances_survive_the_v2_table(policy):
+def test_existing_credit_balances_survive_the_v2_table(policy, monkeypatch):
+    monkeypatch.setattr(credits, "_unix_now", lambda: int(datetime(2026, 10, 8, tzinfo=UTC).timestamp()))
     ledger = credits.MemoryLedger()
     holder = "key:" + "ab" * 32
     assert run(ledger.set_monthly(holder, 4000, "in_kept", "Solo")).credited
