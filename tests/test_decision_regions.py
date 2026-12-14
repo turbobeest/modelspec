@@ -658,3 +658,88 @@ def test_the_published_region_row_matches_the_live_vocabulary_byte_for_byte() ->
     for index in (index_of([("sg", "singapore"), ("world", "global")]), _set_index()):
         (row,) = [f for f in build_vocabulary(index)["facets"] if f["id"] == "offering.region"]
         assert pinned(row) == pinned(live)
+
+
+# MODEL-672: verified EU and EEA+CH provider region names and their exact
+# sourced ISO 3166-1 alpha-2 country sets.
+
+
+def test_eu_provider_region_country_sets() -> None:
+    from decision.regions import countries_of, is_country_code
+
+    eu27 = frozenset({
+        "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES",
+        "FI", "FR", "GR", "HR", "HU", "IE", "IT", "LT", "LU",
+        "LV", "MT", "NL", "PL", "PT", "RO", "SE", "SI", "SK",
+    })
+    eu_plus_efta = eu27 | frozenset({"CH", "IS", "LI", "NO"})
+
+    assert countries_of("eu-cross-region") == frozenset({"DE", "ES", "FR", "IE", "IT", "SE"})
+    assert countries_of("eu-multi-region") == eu27
+    assert countries_of("eu-data-zone") == eu_plus_efta
+    assert countries_of("eu-data-zone-short-context") == eu_plus_efta
+    assert countries_of("europe-eea-ch") == eu_plus_efta
+
+    for name in (
+        "eu-cross-region",
+        "eu-multi-region",
+        "eu-data-zone",
+        "eu-data-zone-short-context",
+        "europe-eea-ch",
+    ):
+        countries = countries_of(name)
+        assert countries is not None
+        assert all(is_country_code(code) for code in countries)
+        assert "GB" not in countries
+        assert "US" not in countries
+
+    for strict_eu in ("eu-cross-region", "eu-multi-region"):
+        countries = countries_of(strict_eu)
+        assert countries is not None
+        assert countries <= eu27
+        assert "CH" not in countries
+        assert "NO" not in countries
+
+
+def test_eu_provider_regions_filter_strict_eu_vs_efta_accurately() -> None:
+    index = index_of([
+        ("aws-eu", "eu-cross-region"),
+        ("gcp-eu", "eu-multi-region"),
+        ("azure-dz", "eu-data-zone"),
+        ("azure-dz-sc", "eu-data-zone-short-context"),
+        ("openai-eu", "europe-eea-ch"),
+        ("global", "global"),
+    ])
+
+    # All five match EU member state DE; global stays may_qualify.
+    de = decide(_spec("offering.region in {DE}"), index, facets=facets)
+    assert {row.offering.model for row in de.results} == {
+        "lab/aws-eu",
+        "lab/gcp-eu",
+        "lab/azure-dz",
+        "lab/azure-dz-sc",
+        "lab/openai-eu",
+    }
+    assert [row.model for row in de.may_qualify] == ["lab/global"]
+
+    # CH is in Azure EU Data Zone and OpenAI EEA+CH, never in strict EU regions.
+    ch = decide(_spec("offering.region in {CH}"), index, facets=facets)
+    assert {row.offering.model for row in ch.results} == {
+        "lab/azure-dz",
+        "lab/azure-dz-sc",
+        "lab/openai-eu",
+    }
+    assert {row.model for row in ch.eliminated.models} == {"lab/aws-eu", "lab/gcp-eu"}
+    assert [row.model for row in ch.may_qualify] == ["lab/global"]
+
+    # GB is excluded by all five EU / EEA+CH regions.
+    gb = decide(_spec("offering.region in {GB}"), index, facets=facets)
+    assert gb.results == []
+    assert {row.model for row in gb.eliminated.models} == {
+        "lab/aws-eu",
+        "lab/gcp-eu",
+        "lab/azure-dz",
+        "lab/azure-dz-sc",
+        "lab/openai-eu",
+    }
+    assert [row.model for row in gb.may_qualify] == ["lab/global"]

@@ -31,12 +31,36 @@ _ALPHA2 = re.compile(r"^[A-Z]{2}$")
 
 _MEMBERSHIP = frozenset({"contains", "contains_all", "contains_any", "in", "not_in"})
 
+#: The 27 European Union member states (ISO 3166-1 alpha-2). Excludes non-EU
+#: countries such as CH, GB, IS, LI and NO.
+_EU_MEMBER_STATES: frozenset[str] = frozenset({
+    "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES",
+    "FI", "FR", "GR", "HR", "HU", "IE", "IT", "LT", "LU",
+    "LV", "MT", "NL", "PL", "PT", "RO", "SE", "SI", "SK",
+})
+
+#: European Union member states plus EFTA (EEA + Switzerland): 31 countries.
+_EU_PLUS_EFTA: frozenset[str] = _EU_MEMBER_STATES | frozenset({"CH", "IS", "LI", "NO"})
+
 #: ``None`` means the name is known and guarantees no country.
 PROVIDER_REGIONS: dict[str, frozenset[str] | None] = {
     "global": None,
     "global-cross-region": None,
     "global-short-context": None,
     "singapore": frozenset({"SG"}),
+    # AWS Bedrock EU cross-region inference profile called from an EU member-state
+    # source region (eu-central-1 DE, eu-north-1 SE, eu-south-1 IT, eu-south-2 ES,
+    # eu-west-1 IE, eu-west-3 FR); excludes eu-central-2 (CH) and eu-west-2 (GB).
+    "eu-cross-region": frozenset({"DE", "ES", "FR", "IE", "IT", "SE"}),
+    # Google Cloud Vertex AI EU multi-region (`eu`): processing remains within the
+    # European Union member states, excluding CH and GB.
+    "eu-multi-region": _EU_MEMBER_STATES,
+    # Azure AI Foundry EU Data Zone (follows the Azure EU Data Boundary: EU + EFTA,
+    # including CH and NO).
+    "eu-data-zone": _EU_PLUS_EFTA,
+    "eu-data-zone-short-context": _EU_PLUS_EFTA,
+    # OpenAI API Europe data residency (`eu.api.openai.com`): EEA + Switzerland.
+    "europe-eea-ch": _EU_PLUS_EFTA,
 }
 
 
