@@ -91,7 +91,7 @@ class CatalogueCache:
         self.hits += 1
         return entry
 
-    def put(self, cache_key: tuple[str, str], compressed: bytes, etag: str | None) -> None:
+    def store(self, cache_key: tuple[str, str], compressed: bytes, etag: str | None) -> None:
         existing = self._entries.pop(cache_key, None)
         if existing is not None:
             self.total_bytes -= len(existing.compressed)
@@ -232,16 +232,16 @@ def _to_bytes(value: Any) -> bytes:
         return bytes(to_bytes())
     try:  # pragma: no cover - Pyodide runtime ArrayBuffer conversion
         from js import Uint8Array  # type: ignore[import-not-found]
-
-        return bytes(Uint8Array.new(value).to_py())
-    except Exception:  # noqa: BLE001 - fall back for non-Pyodide stand-ins
-        pass
+    except ImportError:
+        Uint8Array = None
+    if Uint8Array is not None:
+        try:  # pragma: no cover - Pyodide runtime ArrayBuffer conversion
+            return bytes(Uint8Array.new(value).to_py())
+        except (AttributeError, TypeError, ValueError):
+            pass
     to_py = getattr(value, "to_py", None)
     if callable(to_py):
-        converted = to_py()
-        if isinstance(converted, (bytes, bytearray, memoryview)):
-            return bytes(converted)
-        return bytes(converted)
+        return bytes(to_py())
     return bytes(value)
 
 
@@ -328,7 +328,7 @@ async def read_catalogue(
     compressed = await _read_r2_body(obj)
     etag = _extract_etag(obj)
     if active_cache is not None:
-        active_cache.put(cache_key, compressed, etag)
+        active_cache.store(cache_key, compressed, etag)
     return True, _decompress(compressed, stream=stream)
 
 
@@ -376,7 +376,7 @@ async def fetch_catalogue(
     assert isinstance(raw, bytes)
     tag = obj_etag or hashlib.sha256(raw).hexdigest()
     if active_cache is not None:
-        active_cache.put(cache_key, compressed, tag)
+        active_cache.store(cache_key, compressed, tag)
     if if_none_match is not None and tag == if_none_match:
         return True, 304, tag, None
     return True, 200, tag, raw

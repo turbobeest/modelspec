@@ -762,7 +762,7 @@ def test_default_fetch_end_to_end_reads_from_r2_catalogue_and_fails_closed(entry
         "facets": [],
         "domains": [],
         "templates": [],
-        "models": {},
+        "models": {"acme/m1": {"id": "acme/m1", "display_name": "M1"}},
         "estate": {},
     }
     from tests.test_rank_worker import _guided_export
@@ -828,6 +828,11 @@ def test_default_fetch_end_to_end_reads_from_r2_catalogue_and_fails_closed(entry
     assert vocab_resp.status == 200, vocab_resp.body
     assert vocab_resp.json()["snapshot"] == built.snapshot_id
 
+    model_resp = asyncio.run(worker.fetch(_Req("/v1/models/acme/m1", method="GET")))
+    assert model_resp.status == 200, model_resp.body
+    assert model_resp.json()["model_id"] == "acme/m1"
+    assert model_resp.json()["snapshot"] == built.snapshot_id
+
     rank_resp = asyncio.run(worker.fetch(_Req("/v1/rank", {"use_case": "coding", "limit": 5})))
     assert rank_resp.status == 200, rank_resp.body
     assert rank_resp.json()["result"][0]["model_id"] == "acme/guided"
@@ -840,6 +845,7 @@ def test_default_fetch_end_to_end_reads_from_r2_catalogue_and_fails_closed(entry
     unknown_resp = asyncio.run(worker.fetch(_Req("/v1/unknown", method="GET")))
     assert unknown_resp.status == 404
     assert "GET /v1/vocabulary" in unknown_resp.json()["error"]["accepted"]
+    assert "GET /v1/models/{model_id}" in unknown_resp.json()["error"]["accepted"]
 
     assert http_calls == []
     assert catalogue_store.active_env() is None

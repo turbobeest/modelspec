@@ -198,14 +198,17 @@ def build(
     embedded = out / "bundled_data.py"
     embedded.unlink(missing_ok=True)
     if data_dir is not None and (not skip_bundled_data or catalogue_out is not None):
-        bundle_data(
-            out,
-            data_dir,
-            private=private,
-            catalogue_out=catalogue_out,
-            catalogue_version=catalogue_version,
-            skip_bundled_data=skip_bundled_data,
-        )
+        if catalogue_out is None and catalogue_version is None and not skip_bundled_data:
+            bundle_data(out, data_dir, private=private)
+        else:
+            bundle_data(
+                out,
+                data_dir,
+                private=private,
+                catalogue_out=catalogue_out,
+                catalogue_version=catalogue_version,
+                skip_bundled_data=skip_bundled_data,
+            )
     return out
 
 
