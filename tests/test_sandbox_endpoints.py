@@ -301,9 +301,10 @@ def test_single_model_vocabulary_and_rest_lookup_in_sandbox(sandbox, monkeypatch
     assert missing_rest.status == 404
     assert missing_rest.json()["error"]["code"] == "model_not_found"
 
-    bad_rest = _call(sandbox, _env_sandbox(), Get("/v1/models/not-valid"))
-    assert bad_rest.status == 400
-    assert bad_rest.json()["error"]["code"] == "invalid_request"
+    for bad_path in ("/v1/models", "/v1/models/", "/v1/models/not-valid"):
+        bad_rest = _call(sandbox, _env_sandbox(), Get(bad_path))
+        assert bad_rest.status == 400, bad_path
+        assert bad_rest.json()["error"]["code"] == "invalid_request", bad_path
 
     head_req = Get("/v1/models/sandbox/fixture-flagship")
     head_req.method = "HEAD"

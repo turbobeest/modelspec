@@ -333,11 +333,18 @@ def test_http_single_model_vocabulary_and_rest_model_endpoint(monkeypatch, displ
         not_found = call("/v1/models/lab/does-not-exist")
         assert not_found.status == 404
         assert not_found.json()["error"]["code"] == "model_not_found"
-        # Invalid model_id on /v1/models/<id> returns 400 invalid_request.
-        for bad_path in ("/v1/models/not-a-model", "/v1/models/a/b/c", "/v1/models/a/.."):
+        # Invalid or empty model_id on /v1/models and /v1/models/<id> returns 400 invalid_request.
+        for bad_path in ("/v1/models", "/v1/models/", "/v1/models/not-a-model", "/v1/models/a/b/c", "/v1/models/a/.."):
             bad_rest = call(bad_path)
             assert bad_rest.status == 400, bad_path
             assert bad_rest.json()["error"]["code"] == "invalid_request", bad_path
+
+        # Under ACCESS_ENFORCED=true, empty /v1/models and /v1/models/ must hit the auth gate (401), not 404.
+        worker.env = SimpleNamespace(ACCESS_ENFORCED="true")
+        for empty_path in ("/v1/models", "/v1/models/"):
+            gated = call(empty_path)
+            assert gated.status == 401, empty_path
+            assert gated.json()["error"]["code"] == "missing_api_key", empty_path
     finally:
         context.close()
 

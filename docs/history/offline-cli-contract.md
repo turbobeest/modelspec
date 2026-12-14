@@ -1,6 +1,6 @@
 # Repository-only offline CLI contract
 
-Historical contract for `python -m cli.modelspec.legacy`. This source is not
+Historical contract for `python -m ops_cli.legacy` (moved from `cli/modelspec/` in MODEL-687). This source is not
 distributed in `modelspec-dev` 0.3.0. Agents use the [keyed CLI](../cli-contract.md).
 The following contract describes the retired offline implementation only.
 

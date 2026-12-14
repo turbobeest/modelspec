@@ -131,9 +131,10 @@ async def handle_visit_token(worker, entry_mod, request, path: str, method: str,
 async def handle_model(worker, entry_mod, request, path: str, method: str,
                        service_commit: str, origin: str):
     """Serve `GET/HEAD /v1/models/<id>` from bundled or sandbox display vocabulary."""
+    raw_id = "" if path == "/v1/models" else unquote(path.removeprefix("/v1/models/"))
     return await handle_vocabulary(
         worker, entry_mod, request, path, method, service_commit, origin,
-        model_id=unquote(path.removeprefix("/v1/models/")),
+        model_id=raw_id,
     )
 
 

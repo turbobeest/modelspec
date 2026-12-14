@@ -372,7 +372,7 @@ class Default(WorkerEntrypoint):
         if path == "/v1/vocabulary" and (_has_bundled_data() or _sandbox_key_presented(request, self.env)):
             return await routes_decision.handle_vocabulary(
                 self, _MOD, request, path, method, service_commit, origin)
-        if path.startswith("/v1/models/") and (_has_bundled_data() or _sandbox_key_presented(request, self.env)):
+        if (path == "/v1/models" or path.startswith("/v1/models/")) and (_has_bundled_data() or _sandbox_key_presented(request, self.env)):
             return await routes_decision.handle_model(
                 self, _MOD, request, path, method, service_commit, origin)
         if path == "/v1/feedback":

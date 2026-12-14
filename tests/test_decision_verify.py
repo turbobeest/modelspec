@@ -5297,7 +5297,7 @@ def test_a_column_header_after_a_section_label_starts_a_new_table(header: str) -
 def test_documented_maintenance_entry_point_has_verification_help(monkeypatch, tmp_path):
     root = Path(__file__).resolve().parents[1]
     text = (root / "docs/decision-verification.md").read_text()
-    examples = re.findall(r"`((?:python -m cli\.modelspec\.legacy|modelspec) verify[^`]*)`", text)
+    examples = re.findall(r"`((?:python -m ops_cli\.legacy|modelspec) verify[^`]*)`", text)
     assert examples
 
     def forbidden(*args, **kwargs):
