@@ -261,14 +261,203 @@ class _Lines(HTMLParser):
         return tuple(self.lines)
 
 
+_HTML_DOC = re.compile(r"(?i)<!doctype\s+html|<html\b|<head\b|<body\b")
+_MD_FRONT = re.compile(r"\A---[ \t]*\r?\n")
+_MD_ATX = re.compile(r"(?m)^#{1,6}[ \t]+\S")
+_MD_TABLE_SEP = re.compile(
+    r"^[ \t]*\|?(?:[ \t]*:?-{2,}:?[ \t]*\|)+[ \t]*:?-{2,}:?[ \t]*\|?[ \t]*$"
+)
+_MD_TABLE_SEP_MULTI = re.compile(
+    r"(?m)^[ \t]*\|?(?:[ \t]*:?-{2,}:?[ \t]*\|)+[ \t]*:?-{2,}:?[ \t]*\|?[ \t]*$"
+)
+_MD_HEADING_LINE = re.compile(r"^[ \t]*(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+_MD_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_MD_HR = re.compile(r"^[ \t]*(?:[-*_][ \t]*){3,}$")
+_MD_BULLET = re.compile(r"^[ \t]*[-*+][ \t]+(.+)$")
+_MD_QUOTE = re.compile(r"^[ \t]*>[ \t]*(.*)$")
+_MD_UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
+_MD_IMAGE = re.compile(r"!\[([^\]]*)\]\([^)\n]+\)")
+_MD_LINK = re.compile(r"\[([^\]]+)\]\([^)\n]+\)")
+_MD_STRIKE = re.compile(r"~~([^~\n]+?)~~")
+_MD_CODE = re.compile(r"`([^`\n]+?)`")
+_MD_BOLD_STAR = re.compile(r"\*\*([^*\n]+?)\*\*")
+_MD_BOLD_UNDER = re.compile(r"(?<!\w)__([^_\n]+?)__(?!\w)")
+_MD_ITALIC_STAR = re.compile(r"(?<!\*)\*([^*\s][^*\n]*?[^*\s]|[^*\s])\*(?!\*)")
+_MD_HTML_TABLE_OPEN = re.compile(r"(?i)<table\b")
+_MD_HTML_TABLE_CLOSE = re.compile(r"(?i)</table\s*>")
+
+
+def _is_markdown(text: str) -> bool:
+    """True for raw Markdown documents (e.g. HF model card READMEs and lab ``.md`` docs) that
+    lack HTML document structure and carry YAML front matter, ATX headings or GFM pipe tables."""
+    if _HTML_DOC.search(text):
+        return False
+    return bool(_MD_FRONT.search(text) or _MD_ATX.search(text) or _MD_TABLE_SEP_MULTI.search(text))
+
+
+def _md_inline(raw: str) -> tuple[str, bool]:
+    """Clean one Markdown line or table cell to plain visible text, keeping inline HTML semantics
+    (G1 digit separation, hidden tags, struck tags) via ``_Lines``."""
+    struck = False
+    text = raw
+    if "~~" in text:
+        def _strike(match: re.Match[str]) -> str:
+            nonlocal struck
+            if match.group(1).strip():
+                struck = True
+            return match.group(1)
+        text = _MD_STRIKE.sub(_strike, text)
+    if "<" in text and ">" in text:
+        parser = _Lines()
+        parser.feed(text)
+        parser.close()
+        parsed = parser.finish()
+        if any(line.struck for line in parsed):
+            struck = True
+        text = " ".join(line.text for line in parsed)
+    text = _MD_IMAGE.sub(r"\1", text)
+    text = _MD_LINK.sub(r"\1", text)
+    text = _MD_CODE.sub(r"\1", text)
+    text = _MD_BOLD_STAR.sub(r"\1", text)
+    text = _MD_BOLD_UNDER.sub(r"\1", text)
+    text = _MD_ITALIC_STAR.sub(r"\1", text)
+    text = text.replace(r"\|", "|").replace(r"\*", "*").replace(r"\_", "_")
+    return _squash(text), struck
+
+
+def _split_md_row(raw: str) -> list[str]:
+    stripped = raw.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|") and not stripped.endswith(r"\|"):
+        stripped = stripped[:-1]
+    return _MD_UNESCAPED_PIPE.split(stripped)
+
+
+def _parse_markdown(text: str) -> PageLines:
+    """Parse a raw Markdown document into ``PageLines`` with ATX headings, GFM pipe tables,
+    embedded HTML tables and newline-delimited text lines."""
+    raw_lines = text.splitlines()
+    lines: list[Line] = []
+    table_count = 0
+    i = 0
+    n = len(raw_lines)
+
+    # Optional YAML front matter at top of file.
+    if n >= 2 and raw_lines[0].strip() == "---":
+        close = next((j for j in range(1, min(n, 200)) if raw_lines[j].strip() == "---"), None)
+        if close is not None:
+            for j in range(1, close):
+                cleaned = _squash(raw_lines[j])
+                if cleaned:
+                    lines.append(Line(cleaned, "text"))
+            i = close + 1
+
+    in_fence: str | None = None
+    while i < n:
+        raw = raw_lines[i]
+        fence = _MD_FENCE.match(raw)
+        if fence:
+            marker = fence.group(1)[0]
+            if in_fence is None:
+                in_fence = marker
+            elif in_fence == marker:
+                in_fence = None
+            i += 1
+            continue
+        if in_fence is not None:
+            cleaned = _squash(raw)
+            if cleaned:
+                lines.append(Line(cleaned, "text"))
+            i += 1
+            continue
+
+        # Embedded HTML <table>...</table> block.
+        if _MD_HTML_TABLE_OPEN.search(raw):
+            buf = [raw]
+            j = i + 1
+            while j < n and not _MD_HTML_TABLE_CLOSE.search(buf[-1]):
+                buf.append(raw_lines[j])
+                j += 1
+            parser = _Lines()
+            parser.table_count = table_count
+            parser.feed("\n".join(buf))
+            parser.close()
+            lines.extend(parser.finish())
+            table_count = parser.table_count
+            i = j
+            continue
+
+        # GFM pipe table: header row followed by separator row.
+        if i + 1 < n and _MD_UNESCAPED_PIPE.search(raw) and _MD_TABLE_SEP.match(raw_lines[i + 1]):
+            tid = table_count
+            table_count += 1
+            hdr_parts = [_md_inline(c) for c in _split_md_row(raw)]
+            hdr_cells = tuple(c for c, _ in hdr_parts)
+            hdr_struck = any(s for _, s in hdr_parts)
+            if any(hdr_cells):
+                lines.append(Line(" | ".join(hdr_cells), "header", table=tid, cells=hdr_cells,
+                                  struck=hdr_struck))
+            i += 2
+            while i < n:
+                row_raw = raw_lines[i]
+                if not row_raw.strip() or _MD_FENCE.match(row_raw) \
+                        or _MD_HEADING_LINE.match(row_raw) \
+                        or not _MD_UNESCAPED_PIPE.search(row_raw):
+                    break
+                if _MD_TABLE_SEP.match(row_raw):
+                    i += 1
+                    continue
+                row_parts = [_md_inline(c) for c in _split_md_row(row_raw)]
+                row_cells = tuple(c for c, _ in row_parts)
+                row_struck = any(s for _, s in row_parts)
+                if any(row_cells):
+                    lines.append(Line(" | ".join(row_cells), "row", table=tid, cells=row_cells,
+                                      struck=row_struck))
+                i += 1
+            continue
+
+        # ATX heading.
+        heading = _MD_HEADING_LINE.match(raw)
+        if heading:
+            cleaned, struck = _md_inline(heading.group(2))
+            if cleaned:
+                lines.append(Line(cleaned, "heading", level=len(heading.group(1)), struck=struck))
+            i += 1
+            continue
+
+        if not raw.strip() or _MD_HR.match(raw):
+            i += 1
+            continue
+
+        body = raw
+        quote_m = _MD_QUOTE.match(body)
+        if quote_m:
+            body = quote_m.group(1)
+        bullet_m = _MD_BULLET.match(body)
+        if bullet_m:
+            body = bullet_m.group(1)
+        cleaned, struck = _md_inline(body)
+        if cleaned:
+            lines.append(Line(cleaned, "text", struck=struck))
+        i += 1
+
+    out = tuple(lines)
+    cut = len(_text("", out)) > MAX_PAGE_CHARS
+    return PageLines("", out, cut)
+
+
 def _text(title: str, lines: tuple[Line, ...]) -> str:
     return "\n".join([f"Title: {title}", *(line.text for line in lines)])
 
 
 def page_lines(page_bytes: bytes) -> PageLines:
     """The page's shown text as lines, the title apart; never raises on malformed markup."""
+    text = page_bytes.decode("utf-8", "replace")
+    if _is_markdown(text):
+        return _parse_markdown(text)
     parser = _Lines()
-    parser.feed(page_bytes.decode("utf-8", "replace"))
+    parser.feed(text)
     parser.close()
     lines = parser.finish()
     cut = len(_text(parser.title_text, lines)) > MAX_PAGE_CHARS

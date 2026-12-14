@@ -1192,7 +1192,7 @@ def _gate(*, subject: str, facet: str, source_id: str, **kw: Any) -> CitedChange
 
 
 def _log_refusal(reason: str, *, subject: str, facet: str, source_id: str, fetched: bool,
-                 now: datetime | None) -> None:
+                 now: datetime | None, epoch: str | None = None) -> None:
     """Append the refusal line for a fact the gate found: its value hash and epoch as filed."""
     from decision.hold_evidence import log_refusal, refusal_line
     from decision.model import fact_verification_value, value_hash
@@ -1205,8 +1205,9 @@ def _log_refusal(reason: str, *, subject: str, facet: str, source_id: str, fetch
         return
     log_refusal(refusal_line(subject=subject, facet=facet,
                              value_hash=value_hash(fact_verification_value(found.fact)),
-                             reason=reason, epoch=fact_epoch(found.fact), source_id=source_id,
-                             fetched=fetched, at=now or datetime.now(UTC)))
+                             reason=reason,
+                             epoch=epoch if epoch is not None else fact_epoch(found.fact),
+                             source_id=source_id, fetched=fetched, at=now or datetime.now(UTC)))
 
 
 def _class_served(found: Lookup, subject: str) -> bool:
@@ -3057,13 +3058,13 @@ def cited_change_block(fact: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return block if isinstance(block, Mapping) else None
 
 
-def fact_epoch(fact: Mapping[str, Any]) -> str:
+def fact_epoch(fact: Mapping[str, Any], *, at: object = None) -> str:
     """The attempt-log epoch a fact is in: after a cited change, the re-read epoch its recorded
     text hash names; otherwise its facet's first epoch (``cited_reader.epoch_root``, MODEL-491
-    E6): the one in force now, or for a ruled fact the one in force when it was ruled (its
-    ruling block's ``ruled_at``, which the build binds to the ruling line), so a ruling is read in
-    the epoch of the split it resolved and a later version never moves it. ``reread`` reads in
-    this epoch."""
+    E6): the one in force on ``at`` (now when ``None``), or for a ruled fact the one in force when
+    it was ruled (its ruling block's ``ruled_at``, which the build binds to the ruling line), so a
+    ruling is read in the epoch of the split it resolved and a later version never moves it.
+    ``reread`` reads in this epoch."""
     if not isinstance(fact, Mapping):
         return "initial"
     block = cited_change_block(fact)
@@ -3074,7 +3075,7 @@ def fact_epoch(fact: Mapping[str, Any]) -> str:
         facet = str(fact.get("facet"))
         if ruling is not None:
             return epoch_root(facet, ruling.get("ruled_at") or "")  # no day: the oldest
-        return epoch_root(facet)
+        return epoch_root(facet, at)
     text = block.get('text_sha256') or block.get('sha256')
     cleared = block.get("clearing_epoch")
     # A block a quarantine clearing made (MODEL-566) is re-read in an epoch named by its

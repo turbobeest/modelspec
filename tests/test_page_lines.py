@@ -256,3 +256,95 @@ def test_the_fresh_read_takes_a_quote_where_the_proof_check_does_on_a_long_page(
     for body in SAME_PAGES:
         assert fresh_cited_read.quote_lines(_page(body)) == proof.shown_lines(
             page_lines(_page(body))), body
+
+
+def test_markdown_headings_tables_frontmatter_and_fences() -> None:
+    md = (
+        b"---\n"
+        b"license: apache-2.0\n"
+        b"# yaml comment not a heading\n"
+        b"---\n\n"
+        b"# Widget 7B Model Card\n\n"
+        b"## **Specs**\n\n"
+        b"- Context Length: 32k\n\n"
+        b"| **Model** | **Context Length** | **Links** |\n"
+        b"| :---: | :---: | :---: |\n"
+        b"| Widget 7B | 128K | [Hub](https://docs.acme.example/w7)"
+        b" \\| [Docs](https://docs.acme.example/d) |\n\n"
+        b"```python\n"
+        b"# code comment not a heading\n"
+        b"| not | a | table |\n"
+        b"```\n"
+    )
+    got = page_lines(md)
+    assert got.title == ""
+    assert Line("Widget 7B Model Card", "heading", level=1) in got.lines
+    assert Line("Specs", "heading", level=2) in got.lines
+    assert Line("Context Length: 32k", "text") in got.lines
+    assert Line("Model | Context Length | Links", "header", table=0,
+                cells=("Model", "Context Length", "Links")) in got.lines
+    assert Line("Widget 7B | 128K | Hub | Docs", "row", table=0,
+                cells=("Widget 7B", "128K", "Hub | Docs")) in got.lines
+    # Comments inside front matter and fenced code blocks are plain text, never headings.
+    headings = [ln.text for ln in got.lines if ln.kind == "heading"]
+    assert headings == ["Widget 7B Model Card", "Specs"]
+
+
+def test_markdown_empty_header_row_becomes_headerless_table_and_inline_html_keeps_g1() -> None:
+    md = (
+        b"# Widget 7B\n\n"
+        b"|   |   |\n"
+        b"|---|---|\n"
+        b"| **Release date** | December 12, 2024 |\n"
+        b"| **Context length** | 128000<sup>1</sup> |\n"
+        b"| **Old limit** | ~~64K~~ |\n"
+    )
+    got = page_lines(md)
+    assert not any(ln.kind == "header" for ln in got.lines)
+    rows = [ln for ln in got.lines if ln.kind == "row"]
+    assert rows[0] == Line("Release date | December 12, 2024", "row", table=0,
+                           cells=("Release date", "December 12, 2024"))
+    assert rows[1] == Line("Context length | 128000 1", "row", table=0,
+                           cells=("Context length", "128000 1"))
+    assert rows[2].struck is True and rows[2].cells == ("Old limit", "64K")
+
+
+def test_markdown_proves_token_count_and_release_date_through_check_answer() -> None:
+    from datetime import date
+
+    from decision import proof
+    from decision.proof import Answer, Context, check_answer
+
+    md = (
+        b"---\n"
+        b"license: mit\n"
+        b"---\n"
+        b"# Widget 7B\n\n"
+        b"## Overview\n\n"
+        b"- Context Length: 32k\n"
+    )
+    parsed = page_lines(md)
+    ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                  others=("Widget 7B Pro",), lab_source=True, related={},
+                  today=date(2026, 12, 14), keeps_copies=True)
+    res = check_answer(Answer("Context Length: 32k", ("Overview",), 32000), parsed, ctx)
+    assert (res.status, res.value) == ("proved", 32000)
+
+    # Raw Markdown table with header and escaped pipe
+    md_tbl = (
+        b"# Widget 7B\n\n"
+        b"| **Model** | **Context Length** | **Download** |\n"
+        b"| :--: | :--: | :--: |\n"
+        b"| Widget 7B | 128K | [Hub](https://docs.acme.example/a)"
+        b" \\| [Mirror](https://docs.acme.example/b) |\n"
+    )
+    parsed_tbl = page_lines(md_tbl)
+    res_tbl = check_answer(
+        Answer("128K", ("Model | Context Length | Download",), 128000), parsed_tbl, ctx
+    )
+    assert (res_tbl.status, res_tbl.value) == ("proved", 128000)
+
+    # Fresh cited read stays aligned with page_lines on Markdown too
+    assert fresh_cited_read.quote_lines(md) == proof.shown_lines(parsed)
+    lines = [fold(" ".join(x.cells) if x.cells else x.text) for x in parsed.lines]
+    assert fold(fresh_cited_read.visible_text(md)) == " ".join(lines)

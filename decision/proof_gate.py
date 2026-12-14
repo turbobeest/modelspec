@@ -51,6 +51,7 @@ from decision.cited_reader import (
     template_for,
     text_sha256,
     two_readers_problem,
+    upcoming_epoch_root,
 )
 from decision.fact_state import has_value, is_state
 from decision.proof import STALE_KIND, value_key
@@ -320,7 +321,7 @@ def _read(**kw: Any) -> tuple[list[ProofAnswer], str] | None:
 def prove(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader],
           request: Request | None = None, page: tuple[bytes, tuple[str, ...]] | None = None,
           now: datetime | None = None, accept_not_disclosed: bool = False,
-          own_page: bool = False) -> CitedChange:
+          own_page: bool = False, upcoming_epoch: bool = False) -> CitedChange:
     """Read one page for one fact under template @2 and return the card record, or refuse with a
     named reason. It writes no card. Reads are not run in parallel: the caller runs one at a time,
     and this takes no lock.
@@ -356,23 +357,24 @@ def prove(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader]
 
     ``request`` is the HTTP transport of the page read only (tests inject it), never of a
     conflict's pages; ``own_page`` says ``page`` is the gate module's own fetch."""
-    call = {"fetched": False, "read": False}
+    call: dict[str, Any] = {"fetched": False, "read": False, "epoch": None}
     token = gate._CALL.set(call)
     try:
         out = _prove(subject=subject, facet=facet, source_id=source_id, readers=readers,
                      request=request, page=page, now=now or datetime.now(UTC),
-                     accept_not_disclosed=accept_not_disclosed, own_page=own_page)
+                     accept_not_disclosed=accept_not_disclosed, own_page=own_page,
+                     upcoming_epoch=upcoming_epoch)
     finally:
         gate._CALL.reset(token)
     if out.outcome == "refused" and not call["read"]:
         gate._log_refusal(out.reason or "", subject=subject, facet=facet, source_id=source_id,
-                          fetched=call["fetched"], now=now)
+                          fetched=call["fetched"], now=now, epoch=call["epoch"])
     return out
 
 
 def _prove(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader],
            request: Request | None, page: tuple[bytes, tuple[str, ...]] | None, now: datetime,
-           accept_not_disclosed: bool, own_page: bool) -> CitedChange:
+           accept_not_disclosed: bool, own_page: bool, upcoming_epoch: bool) -> CitedChange:
     from decision.registry import default
 
     got = gate._preamble(subject=subject, facet=facet)
@@ -384,6 +386,17 @@ def _prove(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader
     refusal = _admitted(found)
     if refusal is not None:
         return refusal
+    if upcoming_epoch:
+        upcoming = upcoming_epoch_root(facet, now)
+        if upcoming is None or gate.cited_change_block(found.fact) is not None:
+            return _refuse("template_not_open",
+                           f"no upcoming proof epoch is scheduled for {facet}")
+        epoch = upcoming
+    else:
+        epoch = gate.fact_epoch(found.fact, at=now)
+    call = gate._CALL.get()
+    if call is not None:
+        call["epoch"] = epoch
     try:
         held = gate.quarantine_rows(found.fact_ids or (f"{subject}#{facet}",), found.fact)
     except gate.LookupFailed as error:
@@ -399,7 +412,6 @@ def _prove(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader
         if chains:
             return _refuse("proof_not_admitted", "a clearing released a verdict on this fact")
 
-    epoch = gate.fact_epoch(found.fact)
     logged = attempts(subject, facet, epoch)
     # ``read_page_v2`` asks without a day, so both are asked.
     if template_for(facet, epoch, logged, at=now) != TEMPLATE_V2 \

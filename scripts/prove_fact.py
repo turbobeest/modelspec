@@ -42,7 +42,13 @@ from pathlib import Path
 from typing import Any
 
 from decision.cited_change import CitedChange, Lookup, LookupFailed, fact_epoch, lookup
-from decision.cited_reader import ATTEMPTS_FILE, TEMPLATE_V2, Reader, attempts
+from decision.cited_reader import (
+    ATTEMPTS_FILE,
+    TEMPLATE_V2,
+    Reader,
+    attempts,
+    upcoming_epoch_root,
+)
 from decision.proof import STALE_KIND
 from decision.proof_gate import MAX_PAGE_READS, counted_reads, prove
 from decision.retention import using_data_dir
@@ -84,6 +90,9 @@ def _parser() -> _Parser:
                          "the page, and with one read left it reads nothing")
     ap.add_argument("--private-data", action="store_true",
                     help="--data-dir is the private data: apply MODEL-491's counting rule")
+    ap.add_argument("--upcoming-epoch", action="store_true",
+                    help="read in the facet's scheduled future opening epoch before its since day "
+                         "(MODEL-646 section 9.11 transition rule)")
     return ap
 
 
@@ -127,17 +136,28 @@ def _found(subject: str, facet: str, data_dir: Path) -> Lookup | None:
         return None
 
 
+def _target_epoch(found: Lookup | None, *, facet: str, upcoming_epoch: bool) -> str | None:
+    if found is None:
+        return None
+    if upcoming_epoch:
+        return upcoming_epoch_root(facet)
+    return fact_epoch(found.fact)
+
+
 def _last_read_left(found: Lookup | None, *, subject: str, facet: str, source_id: str,
-                    data_dir: Path) -> bool:
+                    data_dir: Path, upcoming_epoch: bool = False) -> bool:
     """The source's page has at most one read left for the fact in its epoch."""
     if found is None:
+        return False
+    epoch = _target_epoch(found, facet=facet, upcoming_epoch=upcoming_epoch)
+    if epoch is None:
         return False
     row = found.sources.get(source_id)
     url = row.get("url") if isinstance(row, Mapping) else None
     if not isinstance(url, str) or not url:
         return False
     try:
-        logged = attempts(subject, facet, fact_epoch(found.fact), data_dir=data_dir)
+        logged = attempts(subject, facet, epoch, data_dir=data_dir)
     except (OSError, ValueError):
         return False  # ``prove`` refuses a log it cannot read before it reads
     return MAX_PAGE_READS - counted_reads(logged).get(url, 0) <= 1
@@ -243,15 +263,17 @@ def _run(args: Any, readers: Sequence[Reader] | None, request: Any) -> int:
 
     found = _found(subject, facet, data_dir)
     if args.no_write and _last_read_left(found, subject=subject, facet=facet,
-                                         source_id=args.source, data_dir=data_dir):
+                                         source_id=args.source, data_dir=data_dir,
+                                         upcoming_epoch=args.upcoming_epoch):
         line.update(outcome="refused", reason="last_read_kept")
         return done(0)
-    epoch = fact_epoch(found.fact) if found is not None else None
+    epoch = _target_epoch(found, facet=facet, upcoming_epoch=args.upcoming_epoch)
     before = _log_length(data_dir)
     outcome: CitedChange = prove(
         subject=subject, facet=facet, source_id=args.source,
         readers=default_readers() if readers is None else readers, request=request,
-        accept_not_disclosed=args.accept_not_disclosed, private=args.private_data)
+        accept_not_disclosed=args.accept_not_disclosed, private=args.private_data,
+        upcoming_epoch=args.upcoming_epoch)
     line.update(outcome=outcome.outcome, reason=outcome.reason,
                 readers=_readers_read(data_dir, before, subject=subject, facet=facet,
                                       epoch=epoch))

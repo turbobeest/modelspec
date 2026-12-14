@@ -716,7 +716,13 @@ def _proof_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
                    verdicts: Mapping[tuple[str, str, str], Any], sources: Mapping[str, str],
                    cutoff: date, ids: Sequence[str]) -> str | None:
     from decision.cited_change import _classed_retaining, fact_epoch
-    from decision.cited_reader import CONFIRM_TEMPLATE, TEMPLATE_V2, epoch_root, template_for
+    from decision.cited_reader import (
+        CONFIRM_TEMPLATE,
+        TEMPLATE_V2,
+        epoch_root,
+        template_for,
+        upcoming_epoch_root,
+    )
     from decision.proof import _counted, conflict, stale_lines
     from decision.quarantine_clearing import _at, line_hash
     from decision.retained_correction import unresolved_holds
@@ -760,7 +766,11 @@ def _proof_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
     at = _at(line.get("at"))
     if at is None:
         return "the agreement has no zoned time"
-    if epoch != epoch_root(facet, line["at"]) and not _REREAD.fullmatch(epoch):
+    allowed_roots = {epoch_root(facet, line["at"])}
+    upcoming = upcoming_epoch_root(facet, line["at"])
+    if upcoming is not None:
+        allowed_roots.add(upcoming)
+    if epoch not in allowed_roots and not _REREAD.fullmatch(epoch):
         return "the agreement's epoch is not the fact's epoch on the line's day"
     if template_for(facet, epoch, [line], at=line["at"]) != TEMPLATE_V2:
         return "the agreement's epoch does not read under template @2 on the line's day"

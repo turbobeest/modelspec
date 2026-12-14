@@ -1,6 +1,6 @@
 # Design: proof of a value
 
-Status: adopted on 2026-12-09 (MODEL-646). It is being built in phases, the steps of section 10. Phase 1 (step 1) is built: the registry holds the rules as data. Phase 2 (step 2) is built: the page as lines, and the code check; the cited read (`scripts/fresh_cited_read.py`) shares `fold`. Phase 3 (step 3) is built: the second reader template, the attempt line it logs and the card block. Phases 4 and 5 (step 4) are built: the gate entry for a proof (`decision/proof_gate.py`, `prove`) with the outcomes, the blocking rule, the page limits, the confirmation step and stale lines; the build's and the site loader's test of a proof block (`proof_record.proof_problem`); the engine writer (`scripts/prove_fact.py`); the rolling re-read through `prove`; the owner's ruling on an `@2` conflict; and the review screen (`scripts/show_proof.py`). No fact type is open: all ten proof blocks are pending, so every fact reads under `@1`. Steps 5 and 6 (the acceptance run on a private copy of the data, then the facts moving one type at a time) are not built. Sections 13 to 15 say exactly what phases 1 to 3 built; handoff rule 17 (`docs/handoff/README.md`) states phases 4 and 5 as built.
+Status: adopted on 2026-12-09 (MODEL-646). It is being built in phases, the steps of section 10. Phase 1 (step 1) is built: the registry holds the rules as data. Phase 2 (step 2) is built: the page as lines, and the code check; the cited read (`scripts/fresh_cited_read.py`) shares `fold`. Phase 3 (step 3) is built: the second reader template, the attempt line it logs and the card block. Phases 4 and 5 (step 4) are built: the gate entry for a proof (`decision/proof_gate.py`, `prove`) with the outcomes, the blocking rule, the page limits, the confirmation step and stale lines; the build's and the site loader's test of a proof block (`proof_record.proof_problem`); the engine writer (`scripts/prove_fact.py`); the rolling re-read through `prove`; the owner's ruling on an `@2` conflict; and the review screen (`scripts/show_proof.py`). Phase 6 (step 5) is built (section 16): the acceptance run and epoch-opening held-listing test ran on a private scratch copy of the data, raw Markdown support was added to `decision/page_lines.py`, the held-listing transition rule (`upcoming_epoch_root`, `prove(..., upcoming_epoch=True)`) and the private held-listing diagnostic tool (`scripts/check_held_listings.py`) were built. No fact type is open yet: all ten proof blocks remain pending, so every fact reads under `@1`. Step 6 (opening the epochs one type at a time, starting with token counts) is next. Sections 13 to 16 say what phases 1 to 3 and 6 built; handoff rule 17 (`docs/handoff/README.md`) states phases 4 and 5 as built.
 
 It is the second of three designs. The first is `docs/design/not-applicable-state.md`. The third, still to come, covers where to look, when to stop looking and what to read next.
 
@@ -248,13 +248,13 @@ For a plain fact, splits logged under `@1` need no ruling under this design: onc
 
 ### 9.11 New epochs and the held list
 
-Not built yet (section 10, step 6).
+Transition rule and private diagnostic tool built in phase 6 (section 16); opening the epochs is step 6.
 
-Each of the ten facts gets a new `definition_version` and an `epoch_versions` entry. That version equals the fact's `opens`, which turns its proof block on. On the entry's `since` day every plain fact of that kind moves into the new epoch. A held listing resolves only while its evidence line is in the fact's current epoch (section 7), so a listing on such a fact may stop resolving, which fails the build.
+Each of the ten facts gets a new `definition_version` and an `epoch_versions` entry. That version equals the fact's `opens`, which turns its proof block on. On the entry's `since` day every plain fact of that kind moves into the new epoch. A held listing resolves only while its evidence line is in the fact's current epoch (section 7), so a listing on such a fact stops resolving on the opening day unless re-read, which fails the build.
 
-Whether a held listing can stand across an epoch opening has not been tested. The acceptance run (section 10, step 5) tests it: it opens each type's epoch on its scratch copy, builds, and counts the listings that stop resolving. If the count is not zero, a transition rule is built before step 6.
+The phase 6 acceptance run tested this on a scratch copy of the private data and found 42 standing held listings across the ten facets that stop resolving on epoch opening (11 token counts, 11 yes/no features, 4 dates, 16 sets; section 16). Phase 6 therefore built the transition rule before step 6: while an engine change names a future `since` day (`upcoming_epoch_root`), `decision/held_list.py` admits listings in either the current epoch or the scheduled opening epoch, `decision/proof_gate.py` (`prove(..., upcoming_epoch=True)`, `scripts/prove_fact.py --upcoming-epoch`) reads and logs refusals in that upcoming epoch, and `decision/proof_record.py` admits proof blocks filed in it. On and after the `since` day, `upcoming_epoch_root` returns `None`: every listing re-read in the opening epoch resolves, and any listing still in the old epoch fails the build with counts and fixed phrases only. `scripts/check_held_listings.py` runs on the private data to name the specific unresolved listings.
 
-Either way, an engine change that opens an epoch names a `since` day in the future. The data change for that type, which reads its held facts again under the new template and lists each again or releases it, is reviewed and green before that day. Facts move one type at a time, never all ten at once.
+An engine change that opens an epoch names a `since` day in the future. The data change for that type, which reads its held facts again under the new template and lists each again or releases it, is reviewed and green before that day. Facts move one type at a time, never all ten at once.
 
 ### 9.12 What stays valid
 
@@ -270,7 +270,7 @@ Built in phase 3 (section 15), as follows: a block filed under `@1` validates th
 2. The page as lines, and the code check on those lines as a library with no reader attached, tested on a fixed corpus of invented page text built from the classes of mistake in section 1. **Built** (section 14).
 3. Template `@2`, the attempt log fields and the version-aware block shape. Still no fact uses them. **Built** (section 15).
 4. Two pull requests, in this order: first the gate outcomes of 9.5, the blocking rule and limits of 9.6, the confirmation step of 9.7 and the build's epoch test; then the engine writer of 9.9. **Built** (phases 4 and 5; handoff rule 17), with the rolling re-read through the gate, the owner's ruling on an `@2` conflict and the review screen.
-5. An acceptance run outside public CI: the trial's facts are read again through the new gate on a scratch copy of the data, with the logs written to the copy. On the same copy it opens each type's epoch, builds, and counts the held listings that stop resolving (section 9.11).
+5. An acceptance run outside public CI: the trial's facts are read again through the new gate on a scratch copy of the data, with the logs written to the copy. On the same copy it opens each type's epoch, builds, and counts the held listings that stop resolving (section 9.11). **Built** (section 16).
 6. Token counts move first: the engine change that opens their epochs, then the data change that re-reads their held facts. Then yes/no features, dates and sets, each the same way.
 
 The bar for the acceptance run:
@@ -643,3 +643,51 @@ Each reader holds `reader_id`, `family`, `version`, `value` (code's), `reader_va
 - All ten proof blocks are still pending, so `template_for` gives `TEMPLATE` for every epoch, and no fact is read under `@2`.
 - In phase 3, nothing in the product called the new functions, but for one call: `owner_ruling.has_internal` calls `is_proof`. It also compares a block's `template` with `TEMPLATE_V2`. Phases 4 and 5 call them from the gate entry for a proof, the build and the engine writer (handoff rule 17).
 - The build's test of a proof block against the log is built in phase 4 (`proof_record.proof_problem`). No card in this repository holds a proof block.
+
+## 16. As built: phase 6
+
+Phase 6 ran the acceptance test and epoch-opening held-listing check (section 10, step 5) outside public CI on an isolated scratch copy of the private data, with subscription CLIs only (zero vendor API spend). Counts and facet names only are recorded here; the full per-fact record stays in private ops scratch.
+
+### Epoch-opening held-listing check (section 9.11)
+
+Baseline before opening any epoch: 69 held listings (66 standing, 3 ended, 0 unresolved). Opening each facet's proof epoch on the scratch copy gave:
+
+| Type | Facet | Standing listings failing to resolve | Attempt epoch mismatch | Refusal epoch mismatch |
+|---|---|---:|---:|---:|
+| Token counts | `model.context_window` | 7 | 5 | 2 |
+| Token counts | `model.max_output_tokens` | 4 | 2 | 2 |
+| Yes/no features | `feature.tool_calling` | 4 | 3 | 1 |
+| Yes/no features | `feature.structured_output` | 5 | 3 | 2 |
+| Yes/no features | `feature.streaming` | 2 | 2 | 0 |
+| Yes/no features | `feature.batch` | 0 | 0 | 0 |
+| Yes/no features | `feature.effort_controls` | 0 | 0 | 0 |
+| Dates | `model.release_date` | 4 | 2 | 2 |
+| Sets | `model.input_modalities` | 5 | 4 | 1 |
+| Sets | `model.output_modalities` | 11 | 4 | 7 |
+| **Total (all 10)** | | **42** | **25** | **17** |
+
+2 standing listings on proof facets (`model.context_window` and `model.input_modalities`) remained resolved because their facts carry an earlier `@1` `cited_change` block (`reread:` epoch, not moved by `epoch_versions`); the 3 ended listings remained ended. Both the snapshot compiler (`decision/snapshot_compiler.py`) and the site loader (`decision/repo_load.py`) failed with counts and fixed phrases only, naming no subject, facet or value.
+
+### Transition rule and private diagnostic tool
+
+Because the unresolved count is non-zero (42 total, 11 for token counts), phase 6 built the transition rule of section 9.11 and the private diagnostic tool of section 10:
+
+- **`cited_reader.upcoming_epoch_root(facet_id, at=None)`** returns `def<opens>` when the facet's proof block is open in `registry/facets.yaml` with a scheduled `epoch_versions` entry whose `since` day is after `at` (today UTC when omitted), and `None` on or after `since`.
+- **`held_list._allowed_epochs(fact, at=...)`** allows a plain fact's held listing (attempt, clearing-epoch attempt, or refusal) to resolve in either its current epoch or its `upcoming_epoch_root` before `since`. On and after `since`, only the opened epoch resolves; any listing not re-read fails the build with counts and fixed phrases only. `held_list.standing` evaluates against its `cutoff` day.
+- **`proof_gate.prove(..., upcoming_epoch=True)`** and **`scripts/prove_fact.py --upcoming-epoch`** allow reading (and logging pre-read refusals) in `upcoming_epoch_root` before `since`, and refuse (`template_not_open`) once `since` arrives or when no future opening is scheduled.
+- **`proof_record.proof_problem`** admits an `@2` proof block logged in `upcoming_epoch_root` on the agreement's UTC day, so a data PR that re-files held facts before `since` is green both before and on the opening day.
+- **`scripts/check_held_listings.py`** runs only on a private `--data-dir`, supports `--as-of YYYY-MM-DD`, `--open-facet <facet>` (in-memory simulation) and `--json`, and names each unresolved listing (subject, facet, reason, evidence epoch, allowed epochs, problem) with no page text or values.
+
+### Pilot acceptance re-read and Markdown parser fix
+
+Re-reading the 30 proof-facet trial facts (17 kept fills, 6 remaining withdrawn wrong fills, 7 remaining held splits; 3 of the 30 are now `not_applicable` on main after MODEL-638 and refuse cleanly with `registry_lookup_failed`) uncovered a parser defect in `decision/page_lines.py`:
+
+- **Before fix**: `page_lines` split lines on HTML block tags only, collapsing raw Markdown pages (model card READMEs and lab `.md` docs) into 1 to 16 multi-kilobyte text lines and destroying ATX headings and GFM pipe tables. 21 reader answers failed at `on_page` and 0 of 17 fills filed.
+- **Fix**: `decision/page_lines.py` (standard library only) now detects raw Markdown documents lacking HTML document structure (`<!doctype html>`, `<html>`, `<head>`, `<body>`) that carry YAML front matter, ATX headings or GFM pipe tables, emitting `heading`, `header`, `row` and `text` lines while preserving inline HTML semantics (G1 digit separation, hidden elements, struck elements) and leaving every HTML page and all 527 corpus cases unchanged.
+- **After fix**: `on_page` failures dropped from 21 to 3 (all on HTML pages). Acceptance bars on the post-fix run:
+  - **Bar 1 (zero withdrawn wrong values filed)**: **pass** (0 of 6 wrong values filed).
+  - **Bar 2 (every filed value equals the live confirmed value)**: **pass** (0 filed; 1 single-reader proof on a token-count fact matched the R1 decimal value).
+  - **Bar 3 (every trial fill either files or logs an exact reason)**: **pass** (0 of 17 filed; 28 `@2` attempt lines logged across the 27 present facts; post-fix reader check breakdown across 55 reader answers: 29 `cannot_tell/bound`, 7 `silent`, 6 `no_proof/about_fact`, 5 `cannot_tell/about_model`, 4 `no_proof/answer`, 2 `no_proof/on_page`, 1 `no_proof/about_model`, 1 `cannot_tell/on_page`, 1 `proved`).
+  - **Cite-only hygiene (section 9.8)**: **pass** (0 words and 0 cite-only span `sha256` hashes written to `verification/cited-attempts.jsonl` or cards).
+
+The dominant remaining refusal on live pages (`cannot_tell/bound`, 29 reader answers) comes from readers passing an ancestor `h1` heading instead of the nearest `h2`/`h3` heading in `support`, and quoting whole multi-fact table rows that span multiple columns. Version 1 refuses these by design (section 14); they are recorded for future binding rules. All ten proof blocks remain pending, ready for step 6 (opening token-count epochs with a future `since` day).
