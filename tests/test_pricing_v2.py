@@ -626,8 +626,8 @@ def test_cancelled_key_with_pack_credits_is_admitted_and_charged(
     before = run(ledger.balance(holder))
     assert (before.available, before.monthly, before.packs, before.plan) == (2, 0, 2, "")
     day_bucket, _reset = access_limits.day_window(datetime.now(UTC))
-    run(kv.put(access_limits.counter_name(record.key_id, access_limits.DAY, day_bucket),
-               str(free_reads)))
+    counter = access_limits.counter_name(record.key_id, access_limits.DAY, day_bucket)
+    ledger._rate_limits[counter] = (free_reads, "2099-01-01T00:00:00Z")
 
     worker = _decision_worker(bundled_entry, env)
     response = run(worker.fetch(_vocab(key, method=method)))
@@ -642,8 +642,7 @@ def test_cancelled_key_with_pack_credits_is_admitted_and_charged(
         assert run(worker.fetch(_vocab(key, method=method))).status == 200
     assert run(ledger.balance(holder)).available == 0
     assert ledger.state.accounts[holder].read_count == 20
-    counter = access_limits.counter_name(record.key_id, access_limits.DAY, day_bucket)
-    assert kv.data[counter] == str(free_reads)
+    assert ledger._rate_limits[counter][0] == free_reads
     exhausted = run(worker.fetch(_vocab(key, method=method)))
     assert exhausted.status == (429 if free_reads == 10 else 200)
     assert ledger.state.accounts[holder].read_count == 20
@@ -895,8 +894,8 @@ def test_a_scale_key_without_a_stripe_customer_does_not_draw_overage(bundled_ent
     key_id = first.headers["x-modelspec-key-id"]
     now = datetime.now(UTC)
     day_bucket, _reset = access_limits.day_window(now)
-    env.ACCESS.store.data[access_limits.counter_name(
-        key_id, access_limits.DAY, day_bucket)] = "10"
+    env.CREDITS._rate_limits[access_limits.counter_name(
+        key_id, access_limits.DAY, day_bucket)] = (10, "2099-01-01T00:00:00Z")
     limited = run(worker.fetch(_decision_request(key=key)))
     assert limited.status == 429
     assert limited.json()["error"]["code"] == "rate_limited"
@@ -1930,8 +1929,8 @@ def test_a_free_keys_eleventh_vocabulary_head_in_a_day_is_rate_limited(bundled_e
     key_id = first.headers["x-modelspec-key-id"]
     now = datetime.now(UTC)
     day_bucket, _reset = access_limits.day_window(now)
-    env.ACCESS.store.data[access_limits.counter_name(
-        key_id, access_limits.DAY, day_bucket)] = "10"
+    env.CREDITS._rate_limits[access_limits.counter_name(
+        key_id, access_limits.DAY, day_bucket)] = (10, "2099-01-01T00:00:00Z")
     limited = run(worker.fetch(_vocab(free, method="HEAD")))
     assert limited.status == 429 and limited.body is None
     assert limited.headers["ratelimit-limit"] == "10"
@@ -1950,7 +1949,8 @@ def test_an_exhausted_paid_key_reads_vocabulary_under_the_free_daily_limit(bundl
     key_id = first.headers["x-modelspec-key-id"]
     now = datetime.now(UTC)
     day_bucket, _reset = access_limits.day_window(now)
-    env.ACCESS.store.data[access_limits.counter_name(key_id, access_limits.DAY, day_bucket)] = "9"
+    env.CREDITS._rate_limits[access_limits.counter_name(
+        key_id, access_limits.DAY, day_bucket)] = (9, "2099-01-01T00:00:00Z")
     assert run(worker.fetch(_vocab(key))).status == 200
     limited = run(worker.fetch(_vocab(key)))
     assert limited.status == 429
