@@ -14,8 +14,10 @@ import hashlib  # noqa: F401 — re-exported on entry
 import json
 import re  # noqa: F401 — re-exported on entry
 import time
-from io import TextIOWrapper
-from urllib.parse import urlparse
+from dataclasses import replace  # noqa: F401 — re-exported on entry
+from datetime import UTC, datetime  # noqa: F401 — re-exported on entry
+from io import BytesIO, StringIO, TextIOWrapper  # noqa: F401 — BytesIO/StringIO re-exported on entry
+from urllib.parse import parse_qs, urlparse  # noqa: F401 — parse_qs re-exported on entry
 
 # Load the private bundle before request schemas.
 try:
