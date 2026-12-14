@@ -40,6 +40,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 import body_json
+import telemetry
 
 SCHEMA_VERSION = "1.0"
 ENDPOINT_URL = "https://api.modelspec.dev/v1/feedback"
@@ -497,12 +498,22 @@ async def submit(
     counters_until = _midnight(today, _COUNTER_DAYS)
     try:
         await store.kv.put(address_name, str(mine + 1), expiration=counters_until)
-    except Exception:  # noqa: BLE001 - a missed count is not a lost record
-        pass
+    except Exception as exc:  # noqa: BLE001 - a missed count is not a lost record
+        telemetry.log_error(
+            event="feedback_counter_write_failed",
+            where="feedback_service.submit.address_counter",
+            exc=exc,
+            error_code="feedback_counter_write_failed",
+        )
     try:
         await store.kv.put(global_name, str(total + 1), expiration=counters_until)
-    except Exception:  # noqa: BLE001 - a missed count is not a lost record
-        pass
+    except Exception as exc:  # noqa: BLE001 - a missed count is not a lost record
+        telemetry.log_error(
+            event="feedback_counter_write_failed",
+            where="feedback_service.submit.global_counter",
+            exc=exc,
+            error_code="feedback_counter_write_failed",
+        )
     # The record last, so a receipt is only ever returned for a record written.
     receipt = f"fbr_{now.strftime('%Y%m%d')}_{secrets.token_hex(16)}"
     try:

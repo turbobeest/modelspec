@@ -74,6 +74,11 @@ def scraper(*, allowance=12, response=None, status=200, handler=None, balance_ha
         "https://learn.chatgpt.com/docs/pricing",
         "https://docs.x.ai/developers/models/grok",
         "http://x.ai/pricing?utm_source=fixture",
+        "https://ai.google.dev/gemini-api/docs/pricing",
+        "https://aistudio.google.com/terms",
+        "https://qwen.ai/pricing",
+        "https://www.alibabacloud.com/help/en/model-studio/billing",
+        "https://docs.modelstudio.console.alibabacloud.com/en/docs/pricing",
     ],
 )
 def test_exact_registry_hosts_are_allowed(url):
@@ -90,6 +95,14 @@ def test_exact_registry_hosts_are_allowed(url):
         "https://chatgpt.com:8443/pricing",
         "https://chatgpt.com:not-a-port/pricing",
         "file:///chatgpt.com/pricing",
+        "https://sub.ai.google.dev/gemini-api/docs/pricing",
+        "https://google.dev/pricing",
+        "https://sub.aistudio.google.com/terms",
+        "https://google.com/terms",
+        "https://api.qwen.ai/pricing",
+        "https://alibabacloud.com/help/en/model-studio/billing",
+        "https://modelstudio.console.alibabacloud.com/en/docs/pricing",
+        "https://sub.docs.modelstudio.console.alibabacloud.com/en/docs/pricing",
     ],
 )
 def test_other_hosts_and_credentials_never_make_a_paid_request(url):

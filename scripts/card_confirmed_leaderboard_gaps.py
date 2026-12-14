@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import sys
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +61,12 @@ from scripts.seed_huggingface import (  # noqa: E402
     write_card_yaml,
 )
 
-TODAY = date.today().isoformat()
+def utc_today() -> date:
+    """Return today's calendar date in UTC (MODEL-666)."""
+    return datetime.now(timezone.utc).date()
+
+
+TODAY = utc_today().isoformat()
 MODELS_DIR = PROJECT_ROOT / "models"
 HF_API = "https://huggingface.co/api/models/{repo_id}"
 
@@ -344,6 +349,7 @@ def build_card(spec: tuple, hf: dict, config: dict[str, Any] | None) -> ModelCar
     elif "preview" in low:
         status = ModelStatus.PREVIEW
 
+    today = utc_today().isoformat()
     card = ModelCard(
         identity=Identity(
             model_id=model_id,
@@ -419,12 +425,12 @@ def build_card(spec: tuple, hf: dict, config: dict[str, Any] | None) -> ModelCar
         ),
         sources=Sources(
             huggingface_url=f"https://huggingface.co/{hf_id}",
-            last_scraped_huggingface=TODAY,
+            last_scraped_huggingface=today,
         ),
         card_schema_version="3.0",
         card_author="modelspec",
-        card_created=TODAY,
-        card_updated=TODAY,
+        card_created=today,
+        card_updated=today,
         prose_body=(
             f"# {display}\n\n"
             f"Carded from Hugging Face Hub [{hf_id}](https://huggingface.co/{hf_id}) "

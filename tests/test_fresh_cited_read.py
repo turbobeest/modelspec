@@ -737,6 +737,72 @@ def test_the_default_render_is_firecrawl_with_its_host_list(data, monkeypatch):
     assert "host is not allowed" in caught.detail
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        "ai.google.dev",
+        "aistudio.google.com",
+        "qwen.ai",
+        "www.alibabacloud.com",
+        "docs.modelstudio.console.alibabacloud.com",
+    ],
+)
+def test_model_664_approved_hosts_render_cite_only_with_zero_retained_bytes(
+    data, tmp_path, monkeypatch, capsys, host
+):
+    import httpx
+    from decision import firecrawl as fc
+
+    approved_url = f"https://{host}/legal/terms"
+    assert fc.firecrawl_allowed(approved_url)
+    assert not fc.firecrawl_allowed(f"https://sub.{host}/legal/terms")
+
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "test-key-not-real")
+    terms_path = data.root / "registry/source-terms.json"
+    terms = json.loads(terms_path.read_text())
+    terms[host] = "forbids"
+    terms_path.write_text(json.dumps(terms))
+    data.sources[0]["url"] = approved_url
+    (data.root / "registry/sources.yaml").write_text(
+        yaml.safe_dump({"schema_version": 1, "sources": data.sources})
+    )
+    data.write()
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"success": True, "data": {"remainingCredits": 500}})
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "data": {
+                    "rawHtml": PAGE.decode(),
+                    "metadata": {"statusCode": 200, "sourceURL": approved_url},
+                },
+            },
+        )
+
+    render = tool.FirecrawlRender(allowance=1, transport=httpx.MockTransport(handler))
+    argv = [
+        "--data-dir", str(data.root),
+        "--subject", SUBJECT,
+        "--facet", FACET,
+        "--source", "terms",
+        "--spans", spans(tmp_path),
+        "--write",
+    ]
+    assert tool.main(argv, request=serve({approved_url: SHELL}), render=render) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["fetch"] == "rendered"
+    for text in (printed.out, printed.err):
+        assert MARKER not in text and "widget in paid" not in text
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert MARKER.encode() not in path.read_bytes(), path
+    for name, blob in data.files().items():
+        assert b"widget in paid" not in blob, name
+
+
 def test_a_rendered_redirect_is_checked_as_a_plain_one(data, firecrawl, monkeypatch):
     from decision import firecrawl as fc
 
