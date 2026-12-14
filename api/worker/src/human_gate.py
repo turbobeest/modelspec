@@ -8,6 +8,7 @@ from ipaddress import ip_address, ip_network
 from urllib.parse import urlparse
 
 import access
+import telemetry
 import visitor
 
 TOKEN_HEADER = "x-modelspec-turnstile"
@@ -69,13 +70,18 @@ def unconfigured_reason(request, env) -> str:
 
 
 def log_unavailable(where: str, exc: BaseException) -> None:
-    """Log why the gate failed closed: the exception type and a short message.
+    """Log why the gate failed closed as structured JSON.
 
     Never logs a request, spec, token, key or address. Messages come from the
-    runtime or `unconfigured_reason`, and are cut to 160 characters.
+    runtime or `unconfigured_reason`, and are scrubbed and cut to 160 characters.
     """
-    print(f"human_gate_unavailable where={where} type={type(exc).__name__} "
-          f"detail={str(exc)[:160]}")
+    telemetry.log_error(
+        event="human_gate_unavailable",
+        where=where,
+        exc=exc,
+        error_code="human_gate_unavailable",
+        detail=str(exc),
+    )
 
 
 def stub_for(request, env):

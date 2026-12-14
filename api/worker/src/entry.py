@@ -53,7 +53,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import re
 import time
 from dataclasses import replace
@@ -90,6 +89,7 @@ import access_operator
 import policy_service
 import rank_service as service
 import signals_service
+import telemetry
 import visitor
 import visit_token
 import x402
@@ -697,15 +697,27 @@ async def _post_overage(env, spec, customer_id: str, units: int, identifier: str
             else:
                 await ledger.note_unreported(
                     holder, units, "unreported", customer_id, spec.meter_event)
-        except Exception:
-            logging.error("could not record unreported overage")
+        except Exception as exc:
+            telemetry.log_dead_letter(
+                event="overage_unreported_write_failed",
+                where="entry._post_overage.park",
+                exc=exc,
+                error_code="overage_record_failed",
+                detail="could not record unreported overage",
+            )
 
     if holder:
         pending: list[tuple[str, int, int, bool]] = []
         try:
             pending = await ledger.open_meter_events(holder, occurred)
-        except Exception:
-            logging.error("could not read uncertain overage")
+        except Exception as exc:
+            telemetry.log_dead_letter(
+                event="overage_uncertain_read_failed",
+                where="entry._post_overage.open_meter_events",
+                exc=exc,
+                error_code="overage_read_failed",
+                detail="could not read uncertain overage",
+            )
         limit = credits.UNCERTAIN_RETRIES_PER_REQUEST
         for event_id, value, created_at, first_attempt in pending[:limit]:
             try:
@@ -718,39 +730,80 @@ async def _post_overage(env, spec, customer_id: str, units: int, identifier: str
                                 holder, value, event_id, customer_id, spec.meter_event)
                         else:
                             await ledger.unreconcile_uncertain(holder, event_id)
-                    except Exception:
-                        logging.error("could not unreconcile overage")
+                    except Exception as inner_exc:
+                        telemetry.log_dead_letter(
+                            event="overage_unreconcile_failed",
+                            where="entry._post_overage.unreconcile",
+                            exc=inner_exc,
+                            error_code="overage_unreconcile_failed",
+                            detail="could not unreconcile overage",
+                        )
                 else:
-                    logging.error("scale overage retry failed")
+                    telemetry.log_dead_letter(
+                        event="overage_retry_failed",
+                        where="entry._post_overage.retry",
+                        exc=exc,
+                        error_code="overage_retry_failed",
+                        detail="scale overage retry failed",
+                    )
                 await park()
                 return
             try:
                 await ledger.ack_uncertain(holder, event_id)
-            except Exception:
-                logging.error("could not clear uncertain overage")
+            except Exception as exc:
+                telemetry.log_dead_letter(
+                    event="overage_ack_failed",
+                    where="entry._post_overage.ack_uncertain",
+                    exc=exc,
+                    error_code="overage_ack_failed",
+                    detail="could not clear uncertain overage",
+                )
 
         outstanding = 0
         seq = 0
         backlog_id = ""
         try:
             outstanding, seq, backlog_id = await ledger.open_backlog(holder)
-        except Exception:
-            logging.error("could not read unreported overage")
+        except Exception as exc:
+            telemetry.log_dead_letter(
+                event="overage_backlog_read_failed",
+                where="entry._post_overage.open_backlog",
+                exc=exc,
+                error_code="overage_read_failed",
+                detail="could not read unreported overage",
+            )
         if outstanding > 0:
             if not str(backlog_id or "").strip():
-                logging.error("scale overage backlog has no identifier")
+                telemetry.log_dead_letter(
+                    event="overage_backlog_missing_id",
+                    where="entry._post_overage.backlog",
+                    error_code="overage_backlog_missing_id",
+                    detail="scale overage backlog has no identifier",
+                )
                 await park()
                 return
             try:
                 await send(outstanding, backlog_id, occurred)
-            except Exception:
-                logging.error("scale overage backlog failed")
+            except Exception as exc:
+                telemetry.log_dead_letter(
+                    event="overage_backlog_send_failed",
+                    where="entry._post_overage.send_backlog",
+                    exc=exc,
+                    error_code="overage_backlog_failed",
+                    detail="scale overage backlog failed",
+                )
                 await park()
                 return
             try:
                 await ledger.ack_backlog(holder, outstanding, seq, backlog_id)
-            except Exception:
-                logging.error("could not clear unreported overage")
+            except Exception as exc:
+                telemetry.log_dead_letter(
+                    event="overage_backlog_ack_failed",
+                    where="entry._post_overage.ack_backlog",
+                    exc=exc,
+                    error_code="overage_ack_failed",
+                    detail="could not clear unreported overage",
+                )
 
     if units < 1:
         return
@@ -760,15 +813,27 @@ async def _post_overage(env, spec, customer_id: str, units: int, identifier: str
     try:
         await send(units, identifier, occurred)
     except Exception as exc:
-        logging.error("scale overage meter event failed")
+        telemetry.log_dead_letter(
+            event="overage_meter_send_failed",
+            where="entry._post_overage.send",
+            exc=exc,
+            error_code="overage_meter_failed",
+            detail="scale overage meter event failed",
+        )
         try:
             if billing_stripe.meter_event_was_rejected(exc):
                 await ledger.note_unreported(
                     holder, units, identifier, customer_id, spec.meter_event)
             else:
                 await ledger.note_uncertain(holder, units, identifier, occurred)
-        except Exception:
-            logging.error("could not record unreported overage")
+        except Exception as inner_exc:
+            telemetry.log_dead_letter(
+                event="overage_unreported_write_failed",
+                where="entry._post_overage.fallback_record",
+                exc=inner_exc,
+                error_code="overage_record_failed",
+                detail="could not record unreported overage",
+            )
 
 
 async def _stripe_http(url: str, *, method: str, headers: dict, body: str,
@@ -947,6 +1012,20 @@ def _cors_headers(request, env=None) -> dict[str, str]:
     }
 
 
+def _options_response(request, env, allow_methods: str, *,
+                      extra_headers: dict[str, str] | None = None) -> Response:
+    """Consistent CORS preflight response across Worker routes.
+
+    Allowed origins receive 204 with the route's CORS allow-methods header.
+    Disallowed or missing origins receive 403 with no CORS allow-origin header.
+    """
+    cors = _cors_headers(request, env)
+    if not cors:
+        return Response("", status=403, headers=extra_headers or {})
+    headers = {**cors, "access-control-allow-methods": allow_methods, **(extra_headers or {})}
+    return Response("", status=204, headers=headers)
+
+
 def _site_free_visitor(request, api_key: str | None, enabled: bool, env=None) -> str | None:
     """Return the anonymous meter key for an admitted browser request.
 
@@ -1026,29 +1105,67 @@ class Default(WorkerEntrypoint):
         global _isolate_served
         cold = not _isolate_served
         _isolate_served = True
-        response = await self._fetch(request)
-        headers = dict(response.headers.items())
-        previous = next((value for key, value in headers.items()
-                         if key.lower() == "server-timing"), "")
-        headers = {key: value for key, value in headers.items()
-                   if key.lower() != "server-timing"}
-        timing = 'isolate;desc="cold"' if cold else 'isolate;desc="warm"'
-        if cold:
-            # Python runs only after workerd has restored its memory. Its clock
-            # also freezes between I/O in production. Do not invent a duration.
-            timing += ', startup;desc="runtime restore unobservable from Python"'
-        if urlparse(str(request.url)).path.startswith("/v1/"):
-            headers["Link"] = f'<{agent_guide.GUIDE_URL}>; rel="describedby"'
-            headers["x-modelspec-guide-version"] = agent_guide.GUIDE_VERSION
-            exposed = headers.get("access-control-expose-headers", "")
-            headers["access-control-expose-headers"] = ", ".join(
-                filter(None, [exposed, "Link", "x-modelspec-guide-version"]))
-        headers["Server-Timing"] = f"{previous}, {timing}" if previous else timing
-        body = response.body
-        if str(request.method).upper() == "HEAD" or response.status in (204, 304):
-            body = None
-        response = Response(body, status=response.status, headers=headers)
-        return _compress_response(request, response)
+        started_ms = telemetry.monotonic_ms()
+        cf_ray = telemetry.cf_ray_from(request)
+        route = urlparse(str(request.url)).path.rstrip("/") or "/"
+        method = str(request.method).upper()
+        with telemetry.request_context(cf_ray=cf_ray, route=route, method=method):
+            try:
+                response = await self._fetch(request)
+            except Exception as exc:
+                auth_mode = telemetry.infer_auth_mode(request, path=route)
+                telemetry.log_error(
+                    event="unhandled_exception",
+                    where="entry.fetch",
+                    exc=exc,
+                    status=500,
+                    auth_mode=auth_mode,
+                    error_code="internal_error",
+                )
+                telemetry.log_request(
+                    cf_ray=cf_ray,
+                    route=route,
+                    method=method,
+                    status=500,
+                    latency_ms=telemetry.elapsed_ms(started_ms),
+                    auth_mode=auth_mode,
+                    error_code="internal_error",
+                )
+                raise
+            headers = dict(response.headers.items())
+            previous = next((value for key, value in headers.items()
+                             if key.lower() == "server-timing"), "")
+            headers = {key: value for key, value in headers.items()
+                       if key.lower() != "server-timing"}
+            timing = 'isolate;desc="cold"' if cold else 'isolate;desc="warm"'
+            if cold:
+                # Python runs only after workerd has restored its memory. Its clock
+                # also freezes between I/O in production. Do not invent a duration.
+                timing += ', startup;desc="runtime restore unobservable from Python"'
+            if urlparse(str(request.url)).path.startswith("/v1/"):
+                headers["Link"] = f'<{agent_guide.GUIDE_URL}>; rel="describedby"'
+                headers["x-modelspec-guide-version"] = agent_guide.GUIDE_VERSION
+                exposed = headers.get("access-control-expose-headers", "")
+                headers["access-control-expose-headers"] = ", ".join(
+                    filter(None, [exposed, "Link", "x-modelspec-guide-version"]))
+            headers["Server-Timing"] = f"{previous}, {timing}" if previous else timing
+            raw_body = response.body
+            body = None if (method == "HEAD" or response.status in (204, 304)) else raw_body
+            error_code = telemetry.extract_error_code(response.status, raw_body)
+            auth_mode = telemetry.infer_auth_mode(
+                request, path=route, response_headers=headers
+            )
+            telemetry.log_request(
+                cf_ray=cf_ray,
+                route=route,
+                method=method,
+                status=response.status,
+                latency_ms=telemetry.elapsed_ms(started_ms),
+                auth_mode=auth_mode,
+                error_code=error_code,
+            )
+            response = Response(body, status=response.status, headers=headers)
+            return _compress_response(request, response)
 
     async def _fetch(self, request):
         service_commit = str(getattr(self.env, "BUILD_COMMIT", "") or "unknown")
@@ -1057,6 +1174,8 @@ class Default(WorkerEntrypoint):
         method = str(request.method).upper()
 
         if path == "/v1/auth-check":
+            if method == "OPTIONS":
+                return _options_response(request, self.env, "GET, OPTIONS")
             if method != "GET":
                 return self._method_not_allowed(service_commit, path, "GET", method)
 
@@ -1101,9 +1220,9 @@ class Default(WorkerEntrypoint):
 
         # With its gate off, the route does not exist: the generic 404 below answers it.
         if path == "/v1/visit-token" and visit_token.enabled(self.env):
-            cors = _cors_headers(request, self.env)
             if method == "OPTIONS":
-                return Response("", status=204, headers=cors)
+                return _options_response(request, self.env, "POST, OPTIONS")
+            cors = _cors_headers(request, self.env)
             if method != "POST":
                 return self._method_not_allowed(service_commit, path, "POST", method)
             status, body = await visit_token.exchange(request, self.env, CORS_ORIGINS, _verify_turnstile)
@@ -1113,9 +1232,9 @@ class Default(WorkerEntrypoint):
             if (globals().get("bundled_data") is not None
                     or _sandbox_key_presented(request, self.env)):
                 cache_control = "no-store" if visit_token.enabled(self.env) else "private, max-age=3600"
-                cors = _cors_headers(request, self.env)
                 if method == "OPTIONS":
-                    return Response("", status=204, headers={**cors, "access-control-allow-methods": "GET, HEAD, OPTIONS"})
+                    return _options_response(request, self.env, "GET, HEAD, OPTIONS")
+                cors = _cors_headers(request, self.env)
                 if method not in ("GET", "HEAD"):
                     return self._method_not_allowed(service_commit, path, "GET", method)
                 api_key = access_keys.extract(lambda name: request.headers.get(name))
@@ -1173,7 +1292,8 @@ class Default(WorkerEntrypoint):
                         if stub is None:
                             raise RuntimeError("visitor identity unavailable")
                         meter = human_gate.as_dict(await stub.take_vocabulary())
-                    except Exception:
+                    except Exception as exc:
+                        human_gate.log_unavailable("vocabulary", exc)
                         return _json_response(503, {"error": {"code": "human_gate_unavailable", "message": human_gate.UNAVAILABLE}}, cors)
                     if meter["reason"]:
                         return _json_response(429, {"error": {"code": human_gate.LIMIT_CODES[meter["reason"]], "message": "Vocabulary lookup limit reached."}},
@@ -1217,6 +1337,8 @@ class Default(WorkerEntrypoint):
         if path == "/v1/human-status":
             return await self._human_status(request, method)
         if path == "/v1/health":
+            if method == "OPTIONS":
+                return _options_response(request, self.env, "GET, HEAD, OPTIONS")
             if method not in ("GET", "HEAD"):
                 return self._method_not_allowed(service_commit, path, "GET", method)
             return await self._health(service_commit, origin)
@@ -1225,6 +1347,8 @@ class Default(WorkerEntrypoint):
         if path.startswith("/v1/billing/"):
             return await self._billing(request, path, method, service_commit)
         if path == "/v1/credits":
+            if method == "OPTIONS":
+                return _options_response(request, self.env, "GET, HEAD, OPTIONS")
             if method not in ("GET", "HEAD"):
                 return self._method_not_allowed(service_commit, path, "GET", method)
             return await self._credits(request, service_commit, origin)
@@ -1253,6 +1377,8 @@ class Default(WorkerEntrypoint):
                           "accepted": _accepted_endpoints(self.env)},
                 "result": [],
             })
+        if method == "OPTIONS":
+            return _options_response(request, self.env, "POST, OPTIONS")
         if method != "POST":
             return self._method_not_allowed(service_commit, path, "POST", method)
 
@@ -1587,8 +1713,14 @@ class Default(WorkerEntrypoint):
         except Exception:
             try:
                 await ledger.release_read(holder, int(taken.token))
-            except Exception:
-                logging.error("could not release catalog read")
+            except Exception as inner_exc:
+                telemetry.log_dead_letter(
+                    event="catalog_read_release_failed",
+                    where="entry._meter_catalog_read.release_read",
+                    exc=inner_exc,
+                    error_code="catalog_read_release_failed",
+                    detail="could not release catalog read",
+                )
             raise
         if not kept:
             # A previous UTC day's undo ticket is dropped without a refund, so
@@ -1596,16 +1728,28 @@ class Default(WorkerEntrypoint):
             if taken.overage:
                 try:
                     await ledger.note_unreported(holder, int(taken.overage), "read")
-                except Exception:
-                    logging.error("could not record settled catalog overage")
+                except Exception as exc:
+                    telemetry.log_dead_letter(
+                        event="catalog_overage_record_failed",
+                        where="entry._meter_catalog_read.note_unreported",
+                        exc=exc,
+                        error_code="overage_record_failed",
+                        detail="could not record settled catalog overage",
+                    )
             return None
         if taken.overage:
             event_id = ""
             try:
                 event_id = await ledger.meter_identifier(
                     holder, "read", int(taken.token))
-            except Exception:
-                logging.error("could not name catalog overage")
+            except Exception as exc:
+                telemetry.log_dead_letter(
+                    event="catalog_overage_name_failed",
+                    where="entry._meter_catalog_read.meter_identifier",
+                    exc=exc,
+                    error_code="overage_name_failed",
+                    detail="could not name catalog overage",
+                )
             if event_id:
                 await _post_overage(
                     self.env, spec, bal.stripe_customer_id, taken.overage,
@@ -1616,8 +1760,14 @@ class Default(WorkerEntrypoint):
                         holder, int(taken.overage), "read",
                         bal.stripe_customer_id,
                         getattr(spec, "meter_event", "") or "")
-                except Exception:
-                    logging.error("could not record settled catalog overage")
+                except Exception as exc:
+                    telemetry.log_dead_letter(
+                        event="catalog_overage_record_failed",
+                        where="entry._meter_catalog_read.note_unreported_fallback",
+                        exc=exc,
+                        error_code="overage_record_failed",
+                        detail="could not record settled catalog overage",
+                    )
         return None
 
     async def _serve_catalog_as_free(self, outcome, cors, policy):
@@ -1781,18 +1931,19 @@ class Default(WorkerEntrypoint):
         return _json_response(outcome.status, outcome.body)
 
     async def _human_status(self, request, method):
+        if method == "OPTIONS":
+            return _options_response(request, self.env, "GET, OPTIONS")
         cors = _cors_headers(request, self.env)
         if not cors:
             return _json_response(403, {"enabled": human_gate.enabled(self.env)})
-        if method == "OPTIONS":
-            return Response("", status=204, headers={**cors, "access-control-allow-methods": "GET, OPTIONS"})
         if method != "GET":
             return _json_response(405, {"error": "method_not_allowed"}, cors)
         if visit_token.enabled(self.env):
             try:
                 day, burst = visit_token.limits(self.env, "decide")
                 return _json_response(200, {"enabled": True, "mode": "visit", "day_limit": day, "burst_limit": burst}, cors)
-            except Exception:
+            except Exception as exc:
+                human_gate.log_unavailable("visit_status", exc)
                 return _json_response(503, {"enabled": True, "message": "Human verification is temporarily unavailable."}, cors)
         if not human_gate.enabled(self.env):
             return _json_response(200, {"enabled": False}, cors)
@@ -1932,7 +2083,13 @@ class Default(WorkerEntrypoint):
                     "A credit balance requires an active live API key."))
             record = await access_keys.resolve(
                 _access_store(self.env), api_key, authority=_key_authority(self.env))
-        except Exception:
+        except Exception as exc:
+            telemetry.log_error(
+                event="credits_auth_failed",
+                where="entry._credits.resolve",
+                exc=exc,
+                error_code=x402.CREDITS_STORE_NOT_CONFIGURED,
+            )
             return _json_response(*x402._error(
                 envelope, 503, x402.CREDITS_STORE_NOT_CONFIGURED,
                 "The credit account could not be authenticated."))
@@ -1977,6 +2134,8 @@ class Default(WorkerEntrypoint):
             policy = None
 
         if path == "/v1/billing/stripe-webhook":
+            if method == "OPTIONS":
+                return _options_response(request, self.env, "POST, OPTIONS")
             if method != "POST":
                 return self._method_not_allowed(service_commit, path, "POST", method)
             if policy is None:
@@ -1999,6 +2158,8 @@ class Default(WorkerEntrypoint):
             return _json_response(outcome.status, outcome.body, outcome.headers)
 
         if path == "/v1/billing/claim":
+            if method == "OPTIONS":
+                return _options_response(request, self.env, "GET, POST, OPTIONS")
             if method not in ("GET", "POST"):
                 return self._method_not_allowed(service_commit, path, "GET or POST", method)
             if policy is None:
@@ -2029,6 +2190,8 @@ class Default(WorkerEntrypoint):
             return _json_response(outcome.status, outcome.body, outcome.headers)
 
         if path == "/v1/billing/rotate":
+            if method == "OPTIONS":
+                return _options_response(request, self.env, "POST, OPTIONS")
             if method != "POST":
                 return self._method_not_allowed(service_commit, path, "POST", method)
             if policy is None:
@@ -2041,6 +2204,8 @@ class Default(WorkerEntrypoint):
                 idempotency_key=header("Idempotency-Key") or header("idempotency-key"))
             return _json_response(outcome.status, outcome.body, outcome.headers)
 
+        if method == "OPTIONS":
+            return _options_response(request, self.env, "POST, OPTIONS")
         if method != "POST":
             return self._method_not_allowed(service_commit, path, "POST", method)
         if policy is None:
@@ -2223,7 +2388,13 @@ class Default(WorkerEntrypoint):
             return _json_response(exc.status, {"error": {"message": str(exc)}}, headers)
         except (ValueError, TypeError):
             return _json_response(404, {"error": {"message": "This decision link is invalid."}}, headers)
-        except Exception:
+        except Exception as exc:
+            telemetry.log_error(
+                event="decision_link_unavailable",
+                where="entry._decision_link",
+                exc=exc,
+                error_code="decision_link_unavailable",
+            )
             return _json_response(503, {"error": {"message": "The pinned decision is unavailable."}}, headers)
         return _json_response(200, body, headers)
 

@@ -1,0 +1,488 @@
+"""MODEL-693: Worker structured JSON logging, CF-Ray propagation, silent-except audit & OPTIONS CORS."""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import importlib.util
+import io
+import json
+import logging
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WORKER_ROOT = REPO_ROOT / "api" / "worker"
+WORKER_SRC = WORKER_ROOT / "src"
+sys.path.insert(0, str(WORKER_SRC))
+sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import billing  # noqa: E402
+import credits  # noqa: E402
+import feedback_service  # noqa: E402
+import human_gate  # noqa: E402
+import telemetry  # noqa: E402
+import x402  # noqa: E402
+from tests.test_x402 import _Req, _decision_worker, _entry_env, entry  # noqa: F401, E402
+
+SITE_ORIGIN = "https://modelspec.dev"
+EVIL_ORIGIN = "https://evil.example"
+
+
+def _parse_json_lines(text: str) -> list[dict[str, Any]]:
+    records = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line:
+            records.append(json.loads(line))
+    return records
+
+
+def _caplog_telemetry(caplog: pytest.LogCaptureFixture) -> tuple[list[dict[str, Any]], str]:
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == telemetry.LOGGER_NAME
+    ]
+    return [json.loads(msg) for msg in messages], "\n".join(messages)
+
+
+def test_structured_json_log_format_and_cf_ray_propagation(caplog, capsys) -> None:
+    stream = io.StringIO()
+    handler = next(h for h in telemetry.LOGGER.handlers if isinstance(h, telemetry._SafeStderrHandler))
+    prev_stream = handler.setStream(stream)
+    try:
+        with caplog.at_level(logging.INFO, logger=telemetry.LOGGER_NAME):
+            with telemetry.request_context(cf_ray="9876543210abcdef-IAD", route="/v1/decide", method="POST"):
+                telemetry.log_error(
+                    event="upstream_timeout",
+                    where="entry.test",
+                    exc=TimeoutError("upstream timed out"),
+                    error_code="snapshot_unavailable",
+                    detail="timed out reading snapshot",
+                )
+                telemetry.log_request(
+                    cf_ray="9876543210abcdef-IAD",
+                    route="/v1/decide",
+                    method="POST",
+                    status=502,
+                    latency_ms=42.125,
+                    auth_mode="api_key",
+                    error_code="snapshot_unavailable",
+                )
+    finally:
+        handler.setStream(prev_stream)
+
+    assert capsys.readouterr().out == ""
+    stream_lines = [line for line in stream.getvalue().splitlines() if line.strip()]
+    assert len(stream_lines) == 2
+    err_rec, req_rec = [json.loads(line) for line in stream_lines]
+
+    assert err_rec["event"] == "upstream_timeout"
+    assert err_rec["level"] == "error"
+    assert err_rec["cf_ray"] == "9876543210abcdef-IAD"
+    assert err_rec["route"] == "/v1/decide"
+    assert err_rec["method"] == "POST"
+    assert err_rec["where"] == "entry.test"
+    assert err_rec["exc_type"] == "TimeoutError"
+    assert err_rec["error_code"] == "snapshot_unavailable"
+    assert err_rec["detail"] == "timed out reading snapshot"
+
+    assert req_rec == {
+        "auth_mode": "api_key",
+        "cf_ray": "9876543210abcdef-IAD",
+        "error_code": "snapshot_unavailable",
+        "event": "request",
+        "latency_ms": 42.12,
+        "level": "error",
+        "method": "POST",
+        "route": "/v1/decide",
+        "status": 502,
+    }
+    cap_records, _ = _caplog_telemetry(caplog)
+    assert cap_records == [err_rec, req_rec]
+
+
+def test_secret_and_pii_redaction_in_telemetry(caplog, capsys) -> None:
+    secrets_payload = (
+        "Bearer supersecretjwt12345 "
+        "live_abc1234567890 "
+        "test_xyz9876543210 "
+        "sk_live_9999999999 "
+        "whsec_abcdef123456 "
+        "cus_ABC123456789 "
+        "cs_test_1234567890 "
+        "fbr_20261214_0123456789abcdef0123456789abcdef "
+        "user@example.com "
+        "203.0.113.42 "
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart\n"
+        "next-line"
+    )
+    scrubbed = telemetry.sanitize_detail(secrets_payload, max_len=500)
+    assert scrubbed is not None
+    assert "\n" not in scrubbed
+    for forbidden in (
+        "supersecretjwt12345",
+        "live_abc1234567890",
+        "test_xyz9876543210",
+        "sk_live_9999999999",
+        "whsec_abcdef123456",
+        "cus_ABC123456789",
+        "cs_test_1234567890",
+        "fbr_20261214_",
+        "user@example.com",
+        "203.0.113.42",
+        "eyJhbGciOiJIUzI1NiJ9",
+    ):
+        assert forbidden not in scrubbed
+
+    with caplog.at_level(logging.INFO, logger=telemetry.LOGGER_NAME):
+        telemetry.log_error(
+            event="redaction_check",
+            where="test",
+            detail=secrets_payload,
+        )
+    assert capsys.readouterr().out == ""
+    records, raw = _caplog_telemetry(caplog)
+    assert len(records) == 1
+    assert "[REDACTED]" in records[0]["detail"]
+    assert "live_abc1234567890" not in raw
+    assert "sk_live_9999999999" not in raw
+    assert "cus_ABC123456789" not in raw
+    assert "user@example.com" not in raw
+
+
+def test_telemetry_never_raises_even_when_stderr_or_objects_fail() -> None:
+    class BrokenStream:
+        def write(self, _data: str) -> int:
+            raise OSError("stderr broken")
+
+        def flush(self) -> None:
+            raise OSError("flush broken")
+
+    class HostileStr:
+        def __str__(self) -> str:
+            raise RuntimeError("boom on str")
+
+    handler = next(h for h in telemetry.LOGGER.handlers if isinstance(h, telemetry._SafeStderrHandler))
+    prev_stream = handler.setStream(BrokenStream())  # type: ignore[arg-type]
+    try:
+        # Neither emit, log_request, log_error, log_dead_letter nor helpers may raise.
+        assert telemetry.cf_ray_from(object()) is None
+        assert telemetry.infer_auth_mode(object(), path="/v1/health") == "anonymous"
+        assert telemetry.extract_error_code(500, object()) is None
+        telemetry.log_request(
+            cf_ray=None,
+            route="/v1/health",
+            method="GET",
+            status=200,
+            latency_ms=1.0,
+            auth_mode="anonymous",
+        )
+        telemetry.log_error(event="fail_safe", detail=HostileStr(), exc=RuntimeError("x"))
+        telemetry.log_dead_letter(event="fail_safe_dlq", detail=HostileStr())
+    finally:
+        handler.setStream(prev_stream)
+
+
+def test_worker_fetch_emits_request_telemetry_and_strips_query_secrets(entry, caplog, capsys) -> None:
+    worker = _decision_worker(entry, _entry_env())
+    capsys.readouterr()
+
+    req = _Req(
+        "/v1/human-status?session_id=cs_live_secret_session_999",
+        body=None,
+        method="GET",
+        headers={
+            "origin": SITE_ORIGIN,
+            "CF-Ray": "8f1234567890abcd-SJC",
+            "Authorization": "Bearer live_verysecretapikey12345",
+        },
+    )
+    with caplog.at_level(logging.INFO, logger=telemetry.LOGGER_NAME):
+        response = asyncio.run(worker.fetch(req))
+    assert response.status == 200
+    assert capsys.readouterr().out == ""
+    records, raw = _caplog_telemetry(caplog)
+    req_logs = [r for r in records if r["event"] == "request"]
+    assert len(req_logs) == 1
+    log = req_logs[0]
+    assert log["cf_ray"] == "8f1234567890abcd-SJC"
+    assert log["route"] == "/v1/human-status"
+    assert log["method"] == "GET"
+    assert log["status"] == 200
+    assert isinstance(log["latency_ms"], (int, float)) and log["latency_ms"] >= 0
+    assert log["auth_mode"] == "api_key"
+    assert log["error_code"] is None
+    assert "cs_live_secret_session_999" not in raw
+    assert "live_verysecretapikey12345" not in raw
+
+    # Request with no CF-Ray logs cf_ray=None and extracts error_code on 404.
+    caplog.clear()
+    unknown = _Req("/v1/does-not-exist", body=None, method="GET", headers={})
+    with caplog.at_level(logging.INFO, logger=telemetry.LOGGER_NAME):
+        resp_404 = asyncio.run(worker.fetch(unknown))
+    assert resp_404.status == 404
+    records, _ = _caplog_telemetry(caplog)
+    req_404 = [r for r in records if r["event"] == "request"][-1]
+    assert req_404["cf_ray"] is None
+    assert req_404["route"] == "/v1/does-not-exist"
+    assert req_404["status"] == 404
+    assert req_404["auth_mode"] == "anonymous"
+    assert req_404["error_code"] == "not_found"
+
+
+def test_human_gate_log_unavailable_emits_structured_json(caplog, capsys) -> None:
+    capsys.readouterr()
+    with caplog.at_level(logging.ERROR, logger=telemetry.LOGGER_NAME):
+        human_gate.log_unavailable("admit", RuntimeError("no_turnstile_secret"))
+    assert capsys.readouterr().out == ""
+    records, _ = _caplog_telemetry(caplog)
+    assert len(records) == 1
+    assert records[0]["event"] == "human_gate_unavailable"
+    assert records[0]["where"] == "admit"
+    assert records[0]["exc_type"] == "RuntimeError"
+    assert records[0]["detail"] == "no_turnstile_secret"
+
+
+def test_x402_settlement_and_release_failures_emit_structured_telemetry(caplog) -> None:
+    class FailingLedger:
+        async def commit(self, holder: str, reservation_id: int) -> bool:
+            raise ConnectionError("ledger commit timeout")
+
+        async def settlement(self, holder: str, reservation_id: int) -> str:
+            raise ConnectionError("ledger settlement timeout")
+
+        async def release(self, holder: str, reservation_id: int) -> None:
+            raise ConnectionError("ledger release timeout")
+
+    trace = x402.ChargeTrace()
+    with caplog.at_level(logging.ERROR, logger=telemetry.LOGGER_NAME):
+        with telemetry.request_context(cf_ray="ray-x402-1", route="/v1/decide", method="POST"):
+            status, body = asyncio.run(
+                x402._finish_reserved(
+                    FailingLedger(),  # type: ignore[arg-type]
+                    "holder:secret-must-not-log",
+                    42,
+                    200,
+                    {"ok": True, "result": [1]},
+                    trace,
+                )
+            )
+    # Fallback semantics preserved: delivers the already-produced answer.
+    assert status == 200
+    assert body == {"ok": True, "result": [1]}
+    assert "commit_reply_lost" in trace.events
+    assert "commit_unconfirmed" in trace.events
+
+    records, raw = _caplog_telemetry(caplog)
+    events = [r["event"] for r in records]
+    assert "x402_commit_reply_lost" in events
+    assert "x402_settlement_confirm_failed" in events
+    assert "x402_commit_unconfirmed" in events
+    assert "x402_reservation_release_failed" in events
+    assert all(r["cf_ray"] == "ray-x402-1" for r in records)
+    assert "holder:secret-must-not-log" not in raw
+
+
+def test_x402_after_commit_failure_emits_dead_letter_and_keeps_answer(caplog) -> None:
+    class CommitOkLedger:
+        async def commit(self, holder: str, reservation_id: int) -> bool:
+            return True
+
+    async def broken_after() -> None:
+        raise RuntimeError("stripe meter down")
+
+    trace = x402.ChargeTrace()
+    with caplog.at_level(logging.ERROR, logger=telemetry.LOGGER_NAME):
+        status, body = asyncio.run(
+            x402._finish_reserved(
+                CommitOkLedger(),  # type: ignore[arg-type]
+                "holder:ok",
+                7,
+                200,
+                {"ok": True, "result": [1]},
+                trace,
+                after_commit=broken_after,
+            )
+        )
+    assert status == 200
+    assert body == {"ok": True, "result": [1]}
+    records, _ = _caplog_telemetry(caplog)
+    assert any(
+        r["event"] == "x402_usage_report_failed" and r["exc_type"] == "RuntimeError"
+        for r in records
+    )
+
+
+def test_feedback_counter_write_failure_logs_error_and_records_feedback(caplog) -> None:
+    class CounterFailKV:
+        def __init__(self) -> None:
+            self.stored: dict[str, str] = {}
+
+        async def get(self, key: str) -> str | None:
+            return self.stored.get(key)
+
+        async def put(self, key: str, value: str, *, expiration: int | None = None) -> None:
+            if key.startswith(feedback_service.LIMIT_PREFIX):
+                raise RuntimeError("kv rate limit collision")
+            self.stored[key] = value
+
+    kv = CounterFailKV()
+    store = feedback_service.Store(enabled=True, kv=kv, pepper=b"p" * 32)
+    with caplog.at_level(logging.ERROR, logger=telemetry.LOGGER_NAME):
+        outcome = asyncio.run(
+            feedback_service.submit(
+                raw=json.dumps({"rating": "reliable", "client": "agent"}).encode("utf-8"),
+                address="198.51.100.25",
+                origin=SITE_ORIGIN,
+                allowed_origins=frozenset({SITE_ORIGIN}),
+                store=store,
+                now=datetime(2026, 12, 14, 12, 0, tzinfo=UTC),
+            )
+        )
+    assert outcome.status == feedback_service.HTTP_ACCEPTED
+    assert outcome.body["recorded"] is True
+    records, raw = _caplog_telemetry(caplog)
+    wheres = {r.get("where") for r in records if r.get("event") == "feedback_counter_write_failed"}
+    assert wheres == {
+        "feedback_service.submit.address_counter",
+        "feedback_service.submit.global_counter",
+    }
+    assert "198.51.100.25" not in raw
+
+
+def test_billing_expect_pack_store_unconfigured_logs_structured_error(caplog) -> None:
+    class UnconfiguredLedger:
+        async def expect(self, *args: Any, **kwargs: Any) -> None:
+            raise credits.StoreNotConfigured("credits binding absent")
+
+    with caplog.at_level(logging.ERROR, logger=telemetry.LOGGER_NAME):
+        asyncio.run(
+            billing._expect_pack(
+                UnconfiguredLedger(),
+                "cs_secret_session_id",
+                100,
+                "pi_secret_payment_intent",
+            )
+        )
+    records, raw = _caplog_telemetry(caplog)
+    assert len(records) == 1
+    assert records[0]["event"] == "billing_expect_pack_skipped"
+    assert records[0]["where"] == "billing._expect_pack"
+    assert records[0]["exc_type"] == "StoreNotConfigured"
+    assert "cs_secret_session_id" not in raw
+    assert "pi_secret_payment_intent" not in raw
+
+
+def test_no_silent_broad_except_or_print_in_worker_src() -> None:
+    """AST guard: zero silent broad `except` and zero `print()` across `api/worker/src/*.py`."""
+    silent_broad: list[str] = []
+    prints: list[str] = []
+    for path in sorted(WORKER_SRC.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "print"
+            ):
+                prints.append(f"{path.name}:{node.lineno}")
+            if isinstance(node, ast.ExceptHandler):
+                is_broad = (
+                    node.type is None
+                    or (
+                        isinstance(node.type, ast.Name)
+                        and node.type.id in ("Exception", "BaseException")
+                    )
+                    or (
+                        isinstance(node.type, ast.Tuple)
+                        and any(
+                            isinstance(elt, ast.Name)
+                            and elt.id in ("Exception", "BaseException")
+                            for elt in node.type.elts
+                        )
+                    )
+                )
+                if not is_broad:
+                    continue
+                is_silent = all(
+                    isinstance(stmt, (ast.Pass, ast.Continue))
+                    or (
+                        isinstance(stmt, ast.Expr)
+                        and isinstance(stmt.value, ast.Constant)
+                        and stmt.value.value is Ellipsis
+                    )
+                    for stmt in node.body
+                )
+                if is_silent:
+                    silent_broad.append(f"{path.name}:{node.lineno}")
+
+    assert prints == [], f"print() calls remain in Worker source: {prints}"
+    assert silent_broad == [], f"silent broad except blocks remain in Worker source: {silent_broad}"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_methods", "disallowed_status"),
+    [
+        ("/v1/decide", "POST, OPTIONS", 404),
+        ("/v1/compare", "POST, OPTIONS", 404),
+        ("/v1/compare-models", "POST, OPTIONS", 404),
+        ("/v1/rank", "POST, OPTIONS", 403),
+        ("/v1/policy-check", "POST, OPTIONS", 403),
+        ("/v1/hardware-fit", "POST, OPTIONS", 403),
+        ("/v1/feedback", "POST, DELETE, OPTIONS", 403),
+        ("/v1/vocabulary", "GET, HEAD, OPTIONS", 403),
+        ("/v1/health", "GET, HEAD, OPTIONS", 403),
+        ("/v1/credits", "GET, HEAD, OPTIONS", 403),
+        ("/v1/auth-check", "GET, OPTIONS", 403),
+        ("/v1/human-status", "GET, OPTIONS", 403),
+        ("/v1/billing/checkout", "POST, OPTIONS", 403),
+        ("/v1/billing/claim", "GET, POST, OPTIONS", 403),
+        ("/v1/billing/rotate", "POST, OPTIONS", 403),
+        ("/v1/billing/stripe-webhook", "POST, OPTIONS", 403),
+    ],
+)
+def test_options_cors_preflight_normalized_across_worker_routes(
+    monkeypatch, path: str, expected_methods: str, disallowed_status: int
+) -> None:
+    bundle = SimpleNamespace(
+        read=lambda p: b'{"facets":[]}' if p == "/api/decision/vocabulary.json" else None
+    )
+    monkeypatch.setitem(sys.modules, "bundled_data", bundle)
+    module = entry.__wrapped__(monkeypatch)
+    worker = _decision_worker(module, _entry_env())
+
+    allowed = asyncio.run(
+        worker.fetch(_Req(path, body=None, method="OPTIONS", headers={"origin": SITE_ORIGIN}))
+    )
+    assert allowed.status == 204
+    assert allowed.headers["access-control-allow-origin"] == SITE_ORIGIN
+    assert allowed.headers["access-control-allow-methods"] == expected_methods
+    assert allowed.headers.get("vary") == "Origin"
+    assert allowed.body is None
+
+    disallowed = asyncio.run(
+        worker.fetch(_Req(path, body=None, method="OPTIONS", headers={"origin": EVIL_ORIGIN}))
+    )
+    assert disallowed.status == disallowed_status
+    assert "access-control-allow-origin" not in {k.lower() for k in disallowed.headers}
+
+
+def test_bundle_check_includes_telemetry_in_worker_graph() -> None:
+    spec = importlib.util.spec_from_file_location("worker_bundle_check_telemetry", WORKER_ROOT / "bundle_check.py")
+    assert spec is not None and spec.loader is not None
+    checker = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = checker
+    spec.loader.exec_module(checker)
+
+    missing, visited = checker.missing_imports(WORKER_SRC)
+    assert "telemetry" in visited
+    telemetry_missing = [item for item in missing if item.imported_by == "telemetry" or item.module == "telemetry"]
+    assert telemetry_missing == []

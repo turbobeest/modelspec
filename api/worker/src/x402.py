@@ -16,7 +16,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import logging
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -27,6 +26,7 @@ from urllib.parse import urlparse
 import body_json
 import credits
 import sale_alerts
+import telemetry
 from cdp_auth import auth_from_env
 from x402_facilitator import (
     DEFAULT_ORIGIN,
@@ -646,7 +646,13 @@ async def _confirm_commit(ledger: credits.Ledger, holder: str,
     for _ in range(COMMIT_CONFIRM_ATTEMPTS):
         try:
             state = await ledger.settlement(holder, reservation_id)
-        except Exception:
+        except Exception as exc:
+            telemetry.log_error(
+                event="x402_settlement_confirm_failed",
+                where="x402._confirm_commit.settlement",
+                exc=exc,
+                error_code="x402_settlement_confirm_failed",
+            )
             continue
         if state == "committed":
             return True
@@ -657,8 +663,13 @@ async def _confirm_commit(ledger: credits.Ledger, holder: str,
             try:
                 if await ledger.commit(holder, reservation_id):
                     return True
-            except Exception:
-                pass
+            except Exception as exc:
+                telemetry.log_error(
+                    event="x402_settlement_retry_commit_failed",
+                    where="x402._confirm_commit.retry_commit",
+                    exc=exc,
+                    error_code="x402_settlement_retry_commit_failed",
+                )
             continue
         return False
     return None
@@ -691,8 +702,14 @@ async def _finish_reserved(
             committed: bool | None = bool(await ledger.commit(holder, reservation_id))
         except credits.StoreNotConfigured:
             raise
-        except Exception:
+        except Exception as exc:
             log.note("commit_reply_lost")
+            telemetry.log_error(
+                event="x402_commit_reply_lost",
+                where="x402._finish_reserved.commit",
+                exc=exc,
+                error_code="commit_reply_lost",
+            )
             committed = await _confirm_commit(ledger, holder, reservation_id)
             if committed is not True:
                 # Not confirmed: the ledger could not be asked, or it holds no
@@ -700,7 +717,13 @@ async def _finish_reserved(
                 # anyway, so any debit is for a delivered result. The release
                 # below gives back a reservation that was never drawn; after a
                 # commit it finds nothing and changes nothing.
-                log.note("commit_unconfirmed" if committed is None else "commit_not_drawn")
+                outcome_tag = "commit_unconfirmed" if committed is None else "commit_not_drawn"
+                log.note(outcome_tag)
+                telemetry.log_dead_letter(
+                    event=f"x402_{outcome_tag}",
+                    where="x402._finish_reserved.confirm",
+                    error_code=outcome_tag,
+                )
                 return status, body
         if not committed:
             raise RuntimeError("credit reservation could not be committed")
@@ -709,18 +732,29 @@ async def _finish_reserved(
         if after_commit is not None:
             try:
                 await after_commit()
-            except Exception:
+            except Exception as exc:
                 # Usage reporting never takes back a paid answer: the debit
                 # saved its meter record, and a later request reports it.
-                logging.error("usage report after commit failed")
+                telemetry.log_dead_letter(
+                    event="x402_usage_report_failed",
+                    where="x402._finish_reserved.after_commit",
+                    exc=exc,
+                    error_code="usage_report_failed",
+                    detail="usage report after commit failed",
+                )
         return status, body
     finally:
         if not settled:
             try:
                 await ledger.release(holder, reservation_id)
                 log.note("release")
-            except Exception:
-                pass
+            except Exception as exc:
+                telemetry.log_dead_letter(
+                    event="x402_reservation_release_failed",
+                    where="x402._finish_reserved.release",
+                    exc=exc,
+                    error_code="reservation_release_failed",
+                )
 
 
 async def _settle_and_credit(
