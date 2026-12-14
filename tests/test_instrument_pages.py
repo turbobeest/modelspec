@@ -26,7 +26,6 @@ BUILD = Build(commit="abc", built_at="2026-09-15T00:00:00Z", as_of=date(2026, 9,
 
 STATIC_PAGES = {
     "modelspec landing": ROOT / "site/holding/index.html",
-    "wizard": ROOT / "web3d/downselect.v2.html",
 }
 
 
@@ -240,7 +239,7 @@ def test_a_page_with_no_long_facts_has_no_notes_section() -> None:
 
 # ── one nav per site ─────────────────────────────────────────────────────────
 
-STATIC_NAV_PAGES = ("site/holding/index.html", "web3d/downselect.v2.html")
+STATIC_NAV_PAGES = ("site/holding/index.html",)
 
 
 def test_static_pages_hold_the_placeholder_and_no_nav_of_their_own() -> None:
@@ -289,10 +288,3 @@ def test_each_score_part_has_its_own_hue_in_the_shared_sheet() -> None:
         values[seg] = match.group(1).lower()
     assert values == {"bench": "#63c9d9", "cap": "#78b5a2", "type": "#f5b342",
                       "ctx": "#8fa4d4", "cost": "#9aa5b6"}
-
-
-def test_the_wizard_draws_every_part_from_the_shared_tokens() -> None:
-    wizard = (ROOT / "web3d/downselect.v2.html").read_text(encoding="utf-8")
-    for seg in SEGMENTS:
-        assert f'"var(--seg-{seg})"' in wizard
-        assert f"--seg-{seg}:" not in wizard  # defined once, in /instrument.css

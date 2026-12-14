@@ -225,15 +225,14 @@ def test_auth_copy_uses_production_flags_instead_of_staging(tmp_path: Path, bill
 
 
 
-def test_middleware_and_worker_share_the_accept_rule() -> None:
+def test_worker_implements_the_accept_rule() -> None:
     functions = ROOT / "site" / "functions"
-    mid = (functions / "_middleware.js").read_text(encoding="utf-8")
+    assert not (functions / "_middleware.js").exists()
     worker = (functions / "_worker.js").read_text(encoding="utf-8")
-    for src in (mid, worker):
-        assert "text/markdown" in src
-        assert "index.md" in src
-        assert "ASSETS.fetch" in src
-        assert "env.ASSETS" in src
+    assert "text/markdown" in worker
+    assert "index.md" in worker
+    assert "ASSETS.fetch" in worker
+    assert "env.ASSETS" in worker
 
 
 # ── built trees ──────────────────────────────────────────────────────────────
@@ -388,7 +387,7 @@ def test_built_openapi_and_functions_uploaded_alongside(dist: Path) -> None:
     assert (dist / "modelspec" / "openapi.yaml").is_file()
     spec = (dist / "modelspec" / "openapi.yaml").read_text(encoding="utf-8")
     assert "\nopenapi:" in spec or spec.startswith("openapi:")
-    assert (dist / "modelspec" / "functions" / "_middleware.js").is_file()
+    assert not (dist / "modelspec" / "functions").exists()
     assert (dist / "modelspec" / "_worker.js").is_file()
     worker = (dist / "modelspec" / "_worker.js").read_text(encoding="utf-8")
     assert "text/markdown" in worker

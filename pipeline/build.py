@@ -1076,14 +1076,6 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
                          evidence_coverage=coverage),
         )
         ms_paths.append(f"/m/{model.model_id}/")
-    wizard = root / "web3d/downselect.v2.html"
-    if wizard.is_file():
-        _inject(wizard, ms / "downselect/index.html",
-                "<!-- catalogue-freshness -->", freshness)
-        page = ms / "downselect/index.html"
-        page.write_text(with_site_nav(page.read_text(encoding="utf-8"), r.site_nav(r.MS_NAV),
-                                      "web3d/downselect.v2.html"), encoding="utf-8")
-        ms_paths.append("/downselect/")
 
     (ms / "models").mkdir(exist_ok=True)
     (ms / "models/index.html").write_text(r.models_index(models, build), encoding="utf-8")

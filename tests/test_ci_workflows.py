@@ -812,10 +812,7 @@ def test_workflow_failure_masking_is_explicitly_audited() -> None:
                 )
             ):
                 unexpected.append(f"{workflow_path.name}:{line_number}: {line.strip()}")
-            if "|| true" in line and not (
-                workflow_path.name == "daily-research.yml"
-                and "grep -c '^    NEW' survey.txt" in line
-            ):
+            if "|| true" in line:
                 unexpected.append(f"{workflow_path.name}:{line_number}: {line.strip()}")
 
     assert not unexpected, "unexpected workflow failure masking:\n" + "\n".join(unexpected)

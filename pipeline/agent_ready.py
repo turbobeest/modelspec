@@ -769,12 +769,7 @@ def _copy_functions(root: Path, tree: Path) -> None:
     src = root / "site" / "functions"
     if not src.is_dir():
         return
-    dest = tree / "functions"
-    dest.mkdir(parents=True, exist_ok=True)
-    middleware = src / "_middleware.js"
     worker = src / "_worker.js"
-    if middleware.is_file():
-        shutil.copy2(middleware, dest / "_middleware.js")
     if worker.is_file():
         shutil.copy2(worker, tree / "_worker.js")
     (tree / "_routes.json").write_text(

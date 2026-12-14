@@ -13,7 +13,7 @@ from pipeline import render as r  # noqa: E402
 
 CDN_HOSTS = ("fonts.googleapis.com", "fonts.gstatic.com")
 
-_RUNTIME_DIRS = (ROOT / "site", ROOT / "web3d", ROOT / "pipeline")
+_RUNTIME_DIRS = (ROOT / "site", ROOT / "pipeline")
 _RUNTIME_SUFFIXES = {".html", ".css", ".js", ".py"}
 
 
