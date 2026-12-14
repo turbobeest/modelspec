@@ -19,7 +19,7 @@ import typer
 from decision import snapshot as snap
 
 EXIT_ERROR = 1
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def build(

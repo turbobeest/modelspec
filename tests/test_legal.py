@@ -426,7 +426,7 @@ def test_the_outcome_modules_open_no_connection() -> None:
     network = {"socket", "ssl", "http", "urllib", "urllib3", "httpx", "requests",
                "aiohttp", "ftplib", "smtplib"}
     for name in ("outcome.py", "outcome_cmd.py"):
-        tree = ast.parse((REPO_ROOT / "cli" / "modelspec" / name).read_text(encoding="utf-8"))
+        tree = ast.parse((REPO_ROOT / "ops_cli" / name).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 roots = {alias.name.split(".")[0] for alias in node.names}
@@ -435,7 +435,7 @@ def test_the_outcome_modules_open_no_connection() -> None:
             else:
                 continue
             assert not roots & network, (
-                f"cli/modelspec/{name} imports {sorted(roots & network)}; the privacy "
+                f"ops_cli/{name} imports {sorted(roots & network)}; the privacy "
                 "statement says the outcome log never leaves your machine")
 
 

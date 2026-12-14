@@ -146,7 +146,7 @@ def _load_or_exit(require_fresh: bool, *, command: str, as_json: bool = False) -
 
 def _candidates(snapshot: snap.Snapshot) -> list[Any]:
     """Rebuild ranking records from the snapshot, reusing the tested scorer."""
-    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
     from pipeline.ranking import Candidate
 
     return [
@@ -310,7 +310,7 @@ def rank_offline(
         _emit_error("rank", "--price-sensitivity must be between 0 and 1", as_json)
         raise typer.Exit(EXIT_ERROR)
     snapshot = _load_or_exit(require_fresh, command="rank", as_json=as_json)
-    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
     from pipeline.ranking import rank_report
 
     profiles = snapshot.data["profiles"]["profiles"]
@@ -396,7 +396,7 @@ def class_fit_offline(
     class against another.
     """
     snapshot = _load_or_exit(require_fresh, command="class-fit", as_json=as_json)
-    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
     from api.class_fit import CatalogueEvidence, class_fit
     from pipeline.class_export import counts_from_snapshot_candidates
 
@@ -505,7 +505,7 @@ def fit_offline(
 
     host_profile = None
     if host:
-        sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2]))
+        sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
         from pipeline import hosts as host_layer
 
         profiles = {h.get("id"): h for h in (snapshot.data.get("hosts") or {}).get("hosts") or []}

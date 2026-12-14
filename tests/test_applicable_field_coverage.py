@@ -262,7 +262,7 @@ class _StatsGraph:
 def test_info_does_not_print_a_coverage_percentage(monkeypatch) -> None:
     from typer.testing import CliRunner
 
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
 
     monkeypatch.setattr(cli_mod, "_get_graph", lambda: _InfoGraph())
     result = CliRunner().invoke(cli_mod.app, ["info", "t/m"])
@@ -276,7 +276,7 @@ def test_info_does_not_print_a_coverage_percentage(monkeypatch) -> None:
 def test_info_json_omits_coverage_even_if_the_node_still_has_it(monkeypatch) -> None:
     from typer.testing import CliRunner
 
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
 
     monkeypatch.setattr(cli_mod, "_get_graph", lambda: _InfoGraph())
     result = CliRunner().invoke(cli_mod.app, ["info", "t/m", "-f", "json"])
@@ -289,7 +289,7 @@ def test_info_json_omits_coverage_even_if_the_node_still_has_it(monkeypatch) -> 
 def test_stats_does_not_query_or_rank_by_coverage(monkeypatch) -> None:
     from typer.testing import CliRunner
 
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
 
     monkeypatch.setattr(cli_mod, "_get_graph", lambda: _StatsGraph())
     result = CliRunner().invoke(cli_mod.app, ["stats"])

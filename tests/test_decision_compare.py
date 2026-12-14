@@ -10,7 +10,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from cli.modelspec.snapshot import resolve_decision_generation
+from ops_cli.snapshot import resolve_decision_generation
 from decision import snapshot as decision_snapshot
 from decision.compare import compare
 from decision.contract import (

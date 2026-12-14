@@ -29,8 +29,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from api.ranking.engine import USE_CASE_PROFILES  # noqa: E402
-from cli.modelspec import legacy as root_cli  # noqa: E402
-from cli.modelspec import decide_cmd, offline, snapshot, vocab_cmd  # noqa: E402
+from ops_cli import legacy as root_cli  # noqa: E402
+from ops_cli import decide_cmd, offline, snapshot, vocab_cmd  # noqa: E402
 from decision import snapshot as decision_snapshot  # noqa: E402
 from decision.snapshot import Snapshot as DecisionSnapshot  # noqa: E402
 from decision.snapshot import content_hash as decision_content_hash  # noqa: E402
@@ -495,7 +495,7 @@ def test_a_genuine_fetch_replaces_a_cached_unsigned_vocabulary_for_the_same_snap
 def test_the_vocabulary_the_commands_read_is_verified_on_load(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from cli.modelspec import vocabulary_cache
+    from ops_cli import vocabulary_cache
 
     decision, vocabulary = _decision_artifacts()
     generation = _install_decision_pair(cache, decision, _signed_vocabulary(vocabulary))
@@ -880,7 +880,7 @@ def test_the_original_exit_codes_keep_their_values() -> None:
 @functools.cache
 def _modelspec_cli() -> list[str]:
     """Run the CLI module with the interpreter that is running pytest."""
-    return [sys.executable, "-m", "cli.modelspec.legacy"]
+    return [sys.executable, "-m", "ops_cli.legacy"]
 
 
 @functools.cache
@@ -892,13 +892,13 @@ def _modelspec_test_cli() -> list[str]:
         "from decision import snapshot as decision_snapshot; "
         "decision_snapshot.load_public_keys = lambda: "
         f"{{'test-fixture': base64.b64decode('{public_key}')}}; "
-        "from cli.modelspec.legacy import app; app()"
+        "from ops_cli.legacy import app; app()"
     )
     return [sys.executable, "-c", bootstrap]
 
 
 def test_cli_lookup_uses_the_current_interpreters_module() -> None:
-    assert _modelspec_cli() == [sys.executable, "-m", "cli.modelspec.legacy"]
+    assert _modelspec_cli() == [sys.executable, "-m", "ops_cli.legacy"]
 
 
 def _run(args: list[str], cache: Path) -> subprocess.CompletedProcess:

@@ -243,8 +243,8 @@ def _front_of(text: str) -> dict:
 # ── MODEL-98 item 3: the bump, and what a pre-bump CLI does ──────────────────
 
 def test_the_export_major_is_bumped_and_the_cli_agrees() -> None:
-    from cli.modelspec.offline import SCHEMA_VERSION
-    from cli.modelspec.snapshot import EXPORT_SCHEMA_VERSION as consumed
+    from ops_cli.offline import SCHEMA_VERSION
+    from ops_cli.snapshot import EXPORT_SCHEMA_VERSION as consumed
     from pipeline.export import EXPORT_SCHEMA_VERSION
 
     assert EXPORT_SCHEMA_VERSION == "3.0", "decision-model widens a published enum"
@@ -255,7 +255,7 @@ def test_the_export_major_is_bumped_and_the_cli_agrees() -> None:
 
 def test_a_pre_bump_cli_refuses_a_3x_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     """Documented failure, not a crash and not a silent mis-parse."""
-    from cli.modelspec import snapshot
+    from ops_cli import snapshot
 
     monkeypatch.setattr(snapshot, "EXPORT_SCHEMA_VERSION", "2.0")
     with pytest.raises(snapshot.SnapshotInvalid) as exc:
@@ -265,7 +265,7 @@ def test_a_pre_bump_cli_refuses_a_3x_snapshot(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_this_cli_refuses_the_pre_bump_snapshot() -> None:
-    from cli.modelspec import snapshot
+    from ops_cli import snapshot
 
     with pytest.raises(snapshot.SnapshotInvalid, match="export_schema_version 2.0"):
         snapshot._require_compatible_export_schema("2.0")

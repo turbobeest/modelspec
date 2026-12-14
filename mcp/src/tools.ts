@@ -31,7 +31,7 @@ export async function handleModelInfo(
     };
   }
   if (env.DATA_SPLIT_ENABLED === "true") {
-    const envelope = await clients.fetchDisplayVocabulary();
+    const envelope = await clients.fetchDisplayVocabulary(`?model_id=${encodeURIComponent(model_id)}`);
     if (envelope.status < 400 && isRecord(envelope.body) && isRecord(envelope.body.models)) {
       envelope.body = envelope.body.models[model_id] ?? null;
     }
