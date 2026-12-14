@@ -54,6 +54,7 @@
   "tests/test_capability_calibration.py": 0.159,
   "tests/test_card_stats_workflow.py": 0.026,
   "tests/test_card_yaml_roundtrip.py": 0.139,
+  "tests/test_catalogue_store.py": 0.5,
   "tests/test_cdp_auth.py": 0.166,
   "tests/test_cf_move.py": 0.106,
   "tests/test_chart_check_pr.py": 39.914,

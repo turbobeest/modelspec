@@ -10,14 +10,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 from io import BytesIO, StringIO, TextIOWrapper
 from urllib.parse import urlparse
 
+import catalogue_store
 import decide_service
 import kv_value
 import policy_service
 import rank_service as service
 from decision.json_stream import load_json
+
+
+def _resolve_env(entry_mod, env=None):
+    """Resolve the active Worker ``env`` from explicit arg, entry binding, or context."""
+    if env is not None:
+        return env
+    bound = getattr(entry_mod, "_catalogue_env", None)
+    if bound is not None:
+        return bound
+    return catalogue_store.active_env()
 
 
 class _Fetched:
@@ -51,7 +63,15 @@ def bundled_read(entry_mod, url: str, *, stream: bool = False):
     return True, entry_mod._bundled_stream(bundled_data, path) if stream else bundled_data.read(path)
 
 
-async def get_json(entry_mod, url: str):
+async def get_json(entry_mod, url: str, *, env=None):
+    configured, raw = await catalogue_store.read_catalogue(
+        _resolve_env(entry_mod, env), url, stream=True,
+    )
+    if configured:
+        if raw is None:
+            raise RuntimeError("private catalogue is missing a required export")
+        with TextIOWrapper(raw, encoding="utf-8") as stream:
+            return load_json(stream)
     bundled, raw = entry_mod._bundled_read(url, stream=True)
     if bundled:
         if raw is None:
@@ -64,10 +84,15 @@ async def get_json(entry_mod, url: str):
     return json.loads(await response.text())
 
 
-def snapshot_fetcher(entry_mod, url: str):
+def snapshot_fetcher(entry_mod, url: str, *, env=None):
     """A conditional GET of the snapshot, for `decide_service.SnapshotHolder`."""
 
     async def fetch_snapshot(etag: str | None) -> _Fetched:
+        configured, status, tag, raw = await catalogue_store.fetch_catalogue(
+            _resolve_env(entry_mod, env), url, if_none_match=etag,
+        )
+        if configured:
+            return entry_mod._Fetched(status, tag, raw)
         bundled, raw = entry_mod._bundled_read(url)
         if bundled:
             if raw is None:
@@ -125,13 +150,19 @@ def load_bundled_successor(entry_mod, key):
     return snapshot
 
 
-def decision_holder(entry_mod, origin: str):
+def decision_holder(entry_mod, origin: str, *, env=None):
     if entry_mod._bundled_decision_holder is not None:
         return entry_mod._bundled_decision_holder
     holder = entry_mod._decision_holders.get(origin)
     if holder is None:
+        snapshot_url = origin + entry_mod.DECISION_SNAPSHOT_PATH
+        fetcher = (
+            entry_mod._snapshot_fetcher(snapshot_url, env=env)
+            if env is not None
+            else entry_mod._snapshot_fetcher(snapshot_url)
+        )
         holder = entry_mod._decide_service().SnapshotHolder(
-            entry_mod._snapshot_fetcher(origin + entry_mod.DECISION_SNAPSHOT_PATH),
+            fetcher,
             bundled_snapshot=entry_mod._bundled_decision_snapshot,
             bundled_successor=entry_mod._bundled_successor_metadata,
             load_successor=entry_mod._load_bundled_successor)
@@ -141,7 +172,32 @@ def decision_holder(entry_mod, origin: str):
     return holder
 
 
-async def load_export(entry_mod, origin: str, *, force: bool = False):
+async def read_vocabulary(
+    entry_mod, origin: str = "", *, successor: bool = False, env=None,
+) -> tuple[dict, str] | None:
+    """Read the trimmed decision vocabulary from R2 ``CATALOGUE`` or ``bundled_data``."""
+    path = (
+        "/api/decision/vocabulary-successor.json"
+        if successor
+        else "/api/decision/vocabulary.json"
+    )
+    url = origin + path if origin else path
+    configured, raw = await catalogue_store.read_catalogue(
+        _resolve_env(entry_mod, env), url, stream=False,
+    )
+    if configured:
+        if raw is None:
+            return None
+        text = raw.decode("utf-8")
+        return json.loads(text), text
+    bundled, raw = entry_mod._bundled_read(url)
+    if bundled and raw is not None:
+        text = raw.decode("utf-8")
+        return json.loads(text), text
+    return None
+
+
+async def load_export(entry_mod, origin: str, *, force: bool = False, env=None):
     """Fetch the export, or reuse the copy this isolate already has.
 
     A failed refresh does not discard a good copy: an export that still answers
@@ -149,22 +205,25 @@ async def load_export(entry_mod, origin: str, *, force: bool = False):
     """
     cache = entry_mod._cache
     fresh = (entry_mod.time.time() - float(cache["at"])) < entry_mod.EXPORT_TTL_SECONDS
-    has_bundle = entry_mod._has_bundled_data()
+    resolved_env = _resolve_env(entry_mod, env)
+    has_bundle = entry_mod._has_bundled_data() or catalogue_store.is_configured(resolved_env)
     if not force and (fresh or has_bundle) and cache["candidates"] is not None:
         return cache["candidates"], cache["hardware"]
 
-    try:
-        candidates, prepared = await entry_mod._read_rank_export(origin)
-    except Exception as exc:  # noqa: BLE001 - surfaced on /v1/health, never swallowed
-        cache["error"] = f"{type(exc).__name__}: {exc}"
-        if cache["candidates"] is not None:
-            return cache["candidates"], cache["hardware"]
-        raise
+    env_ctx = catalogue_store.use_env(env) if env is not None else nullcontext()
+    with env_ctx:
+        try:
+            candidates, prepared = await entry_mod._read_rank_export(origin)
+        except Exception as exc:  # noqa: BLE001 - surfaced on /v1/health, never swallowed
+            cache["error"] = f"{type(exc).__name__}: {exc}"
+            if cache["candidates"] is not None:
+                return cache["candidates"], cache["hardware"]
+            raise
 
-    try:
-        hardware = await entry_mod._get_json(origin + entry_mod.HARDWARE_PATH)
-    except Exception:  # noqa: BLE001 - optional; `environment.hardware` reports its absence
-        hardware = None
+        try:
+            hardware = await entry_mod._get_json(origin + entry_mod.HARDWARE_PATH)
+        except Exception:  # noqa: BLE001 - optional; `environment.hardware` reports its absence
+            hardware = None
 
     cache.update({"at": entry_mod.time.time(), "candidates": candidates,
                   "prepared": prepared,
@@ -172,9 +231,17 @@ async def load_export(entry_mod, origin: str, *, force: bool = False):
     return candidates, hardware
 
 
-async def read_rank_export(entry_mod, origin: str):
+async def read_rank_export(entry_mod, origin: str, *, env=None):
     """The rank export as retained metadata plus one `Candidate` per row."""
     url = origin + entry_mod.CANDIDATES_PATH
+    configured, raw = await catalogue_store.read_catalogue(
+        _resolve_env(entry_mod, env), url, stream=True,
+    )
+    if configured:
+        if raw is None:
+            raise RuntimeError("private catalogue is missing a required export")
+        with TextIOWrapper(raw, encoding="utf-8") as stream:
+            return service.load_rank_export(stream)
     bundled, raw = entry_mod._bundled_read(url, stream=True)
     if bundled:
         if raw is None:
@@ -187,7 +254,7 @@ async def read_rank_export(entry_mod, origin: str):
     return service.load_rank_export(StringIO(await response.text()))
 
 
-async def read_policy_catalogue(entry_mod, origin: str):
+async def read_policy_catalogue(entry_mod, origin: str, *, env=None):
     """Stream the catalogue into the fields a check reads.
 
     The export's other members (region lists, the primary provider) are dropped
@@ -195,6 +262,14 @@ async def read_policy_catalogue(entry_mod, origin: str):
     (MODEL-409).
     """
     url = origin + entry_mod.POLICY_PATH
+    configured, raw = await catalogue_store.read_catalogue(
+        _resolve_env(entry_mod, env), url, stream=True,
+    )
+    if configured:
+        if raw is None:
+            raise RuntimeError("private catalogue is missing a required export")
+        with TextIOWrapper(raw, encoding="utf-8") as stream:
+            return policy_service.load_policy_catalogue(stream)
     bundled, raw = entry_mod._bundled_read(url, stream=True)
     if bundled:
         if raw is None:
@@ -207,7 +282,7 @@ async def read_policy_catalogue(entry_mod, origin: str):
     return policy_service.load_policy_catalogue(StringIO(await response.text()))
 
 
-async def load_policy_catalogue(entry_mod, origin: str):
+async def load_policy_catalogue(entry_mod, origin: str, *, env=None):
     """Fetch `/api/policy/catalogue.json`, or reuse this isolate's copy.
 
     Same posture as `_load_export`: a failed refresh keeps a good copy rather
@@ -215,15 +290,18 @@ async def load_policy_catalogue(entry_mod, origin: str):
     """
     policy_cache = entry_mod._policy_cache
     fresh = (entry_mod.time.time() - float(policy_cache["at"])) < entry_mod.EXPORT_TTL_SECONDS
-    if fresh and policy_cache["catalogue"] is not None:
+    has_catalogue = catalogue_store.is_configured(_resolve_env(entry_mod, env))
+    if (fresh or has_catalogue) and policy_cache["catalogue"] is not None:
         return policy_cache["catalogue"]
-    try:
-        catalogue = await entry_mod._read_policy_catalogue(origin)
-    except Exception as exc:  # noqa: BLE001 - surfaced on /v1/health, never swallowed
-        policy_cache["error"] = f"{type(exc).__name__}: {exc}"
-        if policy_cache["catalogue"] is not None:
-            return policy_cache["catalogue"]
-        raise
+    env_ctx = catalogue_store.use_env(env) if env is not None else nullcontext()
+    with env_ctx:
+        try:
+            catalogue = await entry_mod._read_policy_catalogue(origin)
+        except Exception as exc:  # noqa: BLE001 - surfaced on /v1/health, never swallowed
+            policy_cache["error"] = f"{type(exc).__name__}: {exc}"
+            if policy_cache["catalogue"] is not None:
+                return policy_cache["catalogue"]
+            raise
     policy_cache.update({"at": entry_mod.time.time(), "catalogue": catalogue, "error": None})
     return catalogue
 
