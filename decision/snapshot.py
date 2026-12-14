@@ -230,6 +230,7 @@ __all__ = [
     "UNPROVISIONED_SIGNATURE_STATUS",
     "UTC",
     "VOCABULARY_SIGNATURES_FIELD",
+    "annotations",
     "array",
     "audit_build",
     "base64",

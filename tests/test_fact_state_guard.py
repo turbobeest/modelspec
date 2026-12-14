@@ -23,7 +23,7 @@ from decision.fact_state import FACT_STATES
 ROOT = Path(__file__).resolve().parent.parent
 WALKED = ("decision", "pipeline", "release_blog", "schema", "api")
 # The module itself, which defines the states.
-SKIPPED_FILES = {"decision/fact_state.py"}
+SKIPPED_FILES = {"schema/fact_state.py"}
 # The five fact-state names. Written here on purpose: this guard already knows the
 # fifth, which arrives after the four in decision/fact_state.py.
 STATE_NAMES = frozenset(

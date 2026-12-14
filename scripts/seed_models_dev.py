@@ -25,14 +25,13 @@ import yaml
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.card_updates import StaleNotice, carry_guide_forward, write_notices  # noqa: E402
-from scripts import attribution  # noqa: E402
-
 from release_signals.identities import (  # noqa: E402
     KNOWN_IDENTITIES_PATH,
     PROVIDER_MAP,
     load_known_identities as _load_known_identities,
 )
+from scripts.card_updates import StaleNotice, carry_guide_forward, write_notices  # noqa: E402
+from scripts import attribution  # noqa: E402
 
 from schema.card import (
     ModelCard,

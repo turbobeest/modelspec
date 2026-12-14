@@ -367,6 +367,7 @@ def test_decision_snapshot_wildcard_export_parity() -> None:
         "SnapshotIntegrityError",
         "SourceRef",
         "UNKNOWN",
+        "annotations",
         "audit_build",
         "build_from_repo",
         "build_snapshot",

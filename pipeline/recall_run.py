@@ -16,6 +16,7 @@ import yaml
 
 from decision.contract import Decision, MayQualify, Spec, parse_spec
 from decision.engine import decide
+from decision.fact_state import has_value
 from decision.filter import apply
 from decision.optimise import EvidenceSelector
 from decision.registry import Registry
@@ -177,7 +178,7 @@ def _models_with_fact(snapshot: LoadedSnapshot, facet: str, value: Any) -> set[s
         if snapshot.kind(candidate) != "model":
             continue
         fact = snapshot.fact(candidate, facet)
-        if fact.state == "known" and fact.value == value:
+        if has_value(fact.state) and fact.value == value:
             models.add(candidate)
     return models
 
@@ -209,7 +210,7 @@ def _rule_flag_models(
                 ]
             }
             for model in _models_with_fact(snapshot, "model.class", "text-generator") & eligible:
-                if snapshot.fact(model, "model.context_window").state != "known":
+                if not has_value(snapshot.fact(model, "model.context_window").state):
                     models.add(model)
     return models
 

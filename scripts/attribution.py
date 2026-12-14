@@ -17,8 +17,7 @@ from release_signals.attribution import (  # noqa: E402, F401
     _LLM_REFUSAL,
     _UNSAFE,
 )
-from scripts.seed_models_dev import PROVIDER_MAP, fetch_models_dev  # noqa: E402
-
+from release_signals.identities import PROVIDER_MAP  # noqa: E402, F401
 
 
 def main() -> None:
