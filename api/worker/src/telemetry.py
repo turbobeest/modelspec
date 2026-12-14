@@ -38,12 +38,14 @@ _CONTROL_WS_RE = re.compile(r"[\r\n\t]+")
 _REDACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Authorization headers / bearer or basic tokens.
     re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}"),
-    # Explicit key/token/secret/password/customer/card key-value pairs (quoted or unquoted).
+    # Explicit key/token/secret/password/customer/card key-value pairs
+    # (quoted or unquoted mapping keys, quoted or unquoted values).
     re.compile(
-        r"(?i)\b(?:api[_-]?key|access[_-]?token|visit[_-]?token|token|turnstile|secret|"
-        r"password|passwd|authorization|x-api-key|x-payment|x-modelspec-visit-token|"
-        r"x-modelspec-turnstile|stripe-signature|cookie|set-cookie|"
-        r"customer[_-]?id|client[_-]?secret|cvc|cvv|card[_-]?number|pan|ssn)"
+        r"(?i)(?:['\"])?\b(?:api[_-]?key|access[_-]?token|visit[_-]?token|token|"
+        r"turnstile|secret|password|passwd|authorization|x-api-key|x-payment|"
+        r"x-modelspec-visit-token|x-modelspec-turnstile|stripe-signature|"
+        r"cookie|set-cookie|customer[_-]?id|client[_-]?secret|cvc|cvv|"
+        r"card[_-]?number|number|pan|ssn)\b(?:['\"])?"
         r"\s*[:=]\s*(?:'[^']*'|\"[^\"]*\"|[^\s,;}\"\']+)"
     ),
     # ModelSpec live/test keys and Stripe / billing / feedback identifiers.

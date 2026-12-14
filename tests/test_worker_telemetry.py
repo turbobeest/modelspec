@@ -172,6 +172,28 @@ def test_secret_and_pii_redaction_in_telemetry(caplog, capsys) -> None:
         assert forbidden not in raw
 
 
+@pytest.mark.parametrize(
+    ("probe", "forbidden"),
+    [
+        ("{'api_key': 'shortSecret'}", "shortSecret"),
+        ('{"api_key": "shortSecret"}', "shortSecret"),
+        ("{'x-api-key': 'shortSecret'}", "shortSecret"),
+        ("{'customer_id': 'cust-4242'}", "cust-4242"),
+        ("{'cvc': '987'}", "987"),
+        ("headers={'Cookie': 's=abc'}", "s=abc"),
+        ("{'number': '4242424242424242'}", "4242424242424242"),
+        ('{"card_number": "4242"}', "4242"),
+    ],
+)
+def test_sanitize_detail_redacts_quoted_mapping_keys_and_bare_number(
+    probe: str, forbidden: str
+) -> None:
+    scrubbed = telemetry.sanitize_detail(probe)
+    assert scrubbed is not None
+    assert "[REDACTED]" in scrubbed
+    assert forbidden not in scrubbed
+
+
 def test_telemetry_never_raises_even_when_stderr_or_objects_fail(caplog) -> None:
     class BrokenStream:
         def write(self, _data: str) -> int:
