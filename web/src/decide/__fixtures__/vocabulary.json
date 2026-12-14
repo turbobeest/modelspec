@@ -1696,6 +1696,33 @@
       }
     },
     {
+      "id": "offering.eu_resident",
+      "label": "EU data residency",
+      "definition": "True only when the provider contractually documents that inference processing and in-scope customer data for this offering remain exclusively within the European Union residency boundary by default or under the offering's configuration (never inferred from a global endpoint or from a cross-region profile that includes non-EU countries like CH or GB). False when the offering routes globally or outside the EU. Unknown when not verified.",
+      "subject": "offering",
+      "value_type": "boolean",
+      "unit": null,
+      "unit_definition": null,
+      "operators": [
+        "=",
+        "!=",
+        "known"
+      ],
+      "objective": false,
+      "risk": "governance",
+      "computed_by": null,
+      "known": 0,
+      "of": 38,
+      "values": [],
+      "preference": {
+        "kind": "value",
+        "term": {
+          "prefer": "boolean value",
+          "weight": "positive number"
+        }
+      }
+    },
+    {
       "id": "offering.attestation.soc2",
       "label": "SOC 2 report",
       "definition": "The SOC 2 report type the provider documents for the service this offering runs on, when that report's scope covers the service. `none` when the provider documents no such report. Documented, never \"compliant\".",
