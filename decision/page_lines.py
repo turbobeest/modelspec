@@ -24,7 +24,7 @@ def fold(text: str) -> str:
 
 #: Tags whose content a reader does not see (``head`` and ``title`` are read apart).
 SKIP_TAGS = frozenset({"script", "style", "template", "noscript", "head", "title"})
-#: Elements inside which a ``<title>`` does not name the HTML document (G6).
+#: Only document ``<title>`` elements in visible document structure populate ``title`` (G6).
 _TITLE_SKIP = frozenset({"svg", "math", "symbol", "template", "noscript", "script", "style"})
 #: Inline elements that mark text as struck out / withdrawn.
 _STRUCK_TAGS = frozenset({"del", "s", "strike"})
@@ -90,7 +90,8 @@ class _Table:
 class _Lines(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        # (tag, hidden from body text, hidden from document title extraction)
+        # (tag, hidden from body text, outside visible document title structure);
+        # only document <title> elements in visible document structure populate title.
         self.stack: list[tuple[str, bool, bool]] = []
         self.lines: list[Line] = []
         self.buf: list[str] = []
@@ -151,7 +152,7 @@ class _Lines(HTMLParser):
         outer_title = self.stack[-1][2] if self.stack else False
         attr_hidden = _attr_hidden(attrs)
         if tag == "title" and not self.title_done and self.title is None \
-                and not outer_title and not attr_hidden:  # G6: a drawing's or hidden title is not the page's
+                and not outer_title and not attr_hidden:  # G6: document title in visible structure
             self.title = []
         hidden = tag in SKIP_TAGS or attr_hidden
         title_hidden = tag in _TITLE_SKIP or attr_hidden

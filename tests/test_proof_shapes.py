@@ -18,7 +18,7 @@ OUTPUT = "model.max_output_tokens"
 RELEASE = "model.release_date"
 STREAMING = "feature.streaming"
 BATCH = "feature.batch"
-INPUT = "model.input_modalities"
+OUTPUT_MOD = "model.output_modalities"
 
 NAMES = ("Zephyr 9B", "zephyr-9b")
 OTHERS = ("Zephyr 9B Plus", "zephyr-9b-plus")
@@ -151,25 +151,25 @@ def test_unattributed_conflicting_line_in_same_section_refuses() -> None:
 
 
 def test_set_conflict_refuses_extra_modality_table_subset_and_noted_subset() -> None:
-    extra = _doc("<h1>Zephyr 9B</h1><p>Input modalities: text, image</p>"
-                 "<p>Video input: available</p>")
-    got = _check(extra, "Input modalities: text, image", facet=INPUT)
+    extra = _doc("<h1>Zephyr 9B</h1><p>Output modalities: audio, image</p>"
+                 "<p>Video output: available</p>")
+    got = _check(extra, "Output modalities: audio, image", facet=OUTPUT_MOD)
     assert (got.status, got.reason) == ("failed", "cannot_tell")
 
     tbl_subset = _doc(
-        "<h1>Zephyr 9B</h1><p>Input modalities: text, image</p>"
-        + _table(["Zephyr 9B", "Text"], header=["Model", "Input modalities"]))
-    got_tbl = _check(tbl_subset, "Input modalities: text, image", facet=INPUT)
+        "<h1>Zephyr 9B</h1><p>Output modalities: audio, image</p>"
+        + _table(["Zephyr 9B", "Audio"], header=["Model", "Output modalities"]))
+    got_tbl = _check(tbl_subset, "Output modalities: audio, image", facet=OUTPUT_MOD)
     assert (got_tbl.status, got_tbl.reason) == ("failed", "cannot_tell")
 
-    noted_subset = _doc("<h1>Zephyr 9B</h1><p>Input: Text, image</p><p>Input: Text (beta)</p>")
-    got_note = _check(noted_subset, "Input: Text, image", facet=INPUT)
+    noted_subset = _doc("<h1>Zephyr 9B</h1><p>Output: audio, image</p><p>Output: audio (beta)</p>")
+    got_note = _check(noted_subset, "Output: audio, image", facet=OUTPUT_MOD)
     assert (got_note.status, got_note.reason) == ("failed", "cannot_tell")
 
-    prose = _doc("<h1>Zephyr 9B</h1><p>Input modalities: text, image</p>"
-                 "<p>Text input is metered per million tokens.</p>")
-    got_ok = _check(prose, "Input modalities: text, image", facet=INPUT)
-    assert (got_ok.status, got_ok.value) == ("proved", ["image", "text"])
+    prose = _doc("<h1>Zephyr 9B</h1><p>Output modalities: audio, image</p>"
+                 "<p>Audio output is metered per minute.</p>")
+    got_ok = _check(prose, "Output modalities: audio, image", facet=OUTPUT_MOD)
+    assert (got_ok.status, got_ok.value) == ("proved", ["audio", "image"])
 
 
 @pytest.mark.parametrize("marked_label", [

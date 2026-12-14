@@ -3130,13 +3130,13 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
 def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: ProofSpec,
            shown: list[str], memo: dict[str, bool], at: int | None = None,
            beside: _Beside | None = None, tables: _Tables | None = None) -> Checked:
-    """``check_answer`` without D25: one answer against the page, in order; the first
-    failure decides. ``shown`` is ``_shown(page)``; ``memo`` is ``_place_above``'s. With
-    ``at`` (D25), the quote is the whole of line ``at`` and is checked on that line, whatever
-    other lines hold its words. With ``beside`` (D25), the check runs in fail-closed
-    second-value conflict mode: it reads candidate lines and rows with the rule's conflict
-    reader and broad model attribution, marks ``beside.second`` on any conflicting sane value
-    or D21 conflict, and enforces the D21 row budget (G3). ``tables`` is ``_tables(page)``."""
+    """Read and check one answer against the page in order; the first failure decides.
+    ``shown`` is ``_shown(page)``; ``memo`` is ``_place_above``'s; ``tables`` is
+    ``_tables(page)``. With ``at`` (D25), the quote is checked at line index ``at``. With
+    ``beside`` (D25), the check runs in fail-closed second-value conflict mode: it reads
+    candidate lines and rows with the rule's conflict reader and broad model attribution,
+    marks ``beside.second`` on any conflicting sane value or D21 conflict, and enforces the
+    D21 row budget (G3)."""
     spans: list[Span] = []
     tables = _tables(page) if tables is None else tables
 
