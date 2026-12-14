@@ -38,6 +38,7 @@ import billing
 import billing_page  # noqa: F401 — re-exported on entry
 import billing_stripe  # noqa: F401 — re-exported on entry
 import body_json  # noqa: F401 — re-exported on entry
+import catalogue_store
 import credits
 import decide_service
 import decision_link
@@ -166,7 +167,8 @@ def _accepted_endpoints(env) -> list[str]:
     """ACCEPTED_ENDPOINTS plus the routes this deployment switches on."""
     return [*ACCEPTED_ENDPOINTS,
             *(["POST /v1/visit-token"] if visit_token.enabled(env) else []),
-            *(["GET /v1/vocabulary", "GET /v1/models/{model_id}"] if _has_bundled_data() else [])]
+            *(["GET /v1/vocabulary", "GET /v1/models/{model_id}"]
+              if (_has_bundled_data() or catalogue_store.is_configured(env)) else [])]
 
 
 # Cloudflare captures top-level Python work in its deployment memory snapshot.
@@ -314,7 +316,10 @@ class Default(WorkerEntrypoint):
         cf_ray = telemetry.cf_ray_from(request)
         route = urlparse(str(request.url)).path.rstrip("/") or "/"
         method = str(request.method).upper()
-        with telemetry.request_context(cf_ray=cf_ray, route=route, method=method):
+        with (
+            telemetry.request_context(cf_ray=cf_ray, route=route, method=method),
+            catalogue_store.use_env(getattr(self, "env", None)),
+        ):
             try:
                 response = await self._fetch(request)
             except Exception as exc:
@@ -369,10 +374,18 @@ class Default(WorkerEntrypoint):
 
         if path == "/v1/visit-token" and visit_token.enabled(self.env):
             return await routes_decision.handle_visit_token(self, _MOD, request, path, method, service_commit)
-        if path == "/v1/vocabulary" and (_has_bundled_data() or _sandbox_key_presented(request, self.env)):
+        if path == "/v1/vocabulary" and (
+            _has_bundled_data()
+            or catalogue_store.is_configured(self.env)
+            or _sandbox_key_presented(request, self.env)
+        ):
             return await routes_decision.handle_vocabulary(
                 self, _MOD, request, path, method, service_commit, origin)
-        if (path == "/v1/models" or path.startswith("/v1/models/")) and (_has_bundled_data() or _sandbox_key_presented(request, self.env)):
+        if (path == "/v1/models" or path.startswith("/v1/models/")) and (
+            _has_bundled_data()
+            or catalogue_store.is_configured(self.env)
+            or _sandbox_key_presented(request, self.env)
+        ):
             return await routes_decision.handle_model(
                 self, _MOD, request, path, method, service_commit, origin)
         if path == "/v1/feedback":
