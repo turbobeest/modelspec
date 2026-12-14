@@ -738,7 +738,7 @@ def _codes_of(*modules: str) -> set[str]:
 def test_every_error_code_the_worker_emits_has_a_documented_fix(
         reference: str, policy_reference: str) -> None:
     assert _codes_of(
-        "rank_service", "decide_service", "policy_service", "entry"
+        "rank_service", "decide_service", "policy_service", *generator.WORKER_ENTRY_MODULES
     ) | set(generator.human_error_codes()) == generator.source_error_codes()
     decide_transport = {
         "no_snapshot", "origin_not_allowed", "snapshot_refused", "snapshot_unavailable"

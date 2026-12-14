@@ -561,7 +561,6 @@ def test_the_sandbox_snapshot_site_loads_only_synthetic_data() -> None:
                 for alias in node.names}
     assert imported == {"sandbox_data"}
 
-    entry_tree = ast.parse((WORKER_ROOT / "src" / "entry.py").read_text(encoding="utf-8"))
     reached: list[str] = []
     branches: list[str] = []
 
@@ -571,7 +570,7 @@ def test_the_sandbox_snapshot_site_loads_only_synthetic_data() -> None:
             if target.startswith("access_sandbox.") and node.func.attr in {
                     "decision_snapshot", "vocabulary", "_load_decision_data"}:
                 reached.append(scope)
-            if target == "self._sandbox_vocabulary":
+            if target in {"self._sandbox_vocabulary", "worker._sandbox_vocabulary"}:
                 branches.append(guard or "")
         for child in ast.iter_child_nodes(node):
             child_scope = (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -580,7 +579,9 @@ def test_the_sandbox_snapshot_site_loads_only_synthetic_data() -> None:
                            if isinstance(node, ast.If) and child in node.body else guard)
             walk(child, child_scope, child_guard)
 
-    walk(entry_tree, "<module>", None)
+    src_root = WORKER_ROOT / "src"
+    for path in sorted({src_root / "entry.py", *src_root.glob("entry_*.py"), *src_root.glob("routes_*.py")}):
+        walk(ast.parse(path.read_text(encoding="utf-8")), "<module>", None)
     assert reached and set(reached) <= _SANDBOX_DATA_CALLERS
     assert branches == ["sandboxed"]
 
@@ -796,3 +797,43 @@ def test_decision_startup_does_not_load_the_full_card_schema() -> None:
         cwd=REPO_ROOT, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_entry_preserves_compatibility_namespace_and_default_methods() -> None:
+    """MODEL-685: decomposing entry.py preserves all compatibility re-exports and Default methods."""
+    entry_tree = ast.parse((WORKER_ROOT / "src" / "entry.py").read_text(encoding="utf-8"))
+    top_level: set[str] = set()
+    default_methods: set[str] = set()
+    for node in entry_tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            top_level.add(node.name)
+            if node.name == "Default":
+                for sub in node.body:
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        default_methods.add(sub.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    top_level.add(target.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            top_level.add(node.target.id)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                top_level.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                top_level.add(alias.asname or alias.name)
+
+    expected_stdlib = {"BytesIO", "StringIO", "UTC", "datetime", "parse_qs", "replace"}
+    assert expected_stdlib <= top_level, sorted(expected_stdlib - top_level)
+
+    expected_methods = {
+        "fetch", "_fetch", "_meter_catalog_read", "_serve_catalog_as_free",
+        "_credit_params", "_limits_for", "_signals", "_human_status",
+        "_feedback", "_x402_wrap", "_credits", "_billing", "_rank",
+        "_hardware_fit", "_sandbox_vocabulary", "_decide", "_decision_link",
+        "_compare", "_method_not_allowed", "_policy_check", "_policy_answer",
+        "_health", "_determinations_health",
+    }
+    assert expected_methods <= default_methods, sorted(expected_methods - default_methods)
+    assert len(default_methods) == 23

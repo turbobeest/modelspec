@@ -557,9 +557,7 @@ def test_the_feedback_path_reads_no_key_and_no_header_but_origin_and_address() -
     service = (WORKER_SRC / "feedback_service.py").read_text(encoding="utf-8")
     # The service is handed an address and an origin, never the request.
     assert "request.headers" not in service and not re.search(r"^from js |^import js$", service, re.M)
-    entry_source = (WORKER_SRC / "entry.py").read_text(encoding="utf-8")
-    handler = entry_source[entry_source.index("async def _feedback"):
-                           entry_source.index("def _x402_wrap")]
+    handler = (WORKER_SRC / "routes_feedback.py").read_text(encoding="utf-8")
     read = set(re.findall(r'request\.headers\.get\("([^"]+)"\)', handler))
     assert read == {"origin", "CF-Connecting-IP", "x-modelspec-client-ip"}
     assert "access.gate" not in handler and "api_key" not in handler
