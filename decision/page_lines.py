@@ -24,6 +24,10 @@ def fold(text: str) -> str:
 
 #: Tags whose content a reader does not see (``head`` and ``title`` are read apart).
 SKIP_TAGS = frozenset({"script", "style", "template", "noscript", "head", "title"})
+#: Elements inside which a ``<title>`` does not name the HTML document (G6).
+_TITLE_SKIP = frozenset({"svg", "math", "symbol", "template", "noscript", "script", "style"})
+#: Inline elements that mark text as struck out / withdrawn.
+_STRUCK_TAGS = frozenset({"del", "s", "strike"})
 VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
                        "meta", "source", "track", "wbr"})
 #: Tags that start a new line of text; text inside any other tag runs on (``user<em>name``),
@@ -36,13 +40,17 @@ BLOCK_TAGS = frozenset({"address", "article", "aside", "blockquote", "br", "dd",
 _HEADINGS = {f"h{n}": n for n in range(1, 7)}
 
 
-def is_hidden(tag: str, attrs) -> bool:
-    """Whether this element's own markup hides it from a reader."""
+def _attr_hidden(attrs) -> bool:
+    """Whether an element's attributes hide it from a reader."""
     found = {k.lower(): (v or "") for k, v in attrs}
     style = re.sub(r"\s+", "", found.get("style", "").lower())
-    return tag in SKIP_TAGS or "hidden" in found \
-        or found.get("aria-hidden", "").lower() == "true" \
+    return "hidden" in found or found.get("aria-hidden", "").lower() == "true" \
         or "display:none" in style or "visibility:hidden" in style
+
+
+def is_hidden(tag: str, attrs) -> bool:
+    """Whether this element's own markup hides it from a reader."""
+    return tag in SKIP_TAGS or _attr_hidden(attrs)
 
 
 @dataclass(frozen=True)
@@ -52,6 +60,8 @@ class Line:
     level: int | None = None  # heading level 1 to 6
     table: int | None = None  # index of the table on the page
     cells: tuple[str, ...] = ()
+    continued: bool = False  # heading line emitted after a block break inside an unclosed heading
+    struck: bool = False  # line contains non-whitespace text from a struck-out element
 
 
 @dataclass(frozen=True)
@@ -72,6 +82,7 @@ class _Table:
     in_head: int = 0
     row: list[tuple[str, str]] | None = None  # (tag, text) per finished cell
     row_in_head: bool = False
+    row_struck: bool = False
     cell_tag: str | None = None
     cell: list[str] = field(default_factory=list)
 
@@ -79,10 +90,13 @@ class _Table:
 class _Lines(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.stack: list[tuple[str, bool]] = []  # (tag, hidden from a reader)
+        # (tag, hidden from body text, hidden from document title extraction)
+        self.stack: list[tuple[str, bool, bool]] = []
         self.lines: list[Line] = []
         self.buf: list[str] = []
+        self.buf_struck = False
         self.heading: int | None = None
+        self.heading_flushed = False
         self.tables: list[_Table] = []
         self.table_count = 0
         self.title: list[str] | None = None
@@ -91,15 +105,20 @@ class _Lines(HTMLParser):
         self.after_tag = False  # a tag stands between the text so far and the text to come
         self.open: dict[str, int] = {}  # by tag: how many elements on the stack
 
+    def _in_struck(self) -> bool:
+        return any(self.open.get(tag) for tag in _STRUCK_TAGS)
+
     # -- output ------------------------------------------------------------------------
     def _flush(self) -> None:
         text = _squash("".join(self.buf))
-        self.buf = []
+        struck = self.buf_struck
+        self.buf, self.buf_struck = [], False
         if text:
             if self.heading is not None:
-                self.lines.append(Line(text, "heading", level=self.heading))
+                self.lines.append(Line(text, "heading", level=self.heading,
+                                       continued=self.heading_flushed, struck=struck))
             else:
-                self.lines.append(Line(text, "text"))
+                self.lines.append(Line(text, "text", struck=struck))
 
     def _end_cell(self) -> None:
         t = self.tables[-1]
@@ -112,13 +131,13 @@ class _Lines(HTMLParser):
             return
         self._end_cell()
         t = self.tables[-1]
-        row, t.row = t.row, None
+        row, t.row, struck, t.row_struck = t.row, None, t.row_struck, False
         if row and any(text for _, text in row):
             self._flush()  # loose text before this row comes first
             cells = tuple(text for _, text in row)
             header = t.row_in_head or all(tag == "th" for tag, _ in row)
             self.lines.append(Line(" | ".join(cells), "header" if header else "row",
-                                   table=t.index, cells=cells))
+                                   table=t.index, cells=cells, struck=struck))
         if t.implicit:
             self.tables.pop()
 
@@ -128,12 +147,18 @@ class _Lines(HTMLParser):
     # -- parser ------------------------------------------------------------------------
     def handle_starttag(self, tag, attrs):
         self.after_tag = True
+        outer_body = self.stack[-1][1] if self.stack else False
+        outer_title = self.stack[-1][2] if self.stack else False
+        attr_hidden = _attr_hidden(attrs)
         if tag == "title" and not self.title_done and self.title is None \
-                and not self.open.get("svg"):  # G6: a drawing's title is not the page's
+                and not outer_title and not attr_hidden:  # G6: a drawing's or hidden title is not the page's
             self.title = []
-        hidden = is_hidden(tag, attrs)
+        hidden = tag in SKIP_TAGS or attr_hidden
+        title_hidden = tag in _TITLE_SKIP or attr_hidden
         if tag == "table":
             self._flush()
+            if self.heading is not None:
+                self.heading_flushed = True
             self.tables.append(_Table(self.table_count))
             self.table_count += 1
         elif tag == "tr":
@@ -144,7 +169,7 @@ class _Lines(HTMLParser):
                 self.tables.append(_Table(None, implicit=True))
             self._flush()
             t = self.tables[-1]
-            t.row, t.row_in_head = [], t.in_head > 0
+            t.row, t.row_in_head, t.row_struck = [], t.in_head > 0, False
         elif tag in ("td", "th"):
             if self.tables and self.tables[-1].row is not None:
                 self._end_cell()
@@ -155,14 +180,16 @@ class _Lines(HTMLParser):
             self._flush()
         elif tag in BLOCK_TAGS and not self._in_cell():
             self._flush()
-            if tag in _HEADINGS and self.heading is None:
+            if tag in _HEADINGS:
                 self.heading = _HEADINGS[tag]
+                self.heading_flushed = False
+            elif self.heading is not None:
+                self.heading_flushed = True
         elif tag in BLOCK_TAGS and self._in_cell():
             self._cell_text(" ")
         if tag in VOID_TAGS:
             return
-        outer = self.stack[-1][1] if self.stack else False
-        self.stack.append((tag, outer or hidden))
+        self.stack.append((tag, outer_body or hidden, outer_title or title_hidden))
         self.open[tag] = self.open.get(tag, 0) + 1
 
     def handle_endtag(self, tag):
@@ -188,13 +215,16 @@ class _Lines(HTMLParser):
             self._flush()
             if tag in _HEADINGS:
                 self.heading = None
+                self.heading_flushed = False
+            elif self.heading is not None:
+                self.heading_flushed = True
         elif tag in BLOCK_TAGS:
             self._cell_text(" ")
         if not self.open.get(tag):
             return  # no open element of this name: nothing to close
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
-                for name, _ in self.stack[i:]:
+                for name, _, _ in self.stack[i:]:
                     self.open[name] -= 1
                 del self.stack[i:]
                 return
@@ -208,12 +238,18 @@ class _Lines(HTMLParser):
             return
         if self.stack and self.stack[-1][1]:
             return
-        parts = self.tables[-1].cell if self._in_cell() else self.buf
+        in_cell = self._in_cell()
+        parts = self.tables[-1].cell if in_cell else self.buf
         if self.after_tag and data[:1].isdigit() \
                 and next((part for part in reversed(parts) if part), "")[-1:].isdigit():
             parts.append(" ")  # G1: a digit after a tag is no digit of the number before it
         self.after_tag = False
         parts.append(data)
+        if data.strip() and self._in_struck():
+            if in_cell:
+                self.tables[-1].row_struck = True
+            else:
+                self.buf_struck = True
 
     def finish(self) -> tuple[Line, ...]:
         while self.tables:
