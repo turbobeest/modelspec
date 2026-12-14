@@ -52,6 +52,11 @@ def run(coro: Any) -> Any:
     return asyncio.run(coro)
 
 
+@pytest.fixture(autouse=True)
+def _pin_ledger_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(credits, "_unix_now", lambda: TS)
+
+
 @pytest.fixture
 def policy() -> access_config.AccessPolicy:
     return access_config.load_policy()

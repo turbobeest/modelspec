@@ -327,7 +327,9 @@ def test_settled_payment_credits_the_balance_exactly_once():
     assert bal.available == 1
 
 
-def test_keyed_pack_payment_adds_the_exact_pack_to_the_card_balance():
+def test_keyed_pack_payment_adds_the_exact_pack_to_the_card_balance(monkeypatch):
+    fixed_now = datetime(2026, 9, 26, tzinfo=UTC)
+    monkeypatch.setattr(credits, "_unix_now", lambda: int(fixed_now.timestamp()))
     ledger = credits.MemoryLedger()
     holder = "key:" + "9" * 64
     policy = __import__("access_config").load_policy()
@@ -337,7 +339,7 @@ def test_keyed_pack_payment_adds_the_exact_pack_to_the_card_balance():
         get_header=_get_header(_header(_payload(value="5000000"))), holder=holder,
         resource_url=RESOURCE, envelope=ENVELOPE, produce=_ok,
         units=1, pack_expiry_days=policy.credits.pack_expiry_days,
-        now=__import__("datetime").datetime(2026, 9, 26, tzinfo=__import__("datetime").UTC)))
+        now=fixed_now))
     assert status == 200
     balance = _run(ledger.balance(holder))
     assert balance.available == 249

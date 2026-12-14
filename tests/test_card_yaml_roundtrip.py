@@ -106,10 +106,18 @@ def test_to_yaml_emits_plain_values_with_identity_flat():
     assert frontmatter["risk_governance"]["adversarial_robustness"] == "moderate"
     assert frontmatter["downselect"]["eval_status"] == "eval-pending"
 
+    # Default to_yaml() prunes empty/default sections while preserving all populated ones.
+    assert "deployment" not in frontmatter
+    assert "aws_bedrock" not in frontmatter["availability"]
+    assert "available: false" not in text
+
+    # include_defaults=True preserves the full expanded schema layout.
+    full_frontmatter = yaml.safe_load(_card().to_yaml(include_defaults=True).split("---", 2)[1])
     expected_top_level = set(Identity.model_fields) | (
-        set(ModelCard.model_fields) - {"identity", "prose_body", "authoring_guide"}
+        set(ModelCard.model_fields)
+        - {"identity", "prose_body", "authoring_guide", "facts", "editorial_nuance"}
     )
-    assert set(frontmatter) == expected_top_level
+    assert set(full_frontmatter) == expected_top_level
     assert text.endswith(f"---\n\n{PROSE}")
 
 
