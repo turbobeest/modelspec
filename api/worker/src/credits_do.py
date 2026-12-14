@@ -139,6 +139,20 @@ def _supports_batch_put(put_fn: Any) -> bool:
     return True
 
 
+def _invoke_state(state: LedgerState, spec: RpcSpec, bound: list[Any]) -> Any:
+    fn = getattr(state, spec.name)
+    if spec.name == "save_claim":
+        data = json.loads(bound[1]) if isinstance(bound[1], str) else bound[1]
+        return fn(str(bound[0]), data, kind=str(bound[2]), units=int(bound[3]), tx=str(bound[4]))
+    if spec.name == "save_rotation":
+        data = json.loads(bound[1]) if isinstance(bound[1], str) else bound[1]
+        return fn(str(bound[0]), data)
+    if spec.name == "note_uncertain":
+        when = int(bound[3]) or None
+        return fn(str(bound[0]), int(bound[1]), str(bound[2]), when)
+    return fn(*bound)
+
+
 def _reservation_pack_ids(acc: _Account) -> set[str]:
     ids: set[str] = set()
     for res in acc.reservations.values():
@@ -173,15 +187,19 @@ class CreditsObject(DurableObject):
         return RESERVATION_TTL_SECONDS
 
     def _storage_mode(self) -> str:
-        """Detect storage backend: 'sqlite' (normalized tables), 'kv_async' (per-key KV),
-        or 'legacy_kv_sql' (single-blob kv test stubs without multi-row SQL cursors)."""
+        """Detect storage backend:
+        - 'sqlite': normalized SQLite tables inside `transactionSync` (production DO SQLite)
+        - 'kv_txn': normalized per-entity KV keys inside `storage.transaction` (transactional DO KV)
+        - 'kv_single': single-key atomic `storage.put('state', ...)` (plain non-transactional KV)
+        - 'legacy_kv_sql': single-key `kv['state']` (minimal KV-only SQL test stubs)
+        """
         cached = getattr(self, "_cached_mode", None)
         if cached is not None:
             return cached
         storage = self.ctx.storage
         sql = getattr(storage, "sql", None)
         if sql is None:
-            mode = "kv_async"
+            mode = "kv_txn" if callable(getattr(storage, "transaction", None)) else "kv_single"
         else:
             cursor = sql.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
             if (callable(getattr(cursor, "toArray", None))
@@ -207,13 +225,13 @@ class CreditsObject(DurableObject):
         self.ctx.storage.sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", key, value)
 
     async def _kv_get(self, key: str) -> str:
-        if self._storage_mode() == "kv_async":
+        if self._storage_mode() in ("kv_txn", "kv_single"):
             val = await self.ctx.storage.get(key)
             return "" if val is None else str(val)
         return self._get(key)
 
     async def _kv_put(self, key: str, value: str) -> None:
-        if self._storage_mode() == "kv_async":
+        if self._storage_mode() in ("kv_txn", "kv_single"):
             await self.ctx.storage.put(key, value)
         else:
             self._put(key, value)
@@ -546,18 +564,7 @@ class CreditsObject(DurableObject):
         before_claims = {p: json.dumps(r.get("claim")) for p, r in state.payments.items()}
         before_rots = {h: json.dumps(a.rotation) for h, a in state.accounts.items()}
 
-        fn = getattr(state, spec.name)
-        if spec.name == "save_claim":
-            data = json.loads(bound[1]) if isinstance(bound[1], str) else bound[1]
-            result = fn(str(bound[0]), data, kind=str(bound[2]), units=int(bound[3]), tx=str(bound[4]))
-        elif spec.name == "save_rotation":
-            data = json.loads(bound[1]) if isinstance(bound[1], str) else bound[1]
-            result = fn(str(bound[0]), data)
-        elif spec.name == "note_uncertain":
-            when = int(bound[3]) or None
-            result = fn(str(bound[0]), int(bound[1]), str(bound[2]), when)
-        else:
-            result = fn(*bound)
+        result = _invoke_state(state, spec, bound)
 
         # Persist mutations, or if a read reaped stale reservations or redelivery windows.
         reaped = any(len(a.reservations) != before_res.get(h, 0) for h, a in state.accounts.items())
@@ -577,62 +584,29 @@ class CreditsObject(DurableObject):
                 self._sql_persist_diff(state, loaded_accounts, loaded_aliases)
         return result
 
-    # ── Per-key async KV fallback (when ctx.storage has no .sql) ──────────────
+    # ── Transactional per-key async KV fallback (`storage.transaction`) ───────
 
     async def _kv_apply(self, puts: dict[str, str], deletes: list[str]) -> None:
-        """Apply KV mutations atomically via `storage.transaction` / batch `put`,
-        or in crash-safe order (`pay:*` before `acct:*`, all `puts` before `deletes`)
-        with full compensating rollback on mid-write failure.
-        """
+        """Apply normalized KV mutations atomically inside `storage.transaction`."""
         storage = self.ctx.storage
         ordered_puts = dict(sorted(puts.items(), key=lambda kv: _kv_put_order(kv[0])))
         uniq_deletes = [k for k in dict.fromkeys(deletes) if k not in ordered_puts]
         if not ordered_puts and not uniq_deletes:
             return
 
-        async def _write_ops(target: Any, attempted: list[str] | None = None) -> None:
+        async def _write_ops(txn: Any) -> None:
             if ordered_puts:
-                put_fn = target.put
+                put_fn = txn.put
                 if _supports_batch_put(put_fn) and len(ordered_puts) <= 128:
-                    if attempted is not None:
-                        attempted.extend(ordered_puts.keys())
                     await put_fn(ordered_puts)
                 else:
                     for k, v in ordered_puts.items():
-                        if attempted is not None:
-                            attempted.append(k)
                         await put_fn(k, v)
-            if uniq_deletes and callable(getattr(target, "delete", None)):
+            if uniq_deletes and callable(getattr(txn, "delete", None)):
                 for k in uniq_deletes:
-                    if attempted is not None:
-                        attempted.append(k)
-                    await target.delete(k)
+                    await txn.delete(k)
 
-        txn_fn = getattr(storage, "transaction", None)
-        if callable(txn_fn):
-            await txn_fn(lambda txn: _write_ops(txn))
-            return
-
-        # Plain KV fallback without native `transaction`: snapshot prior values
-        # so any mid-write failure rolls back completely before re-raising.
-        affected = list(dict.fromkeys([*ordered_puts.keys(), *uniq_deletes]))
-        prior = {k: await storage.get(k) for k in affected}
-        attempted: list[str] = []
-        try:
-            await _write_ops(storage, attempted)
-        except BaseException:
-            del_fn = getattr(storage, "delete", None)
-            for k in dict.fromkeys(reversed(attempted)):
-                old = prior.get(k)
-                try:
-                    if old is None:
-                        if callable(del_fn):
-                            await del_fn(k)
-                    else:
-                        await storage.put(k, old)
-                except Exception:
-                    pass
-            raise
+        await storage.transaction(_write_ops)
 
     async def _ensure_kv_migrated(self) -> None:
         if getattr(self, "_kv_ready", False):
@@ -715,7 +689,7 @@ class CreditsObject(DurableObject):
             if rec.get("holder") == src:
                 state.payments[k.removeprefix(_KV_PAY_PREFIX)] = rec
 
-    async def _run_kv_async(self, spec: RpcSpec, bound: list[Any]) -> Any:
+    async def _run_kv_txn(self, spec: RpcSpec, bound: list[Any]) -> Any:
         await self._ensure_kv_migrated()
         storage = self.ctx.storage
         if spec.scope == "prune":
@@ -816,18 +790,7 @@ class CreditsObject(DurableObject):
         loaded_aliases = set(state.meter_aliases)
         before_res = {h: len(a.reservations) for h, a in state.accounts.items()}
 
-        fn = getattr(state, spec.name)
-        if spec.name == "save_claim":
-            data = json.loads(bound[1]) if isinstance(bound[1], str) else bound[1]
-            result = fn(str(bound[0]), data, kind=str(bound[2]), units=int(bound[3]), tx=str(bound[4]))
-        elif spec.name == "save_rotation":
-            data = json.loads(bound[1]) if isinstance(bound[1], str) else bound[1]
-            result = fn(str(bound[0]), data)
-        elif spec.name == "note_uncertain":
-            when = int(bound[3]) or None
-            result = fn(str(bound[0]), int(bound[1]), str(bound[2]), when)
-        else:
-            result = fn(*bound)
+        result = _invoke_state(state, spec, bound)
 
         reaped = any(len(a.reservations) != before_res.get(h, 0) for h, a in state.accounts.items())
         if spec.mutates or reaped:
@@ -852,6 +815,26 @@ class CreditsObject(DurableObject):
             await self._kv_apply(puts, deletes)
         return result
 
+    # ── Plain non-transactional KV fallback (single-key atomic put) ───────────
+
+    async def _run_kv_single(self, spec: RpcSpec, bound: list[Any]) -> Any:
+        """Persist the entire ledger in a single atomic `storage.put` call when
+        neither `.sql` nor `storage.transaction` is available (zero partial-write window).
+        """
+        storage = self.ctx.storage
+        raw = await storage.get(_STATE_KEY)
+        if not raw:
+            raw = await storage.get(_LEGACY_ALT_KEY)
+        state = LedgerState.from_json(json.loads(str(raw))) if raw else LedgerState()
+        state.reservation_ttl_seconds = self._reservation_ttl()
+        before_res = {h: len(a.reservations) for h, a in state.accounts.items()}
+        result = _invoke_state(state, spec, bound)
+        reaped = any(len(a.reservations) != before_res.get(h, 0) for h, a in state.accounts.items())
+        if spec.mutates or reaped:
+            state.expire_redelivery()
+            await storage.put(_STATE_KEY, json.dumps(state.to_json()))
+        return result
+
     # ── Legacy single-blob fallback (for minimal KV-only test Sql stubs) ──────
 
     def _stored(self) -> LedgerState:
@@ -867,18 +850,7 @@ class CreditsObject(DurableObject):
     def _run_legacy_kv_sql(self, spec: RpcSpec, bound: list[Any]) -> Any:
         state = self._stored()
         before_res = {h: len(a.reservations) for h, a in state.accounts.items()}
-        fn = getattr(state, spec.name)
-        if spec.name == "save_claim":
-            data = json.loads(bound[1]) if isinstance(bound[1], str) else bound[1]
-            result = fn(str(bound[0]), data, kind=str(bound[2]), units=int(bound[3]), tx=str(bound[4]))
-        elif spec.name == "save_rotation":
-            data = json.loads(bound[1]) if isinstance(bound[1], str) else bound[1]
-            result = fn(str(bound[0]), data)
-        elif spec.name == "note_uncertain":
-            when = int(bound[3]) or None
-            result = fn(str(bound[0]), int(bound[1]), str(bound[2]), when)
-        else:
-            result = fn(*bound)
+        result = _invoke_state(state, spec, bound)
         reaped = any(len(a.reservations) != before_res.get(h, 0) for h, a in state.accounts.items())
         if spec.mutates or reaped:
             self._save(state)
@@ -896,8 +868,10 @@ class CreditsObject(DurableObject):
         mode = self._storage_mode()
         if mode == "sqlite":
             result = self._run_sqlite(spec, coerced)
-        elif mode == "kv_async":
-            result = await self._run_kv_async(spec, coerced)
+        elif mode == "kv_txn":
+            result = await self._run_kv_txn(spec, coerced)
+        elif mode == "kv_single":
+            result = await self._run_kv_single(spec, coerced)
         else:
             result = self._run_legacy_kv_sql(spec, coerced)
         return _to_wire(spec, result, encoded=encoded)

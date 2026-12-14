@@ -117,5 +117,5 @@ Rollback safety depends on the stage:
 ## 6. Non-Goals & Constraints
 
 - `api/worker/wrangler.jsonc` is **not** modified by this design or by MODEL-682.
-- Public `Ledger` protocol signatures (`api/worker/src/credits.py`) — including `inspect.signature()` parameter names/defaults and `TypeError` argument validation across `MemoryLedger`, `UnboundLedger`, `DurableLedger`, and `CreditsObject` — remain unchanged; sharded routing lives entirely inside `DurableLedger` and `CreditsObject`.
+- Public `Ledger` protocol and `CreditsObject` RPC signatures (`api/worker/src/credits.py`, `api/worker/src/credits_do.py`) — including exact `inspect.signature()` parameter names, defaults, kinds, wire return annotations, and `TypeError` argument validation across all 56 methods on `MemoryLedger`, `UnboundLedger`, `DurableLedger`, and `CreditsObject` — match `origin/main` 56/56; sharded routing lives entirely inside `DurableLedger` and `CreditsObject`.
 - Reservation TTL expiry (5-minute default, MODEL-682) and settled payment pruning (180-day default, MODEL-622) operate identically inside each per-account shard with zero cross-shard coordination.

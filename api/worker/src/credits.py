@@ -1370,24 +1370,47 @@ class RpcSpec:
     do_sig: inspect.Signature | None = None
 
 
+_DO_DICT_RETURNS = frozenset({
+    "CreditResult", "ReserveResult", "CommitResult", "ReadResult", "ReversalResult", "Balance",
+})
+_DO_LIST_RETURNS = frozenset({"open_backlog", "list_uncertain", "age_uncertain", "open_meter_events"})
+
+
+def _do_param(name: str, p: inspect.Parameter) -> inspect.Parameter:
+    if p.kind is inspect.Parameter.KEYWORD_ONLY:
+        p = p.replace(kind=inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    if name == "save_claim" and p.name in ("kind", "units", "tx"):
+        return p.replace(default=inspect.Parameter.empty)
+    if name in ("save_claim", "save_rotation") and p.name == "data":
+        return p.replace(annotation="Any")
+    if name == "note_uncertain" and p.name == "created_at":
+        return p.replace(default=0, annotation="int")
+    if name == "meter_identifier" and p.name == "counter":
+        return p.replace(annotation="str")
+    return p
+
+
 def _spec(name: str, coercers: tuple[Callable[[Any], Any], ...],
           decode: Callable[[Any], Any] = _none, unbound: Any = _RAISE, *,
           encoded_flag: bool = False, mutates: bool = True, scope: str = "account") -> RpcSpec:
     src = inspect.signature(getattr(LedgerState, name))
     raw_params = [p for p in src.parameters.values() if p.name != "record_meter"][:len(coercers) + 1]
     sig = src.replace(parameters=raw_params)
-    # Durable Object RPC accepts positional calls from Workers JS stubs as well as Python kwargs.
-    do_params = [
-        p.replace(kind=inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        if p.kind is inspect.Parameter.KEYWORD_ONLY else p
-        for p in raw_params
-    ]
+    # Durable Object RPC accepts positional calls from Workers JS stubs and returns wire shapes.
+    do_params = [_do_param(name, p) for p in raw_params]
     if encoded_flag:
         do_params.append(
             inspect.Parameter("encoded", inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                              default=False, annotation=bool)
+                              default=False, annotation="bool")
         )
-    do_sig = src.replace(parameters=do_params)
+        do_ret: Any = "Any"
+    elif name in _DO_LIST_RETURNS:
+        do_ret = "list"
+    elif src.return_annotation in _DO_DICT_RETURNS:
+        do_ret = "dict[str, Any]"
+    else:
+        do_ret = src.return_annotation
+    do_sig = src.replace(parameters=do_params, return_annotation=do_ret)
     params = tuple((p.name, p.default) for p in raw_params[1:])
     return RpcSpec(name, coercers, decode, unbound, encoded_flag, mutates, scope, params, sig, do_sig)
 

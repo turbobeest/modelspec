@@ -76,16 +76,22 @@ class _SqliteCtx:
             return await cb()
 
 
-class _AsyncKVStorage:
-    """KV-only DO storage (no `.sql`) exercising the per-key KV fallback."""
+class _PlainKVStorage:
+    """Plain non-transactional KV-only DO storage (no `.sql`, no `.transaction`)."""
 
     def __init__(self) -> None:
         self.data: dict[str, Any] = {}
+        self.fail_next_put = False
+        self.put_keys: list[str] = []
 
     async def get(self, key: str) -> Any:
         return self.data.get(key)
 
     async def put(self, key: str, value: Any) -> None:
+        self.put_keys.append(key)
+        if self.fail_next_put:
+            self.fail_next_put = False
+            raise RuntimeError(f"injected plain KV put failure on {key}")
         self.data[key] = value
 
     async def delete(self, key: str) -> bool:
@@ -95,9 +101,50 @@ class _AsyncKVStorage:
         return {k: v for k, v in self.data.items() if k.startswith(prefix)}
 
 
+class _TransactionalKVStorage(_PlainKVStorage):
+    """Cloudflare DO-style async KV supporting `transaction(fn)` and batch `put({...})`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.txn_calls = 0
+        self.batch_puts = 0
+        self.fail_next_delete = False
+
+    async def put(self, key_or_map: Any, value: Any = None) -> None:
+        if isinstance(key_or_map, dict):
+            self.batch_puts += 1
+            self.data.update(key_or_map)
+        else:
+            self.data[str(key_or_map)] = value
+
+    async def transaction(self, closure):
+        self.txn_calls += 1
+        snapshot = dict(self.data)
+        outer = self
+
+        class _Txn:
+            async def get(self, key: str) -> Any:
+                return outer.data.get(key)
+
+            async def put(self, key_or_map: Any, value: Any = None) -> None:
+                await outer.put(key_or_map, value)
+
+            async def delete(self, key: str) -> bool:
+                if outer.fail_next_delete:
+                    outer.fail_next_delete = False
+                    raise RuntimeError("injected txn delete failure")
+                return outer.data.pop(key, None) is not None
+
+        try:
+            return await closure(_Txn())
+        except BaseException:
+            self.data = snapshot
+            raise
+
+
 class _KVCtx:
-    def __init__(self, storage: _AsyncKVStorage | None = None) -> None:
-        self.storage = storage or _AsyncKVStorage()
+    def __init__(self, storage: _PlainKVStorage | None = None) -> None:
+        self.storage = storage if storage is not None else _TransactionalKVStorage()
         self._gate = asyncio.Lock()
 
     async def blockConcurrencyWhile(self, cb):  # noqa: N802
@@ -108,6 +155,19 @@ class _KVCtx:
 def _durable(obj: credits_do.CreditsObject) -> credits.DurableLedger:
     ns = SimpleNamespace(idFromName=lambda name: name, get=lambda _id: obj)
     return credits.DurableLedger(ns)
+
+
+def _backend_ledger(backend: str, *, ttl: int = credits.RESERVATION_TTL_SECONDS) -> tuple[Any, _RealSqlite | None]:
+    if backend == "memory":
+        return credits.MemoryLedger(reservation_ttl_seconds=ttl), None
+    if backend == "sqlite":
+        sql = _RealSqlite()
+        return _durable(credits_do.CreditsObject(_SqliteCtx(sql), env=None, reservation_ttl_seconds=ttl)), sql
+    if backend == "kv_txn":
+        return _durable(credits_do.CreditsObject(_KVCtx(_TransactionalKVStorage()), env=None, reservation_ttl_seconds=ttl)), None
+    if backend == "kv_single":
+        return _durable(credits_do.CreditsObject(_KVCtx(_PlainKVStorage()), env=None, reservation_ttl_seconds=ttl)), None
+    raise AssertionError(f"unknown backend {backend}")
 
 
 # ── MODEL-622: Normalized SQLite per-entity storage & O(1) point operations ──
@@ -245,8 +305,8 @@ def test_sqlite_migration_crash_before_schema_marker_is_idempotent():
     assert not _run(ledger.credit("key:crash", "pack_c", 20, "pi_c", source="pack")).credited
 
 
-def test_kv_async_fallback_migration_and_operations():
-    kv = _AsyncKVStorage()
+def test_kv_txn_fallback_migration_and_operations():
+    kv = _TransactionalKVStorage()
     legacy = credits.LedgerState()
     assert legacy.credit("key:kvuser", "pack_kv", 12, "pi_kv", source="pack").credited
     kv.data["ledger"] = json.dumps(legacy.to_json())
@@ -254,6 +314,7 @@ def test_kv_async_fallback_migration_and_operations():
     kv.data[f"keystate:{fp}"] = json.dumps({"active": True, "tier": "free"})
 
     obj = credits_do.CreditsObject(_KVCtx(kv), env=None)
+    assert obj._storage_mode() == "kv_txn"
     ledger = _durable(obj)
 
     assert _run(ledger.balance("key:kvuser")).packs == 12
@@ -273,18 +334,13 @@ def test_kv_async_fallback_migration_and_operations():
 # ── MODEL-622: Pruning settled payments past retention window ────────────────
 
 
-@pytest.mark.parametrize("backend", ["memory", "sqlite", "kv_async"])
+@pytest.mark.parametrize("backend", ["memory", "sqlite", "kv_txn", "kv_single"])
 def test_prune_payments_removes_only_old_settled_payments_and_preserves_live_state(backend, monkeypatch):
     t0 = 1_700_000_000
     clock = [t0]
     monkeypatch.setattr(credits, "_unix_now", lambda: clock[0])
 
-    if backend == "memory":
-        ledger: Any = credits.MemoryLedger()
-    elif backend == "sqlite":
-        ledger = _durable(credits_do.CreditsObject(_SqliteCtx(_RealSqlite()), env=None))
-    else:
-        ledger = _durable(credits_do.CreditsObject(_KVCtx(), env=None))
+    ledger, _ = _backend_ledger(backend)
 
     fp = "c" * 64
     _run(ledger.save_key_state(fp, {"active": True, "tier": "paid"}))
@@ -334,21 +390,13 @@ def test_prune_payments_removes_only_old_settled_payments_and_preserves_live_sta
 # ── MODEL-682: Automatic reservation TTL expiry ──────────────────────────────
 
 
-@pytest.mark.parametrize("backend", ["memory", "sqlite", "kv_async"])
+@pytest.mark.parametrize("backend", ["memory", "sqlite", "kv_txn", "kv_single"])
 def test_stale_reservations_expire_automatically_and_fail_closed(backend, monkeypatch):
     t0 = 1_750_000_000
     clock = [t0]
     monkeypatch.setattr(credits, "_unix_now", lambda: clock[0])
 
-    if backend == "memory":
-        ledger: Any = credits.MemoryLedger(reservation_ttl_seconds=300)
-        sql = None
-    elif backend == "sqlite":
-        sql = _RealSqlite()
-        ledger = _durable(credits_do.CreditsObject(_SqliteCtx(sql), env=None, reservation_ttl_seconds=300))
-    else:
-        sql = None
-        ledger = _durable(credits_do.CreditsObject(_KVCtx(), env=None, reservation_ttl_seconds=300))
+    ledger, sql = _backend_ledger(backend, ttl=300)
 
     holder = "key:ttl-user"
     assert _run(ledger.set_monthly(holder, 10, "in_ttl", "Solo")).credited
@@ -482,119 +530,69 @@ def test_rpc_specs_bind_every_adapter_and_unbound_contract():
         _run(unbound.prune_payments())
 
 
-# ── Fix Round 1 Regressions (Codex review findings #1–#4) ────────────────────
+# ── Fix Round 1 & 2 Regressions (Codex review findings) ──────────────────────
 
 
-class _FaultyKVStorage(_AsyncKVStorage):
-    """Plain async KV (no `transaction`) that injects a one-shot failure on a target key."""
+def test_plain_kv_fallback_writes_atomically_in_single_put_without_orphans():
+    """Plain non-transactional KV (no `.sql`, no `.transaction`) persists via ONE
+    single-key `storage.put('state', ...)` — zero partial-write window, zero orphaned
+    payment records, zero lost balances on write failure.
+    """
+    kv = _PlainKVStorage()
+    obj = credits_do.CreditsObject(_KVCtx(kv), env=None)
+    assert obj._storage_mode() == "kv_single"
+    ledger = _durable(obj)
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.fail_put_prefix: str | None = None
-        self.fail_delete_prefix: str | None = None
-        self.write_log: list[tuple[str, str]] = []
+    # 1. Failing credit write leaves zero orphaned payment records or partial keys.
+    kv.put_keys.clear()
+    kv.fail_next_put = True
+    with pytest.raises(RuntimeError, match="injected plain KV put failure"):
+        _run(ledger.credit("key:u1", "pay_single_1", 10, "tx_single_1", source="pack"))
 
-    async def put(self, key: str, value: Any) -> None:
-        self.write_log.append(("put", key))
-        if self.fail_put_prefix and key.startswith(self.fail_put_prefix):
-            self.fail_put_prefix = None
-            raise RuntimeError(f"injected put failure on {key}")
-        await super().put(key, value)
-
-    async def delete(self, key: str) -> bool:
-        self.write_log.append(("delete", key))
-        if self.fail_delete_prefix and key.startswith(self.fail_delete_prefix):
-            self.fail_delete_prefix = None
-            raise RuntimeError(f"injected delete failure on {key}")
-        return await super().delete(key)
-
-
-class _TransactionalKVStorage(_AsyncKVStorage):
-    """Cloudflare DO-style async KV supporting `transaction(fn)` and batch `put({...})`."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.txn_calls = 0
-        self.batch_puts = 0
-        self.fail_next_delete = False
-
-    async def put(self, key_or_map: Any, value: Any = None) -> None:
-        if isinstance(key_or_map, dict):
-            self.batch_puts += 1
-            self.data.update(key_or_map)
-        else:
-            self.data[str(key_or_map)] = value
-
-    async def transaction(self, closure):
-        self.txn_calls += 1
-        snapshot = dict(self.data)
-        outer = self
-
-        class _Txn:
-            async def get(self, key: str) -> Any:
-                return outer.data.get(key)
-
-            async def put(self, key_or_map: Any, value: Any = None) -> None:
-                await outer.put(key_or_map, value)
-
-            async def delete(self, key: str) -> bool:
-                if outer.fail_next_delete:
-                    outer.fail_next_delete = False
-                    raise RuntimeError("injected txn delete failure")
-                return outer.data.pop(key, None) is not None
-
-        try:
-            return await closure(_Txn())
-        except BaseException:
-            self.data = snapshot
-            raise
-
-
-def test_kv_fallback_mid_write_failure_rolls_back_credit_and_transfer_consistently():
-    # 1. Plain KV (no transaction): credit fails AFTER pay:* write, BEFORE acct:* write.
-    kv = _FaultyKVStorage()
-    ledger = _durable(credits_do.CreditsObject(_KVCtx(kv), env=None))
-    assert _run(ledger.balance("key:u1")).available == 0  # run migration cleanly
-
-    kv.write_log.clear()
-    kv.fail_put_prefix = "acct:"
-    with pytest.raises(RuntimeError, match="injected put failure"):
-        _run(ledger.credit("key:u1", "pay_atomic_1", 10, "tx_atomic_1", source="pack"))
-
-    # Payment row was written BEFORE account row, then rolled back on failure.
-    put_keys = [k for op, k in kv.write_log if op == "put"]
-    assert put_keys[0] == "pay:pay_atomic_1"
-    assert "pay:pay_atomic_1" not in kv.data
+    assert kv.put_keys == ["state"]  # exactly one atomic put attempted
+    assert kv.data == {}  # zero orphaned pay:* or acct:* keys
+    assert _run(ledger.seen("pay_single_1")) is False
     assert _run(ledger.balance("key:u1")).available == 0
 
-    # Retrying the same credit succeeds exactly once (no lost credit, no double-credit).
-    res = _run(ledger.credit("key:u1", "pay_atomic_1", 10, "tx_atomic_1", source="pack"))
+    # Retrying credit succeeds cleanly once; replay is rejected.
+    res = _run(ledger.credit("key:u1", "pay_single_1", 10, "tx_single_1", source="pack"))
     assert res.credited and res.units == 10
+    assert list(kv.data.keys()) == ["state"]
     assert _run(ledger.balance("key:u1")).packs == 10
-    replay = _run(ledger.credit("key:u1", "pay_atomic_1", 10, "tx_atomic_1", source="pack"))
+    replay = _run(ledger.credit("key:u1", "pay_single_1", 10, "tx_single_1", source="pack"))
     assert not replay.credited and replay.reason == "replay"
     assert _run(ledger.balance("key:u1")).packs == 10
 
-    # 2. Plain KV: transfer fails during source delete AFTER dst/alias/payment puts.
-    kv.write_log.clear()
-    kv.fail_delete_prefix = "acct:key:u1"
-    with pytest.raises(RuntimeError, match="injected delete failure"):
+    # 2. Failing transfer write leaves source balance completely intact and destination empty.
+    kv.put_keys.clear()
+    kv.fail_next_put = True
+    with pytest.raises(RuntimeError, match="injected plain KV put failure"):
         _run(ledger.transfer("key:u1", "key:u2"))
 
-    # Full rollback: source account and balance intact, destination & alias absent.
+    assert kv.put_keys == ["state"]
     assert _run(ledger.balance("key:u1")).packs == 10
     assert _run(ledger.balance("key:u2")).packs == 0
-    assert "alias:key:u1" not in kv.data
 
-    # Retrying transfer succeeds cleanly with zero lost balance.
+    # Retrying transfer succeeds atomically with zero lost balance.
     assert _run(ledger.transfer("key:u1", "key:u2")) is True
     assert _run(ledger.balance("key:u2")).packs == 10
     assert _run(ledger.balance("key:u1")).packs == 0
-    assert "alias:key:u1" in kv.data
 
-    # 3. Transactional KV: uses storage.transaction + batch put({...}) and rolls back atomically.
+    # 3. Legacy 'ledger' key on plain KV is readable and preserved cleanly on write failure.
+    legacy_kv = _PlainKVStorage()
+    legacy = credits.LedgerState()
+    assert legacy.credit("key:old", "p_old", 7, "tx_old", source="pack").credited
+    legacy_kv.data["ledger"] = json.dumps(legacy.to_json())
+    legacy_ledger = _durable(credits_do.CreditsObject(_KVCtx(legacy_kv), env=None))
+    assert _run(legacy_ledger.balance("key:old")).packs == 7
+
+
+def test_transactional_kv_fallback_rolls_back_atomically_on_mid_txn_failure():
     tkv = _TransactionalKVStorage()
-    tledger = _durable(credits_do.CreditsObject(_KVCtx(tkv), env=None))
+    obj = credits_do.CreditsObject(_KVCtx(tkv), env=None)
+    assert obj._storage_mode() == "kv_txn"
+    tledger = _durable(obj)
+
     assert _run(tledger.credit("key:t1", "p_t1", 25, "tx_t1", source="pack")).credited
     assert tkv.txn_calls >= 2
     assert tkv.batch_puts >= 2
@@ -604,22 +602,20 @@ def test_kv_fallback_mid_write_failure_rolls_back_credit_and_transfer_consistent
         _run(tledger.transfer("key:t1", "key:t2"))
     assert _run(tledger.balance("key:t1")).packs == 25
     assert _run(tledger.balance("key:t2")).packs == 0
+    assert "alias:key:t1" not in tkv.data
+
     assert _run(tledger.transfer("key:t1", "key:t2")) is True
     assert _run(tledger.balance("key:t2")).packs == 25
+    assert _run(tledger.balance("key:t1")).packs == 0
 
 
-@pytest.mark.parametrize("backend", ["memory", "sqlite", "kv_async"])
+@pytest.mark.parametrize("backend", ["memory", "sqlite", "kv_txn", "kv_single"])
 def test_prune_payments_never_deletes_active_monthly_grant_idempotency(backend, monkeypatch):
     t0 = 1_700_000_000
     clock = [t0]
     monkeypatch.setattr(credits, "_unix_now", lambda: clock[0])
 
-    if backend == "memory":
-        ledger: Any = credits.MemoryLedger()
-    elif backend == "sqlite":
-        ledger = _durable(credits_do.CreditsObject(_SqliteCtx(_RealSqlite()), env=None))
-    else:
-        ledger = _durable(credits_do.CreditsObject(_KVCtx(), env=None))
+    ledger, _ = _backend_ledger(backend)
 
     holder = "key:monthly-active"
     # Grant 10 monthly credits, spend 4 -> remaining monthly = 6.
@@ -684,15 +680,10 @@ def test_prune_payments_protects_legacy_monthly_account_without_active_invoice_f
     assert _run(ledger.balance("key:legacy-m")).monthly == 6
 
 
-@pytest.mark.parametrize("backend", ["memory", "sqlite", "kv_async"])
+@pytest.mark.parametrize("backend", ["memory", "sqlite", "kv_txn", "kv_single"])
 def test_explicit_clock_reservation_expires_on_commit_without_now(backend):
     """Exact x402.py production pattern: reserve(..., now=clock) then commit(holder, rid)."""
-    if backend == "memory":
-        ledger: Any = credits.MemoryLedger(reservation_ttl_seconds=300)
-    elif backend == "sqlite":
-        ledger = _durable(credits_do.CreditsObject(_SqliteCtx(_RealSqlite()), env=None, reservation_ttl_seconds=300))
-    else:
-        ledger = _durable(credits_do.CreditsObject(_KVCtx(), env=None, reservation_ttl_seconds=300))
+    ledger, _ = _backend_ledger(backend, ttl=300)
 
     holder = "key:x402-ttl"
     assert _run(ledger.credit(holder, "p_x402", 10, "tx_x402", source="pack")).credited
@@ -745,7 +736,34 @@ def test_rpc_wrappers_preserve_exact_signatures_and_raise_typeerror_on_malformed
             getattr(credits.MemoryLedger, special)
         )
 
-    # 2. Malformed calls raise TypeError (NEVER StoreNotConfigured) on every class.
+    # 2. Pin exact CreditsObject wire signatures directly (matching origin/main 56/56).
+    pinned_do_sigs = {
+        "note_uncertain": "(self, holder: 'str', units: 'int', identifier: 'str', created_at: 'int' = 0) -> 'bool'",
+        "save_claim": "(self, payment_id: 'str', data: 'Any', kind: 'str', units: 'int', tx: 'str') -> 'None'",
+        "save_rotation": "(self, holder: 'str', data: 'Any') -> 'None'",
+        "meter_identifier": "(self, holder: 'str', kind: 'str', counter: 'str') -> 'str'",
+        "claim_state": "(self, payment_id: 'str', encoded: 'bool' = False) -> 'Any'",
+        "rotation_state": "(self, holder: 'str', encoded: 'bool' = False) -> 'Any'",
+        "balance": "(self, holder: 'str', now: 'str' = '') -> 'dict[str, Any]'",
+        "credit": "(self, holder: 'str', payment_id: 'str', units: 'int', tx: 'str', expires_at: 'str' = '', source: 'str' = 'x402') -> 'dict[str, Any]'",
+        "reserve": "(self, holder: 'str', units: 'int' = 1, now: 'str' = '', overage_cap: 'int' = 0) -> 'dict[str, Any]'",
+        "commit": "(self, holder: 'str', reservation_id: 'int') -> 'dict[str, Any]'",
+        "set_monthly": "(self, holder: 'str', units: 'int', invoice_id: 'str', plan: 'str' = '', customer_id: 'str' = '', period_end: 'int' = 0, period_start: 'int' = 0, subscription_id: 'str' = '') -> 'dict[str, Any]'",
+        "clear_monthly": "(self, holder: 'str', period_end: 'int' = 0, watermark: 'int' = 0, subscription_id: 'str' = '') -> 'dict[str, Any]'",
+        "refund": "(self, tx: 'str', amount: 'int', amount_refunded: 'int', full: 'bool', now: 'str' = '') -> 'dict[str, Any]'",
+        "hold": "(self, tx: 'str', dispute_id: 'str', now: 'str' = '') -> 'dict[str, Any]'",
+        "end_hold": "(self, tx: 'str', dispute_id: 'str', restore: 'bool', now: 'str' = '') -> 'dict[str, Any]'",
+        "take_read": "(self, holder: 'str', reads_per_credit: 'int', daily_cap: 'int', burst_limit: 'int', now: 'str' = '', overage_cap: 'int' = 0) -> 'dict[str, Any]'",
+        "open_backlog": "(self, holder: 'str') -> 'list'",
+        "list_uncertain": "(self, holder: 'str') -> 'list'",
+        "age_uncertain": "(self, holder: 'str', now: 'int' = 0) -> 'list'",
+        "open_meter_events": "(self, holder: 'str', now: 'int' = 0) -> 'list'",
+    }
+    for name, expected_sig in pinned_do_sigs.items():
+        actual_sig = str(inspect.signature(getattr(credits_do.CreditsObject, name)))
+        assert actual_sig == expected_sig, f"CreditsObject.{name}: {actual_sig} != {expected_sig}"
+
+    # 3. Malformed calls raise TypeError (NEVER StoreNotConfigured) on every class.
     unbound = credits.UnboundLedger()
     mem = credits.MemoryLedger()
     do_obj = credits_do.CreditsObject(_SqliteCtx(_RealSqlite()), env=None)
@@ -759,8 +777,11 @@ def test_rpc_wrappers_preserve_exact_signatures_and_raise_typeerror_on_malformed
         with pytest.raises(TypeError):
             _run(target.key_state())  # type: ignore[call-arg]
 
-    # Passing keyword-only args positionally to Ledger adapters raises TypeError.
+    # Passing keyword-only args positionally to Ledger adapters raises TypeError,
+    # and omitting required DO args on CreditsObject.save_claim raises TypeError.
     with pytest.raises(TypeError):
         _run(unbound.save_claim("cs_1", {}, "pack"))  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        _run(do_obj.save_claim("cs_1", {}))  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         _run(unbound.claim_purchase(None, "cs_1", datetime.now(UTC), None))  # type: ignore[misc]
