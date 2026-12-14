@@ -1167,6 +1167,7 @@ def _signals_route(signals_service, kv):
         SIGNALS_HMAC_SECRET_VAR="SIGNALS_HMAC_SECRET",
         SIGNALS_READ_KEY_VAR="SIGNALS_READ_KEY",
         _access_store=lambda _env: kv,
+        _signals_store=lambda _env: kv,
         _json_response=lambda status, body: (status, body),
     )
 

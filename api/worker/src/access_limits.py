@@ -138,16 +138,49 @@ async def _read(kv: Any, name: str) -> int:
 
 
 async def consume(kv: Any, identifier: str, limits: TierLimits,
-                  now: datetime) -> MeterOutcome:
+                  now: datetime, *, limiter: Any = None) -> MeterOutcome:
     """Meter one live call for `identifier` (a key fingerprint, not a key).
 
     Reads both windows, refuses if either is spent, and otherwise records the
     call in both. The daily window is reported first when both are spent: it is
     the longer wait and the more useful thing to be told.
+
+    When `limiter` is provided (the `CREDITS` Durable Object ledger), the
+    check-and-increment runs atomically in a single DO turn; otherwise falls
+    back to Workers KV.
     """
     moment = _utc(now)
     day_bucket, day_reset = day_window(moment)
     minute_bucket, minute_reset = minute_window(moment)
+
+    if limiter is not None:
+        outcome = await limiter.consume_rate_limit(
+            identifier,
+            day_bucket,
+            minute_bucket,
+            limits.daily_limit,
+            limits.burst_limit,
+            _iso(moment),
+        )
+        day = WindowState(
+            scope=DAY, bucket=day_bucket, limit=limits.daily_limit,
+            used=int(outcome["day_used"]),
+            resets_at=day_reset, window="1 day, fixed, resetting at 00:00:00 UTC",
+            window_seconds=DAY_SECONDS,
+        )
+        minute = WindowState(
+            scope=MINUTE, bucket=minute_bucket, limit=limits.burst_limit,
+            used=int(outcome["minute_used"]),
+            resets_at=minute_reset, window="1 minute, fixed, resetting on the UTC minute",
+            window_seconds=MINUTE_SECONDS,
+        )
+        if not outcome["allowed"]:
+            scope = outcome.get("refused_scope")
+            refused = day if scope == DAY else (
+                minute if scope == MINUTE else next((w for w in (day, minute) if w.exceeded), day)
+            )
+            return MeterOutcome(allowed=False, windows=(day, minute), refused_by=refused)
+        return MeterOutcome(allowed=True, windows=(day, minute))
 
     day_name = counter_name(identifier, DAY, day_bucket)
     minute_name = counter_name(identifier, MINUTE, minute_bucket)

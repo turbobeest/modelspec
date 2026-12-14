@@ -193,6 +193,7 @@ async def serve(
     skip_limits: Callable[[KeyRecord, TierLimits], Awaitable[bool]] | None = None,
     require_live_data: bool = False,
     authority: Any = None,
+    rate_limiter: Any = None,
 ) -> Outcome:
     """Classify, meter, answer. The only entry point this package offers.
 
@@ -293,7 +294,8 @@ async def serve(
         if limits_for is not None:
             meter_tier = await limits_for(record, tier)
         note("limits.consume", key_id=record.key_id, tier=meter_tier.name)
-        meter = await limits.consume(kv, record.key_id, meter_tier, moment)
+        meter = await limits.consume(
+            kv, record.key_id, meter_tier, moment, limiter=rate_limiter)
     headers = {"x-modelspec-tier": tier.name, "x-modelspec-key-id": record.key_id,
                **_rate_limit_headers(meter, moment)}
     if not meter.allowed:
@@ -328,6 +330,7 @@ async def gate(
     skip_limits: Callable[[KeyRecord, TierLimits], Awaitable[bool]] | None = None,
     require_live_data: bool = False,
     authority: Any = None,
+    rate_limiter: Any = None,
 ) -> Outcome:
     """The Worker's one call into this package: `serve`, behind the switch.
 
@@ -364,7 +367,8 @@ async def gate(
         try:
             policy = load_policy()
             tier = policy.tier(anonymous_tier)
-            meter = await limits.consume(kv, anonymous_id, tier, moment)
+            meter = await limits.consume(
+                kv, anonymous_id, tier, moment, limiter=rate_limiter)
         except PolicyError as exc:
             status, body = refusal(
                 ACCESS_NOT_CONFIGURED,
@@ -417,7 +421,7 @@ async def gate(
                            sandbox=sandbox, envelope=shell, now=now, log=log,
                            limits_for=limits_for, skip_limits=skip_limits,
                            require_live_data=require_live_data,
-                           authority=authority)
+                           authority=authority, rate_limiter=rate_limiter)
     except StoreNotConfigured as exc:
         status, body = refusal(
             STORE_NOT_CONFIGURED,

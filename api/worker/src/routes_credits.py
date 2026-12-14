@@ -159,7 +159,8 @@ async def serve_catalog_as_free(worker, entry_mod, outcome, cors, policy):
         return None
     now = datetime.now(UTC)
     meter = await access_limits.consume(
-        entry_mod._access_store(worker.env), getattr(outcome, "key_id", None) or "", free, now)
+        entry_mod._access_store(worker.env), getattr(outcome, "key_id", None) or "", free, now,
+        limiter=entry_mod._rate_limiter(worker.env))
     if meter.allowed:
         return None
     record = access_keys.KeyRecord(

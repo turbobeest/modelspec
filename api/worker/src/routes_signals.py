@@ -46,7 +46,7 @@ async def handle_signals(worker, entry_mod, request, path: str, method: str, ser
                 signature=signature,
                 secret=str(getattr(worker.env, entry_mod.SIGNALS_HMAC_SECRET_VAR, "") or "").encode(),
                 enabled=True,
-                kv=entry_mod._access_store(worker.env),
+                kv=entry_mod._signals_store(worker.env),
             )
     elif path == "/v1/signals/discovered":
         if method != "POST":
@@ -63,7 +63,7 @@ async def handle_signals(worker, entry_mod, request, path: str, method: str, ser
                 raw=None if text is None else text.encode("utf-8"),
                 authorization=authorization,
                 read_key=read_key,
-                kv=entry_mod._access_store(worker.env),
+                kv=entry_mod._signals_store(worker.env),
             )
     elif path == "/v1/signals/pending":
         if method != "GET":
@@ -71,7 +71,7 @@ async def handle_signals(worker, entry_mod, request, path: str, method: str, ser
         outcome = await signals_service.pending(
             authorization=request.headers.get("authorization"),
             read_key=str(getattr(worker.env, entry_mod.SIGNALS_READ_KEY_VAR, "") or "") or None,
-            kv=entry_mod._access_store(worker.env),
+            kv=entry_mod._signals_store(worker.env),
             today=datetime.now(UTC).date(),
         )
     elif path == "/v1/signals/ack":
@@ -100,7 +100,7 @@ async def handle_signals(worker, entry_mod, request, path: str, method: str, ser
                 outcome = await signals_service.acknowledge(
                     authorization=authorization,
                     read_key=read_key,
-                    kv=entry_mod._access_store(worker.env),
+                    kv=entry_mod._signals_store(worker.env),
                     payload=payload,
                     today=datetime.now(UTC).date(),
                 )
