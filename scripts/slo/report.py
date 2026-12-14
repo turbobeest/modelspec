@@ -12,10 +12,13 @@ Targets and thresholds: ``scripts/slo/targets.yaml``. Prose:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import subprocess
+import urllib.error
+import urllib.request
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -1019,6 +1022,134 @@ def check_refresh_prs(prs: Mapping[str, Sequence[Mapping[str, Any]] | str],
     return Check(measured, tuple(findings), tuple(errors))
 
 
+# ── checks over the production determinations bundle ───────────────────────
+
+
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+HEALTH_USER_AGENT = "modelspec-coverage-slo"
+MAX_HEALTH_BYTES = 65536
+
+
+def _bounded(value: Any, *, limit: int = 40) -> Any:
+    """Keep structured finding values short and bounded."""
+    if isinstance(value, (bool, int, type(None))):
+        return value
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + "..."
+    return type(value).__name__
+
+
+def fetch_determinations_health(
+    health_url: str, *, timeout: float = 10.0,
+) -> dict[str, Any] | str:
+    """Read the public ``determinations`` block from ``/v1/health`` (MODEL-676).
+
+    Returns the parsed ``determinations`` mapping on HTTP 200 valid JSON, or a
+    concise bounded error string when the request fails, times out, returns
+    non-200, or lacks a JSON object ``determinations`` field. Raw response
+    bodies are never returned.
+    """
+    if not isinstance(health_url, str) or not health_url.startswith(("https://", "http://")):
+        return "unsupported health URL scheme"
+    request = urllib.request.Request(
+        health_url,
+        headers={"User-Agent": HEALTH_USER_AGENT, "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = getattr(response, "status", 200)
+            if status != 200:
+                return f"HTTP {status}"
+            raw = response.read(MAX_HEALTH_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        return f"HTTP {exc.code}"
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, TimeoutError):
+            return "request timed out"
+        if isinstance(reason, BaseException):
+            return f"request failed ({type(reason).__name__})"
+        return "request failed (URLError)"
+    except TimeoutError:
+        return "request timed out"
+    except (OSError, http.client.HTTPException) as exc:
+        return f"request failed ({type(exc).__name__})"
+    if len(raw) > MAX_HEALTH_BYTES:
+        return "health response exceeded size limit"
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return "invalid JSON in health response"
+    if not isinstance(payload, Mapping):
+        return "health response is not a JSON object"
+    determinations = payload.get("determinations")
+    if not isinstance(determinations, Mapping):
+        return "health response missing determinations object"
+    return dict(determinations)
+
+
+def check_determinations_freshness(
+    health: Mapping[str, Any] | str | None, today: date, max_age_days: int,
+) -> Check:
+    """Production policy determinations bundle is loaded and within ``max_age_days`` (MODEL-676)."""
+    if health is None:
+        return Check(errors=("determinations health was not fetched",))
+    if isinstance(health, str):
+        return Check(
+            errors=(f"determinations health could not be read: {health or 'not fetched'}",),
+        )
+    if not isinstance(health, Mapping):
+        return Check(errors=("determinations health payload is not a mapping",))
+
+    bound = health.get("bound")
+    loaded = health.get("loaded")
+    state = health.get("state")
+    if bound is not True or loaded is not True or state != "loaded":
+        return Check(
+            measured=1,
+            findings=(Finding(
+                "determinations",
+                f"determinations bundle is not loaded (state={_bounded(state)!r}, "
+                f"bound={_bounded(bound)!r}, loaded={_bounded(loaded)!r})",
+            ),),
+        )
+
+    raw_date = health.get("generated_on")
+    if not isinstance(raw_date, str) or not ISO_DATE.fullmatch(raw_date):
+        return Check(
+            measured=1,
+            findings=(Finding("determinations", "missing or invalid generated_on"),),
+        )
+    try:
+        generated_date = date.fromisoformat(raw_date)
+    except ValueError:
+        return Check(
+            measured=1,
+            findings=(Finding("determinations", "missing or invalid generated_on"),),
+        )
+
+    age_days = (today - generated_date).days
+    if age_days < -1:
+        return Check(
+            measured=1,
+            findings=(Finding(
+                "determinations",
+                f"generated_on {generated_date.isoformat()} is in the future "
+                f"({-age_days} days ahead of {today.isoformat()})",
+            ),),
+        )
+    if age_days > max_age_days:
+        return Check(
+            measured=1,
+            findings=(Finding(
+                "determinations",
+                f"generated_on {generated_date.isoformat()} is {age_days} days old "
+                f"(limit: {max_age_days} days)",
+            ),),
+        )
+    return Check(measured=1)
+
+
 # ── reading the inputs ─────────────────────────────────────────────────────
 
 
@@ -1126,6 +1257,7 @@ class Inputs:
     private_results: Mapping[str, str] = field(default_factory=dict)
     extra_findings: Mapping[str, Sequence[Finding]] = field(default_factory=dict)
     release_history: ReleaseHistory | None = None
+    determinations_health: Mapping[str, Any] | str | None = None
 
 
 def authored_facts(snapshot_inputs: Any) -> dict[str, list[str]]:
@@ -1160,7 +1292,8 @@ def read_workflow_health(root: Path, config: Config, *, gh: Gh = gh_cli,
 
 def read_repo(root: Path, as_of: date, *, gh: Gh = gh_cli,
               models_dev: tuple[dict | None, str | None] | None = None,
-              workflow_dirs: Mapping[str, Path] | None = None) -> Inputs:
+              workflow_dirs: Mapping[str, Path] | None = None,
+              determinations_health: Mapping[str, Any] | str | None = None) -> Inputs:
     """Build the premier audit from the checkout and read the network inputs."""
     from decision.excluded import excluded_sources
     from decision.snapshot import audit_build, collect_repo, default_registry, load_premier
@@ -1177,6 +1310,13 @@ def read_repo(root: Path, as_of: date, *, gh: Gh = gh_cli,
     direct = replace(config, workflow_repos=tuple(r for r in config.workflow_repos
                                                   if r.repo not in results))
     watched, watch_errors, runs = read_workflow_health(root, direct, gh=gh, dirs=workflow_dirs)
+    det_health = (
+        determinations_health
+        if determinations_health is not None
+        else fetch_determinations_health(
+            str(config.target("determinations-freshness").params["health_url"])
+        )
+    )
     return Inputs(
         audit=audit,
         premier=yaml.safe_load(premier_path.read_text(encoding="utf-8")),
@@ -1188,6 +1328,7 @@ def read_repo(root: Path, as_of: date, *, gh: Gh = gh_cli,
         watched=watched,
         watch_errors=watch_errors,
         private_results=results,
+        determinations_health=det_health,
     )
 
 
@@ -1246,6 +1387,9 @@ def measure(inputs: Inputs, config: Config, *, as_of: date, now: datetime,
         "refresh-pr-merged": check_refresh_prs(
             inputs.refresh_prs, t("refresh-pr-merged").params["branches"], now,
             float(t("refresh-pr-merged").params["max_open_days"])),
+        "determinations-freshness": check_determinations_freshness(
+            inputs.determinations_health, as_of,
+            int(t("determinations-freshness").params["max_age_days"])),
     }
     releases = release_report(
         inputs.release_history or ReleaseHistory(errors=("release history was not supplied",)),
