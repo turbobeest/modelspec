@@ -70,28 +70,7 @@ BASE_JURISDICTION = {
     "zai-org": "CN",
 }
 
-LABELS = {
-    "model.class": "model class",
-    "model.input_modalities": "input modalities",
-    "model.output_modalities": "output modalities",
-    "model.context_window": "context window",
-    "model.max_output_tokens": "max output tokens",
-    "model.weights_openness": "weights openness",
-    "licence.commercial_use": "commercial use",
-    "licence.user_cap": "monthly active user cap",
-    "licence.output_training": "output training",
-    "licence.fine_tuning": "licence fine tuning",
-    "origin.lab_jurisdiction": "lab jurisdiction",
-    "origin.base_lineage": "base lineage",
-    "origin.weights_hosting": "weights hosting",
-    "model.release_date": "model release date",
-    "model.lifecycle": "lifecycle",
-    "feature.tool_calling": "function calling",
-    "feature.structured_output": "structured outputs",
-    "feature.effort_controls": "reasoning effort",
-    "feature.batch": "batch",
-    "feature.streaming": "streaming",
-}
+from release_signals.admission import LABELS  # noqa: E402, F401
 
 
 def source_id(model_id: str) -> str:

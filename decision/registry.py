@@ -577,7 +577,7 @@ def _named_lists(repo_root: Path, raw: Mapping[str, list[dict]]) -> dict[str, Ca
         return frozenset((*PLAN_SURFACES, CODING_TOOL_OPEN, *(CODING_TOOL + h for h in harnesses)))
 
     def model_classes() -> frozenset[str]:
-        from api.classes import CLASS_BY_ID
+        from schema.classes import CLASS_BY_ID
         return frozenset(CLASS_BY_ID)
 
     def architecture_types() -> frozenset[str]:
@@ -826,7 +826,7 @@ def _not_applicable_to(err: _Errors, where: str, e: Mapping) -> dict[str, str]:
     if not isinstance(raw, dict) or not raw:
         err.add(where, "not_applicable_to must map a class id to a sentence")
         return {}
-    from api.classes import CLASS_BY_ID
+    from schema.classes import CLASS_BY_ID
     out: dict[str, str] = {}
     for class_id, sentence in raw.items():
         if class_id not in CLASS_BY_ID:

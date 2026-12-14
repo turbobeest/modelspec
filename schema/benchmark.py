@@ -189,7 +189,7 @@ class BenchmarkCard(BaseModel):
         if judged and self.judge_blind is None:
             raise ValueError("judged scoring must say judge_blind: blind, not_blind or not_stated")
         if self.scoring_source:
-            from decision.excluded import excluded_sources
+            from schema.excluded import excluded_sources
 
             if excluded_sources().url(self.scoring_source):
                 raise ValueError("scoring_source may not name an excluded source (S1)")

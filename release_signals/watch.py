@@ -453,7 +453,7 @@ def load_catalogue(root: Path = ROOT) -> Catalogue:
         )
     known = root / "scripts" / "models_dev_known_identities.yaml"
     if known.is_file():
-        from scripts.seed_models_dev import load_known_identities
+        from release_signals.identities import load_known_identities
 
         for listed, canonical in load_known_identities(known).items():
             listed_lab, _, listed_name = listed.partition("/")

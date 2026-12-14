@@ -113,6 +113,24 @@ def verify(
         typer.echo(f"  no claim filed for re-queued {v.ref_str(t)}")
 
 
+def _load_accuracy_harness():
+    """Load the repository-local accuracy harness without a static ``scripts`` import."""
+    import importlib.util
+    import sys
+
+    existing = sys.modules.get("scripts.accuracy")
+    if existing is not None:
+        return existing
+    path = v.REPO_ROOT / "scripts" / "accuracy.py"
+    spec = importlib.util.spec_from_file_location("scripts.accuracy", path)
+    if spec is None or spec.loader is None:
+        raise typer.BadParameter(f"accuracy harness not found at {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["scripts.accuracy"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def accuracy(
     profile: str = typer.Option("pr", "--profile", help="pr, data-pr, or nightly."),
     output_dir: Path = typer.Option(Path("accuracy-report"), "--output-dir"),
@@ -125,7 +143,7 @@ def accuracy(
     seed: str | None = typer.Option(None, "--seed"),
 ) -> None:
     """Run the decision-engine accuracy harness and print its Markdown report."""
-    from scripts import accuracy as harness
+    harness = _load_accuracy_harness()
 
     if profile not in harness.PROFILES:
         raise typer.BadParameter(

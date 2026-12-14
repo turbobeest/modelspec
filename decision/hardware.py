@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from pipeline.hardware import (
+from decision.hardware_math import (
     QUANT_BYTES, WORKING_ALLOWANCE, fitting_quants, predicted_decode_tps, weights_gb,
 )
 

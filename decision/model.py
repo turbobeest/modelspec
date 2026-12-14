@@ -706,7 +706,7 @@ class RenderedControl(Record):
     @field_validator("selector")
     @classmethod
     def css_selector(cls, value: str) -> str:
-        from decision.normalise import Locator
+        from decision.normalise_spec import Locator
 
         Locator("css", value)
         return value
@@ -786,7 +786,7 @@ class Source(Record):
 
     @model_validator(mode="after")
     def unique_regions(self) -> Self:
-        from decision.normalise import NORMALISERS, Locator
+        from decision.normalise_spec import NORMALISERS, Locator
 
         ids = [region.id for region in self.cited_regions]
         if len(ids) != len(set(ids)):

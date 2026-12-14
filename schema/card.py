@@ -58,7 +58,7 @@ from .enums import (
 )
 from .yaml_loader import load_yaml_unique
 
-from decision.fact_state import has_value
+from .fact_state import has_value
 
 
 # ═══════════════════════════════════════════════════════════════

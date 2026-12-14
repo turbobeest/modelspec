@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from decision.units import unit_id
+from schema.units import unit_id
 
 
 _BOUNDED_UNITS = {"percent", "fraction", "0-1 scale", "accuracy", "f1 x100"}

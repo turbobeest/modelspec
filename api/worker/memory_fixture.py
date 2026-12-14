@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from decision.model import fact_verification_value, value_hash  # noqa: E402
-from pipeline.data_source import DATA_PATHS  # noqa: E402
+from schema.data_source import DATA_PATHS  # noqa: E402
 
 RECIPE = Path(__file__).with_name("memory-fixture.json")
 

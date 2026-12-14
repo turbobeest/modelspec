@@ -142,8 +142,8 @@ def write_gone(tree: Path) -> None:
 
 def enabled() -> bool:
     """The operator-controlled serving switch, read at the build boundary."""
-    import os
-    return os.environ.get("DATA_SPLIT_ENABLED") == "true"
+    from schema.data_source import data_split_enabled
+    return data_split_enabled()
 
 
 def smoke(origin: str, fetch=None, *, require_gone: bool = False) -> list[str]:

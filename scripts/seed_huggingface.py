@@ -147,18 +147,7 @@ def fetch_hf_model_detail(model_id: str) -> dict | None:
 
 # ── Slugification ──────────────────────────────────────────────────
 
-def slugify(name: str) -> str:
-    """Turn a model name/id into a filesystem-safe slug."""
-    s = name.lower().strip()
-    # Take just the model part if it has org/ prefix
-    if "/" in s:
-        s = s.split("/", 1)[1]
-    s = s.replace(".", "-")
-    s = re.sub(r"[_/:\\]+", "-", s)
-    s = re.sub(r"[^a-z0-9-]+", "-", s)
-    s = re.sub(r"-+", "-", s)
-    s = s.strip("-")
-    return s
+from release_signals.identities import slugify  # noqa: E402, F401
 
 
 # ── Model Type Detection ──────────────────────────────────────────

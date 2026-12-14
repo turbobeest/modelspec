@@ -29,7 +29,7 @@ class Baseline(BaseModel):
             return self
         if not self.source.startswith(("http://", "https://")):
             raise ValueError("a stated baseline needs source, an http(s) URL")
-        from decision.excluded import excluded_sources
+        from schema.excluded import excluded_sources
 
         if excluded_sources().url(self.source):
             raise ValueError("baseline source may not name an excluded source (S1)")
