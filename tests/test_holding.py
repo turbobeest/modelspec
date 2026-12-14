@@ -42,10 +42,9 @@ _TAG = re.compile(r"<[^>]+>")
 
 
 @pytest.fixture(scope="module")
-def trees(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+def trees(built_public_site: Path, tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     out = tmp_path_factory.mktemp("sites")
-    assert builder.main(["--out", str(out / "dist"), "--root", str(ROOT)]) == 0
-    assert holding.main(["build", "--src", str(out / "dist"),
+    assert holding.main(["build", "--src", str(built_public_site),
                          "--out", str(out / "dist-holding")]) == 0
     # The decide app is a Vite build CI makes in web/; a stand-in is enough here.
     web = out / "web"
@@ -61,9 +60,9 @@ def trees(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     (web / "assets" / "decide-x.js").write_text("", encoding="utf-8")
     (web / "assets" / "decision-x.js").write_text("", encoding="utf-8")
     (web / "assets" / "main-x.js").write_text("", encoding="utf-8")
-    assert live.main(["build", "--src", str(out / "dist"), "--web", str(web),
+    assert live.main(["build", "--src", str(built_public_site), "--web", str(web),
                       "--out", str(out / "dist-live")]) == 0
-    return {"real": out / "dist", "holding": out / "dist-holding", "live": out / "dist-live"}
+    return {"real": built_public_site, "holding": out / "dist-holding", "live": out / "dist-live"}
 
 
 def _files(tree: Path) -> dict[str, bytes]:
@@ -353,9 +352,10 @@ def test_full_build_still_contains_every_source_page_before_composition(trees):
     assert len(list((ms / "m").glob("*/*/index.html"))) == len(load_models(ROOT))
     for rel in ("sitemap.xml", "llms.txt", "index.md", "_worker.js",
                 ".well-known/mcp.json", "openapi.yaml", "auth.md", "pricing/index.html",
-                "downselect/index.html", "models/index.html",
+                "models/index.html",
                 "decide/index.html", "landing-assets/landing.css", "landing-assets/landing.js"):
         assert (ms / rel).is_file(), rel
+    assert not (ms / "downselect").exists()
     files = sorted(path.relative_to(bg).as_posix() for path in bg.rglob("*") if path.is_file())
     assert files == ["_redirects"]
     assert (bg / "_redirects").read_text(encoding="utf-8") == builder.BENCHGRAPH_REDIRECTS

@@ -2,10 +2,56 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 
 import pytest
+
+
+def _tree_digest(root: Path) -> dict[str, str]:
+    """Content digest of every file under ``root`` for tamper detection."""
+    return {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.fixture(scope="session")
+def built_public_site(tmp_path_factory: pytest.TempPathFactory):
+    """Read-only full public site built once per pytest worker session (MODEL-691).
+
+    Tests that only inspect the standard public build share this tree instead of
+    re-running ``pipeline.build`` from scratch. Tests that mutate outputs or
+    exercise custom build flags must build into their own ``tmp_path``. Teardown
+    verifies the tree digest is unchanged so any accidental mutation fails loudly.
+    """
+    from pipeline import build as builder
+    from pipeline import social_cards
+    from tests.build_day import pinned_build_day
+
+    repo_root = Path(__file__).resolve().parents[1]
+    out = tmp_path_factory.mktemp("public-site")
+
+    def refuse_renderer(*args: object, **kwargs: object) -> None:
+        raise AssertionError("default public build must not launch the card renderer")
+
+    with pytest.MonkeyPatch.context() as patch, pinned_build_day():
+        for name in (
+            "DATA_SPLIT_ENABLED",
+            "MODELSPEC_DATA_DIR",
+            "MODELSPEC_REQUIRE_DATA_DIR",
+            "MODELSPEC_RENDER_SOCIAL_CARDS",
+            "BLOG_ENABLED",
+        ):
+            patch.delenv(name, raising=False)
+        patch.setattr(social_cards, "_render_jobs", refuse_renderer)
+        assert builder.main(["--out", str(out), "--root", str(repo_root)]) == 0
+
+    before = _tree_digest(out)
+    yield out
+    assert _tree_digest(out) == before, "a test mutated the shared built_public_site fixture"
 
 
 @pytest.fixture(autouse=True)

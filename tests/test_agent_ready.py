@@ -238,11 +238,8 @@ def test_worker_implements_the_accept_rule() -> None:
 # ── built trees ──────────────────────────────────────────────────────────────
 
 @pytest.fixture(scope="module")
-def dist(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    out = tmp_path_factory.mktemp("dist")
-    with pinned_build_day():  # lifecycle notices drop offerings by date (MODEL-634)
-        assert builder.main(["--out", str(out), "--root", str(ROOT)]) == 0
-    return out
+def dist(built_public_site: Path) -> Path:
+    return built_public_site
 
 
 def test_built_robots_on_modelspec(dist: Path) -> None:

@@ -945,6 +945,21 @@ def build_day(build: exporter.Build) -> date:
     return exporter.build_day(build)
 
 
+def _ship_social_cards(
+    ms: Path, public_root: Path, today: date, landing_data: Any,
+) -> tuple:
+    from pipeline import social_cards
+
+    template_previews = social_cards.build_template_previews(
+        public_root, use_case_image_date(public_root), withdrawn_on=today,
+    )
+    social_cards.write_template_previews(ms, template_previews)
+    if social_cards.render_enabled():
+        social_cards.render(ms, landing_data)
+        social_cards.render_template_cards(ms, template_previews)
+    return template_previews
+
+
 def build_site(args: argparse.Namespace, root: Path) -> int:
     out = Path(args.out).resolve()
     if out.exists():
@@ -1177,14 +1192,7 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
     ms_paths.extend(orchestrators.write(ms)["sitemap_paths"])
     from pipeline import about
     ms_paths.extend(about.write(ms, root)["sitemap_paths"])
-    from pipeline import social_cards
-    template_previews = social_cards.build_template_previews(
-        Path(args.root).resolve(), use_case_image_date(Path(args.root).resolve()),
-        withdrawn_on=today)
-    social_cards.write_template_previews(ms, template_previews)
-    if social_cards.render_enabled():
-        social_cards.render(ms, landing_data)
-        social_cards.render_template_cards(ms, template_previews)
+    _ship_social_cards(ms, Path(args.root).resolve(), today, landing_data)
     from pipeline.live import decide_capsule, details_capsule
     for path, capsule in (("/decide/", decide_capsule()), ("/decide/details/", details_capsule())):
         page = ms / path.lstrip("/") / "index.html"

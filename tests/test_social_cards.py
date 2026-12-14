@@ -19,6 +19,15 @@ import pytest
 from pipeline import brand, landing, social_cards
 
 ROOT = Path(__file__).resolve().parents[1]
+_ORIG_BUILD_TEMPLATE_PREVIEWS = social_cards.build_template_previews
+_CACHED_FROZEN_PREVIEWS: tuple[social_cards.TemplatePreview, ...] | None = None
+
+
+def _frozen_template_previews() -> tuple[social_cards.TemplatePreview, ...]:
+    global _CACHED_FROZEN_PREVIEWS
+    if _CACHED_FROZEN_PREVIEWS is None:
+        _CACHED_FROZEN_PREVIEWS = _ORIG_BUILD_TEMPLATE_PREVIEWS(ROOT, date.today())
+    return _CACHED_FROZEN_PREVIEWS
 
 
 @pytest.fixture(scope="module")
@@ -315,26 +324,19 @@ def test_render_flag_is_explicit(
 
 
 def test_build_without_the_flag_needs_no_npm_or_chromium(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    built_public_site: Path,
 ) -> None:
-    from pipeline import build as builder
-
-    def refuse(*args: object, **kwargs: object) -> None:
-        raise AssertionError("the build launched the card renderer without the flag")
-
-    monkeypatch.delenv(social_cards.RENDER_ENV, raising=False)
-    monkeypatch.setattr(social_cards, "_render_jobs", refuse)
-    out = tmp_path / "dist"
-    assert builder.main(["--out", str(out), "--root", str(ROOT)]) == 0
-    assert not list((out / "modelspec").glob("og-card-*.png"))
+    # built_public_site runs pipeline.build with MODELSPEC_RENDER_SOCIAL_CARDS unset
+    # and social_cards._render_jobs patched to fail if invoked.
+    assert not list((built_public_site / "modelspec").glob("og-card-*.png"))
     for page, name in (("index.html", social_cards.LANDING_IMAGE),
                        ("pricing/index.html", social_cards.PRICING_IMAGE)):
-        html_text = (out / "modelspec" / page).read_text(encoding="utf-8")
+        html_text = (built_public_site / "modelspec" / page).read_text(encoding="utf-8")
         assert f'property="og:image" content="https://modelspec.dev/{name}"' in html_text
 
 
 def test_build_with_the_flag_renders_and_fails_hard(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, card_data: landing.LandingData,
 ) -> None:
     from pipeline import build as builder
 
@@ -342,9 +344,10 @@ def test_build_with_the_flag_renders_and_fails_hard(
         raise RuntimeError("chromium is missing")
 
     monkeypatch.setenv(social_cards.RENDER_ENV, "1")
+    monkeypatch.setattr(social_cards, "build_template_previews", lambda *args, **kwargs: ())
     monkeypatch.setattr(social_cards, "render", broken)
     with pytest.raises(RuntimeError, match="chromium is missing"):
-        builder.main(["--out", str(tmp_path / "dist"), "--root", str(ROOT)])
+        builder._ship_social_cards(tmp_path / "modelspec", ROOT, date.today(), card_data)
 
 
 def test_ci_installs_chromium_on_the_shard_that_renders_cards() -> None:
@@ -353,20 +356,26 @@ def test_ci_installs_chromium_on_the_shard_that_renders_cards() -> None:
 
 
 def test_build_emits_every_template_preview_and_card(
+    built_public_site: Path, card_data: landing.LandingData,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from decision.templates import load_templates
     from pipeline import build as builder
 
+    built_tree = built_public_site / "modelspec"
+    render_tree = tmp_path / "modelspec"
+    render_tree.mkdir(parents=True)
+    previews = _frozen_template_previews()
     monkeypatch.setenv(social_cards.RENDER_ENV, "1")
-    out = tmp_path / "dist"
-    assert builder.main(["--out", str(out), "--root", str(ROOT)]) == 0
-    tree = out / "modelspec"
+    monkeypatch.setattr(social_cards, "build_template_previews", lambda *args, **kwargs: previews)
+    monkeypatch.setattr(social_cards, "render", lambda *args, **kwargs: ())
+    builder._ship_social_cards(render_tree, ROOT, date.today(), card_data)
+
     templates = load_templates()
     assert templates
     for template in templates:
         template_id = template["id"]
-        page = tree / "decide" / "templates" / template_id / "index.html"
+        page = built_tree / "decide" / "templates" / template_id / "index.html"
         assert page.is_file(), f"missing public preview for {template_id}"
         source = page.read_text(encoding="utf-8")
         image = f"og-card-template-{template_id}.png"
@@ -377,7 +386,7 @@ def test_build_emits_every_template_preview_and_card(
         assert html.escape(template["name"]) in source
         assert html.escape(template["tradeoff"]) in source
         assert f'href="/decide/details/?template={template_id}"' in source
-        assert _png_size(tree / image) == (1200, 630)
+        assert _png_size(render_tree / image) == (1200, 630)
 
 
 def test_template_card_and_page_preserve_large_ties_and_escape_public_copy() -> None:
@@ -435,7 +444,10 @@ def test_every_frozen_template_card_has_clean_chromium_layout(
         return run(command, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", count_renderer_runs)
-    previews = social_cards.build_template_previews(ROOT, date.today())
+    if social_cards.build_template_previews is _ORIG_BUILD_TEMPLATE_PREVIEWS:
+        previews = _frozen_template_previews()
+    else:
+        previews = social_cards.build_template_previews(ROOT, date.today())
     assert previews
     jobs = []
     for preview in previews:

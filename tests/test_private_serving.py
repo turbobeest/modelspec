@@ -70,11 +70,26 @@ def private(tmp_path_factory):
     return tree
 
 
-def test_private_model_is_absent_from_every_public_file(private, tmp_path, monkeypatch):
+@pytest.fixture(scope="module")
+def enabled_public_site(private, tmp_path_factory):
+    """Public site built once with DATA_SPLIT_ENABLED=true against the private checkout."""
+    from tests.build_day import pinned_build_day
+
+    out = tmp_path_factory.mktemp("private-public-site")
+    with pytest.MonkeyPatch.context() as patch, pinned_build_day():
+        patch.setenv("DATA_SPLIT_ENABLED", "true")
+        patch.setenv("MODELSPEC_REQUIRE_DATA_DIR", "1")
+        patch.setenv("MODELSPEC_ALLOW_MODALITY_CONTRADICTIONS", "1")
+        assert build.main(["--out", str(out), "--data-dir", str(private)]) == 0
+    return out
+
+
+def test_private_model_is_absent_from_every_public_file(
+    enabled_public_site, tmp_path, monkeypatch,
+):
     monkeypatch.setenv("DATA_SPLIT_ENABLED", "true")
     monkeypatch.setenv("MODELSPEC_REQUIRE_DATA_DIR", "1")
-    out = tmp_path / "public"
-    assert build.main(["--out", str(out), "--data-dir", str(private)]) == 0
+    out = enabled_public_site
     # Full, holding and live compositions all receive only the frozen image.
     holding.build(out, tmp_path / "holding")
     web = tmp_path / "web"
@@ -319,17 +334,11 @@ def test_vocabulary_cap_uses_persistent_visitor_identity(monkeypatch):
         context.close()
 
 
-def test_policy_bytes_and_neutrality_survive_enabled_build(tmp_path, monkeypatch):
-    from pipeline import export
-    from pipeline.load import load_catalogue
+def test_policy_bytes_and_neutrality_survive_enabled_build(
+    built_public_site, enabled_public_site,
+):
     from api.ranking.engine import neutrality_commitment
-    identity = export.make_build(load_catalogue(ROOT), ROOT)
-    monkeypatch.setattr(build.exporter, "make_build", lambda *_: identity)
-    off, on = tmp_path / "off", tmp_path / "on"
-    monkeypatch.setenv("DATA_SPLIT_ENABLED", "false")
-    assert build.main(["--out", str(off)]) == 0
-    monkeypatch.setenv("DATA_SPLIT_ENABLED", "true")
-    assert build.main(["--out", str(on)]) == 0
+    off, on = built_public_site, enabled_public_site
     for route in ("api/rank/profiles.json", "api/rank/class-fit.json"):
         assert (off / "modelspec" / route).read_bytes() == (on / "modelspec" / route).read_bytes()
     before = (off / "modelspec/method/index.html").read_text()
