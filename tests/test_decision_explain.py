@@ -369,8 +369,8 @@ def test_none_bypasses_explanation_without_changing_decision(index, monkeypatch)
 def test_cli_writes_full_html_from_local_snapshot(index, tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
-    from cli.modelspec import decide_cmd
-    from cli.modelspec.legacy import app
+    from ops_cli import decide_cmd
+    from ops_cli.legacy import app
 
     monkeypatch.setattr(decide_cmd, "_facet_lookup", lambda: facets)
     spec_path = tmp_path / "spec.yaml"

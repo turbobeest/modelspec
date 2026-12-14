@@ -194,8 +194,8 @@ rule exists to prevent. They are not a licence to skip this one.
 | `web3d/downselect.v2.html` (the wizard) | `preferred.indexOf(c.model_type)` | **handles it** — same 0-bonus path as the Python scorer, which is why the two must stay the same code shape |
 | `web/src/types/graph.ts` | `model_type?: string` | **handles it** — typed as `string`, not a union |
 | `cli/modelspec/cli.py` | `--type` filter, graph queries, `no model_type set` lint | **handles it** — string comparison |
-| `cli/modelspec/offline.py`, `api/worker/src/rank_service.py` | read `model_type` out of `candidates.json` into `Candidate` | **handles it** — passed through to the scorer, never enumerated |
-| `cli/modelspec/snapshot.py` | refuses a snapshot whose export **major** differs | **must change** — `2.0` → `3.0`; this is the mechanism that makes the bump safe |
+| `ops_cli/offline.py`, `api/worker/src/rank_service.py` | read `model_type` out of `candidates.json` into `Candidate` | **handles it** — passed through to the scorer, never enumerated |
+| `ops_cli/snapshot.py` | refuses a snapshot whose export **major** differs | **must change** — `2.0` → `3.0`; this is the mechanism that makes the bump safe |
 | `.github/scripts/check_rank_response.py`, `check_policy_response.py` | assert the live endpoint's `export_schema_version` | **must change** — they pin `"2.0"` literally |
 
 Nothing in the repository enumerates `ModelType` exhaustively at runtime — no
@@ -210,14 +210,14 @@ constants and the intentional semantics, not a long tail of `KeyError`s.
 | Constant | Now | After | Why |
 | --- | --- | --- | --- |
 | `pipeline/export.py::EXPORT_SCHEMA_VERSION` | `"2.0"` | **`"3.0"`** | `model_type`'s published range widens |
-| `cli/modelspec/snapshot.py::EXPORT_SCHEMA_VERSION` | `"2.0"` | **`"3.0"`** | must equal the producer; `tests/test_export.py` holds them equal |
+| `ops_cli/snapshot.py::EXPORT_SCHEMA_VERSION` | `"2.0"` | **`"3.0"`** | must equal the producer; `tests/test_export.py` holds them equal |
 | `.github/scripts/check_*_response.py::EXPORT_SCHEMA_VERSION` | `"2.0"` | **`"3.0"`** | the live smoke checks assert the deployed tree's version |
-| `cli.modelspec.offline.SCHEMA_VERSION` (the CLI `--json` envelope) | `"1.0"` | **`"1.0"` — unchanged** | verified by reading: neither `rank`'s result rows (`pipeline/ranking.py::_score`) nor `fit`'s rows carry `model_type`. No envelope field's range widens |
+| `ops_cli.offline.SCHEMA_VERSION` (the CLI `--json` envelope) | `"1.0"` | **`"1.0"` — unchanged** | verified by reading: neither `rank`'s result rows (`pipeline/ranking.py::_score`) nor `fit`'s rows carry `model_type`. No envelope field's range widens |
 | `rankings.json` `schema_version` | `"2.0"` | **`"2.0"` — unchanged** | the ranking report document is not the card tree |
 | `pipeline/policy_export.py::POLICY_EXPORT_SCHEMA_VERSION` | `"1.0"` | **`"1.0"` — unchanged** | the policy tree publishes no `model_type` |
 
 **What a pre-bump CLI does.** It refuses, cleanly, before reading a row.
-`cli/modelspec/snapshot.py::_require_compatible_export_schema` compares majors
+`ops_cli/snapshot.py::_require_compatible_export_schema` compares majors
 and raises `SnapshotInvalid`:
 
 > `export_schema_version 3.0 is incompatible with this CLI (expects 2.x)`

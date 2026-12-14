@@ -45,7 +45,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from api.ranking.engine import (  # noqa: E402
     MIN_BENCHMARK_COUNT, MIN_BENCHMARK_COVERAGE, USE_CASE_PROFILES, WIZARD_BENCHMARK_COVERAGE,
 )
-from cli.modelspec import snapshot  # noqa: E402
+from ops_cli import snapshot  # noqa: E402
 from pipeline import hardware as hardware_module  # noqa: E402
 from pipeline import ranking  # noqa: E402
 from pipeline.ranking import authoring_guides_from_cards  # noqa: E402
@@ -145,7 +145,7 @@ def cache(tmp_path_factory) -> Path:
 @functools.lru_cache(maxsize=1)
 def _modelspec_cli() -> list[str]:
     """Run the repository's retained offline implementation with this interpreter."""
-    return [sys.executable, "-m", "cli.modelspec.legacy"]
+    return [sys.executable, "-m", "ops_cli.legacy"]
 
 
 def _cli_rank(args: list[str], cache_dir: Path) -> dict[str, Any]:

@@ -1,6 +1,6 @@
 """ModelSpec CLI — explore, search, compare, and rank AI models.
 
-Repository-only entry point: ``python -m cli.modelspec.legacy``.
+Repository-only entry point: ``python -m ops_cli.legacy``.
 Excluded from the modelspec-dev distribution since MODEL-307.
 Graph commands use FalkorDB on localhost:6382.
 Community commands (gaps, research, contribute, validate) work offline from YAML files.
@@ -248,8 +248,8 @@ def _edge_props(edge) -> dict[str, Any]:
 # ───────────────────────────────────────────────────────────────
 
 # Resolve project root relative to this file:
-# cli/modelspec/cli.py -> project root is ../../..
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+# ops_cli/legacy.py -> project root is ../..
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _MODELS_DIR = _PROJECT_ROOT / "models"
 
 # Lazy import — schema.card lives at project root level

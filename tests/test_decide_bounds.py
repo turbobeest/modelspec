@@ -429,7 +429,7 @@ def test_a_deep_or_shared_spec_is_refused_quickly(name, build) -> None:
 def test_the_cli_refuses_a_deep_or_shared_spec_as_invalid_spec(tmp_path, name, text) -> None:
     from typer.testing import CliRunner
 
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
 
     del name
     spec = tmp_path / "spec.yaml"

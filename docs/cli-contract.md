@@ -17,7 +17,7 @@ Decisions require a ModelSpec API key. No data download and no local decision
 cache. The CLI does not include the engine, registry, model cards, or offline
 and snapshot commands. Repository tooling retains the
 [historical offline contract](history/offline-cli-contract.md), unchanged under
-its own versions, through `python -m cli.modelspec.legacy`.
+its own versions, through `python -m ops_cli.legacy`.
 
 ## Install and orient
 

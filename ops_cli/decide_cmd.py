@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 import typer
 
-from cli.modelspec.offline import SCHEMA_VERSION
+from .offline import SCHEMA_VERSION
 from decision import contract
 from decision.engine import decide as run_decision
 from decision.engine import validate as validate_decision

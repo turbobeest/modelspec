@@ -111,7 +111,7 @@ BROWSER = re.compile(r"\b(?:playwright|puppeteer|selenium|chromium|firefox|webki
 # rejected because it can point `core.hooksPath` at the data checkout;
 # `git config` may set only `user.name`, `user.email`, and the push
 # extraheader. `python -I -c` may not call exec, eval, importlib, runpy, or
-# subprocess. `python -I -m` may only load `scripts.*`, `cli.*`,
+# subprocess. `python -I -m` may only load `scripts.*`, `cli.*`, `ops_cli.*`,
 # `release_signals.*`, `pipeline.*`, or `pip`. Only the price workflow's render
 # job, with exactly contents: read, may install Chromium and its hashed Python
 # requirements. The guard identifies that workflow by its top-level name.
@@ -164,7 +164,7 @@ _DANGEROUS_PY = re.compile(
     r"breakpoint|pickle|marshal)\b|os\.system|os\.popen"
 )
 _MODULE_OK = re.compile(
-    r"^(?:pip|(?:scripts|cli|release_signals|pipeline)(?:\.[A-Za-z_][\w.]*)?)$"
+    r"^(?:pip|(?:scripts|cli|ops_cli|release_signals|pipeline)(?:\.[A-Za-z_][\w.]*)?)$"
 )
 _PIP_BIN = re.compile(r"^pip\d*(?:\.\d+)*$")
 _WS_PREFIXES = (
@@ -269,7 +269,7 @@ def dependency_problems(document: dict) -> list[str]:
                 if args[0] in {"-", "-c"}:
                     source = step["run"] if args[0] == "-" else " ".join(args[1:])
                     if not re.search(
-                        r"\b(?:runpy|scripts|pipeline|decision|schema|api|cli|release_signals)\b",
+                        r"\b(?:runpy|scripts|pipeline|decision|schema|api|cli|ops_cli|release_signals)\b",
                         source,
                     ):
                         continue
@@ -1415,7 +1415,7 @@ def test_dependency_guard_rejects_an_install_that_cannot_prepare_the_job(change:
 
 @pytest.mark.parametrize("run", [
     "python -I - <<'PY'\nfrom decision.contract import Spec\nPY\n",
-    "python -I -c 'import cli.modelspec.legacy'",
+    "python -I -c 'import ops_cli.legacy'",
     "python -I -c 'import release_signals'",
 ])
 def test_dependency_guard_requires_installs_for_inline_engine_imports(run: str) -> None:

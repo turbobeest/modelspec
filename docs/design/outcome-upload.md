@@ -42,7 +42,7 @@ modelspec outcome upload disable    # stops; with --delete-remote, asks the stor
 ## 2. Schema: the same record, minus what the store does not need
 
 The upload body is a list of records validated against `OutcomeRecord`
-(`cli/modelspec/outcome.py`) on the client, and again against a copy of that
+(`ops_cli/outcome.py`) on the client, and again against a copy of that
 schema in the Worker with `extra="forbid"`. The Worker refuses the whole batch if
 any record fails. It does not drop the bad fields and keep the rest, because a
 batch that fails is a client that is sending something it should not.

@@ -788,7 +788,7 @@ def test_cli_only_checks_lab_claims(tmp_path, monkeypatch) -> None:
 
     from typer.testing import CliRunner
 
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
     from decision.sources import CopyStore
     from decision.verify import Queue
 

@@ -233,7 +233,7 @@ describe("modelspec MCP worker", () => {
     { name: "policy_check", arguments: { policy: {} }, path: "/v1/policy-check" },
     { name: "decide", arguments: { spec_version: 1, optimize: { min: "offering.cost_per_task" } }, path: "/v1/decide" },
     { name: "vocab", arguments: {}, path: "/v1/vocabulary?section=starter&detail=compact" },
-    { name: "model_info", arguments: { model_id: "lab/a" }, path: "/v1/vocabulary" },
+    { name: "model_info", arguments: { model_id: "lab/a" }, path: "/v1/vocabulary?model_id=lab%2Fa" },
   ];
 
   for (const tool of decisionTools) {
@@ -1156,7 +1156,11 @@ describe("private display vocabulary", () => {
       const { payload } = await rpc("tools/call", { name, arguments: args }, 1, { authorization: "Bearer test_key", "CF-Connecting-IP": "203.0.113.9" }, env);
       const envelope = envelopeFromCall(payload);
       expect(envelope.status).toBe(200);
-      expect(envelope.origin).toBe(name === "vocab" ? "https://api.modelspec.dev/v1/vocabulary?section=models&detail=full" : "https://api.modelspec.dev/v1/vocabulary");
+      expect(envelope.origin).toBe(
+        name === "vocab"
+          ? "https://api.modelspec.dev/v1/vocabulary?section=models&detail=full"
+          : "https://api.modelspec.dev/v1/vocabulary?model_id=lab%2Fmodel247-private-sentinel-8675309",
+      );
       expect(JSON.stringify(envelope.body)).toContain("model247-private-sentinel-8675309");
       for (const value of forbidden) expect(JSON.stringify(envelope.body)).not.toContain(value);
     }
@@ -1164,6 +1168,66 @@ describe("private display vocabulary", () => {
     for (const [, init] of via.fetch.mock.calls) {
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test_key");
     }
+  });
+
+  it("model_info in split mode sends ?model_id=<id> and returns only the single model record", async () => {
+    const via = {
+      fetch: vi.fn(async () => jsonResponse(200, {
+        models: { "openai/gpt-5-6": { display_name: "GPT-5.6" } },
+      })),
+    };
+    const env: Env = { ...ENV, DATA_SPLIT_ENABLED: "true", RANK: via as unknown as Fetcher };
+    const { payload } = await rpc(
+      "tools/call",
+      { name: "model_info", arguments: { model_id: "openai/gpt-5-6" } },
+      1,
+      { authorization: "Bearer test_key" },
+      env,
+    );
+    const envelope = envelopeFromCall(payload);
+    expect(envelope).toEqual({
+      origin: "https://api.modelspec.dev/v1/vocabulary?model_id=openai%2Fgpt-5-6",
+      status: 200,
+      body: { display_name: "GPT-5.6" },
+    });
+    expect(via.fetch).toHaveBeenCalledTimes(1);
+    expect(via.fetch.mock.calls[0]?.[0]).toBe(
+      "https://api.modelspec.dev/v1/vocabulary?model_id=openai%2Fgpt-5-6",
+    );
+  });
+
+  it("model_info in split mode returns null for an unknown model and rejects invalid model_id before origin", async () => {
+    const via = {
+      fetch: vi.fn(async () => jsonResponse(200, { models: {} })),
+    };
+    const env: Env = { ...ENV, DATA_SPLIT_ENABLED: "true", RANK: via as unknown as Fetcher };
+    const unknown = await rpc(
+      "tools/call",
+      { name: "model_info", arguments: { model_id: "openai/does-not-exist" } },
+      1,
+      { authorization: "Bearer test_key" },
+      env,
+    );
+    expect(envelopeFromCall(unknown.payload)).toEqual({
+      origin: "https://api.modelspec.dev/v1/vocabulary?model_id=openai%2Fdoes-not-exist",
+      status: 200,
+      body: null,
+    });
+    expect(via.fetch).toHaveBeenCalledTimes(1);
+
+    for (const badId of ["not-a-model", "../etc/passwd", "OpenAI/gpt-5-6", "openai/gpt-5-6/extra", ""]) {
+      const invalid = await rpc(
+        "tools/call",
+        { name: "model_info", arguments: { model_id: badId } },
+        1,
+        { authorization: "Bearer test_key" },
+        env,
+      );
+      const result = invalid.payload.result as { isError?: boolean; content: Array<{ text: string }> };
+      expect(result.isError).toBe(true);
+      expect(result.content[0]?.text).toContain("model_id must be a catalogue id");
+    }
+    expect(via.fetch).toHaveBeenCalledTimes(1);
   });
 });
 

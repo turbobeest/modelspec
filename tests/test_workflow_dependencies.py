@@ -40,7 +40,7 @@ IMPORT_NAME = {"pyyaml": "yaml", "beautifulsoup4": "bs4", "pytest-xdist": "xdist
 # (importer, imported): a function-level local import no workflow ever executes.
 # Each needs the reason; the last test fails when one stops existing.
 NOT_RUN_BY_WORKFLOWS = {
-    ("tests.corpus.corpus", "cli.modelspec.legacy"):
+    ("tests.corpus.corpus", "ops_cli.legacy"):
         "run_cli is called only from tests/test_corpus.py, never by a workflow subcommand",
 }
 

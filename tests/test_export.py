@@ -20,8 +20,8 @@ from pipeline.load import Benchmark, Catalogue, Model  # noqa: E402
 
 def test_export_schema_version_is_not_the_other_schema_versions() -> None:
     """Three version numbers; conflating them is the expensive mistake."""
-    from cli.modelspec.offline import SCHEMA_VERSION
-    from cli.modelspec.snapshot import EXPORT_SCHEMA_VERSION as consumed
+    from ops_cli.offline import SCHEMA_VERSION
+    from ops_cli.snapshot import EXPORT_SCHEMA_VERSION as consumed
 
     assert EXPORT_SCHEMA_VERSION == consumed
     assert EXPORT_SCHEMA_VERSION[0].isdigit()

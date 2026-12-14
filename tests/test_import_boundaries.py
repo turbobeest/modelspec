@@ -9,7 +9,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CORE_PACKAGES = ("schema", "decision", "api", "pipeline")
-LIBRARY_PACKAGES = ("schema", "decision", "api", "pipeline", "release_signals", "cli")
+LIBRARY_PACKAGES = ("schema", "decision", "api", "pipeline", "release_signals", "cli", "ops_cli")
 FORBIDDEN_LIBRARY_TARGETS = frozenset({"scripts", "qa"})
 
 #: Strict downward layer ranking: lower-rank packages may never import higher-rank ones.
@@ -391,3 +391,34 @@ def test_decision_snapshot_wildcard_export_parity() -> None:
     missing = sorted(required - wildcard_names)
     assert not missing, f"missing from decision.snapshot wildcard export: {missing}"
     assert set(snapshot_facade.__all__) == wildcard_names
+
+
+def test_thin_cli_imports_no_repo_or_ops_cli_packages() -> None:
+    """MODEL-687: published cli/modelspec/ stays strictly self-contained."""
+    forbidden = frozenset({"ops_cli", "decision", "pipeline", "scripts", "qa", "schema", "api"})
+    violations: list[str] = []
+    for path in _package_python_files("cli"):
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        for lineno, mod in _iter_imports(
+            path, include_function_local=True, include_type_checking=True,
+        ):
+            top = mod.split(".", 1)[0]
+            if top in forbidden:
+                violations.append(f"{rel}:{lineno} imports {mod}")
+    assert not violations, "forbidden imports in thin CLI:\n" + "\n".join(sorted(set(violations)))
+
+
+def test_core_packages_never_import_cli_or_ops_cli() -> None:
+    """Core packages never depend back on cli/ or ops_cli/, keeping ops_cli acyclic."""
+    forbidden = frozenset({"cli", "ops_cli"})
+    violations: list[str] = []
+    for pkg in CORE_PACKAGES:
+        for path in _package_python_files(pkg):
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            for lineno, mod in _iter_imports(
+                path, include_function_local=True, include_type_checking=True,
+            ):
+                top = mod.split(".", 1)[0]
+                if top in forbidden:
+                    violations.append(f"{rel}:{lineno} imports {mod}")
+    assert not violations, "core packages import CLI:\n" + "\n".join(sorted(set(violations)))

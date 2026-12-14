@@ -271,6 +271,48 @@ def test_vocabulary_lookups_in_the_sandbox_follow_the_live_rules(sandbox):
     assert refused.json()["error"]["code"] == "invalid_request"
 
 
+def test_single_model_vocabulary_and_rest_lookup_in_sandbox(sandbox, monkeypatch):
+    monkeypatch.setattr(sandbox, "bundled_data", None)
+    by_query = _call(sandbox, _env_sandbox(), Get("/v1/vocabulary?model_id=sandbox/fixture-flagship"))
+    assert by_query.status == 200, by_query.body
+    assert set(json.loads(by_query.body)) == {"models"}
+    assert set(json.loads(by_query.body)["models"]) == {"sandbox/fixture-flagship"}
+    assert by_query.headers["x-modelspec-tier"] == "sandbox"
+    assert by_query.headers["cache-control"] == "no-store"
+
+    missing_query = _call(sandbox, _env_sandbox(), Get("/v1/vocabulary?model_id=sandbox/not-real"))
+    assert missing_query.status == 200
+    assert json.loads(missing_query.body) == {"models": {}}
+
+    bad_query = _call(sandbox, _env_sandbox(), Get("/v1/vocabulary?model_id=bad&section=models"))
+    assert bad_query.status == 400
+    assert bad_query.json()["error"]["code"] == "invalid_request"
+
+    by_rest = _call(sandbox, _env_sandbox(), Get("/v1/models/sandbox/fixture-flagship"))
+    assert by_rest.status == 200, by_rest.body
+    rest_body = json.loads(by_rest.body)
+    assert rest_body["model_id"] == "sandbox/fixture-flagship"
+    assert set(rest_body["model"]) == {"display_name"}
+    assert rest_body["snapshot"] == _snapshot_id(sandbox)
+    assert by_rest.headers["x-modelspec-tier"] == "sandbox"
+    assert by_rest.headers["cache-control"] == "no-store"
+
+    missing_rest = _call(sandbox, _env_sandbox(), Get("/v1/models/sandbox/not-real"))
+    assert missing_rest.status == 404
+    assert missing_rest.json()["error"]["code"] == "model_not_found"
+
+    for bad_path in ("/v1/models", "/v1/models/", "/v1/models/not-valid"):
+        bad_rest = _call(sandbox, _env_sandbox(), Get(bad_path))
+        assert bad_rest.status == 400, bad_path
+        assert bad_rest.json()["error"]["code"] == "invalid_request", bad_path
+
+    head_req = Get("/v1/models/sandbox/fixture-flagship")
+    head_req.method = "HEAD"
+    head_res = _call(sandbox, _env_sandbox(), head_req)
+    assert head_res.status == 200
+    assert head_res.body is None
+
+
 def test_vocabulary_head_in_the_sandbox_has_no_body(sandbox):
     request = Get("/v1/vocabulary")
     request.method = "HEAD"

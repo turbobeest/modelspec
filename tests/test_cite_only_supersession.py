@@ -493,7 +493,7 @@ def test_verification_log_without_a_log_file_is_empty_beside_a_store(tmp_path):
 def test_verify_cli_runs_with_a_store_beside_the_log(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
-    from cli.modelspec.verify_cmd import app
+    from ops_cli.verify_cmd import app
     from decision.verify import Queue
     from tests.test_cite_only_verification import CITE_URL as QUEUED_URL
     from tests.test_cite_only_verification import claim

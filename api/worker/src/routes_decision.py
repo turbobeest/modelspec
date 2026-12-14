@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import access
 import access_config
@@ -28,7 +28,7 @@ import visit_token
 import x402
 from decision import hardware_fit
 
-VOCABULARY_LOOKUP_KEYS = ("section", "search", "id", "ids", "detail", "offset", "limit")
+VOCABULARY_LOOKUP_KEYS = ("section", "search", "id", "ids", "detail", "offset", "limit", "model_id")
 
 
 def sandbox_key_presented(request, env) -> bool:
@@ -58,6 +58,15 @@ def vocabulary_lookup(vocabulary: dict, text: str, request) -> str:
     query = parse_qs(urlparse(str(request.url)).query, keep_blank_values=True)
     if not any(key in query for key in VOCABULARY_LOOKUP_KEYS):
         return text
+    if "model_id" in query:
+        if any(key in query for key in VOCABULARY_LOOKUP_KEYS if key != "model_id"):
+            raise ValueError("model_id cannot be combined with other vocabulary lookup parameters")
+        if len(query["model_id"]) != 1:
+            raise ValueError("model_id must be specified once")
+        return json.dumps(
+            display_vocabulary.lookup_model(vocabulary, query["model_id"][0]),
+            ensure_ascii=False,
+        )
     selected = display_vocabulary.lookup(
         vocabulary, section=query.get("section", ["starter"])[0],
         search=query.get("search", [""])[0],
@@ -70,8 +79,19 @@ def vocabulary_lookup(vocabulary: dict, text: str, request) -> str:
                        **selected}, ensure_ascii=False)
 
 
-def _sandbox_vocabulary(entry_mod, request, method: str, headers: dict):
-    """``GET /v1/vocabulary`` for a ``test_`` key (MODEL-675).
+def _single_model_text(vocabulary: dict, model_id: str) -> tuple[int, str | dict]:
+    """Resolve one model id against the trimmed display vocabulary."""
+    try:
+        body = display_vocabulary.model_response(vocabulary, model_id)
+    except ValueError as exc:
+        return 400, {"error": {"code": "invalid_request", "message": str(exc)}}
+    if body is None:
+        return 404, {"error": {"code": "model_not_found", "message": f"unknown model {model_id}"}}
+    return 200, json.dumps(body, ensure_ascii=False)
+
+
+def _sandbox_vocabulary(entry_mod, request, method: str, headers: dict, *, model_id: str | None = None):
+    """``GET /v1/vocabulary`` and ``GET /v1/models/<id>`` for a ``test_`` key (MODEL-675).
 
     The vocabulary of the sandbox decision snapshot, narrowed and refused by
     the same lookup rules as the live one. No snapshot holder, meter, KV or
@@ -83,10 +103,16 @@ def _sandbox_vocabulary(entry_mod, request, method: str, headers: dict):
     except access_sandbox.SandboxDataMissing as exc:
         return entry_mod._json_response(service.HTTP_BAD_GATEWAY, {"error": {
             "code": "export_unavailable", "message": str(exc)}}, headers)
-    try:
-        text = entry_mod._vocabulary_lookup(vocabulary, text, request)
-    except ValueError as exc:
-        return entry_mod._json_response(400, {"error": {"code": "invalid_request", "message": str(exc)}}, headers)
+    if model_id is not None:
+        status, payload = _single_model_text(vocabulary, model_id)
+        if status != 200:
+            return entry_mod._json_response(status, payload, headers)
+        text = payload
+    else:
+        try:
+            text = entry_mod._vocabulary_lookup(vocabulary, text, request)
+        except ValueError as exc:
+            return entry_mod._json_response(400, {"error": {"code": "invalid_request", "message": str(exc)}}, headers)
     return entry_mod.Response("" if method == "HEAD" else text, status=200,
                               headers={**headers, "content-type": "application/json; charset=utf-8",
                                        "cache-control": "no-store", "vary": "Origin"})
@@ -104,9 +130,19 @@ async def handle_visit_token(worker, entry_mod, request, path: str, method: str,
     return entry_mod._json_response(status, body, cors)
 
 
+async def handle_model(worker, entry_mod, request, path: str, method: str,
+                       service_commit: str, origin: str):
+    """Serve `GET/HEAD /v1/models/<id>` from bundled or sandbox display vocabulary."""
+    raw_id = "" if path == "/v1/models" else unquote(path.removeprefix("/v1/models/"))
+    return await handle_vocabulary(
+        worker, entry_mod, request, path, method, service_commit, origin,
+        model_id=raw_id,
+    )
+
+
 async def handle_vocabulary(worker, entry_mod, request, path: str, method: str,
-                            service_commit: str, origin: str):
-    """Serve `GET/HEAD /v1/vocabulary` from bundled or sandbox data."""
+                            service_commit: str, origin: str, *, model_id: str | None = None):
+    """Serve `GET/HEAD /v1/vocabulary` and `GET/HEAD /v1/models/<id>` from bundled or sandbox data."""
     cache_control = "no-store" if visit_token.enabled(worker.env) else "private, max-age=3600"
     if method == "OPTIONS":
         return entry_mod._options_response(request, worker.env, "GET, HEAD, OPTIONS")
@@ -166,7 +202,7 @@ async def handle_vocabulary(worker, entry_mod, request, path: str, method: str,
             return entry_mod._json_response(outcome.status, outcome.body, {**cors, **outcome.headers})
         cors.update(outcome.headers)
         if sandboxed:
-            return worker._sandbox_vocabulary(request, method, cors)
+            return worker._sandbox_vocabulary(request, method, cors, model_id=model_id)
     if api_key is None and not visit_token.enabled(worker.env) and human_gate.enabled(worker.env):
         try:
             stub = human_gate.stub_for(request, worker.env)
@@ -212,10 +248,16 @@ async def handle_vocabulary(worker, entry_mod, request, path: str, method: str,
         return entry_mod._json_response(service.HTTP_BAD_GATEWAY, {"error": {
             "code": "export_unavailable", "message": "bundled vocabulary is missing",
         }}, cors)
-    try:
-        text = entry_mod._vocabulary_lookup(vocabulary, text, request)
-    except ValueError as exc:
-        return entry_mod._json_response(400, {"error": {"code": "invalid_request", "message": str(exc)}}, cors)
+    if model_id is not None:
+        status, payload = _single_model_text(vocabulary, model_id)
+        if status != 200:
+            return entry_mod._json_response(status, payload, cors)
+        text = payload
+    else:
+        try:
+            text = entry_mod._vocabulary_lookup(vocabulary, text, request)
+        except ValueError as exc:
+            return entry_mod._json_response(400, {"error": {"code": "invalid_request", "message": str(exc)}}, cors)
     del vocabulary
     if not admitted:
         refusal = await worker._meter_catalog_read(api_key, outcome, cors)
