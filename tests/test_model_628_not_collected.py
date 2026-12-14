@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from cli.modelspec.decide_cmd import _readable_lines
+from ops_cli.decide_cmd import _readable_lines
 from decision import reading
 from decision.contract import NOT_COLLECTED_WARNING, Decision, parse_spec
 from decision.engine import decide

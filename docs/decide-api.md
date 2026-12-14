@@ -40,7 +40,7 @@ The free site uses its verified visit token for that endpoint.
 The legacy non-split export mode publishes a signed Snapshot at
 `modelspec.dev/api/decision/snapshot.json.gz`. A Worker without bundled data
 can fetch and revalidate that export. Local engine execution remains in the
-library and `cli.modelspec.legacy`; it is not the installed command's transport.
+library and `ops_cli.legacy`; it is not the installed command's transport.
 
 `api/worker/vendor.py` copies the required `decision/`, `schema/`, and
 `registry/` files byte for byte into the Worker bundle. `--check` loads the

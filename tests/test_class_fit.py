@@ -494,7 +494,7 @@ def test_every_class_states_why_its_pair_is_its_own_class(model_class) -> None:
 def _snapshot(cache: Path) -> None:
     from datetime import UTC, datetime
 
-    from cli.modelspec import snapshot as snap
+    from ops_cli import snapshot as snap
 
     (cache / "snapshot.json").write_text(json.dumps({
         "meta": {"fetched_at": datetime.now(UTC).isoformat(),
@@ -518,7 +518,7 @@ def _snapshot(cache: Path) -> None:
 def _run(cache: Path, args: list[str], monkeypatch):
     from typer.testing import CliRunner
 
-    from cli.modelspec import offline
+    from ops_cli import offline
 
     monkeypatch.setenv("MODELSPEC_CACHE", str(cache))
     return CliRunner().invoke(offline.app, args)

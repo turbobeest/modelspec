@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from api.worker.src.display_vocabulary import PAGE_SIZE, SECTIONS, lookup, starter_ids, trim
+from api.worker.src.display_vocabulary import PAGE_SIZE, SECTIONS, lookup, lookup_model, model_response, starter_ids, trim
 from decision.registry import default
 from tests.test_decision_vocabulary import NA_FACTS, na_vocabulary, snapshot, vocabulary  # noqa: F401
 from tests.test_decision_vocabulary import by_id as rows_by_id
@@ -226,14 +226,127 @@ def test_openapi_documents_query_lookup_without_changing_legacy_schema(monkeypat
     import yaml
     from api.worker import openapi
     monkeypatch.setenv("DATA_SPLIT_ENABLED", "true")
-    operation = yaml.safe_load(openapi.render())["paths"]["/v1/vocabulary"]["get"]
-    assert {p["name"] for p in operation["parameters"] if p["in"] == "query"} == {"section", "search", "id", "ids", "detail", "offset", "limit"}
+    doc = yaml.safe_load(openapi.render())
+    operation = doc["paths"]["/v1/vocabulary"]["get"]
+    assert {p["name"] for p in operation["parameters"] if p["in"] == "query"} == {
+        "section", "search", "id", "ids", "detail", "offset", "limit", "model_id",
+    }
     assert {p["name"] for p in operation["parameters"] if p["in"] == "header"} == {"X-ModelSpec-Visit-Token"}
     schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
     assert schema["required"] == ["facets", "domains", "templates", "models", "estate"]
     assert schema["properties"]["as_of"]["type"] == "string"
     assert schema["properties"]["as_of"]["format"] == "date"
     assert "as_of" not in schema["required"]
+    model_op = doc["paths"]["/v1/models/{model_id}"]["get"]
+    assert model_op["operationId"] == "getModel"
+    assert model_op["x-modelspec-probe"] == "skip"
+    assert {"200", "400", "401", "403", "404", "429", "502", "503"} <= set(model_op["responses"])
+    model_schema = model_op["responses"]["200"]["content"]["application/json"]["schema"]
+    assert model_schema["required"] == ["model_id", "model"]
+    assert model_schema["properties"]["model"]["additionalProperties"] is False
+    assert set(model_schema["properties"]["model"]["properties"]) == {"display_name"}
+
+
+def test_single_model_lookup_trims_fields_and_validates_id():
+    source = {
+        "snapshot": "snap_0123456789abcdef",
+        "as_of": "2026-09-24",
+        "models": {
+            "openai/gpt-5-6": {"display_name": "GPT-5.6", "price": 99.9, "score": 88.8},
+            "lab/no-name": {"display_name": None, "secret": "hidden"},
+        },
+    }
+    assert lookup_model(source, "openai/gpt-5-6") == {"models": {"openai/gpt-5-6": {"display_name": "GPT-5.6"}}}
+    assert lookup_model(source, "lab/no-name") == {"models": {"lab/no-name": {"display_name": None}}}
+    assert lookup_model(source, "openai/unknown-model") == {"models": {}}
+    assert model_response(source, "openai/gpt-5-6") == {
+        "model_id": "openai/gpt-5-6",
+        "model": {"display_name": "GPT-5.6"},
+        "snapshot": "snap_0123456789abcdef",
+        "as_of": "2026-09-24",
+    }
+    assert model_response(source, "openai/unknown-model") is None
+    for bad in ("", " ", "openai", "openai/", "/gpt-5-6", "OpenAI/gpt-5-6", "a/b/c", "a/../b", "a/b " + "x" * 130):
+        with pytest.raises(ValueError):
+            lookup_model(source, bad)
+
+
+def test_http_single_model_vocabulary_and_rest_model_endpoint(monkeypatch, display):
+    from tests.test_feedback import Request, entry as entry_fixture
+
+    display = copy.deepcopy(display)
+    first_id, first_row = next(iter(display["models"].items()))
+    display["models"][first_id] = {**first_row, "price": 8675.309, "score": 99.5}
+    raw = json.dumps(display).encode()
+    monkeypatch.setitem(sys.modules, "bundled_data", SimpleNamespace(read=lambda path: raw
+                        if path == "/api/decision/vocabulary.json" else None))
+    context = entry_fixture.__wrapped__()
+    entry = next(context)
+    worker = entry.Default()
+    worker.env = SimpleNamespace()
+
+    def call(path, method="GET"):
+        request = Request(method, headers={"Origin": "https://modelspec.dev"})
+        request.url = "https://api.modelspec.dev" + path
+        return asyncio.run(worker.fetch(request))
+
+    try:
+        full_size = len(call("/v1/vocabulary").body)
+        # GET /v1/vocabulary?model_id=<id> returns ONLY the single trimmed model record.
+        single = call(f"/v1/vocabulary?model_id={first_id}")
+        assert single.status == 200
+        assert single.json() == {"models": {first_id: {"display_name": first_row.get("display_name")}}}
+        assert len(single.body) < full_size
+        assert "8675.309" not in single.body and "99.5" not in single.body
+        # Unknown model returns empty models dict.
+        missing = call("/v1/vocabulary?model_id=lab/does-not-exist")
+        assert missing.status == 200
+        assert missing.json() == {"models": {}}
+        # HEAD works without body.
+        assert call(f"/v1/vocabulary?model_id={first_id}", "HEAD").body is None
+        # Malformed / empty / repeated / combined queries return 400 invalid_request.
+        for bad_query in (
+            "?model_id=",
+            "?model_id=not-a-model",
+            "?model_id=a/../b",
+            f"?model_id={first_id}&model_id={first_id}",
+            f"?model_id={first_id}&section=models",
+            f"?model_id={first_id}&search=gpt",
+        ):
+            bad = call("/v1/vocabulary" + bad_query)
+            assert bad.status == 400, bad_query
+            assert bad.json()["error"]["code"] == "invalid_request", bad_query
+
+        # GET /v1/models/<id> returns RESTful single-model payload (raw and percent-encoded slash).
+        for route in (f"/v1/models/{first_id}", f"/v1/models/{first_id.replace('/', '%2F')}"):
+            rest = call(route)
+            assert rest.status == 200, route
+            body = rest.json()
+            assert body["model_id"] == first_id
+            assert body["model"] == {"display_name": first_row.get("display_name")}
+            assert body["snapshot"] == display["snapshot"]
+            assert body["as_of"] == display["as_of"]
+            assert "8675.309" not in rest.body and "99.5" not in rest.body
+        assert call(f"/v1/models/{first_id}", "HEAD").body is None
+        assert call(f"/v1/models/{first_id}", "POST").status == 405
+        # Unknown model on /v1/models/<id> returns 404 model_not_found.
+        not_found = call("/v1/models/lab/does-not-exist")
+        assert not_found.status == 404
+        assert not_found.json()["error"]["code"] == "model_not_found"
+        # Invalid or empty model_id on /v1/models and /v1/models/<id> returns 400 invalid_request.
+        for bad_path in ("/v1/models", "/v1/models/", "/v1/models/not-a-model", "/v1/models/a/b/c", "/v1/models/a/.."):
+            bad_rest = call(bad_path)
+            assert bad_rest.status == 400, bad_path
+            assert bad_rest.json()["error"]["code"] == "invalid_request", bad_path
+
+        # Under ACCESS_ENFORCED=true, empty /v1/models and /v1/models/ must hit the auth gate (401), not 404.
+        worker.env = SimpleNamespace(ACCESS_ENFORCED="true")
+        for empty_path in ("/v1/models", "/v1/models/"):
+            gated = call(empty_path)
+            assert gated.status == 401, empty_path
+            assert gated.json()["error"]["code"] == "missing_api_key", empty_path
+    finally:
+        context.close()
 
 
 def test_lookup_caps_ids_and_tolerates_a_template_without_a_spec():

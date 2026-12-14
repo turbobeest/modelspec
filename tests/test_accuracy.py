@@ -12,7 +12,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from cli.modelspec import legacy as cli_mod
+from ops_cli import legacy as cli_mod
 from decision.log_segments import log_files, read_log, segment_for_write
 from decision.model import SourceRef, TargetRef, VerificationActor
 from decision.sources import CopyStore, FetchResult, Source

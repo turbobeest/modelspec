@@ -649,7 +649,7 @@ def test_an_agent_with_only_openapi_finds_and_uses_the_endpoint(entry) -> None:
 def cli_against_worker(entry, monkeypatch):
     """`modelspec feedback` wired to the Worker's entry point instead of the network."""
     import httpx
-    from cli.modelspec import feedback_cmd
+    from ops_cli import feedback_cmd
 
     seen: list[httpx.Request] = []
     env: dict[str, Any] = {}
@@ -670,7 +670,7 @@ def cli_against_worker(entry, monkeypatch):
 
 def _cli(*args: str):
     from typer.testing import CliRunner
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
     return CliRunner().invoke(cli_mod.app, ["feedback", *args])
 
 
@@ -723,7 +723,7 @@ def test_the_cli_passes_the_workers_refusal_through(cli_against_worker, monkeypa
 
 def test_the_root_help_tells_an_agent_about_feedback() -> None:
     from typer.testing import CliRunner
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
     import re
     raw = CliRunner().invoke(cli_mod.app, ["--help"], env={"COLUMNS": "200"}).stdout
     # CI forces colour and may wrap; compare the words, not the rendering.

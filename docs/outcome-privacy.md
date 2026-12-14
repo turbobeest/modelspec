@@ -48,7 +48,7 @@ path or at the stubs directory. `export --out` also writes its file with mode
 | `decision-stubs/dec_….json` | while recording is on, after a `decide` | up to 500 decision stubs |
 
 **An outcome record** holds these fields and nothing else. The schema is
-`OutcomeRecord` in `cli/modelspec/outcome.py`. It refuses any field it does not
+`OutcomeRecord` in `ops_cli/outcome.py`. It refuses any field it does not
 name, and it does not coerce types:
 
 | field | what it is | what it can hold |

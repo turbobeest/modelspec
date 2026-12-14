@@ -166,7 +166,7 @@ def _accepted_endpoints(env) -> list[str]:
     """ACCEPTED_ENDPOINTS plus the routes this deployment switches on."""
     return [*ACCEPTED_ENDPOINTS,
             *(["POST /v1/visit-token"] if visit_token.enabled(env) else []),
-            *(["GET /v1/vocabulary"] if _has_bundled_data() else [])]
+            *(["GET /v1/vocabulary", "GET /v1/models/{model_id}"] if _has_bundled_data() else [])]
 
 
 # Cloudflare captures top-level Python work in its deployment memory snapshot.
@@ -372,6 +372,9 @@ class Default(WorkerEntrypoint):
         if path == "/v1/vocabulary" and (_has_bundled_data() or _sandbox_key_presented(request, self.env)):
             return await routes_decision.handle_vocabulary(
                 self, _MOD, request, path, method, service_commit, origin)
+        if (path == "/v1/models" or path.startswith("/v1/models/")) and (_has_bundled_data() or _sandbox_key_presented(request, self.env)):
+            return await routes_decision.handle_model(
+                self, _MOD, request, path, method, service_commit, origin)
         if path == "/v1/feedback":
             return await self._feedback(request, method, service_commit)
         if path == "/v1/human-status":
@@ -500,8 +503,8 @@ class Default(WorkerEntrypoint):
     async def _hardware_fit(self, payload, origin: str, expected: str | None = None):
         return await routes_decision.handle_hardware_fit(self, _MOD, payload, origin, expected)
 
-    def _sandbox_vocabulary(self, request, method: str, headers: dict) -> Response:
-        return routes_decision._sandbox_vocabulary(_MOD, request, method, headers)
+    def _sandbox_vocabulary(self, request, method: str, headers: dict, *, model_id: str | None = None) -> Response:
+        return routes_decision._sandbox_vocabulary(_MOD, request, method, headers, model_id=model_id)
 
     async def _decide(self, payload, origin: str, expected: str | None = None,
                       transport: _DecisionTransport | None = None, *, compare_models: bool = False):

@@ -657,7 +657,7 @@ jobs:
           MODELSPEC_SOURCE_CACHE: ${{ runner.temp }}/source-copies
         run: |
           python -I -m scripts.validate_pr --all > "$RUNNER_TEMP/card-validation.json"
-          python -I -m cli.modelspec.legacy verify --skip-absent-copies --json > "$RUNNER_TEMP/verification.json"
+          python -I -m ops_cli.legacy verify --skip-absent-copies --json > "$RUNNER_TEMP/verification.json"
           python -I - <<'PY'
           import json
           import os

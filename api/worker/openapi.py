@@ -592,7 +592,7 @@ _POLICY_ERROR_PROBES: dict[str, tuple[dict[str, Any], bool]] = {
 #: CPython (it imports the Workers runtime). Their statuses are read out of its
 #: syntax tree by `entry_error_codes`, not asserted here.
 _ENTRY_ONLY = {
-    "not_found", "method_not_allowed", "payload_too_large", "export_unavailable",
+    "not_found", "model_not_found", "method_not_allowed", "payload_too_large", "export_unavailable",
     "payment_required", "payment_failed", "invalid_payment", "x402_not_configured",
     "credits_store_not_configured", "missing_holder", "origin_not_allowed",
     "snapshot_refused", "snapshot_unavailable",
@@ -3743,6 +3743,7 @@ def vocabulary_parameters():
         "detail": ({"type": "string", "enum": ["compact", "full"], "default": "compact"}, "Full returns existing display details. Cross-section lookups still page matches; section-scoped full detail selects all matching rows. It never adds private facts."),
         "offset": ({"type": "integer", "minimum": 0, "default": 0}, "Skip ranked matches in a cross-section lookup, or section rows in compact mode. An empty page ends the list."),
         "limit": ({"type": "integer", "minimum": 1, "maximum": PAGE_SIZE, "default": PAGE_SIZE}, "Page size, at most 20 matches. Section-scoped full detail or ids bypass row pagination; cross-section lookups always page."),
+        "model_id": ({"type": "string", "maxLength": 128, "pattern": r"^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$"}, "Single-model lookup returning only `{\"models\": {<model_id>: {\"display_name\": ...}}}` (or `{\"models\": {}}` when unknown). Cannot be repeated or combined with other lookup parameters."),
     }
     return [{"name": key, "in": "query", "required": False, "schema": schema,
              "description": description, **({"style": "form", "explode": False} if key == "ids" else {})}
@@ -3973,6 +3974,59 @@ def render() -> str:
                     "429": {"description": "Vocabulary visitor cap exceeded, a funded key's daily or burst catalog-read cap, or the free tier's daily limit once nothing is left to bill; Retry-After names the wait"},
                     "503": {"description": "Visitor identity, counter or credit ledger unavailable"},
                     "502": {"description": "Bundled vocabulary unavailable"},
+                },
+            },
+        }
+        spec["paths"]["/v1/models/{model_id}"] = {
+            "get": {
+                "operationId": "getModel",
+                "summary": "Look up one model's display record",
+                "description": "Available with DATA_SPLIT_ENABLED. Returns only the trimmed display record for a single model (`display_name`, plus `snapshot` and `as_of` when available; never private catalogue fields). Shares the exact same key, visit-token, human-gate, sandbox and catalog-read metering rules as GET /v1/vocabulary." + _catalog_read_note(),
+                "security": [*spec["security"], *([{"visitToken": []}] if visit_gate_enabled() else [])],
+                "x-modelspec-probe": "skip",
+                "parameters": [
+                    {"name": "model_id", "in": "path", "required": True,
+                     "description": "Catalogue model id, e.g. openai/gpt-5-6.",
+                     "schema": {"type": "string", "maxLength": 128, "pattern": r"^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$"}},
+                    {"name": "X-ModelSpec-Visit-Token", "in": "header", "required": False,
+                     "schema": {"type": "string", "maxLength": 2048}},
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Single-model display record",
+                        "headers": {"Cache-Control": {"schema": {"type": "string"}}},
+                        "content": {"application/json": {"schema": {
+                            "type": "object",
+                            "required": ["model_id", "model"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "model_id": {"type": "string"},
+                                "model": {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "properties": {"display_name": {"type": "string", "nullable": True}},
+                                },
+                                "snapshot": {"type": "string"},
+                                "as_of": {"type": "string", "format": "date"},
+                            },
+                        }}},
+                    },
+                    "400": {"description": "Invalid model_id (`invalid_request`)"},
+                    "401": _json_body(
+                        "Missing or invalid API key, invalid visit credential or visit_token_expired",
+                        {"type": "object", "required": ["error"], "properties": {
+                            "error": {"type": "object", "required": ["code", "message"],
+                                      "properties": {
+                                          "code": {"type": "string"},
+                                          "message": {"type": "string"},
+                                          "how_to_get_a_key": {"type": "string"},
+                                      }},
+                        }}),
+                    "403": {"description": "Key revoked"},
+                    "404": {"description": "Unknown model (`model_not_found`) or data splitting is disabled"},
+                    "429": {"description": "Vocabulary visitor cap exceeded, a funded key's daily or burst catalog-read cap, or the free tier's daily limit once nothing is left to bill; Retry-After names the wait"},
+                    "502": {"description": "Bundled vocabulary unavailable"},
+                    "503": {"description": "Visitor identity, counter, snapshot or credit ledger unavailable"},
                 },
             },
         }

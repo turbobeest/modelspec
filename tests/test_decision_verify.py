@@ -2801,7 +2801,7 @@ def _repo(tmp_path, store) -> Path:
 
 
 def test_the_verify_flag_is_off_unless_the_job_asks(tmp_path, store, monkeypatch) -> None:
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
 
     seen = []
     real = verify.StoredRegions
@@ -2829,7 +2829,7 @@ def test_the_verify_flag_is_off_unless_the_job_asks(tmp_path, store, monkeypatch
 
 
 def test_cli_verifies_what_is_queued_and_prints_a_summary(tmp_path, store, monkeypatch) -> None:
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
 
     monkeypatch.setenv("MODELSPEC_SOURCE_CACHE", str(store.root))
     root = _repo(tmp_path, store)
@@ -2854,7 +2854,7 @@ def test_cli_verifies_what_is_queued_and_prints_a_summary(tmp_path, store, monke
 
 
 def test_cli_claude_reader_uses_an_injected_extractor(tmp_path, store, monkeypatch) -> None:
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
 
     monkeypatch.setenv("MODELSPEC_SOURCE_CACHE", str(store.root))
     root = _repo(tmp_path, store)
@@ -5297,7 +5297,7 @@ def test_a_column_header_after_a_section_label_starts_a_new_table(header: str) -
 def test_documented_maintenance_entry_point_has_verification_help(monkeypatch, tmp_path):
     root = Path(__file__).resolve().parents[1]
     text = (root / "docs/decision-verification.md").read_text()
-    examples = re.findall(r"`((?:python -m cli\.modelspec\.legacy|modelspec) verify[^`]*)`", text)
+    examples = re.findall(r"`((?:python -m ops_cli\.legacy|modelspec) verify[^`]*)`", text)
     assert examples
 
     def forbidden(*args, **kwargs):

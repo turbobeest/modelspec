@@ -10,7 +10,7 @@ current entry is [`AGENTS.md`](../../AGENTS.md) and open work is in Linear.
 | [`session-freeze-2026-09-12.md`](session-freeze-2026-09-12.md) | The 2026-09-12 hold, since lifted. |
 | [`mvp-remainder.md`](mvp-remainder.md) | MODEL-5/7/30/34 as the MVP closed. |
 | [`post-mvp-loop.md`](post-mvp-loop.md) | The retired Grok Build autonomous loop prompt. |
-| [`offline-cli-contract.md`](offline-cli-contract.md) | The offline CLI contract retired by MODEL-307; still served by `python -m cli.modelspec.legacy`. |
+| [`offline-cli-contract.md`](offline-cli-contract.md) | The offline CLI contract retired by MODEL-307; still served by `python -m ops_cli.legacy` (moved from `cli/modelspec/` in MODEL-687). |
 
 ## Decisions that used to sit in the entry files
 

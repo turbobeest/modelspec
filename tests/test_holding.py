@@ -24,7 +24,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from cli.modelspec import snapshot  # noqa: E402
+from ops_cli import snapshot  # noqa: E402
 from pipeline import brand  # noqa: E402
 from pipeline import build as builder  # noqa: E402
 from pipeline import holding  # noqa: E402

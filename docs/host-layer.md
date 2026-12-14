@@ -129,7 +129,7 @@ Phase B only *adds* fields, and `schema_version` stays `"1.0"`:
 - `pipeline/hosts.py` (new): `load_hosts`, `Host` dataclass, `fit_state`, `offload_decode_tps`.
 - `pipeline/hardware.py`: call `fit_state`, and add fields to rows (after PR #59).
 - `pipeline/export.py` / `pipeline/build.py`: emit `api/hosts.json`.
-- `cli/modelspec/offline.py`: `fit --host ID [--host-ram GB] [--include-offload]`.
+- `ops_cli/offline.py`: `fit --host ID [--host-ram GB] [--include-offload]`.
 - `docs/cli-contract.md`: document the new fields and flags.
 - `docs/graph-ontology.md`, `schema/graph.py`: the `Host` label and `HOSTS` edge (unified only).
 - `tests/test_hosts.py` (extend), and `tests/test_hardware.py` (f=0 reduces to roofline).
