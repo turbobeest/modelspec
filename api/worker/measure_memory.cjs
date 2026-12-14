@@ -144,7 +144,10 @@ worker = entry.Default()
 worker.env = types.SimpleNamespace(MODELSPEC_SNAPSHOT_KEY=verification_key, BUILD_COMMIT='memory-probe')
 if probe_successor:
     from datetime import UTC, datetime
-    import decision.snapshot_loader as snapshot_runtime
+    try:
+        import decision.snapshot_loader as snapshot_runtime
+    except ModuleNotFoundError:
+        import decision.snapshot as snapshot_runtime
     probe_boundary = entry._bundled_decision_snapshot.valid_until
     assert probe_boundary is not None, 'successor probe requires a bounded current snapshot'
     probe_previous_id = entry._bundled_decision_snapshot.snapshot_id
