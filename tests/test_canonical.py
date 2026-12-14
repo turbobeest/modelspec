@@ -47,11 +47,9 @@ def test_rendered_404_has_no_canonical_and_is_noindex() -> None:
 
 
 @pytest.fixture(scope="module")
-def dist(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def dist(built_public_site: Path) -> Path:
     """The tree CI builds: `python -m pipeline.build --out dist`."""
-    out = tmp_path_factory.mktemp("dist")
-    assert builder.main(["--out", str(out), "--root", str(ROOT)]) == 0
-    return out
+    return built_public_site
 
 
 def test_built_404_html_has_no_canonical_and_is_noindex(dist: Path) -> None:
