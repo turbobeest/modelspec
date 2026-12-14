@@ -166,4 +166,3 @@ def slugify(name: str) -> str:
     s = re.sub(r"-+", "-", s)
     s = s.strip("-")
     return s
-

@@ -1,36 +1,32 @@
-"""The one reading of a card row's observation date, shared by the freshness layer
-(``scripts.accuracy``) and the leaderboard refresh's stale-row report."""
+"""Backward-compatible facade over ``pipeline.observation_dates``."""
+
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from datetime import date, datetime
-from typing import Any
+import sys
+import types
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from pipeline import observation_dates as _impl  # noqa: E402
+from pipeline.observation_dates import *  # noqa: E402, F401, F403
 
 
-def day(value: Any) -> date | None:
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, str):
-        try:
-            return date.fromisoformat(value[:10])
-        except ValueError:
-            return None
-    return None
+class _Facade(types.ModuleType):
+    def __getattr__(self, name: str):
+        return getattr(_impl, name)
+
+    def __setattr__(self, name: str, value) -> None:
+        super().__setattr__(name, value)
+        if not name.startswith("__") and name not in {"_impl", "_REPO_ROOT"}:
+            setattr(_impl, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        super().__delattr__(name)
+        if not name.startswith("__") and name not in {"_impl", "_REPO_ROOT"} and hasattr(_impl, name):
+            delattr(_impl, name)
 
 
-def observation_metadata_date(record: Mapping[str, Any]) -> date | None:
-    """Return a source observation date, never an evaluation/publication date."""
-    containers = [record]
-    source_snapshot = record.get("source_snapshot")
-    if isinstance(source_snapshot, Mapping):
-        containers.append(source_snapshot)
-    sources = record.get("sources")
-    if isinstance(sources, Sequence) and not isinstance(sources, (str, bytes)):
-        containers.extend(source for source in sources if isinstance(source, Mapping))
-    for key in ("observed_at", "retrieved_at"):
-        for container in containers:
-            if (value := day(container.get(key))) is not None:
-                return value
-    return day(record.get("verified_at"))
+sys.modules[__name__].__class__ = _Facade

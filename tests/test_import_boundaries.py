@@ -21,10 +21,13 @@ LAYER_RANK = {
     "pipeline": 3,
 }
 
-#: Single out-of-scope Wave-4A file (``decision/proof_gate.py``) that Wave 4B is
-#: forbidden from editing; its sole function-local import is ``pipeline.load.FRONT_MATTER``.
-_WAVE4A_BOUNDARY_LOCAL_EXEMPTIONS = frozenset({
-    ("decision/proof_gate.py", "pipeline.load"),
+#: Dynamic import/loader call names that must never load ``scripts`` or ``qa`` from library code.
+_DYNAMIC_LOADER_FUNCS = frozenset({
+    "import_module",
+    "__import__",
+    "spec_from_file_location",
+    "run_path",
+    "run_module",
 })
 
 
@@ -105,6 +108,64 @@ def _iter_imports(
     return found
 
 
+def _call_name(func: ast.expr) -> str | None:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _string_constants(node: ast.AST) -> list[str]:
+    return [
+        child.value
+        for child in ast.walk(node)
+        if isinstance(child, ast.Constant) and isinstance(child.value, str)
+    ]
+
+
+def _names_forbidden_script_or_qa(value: str) -> bool:
+    normalized = value.replace("\\", "/").lstrip("./")
+    for target in FORBIDDEN_LIBRARY_TARGETS:
+        if normalized == target or normalized.startswith((f"{target}.", f"{target}/")):
+            return True
+    return False
+
+
+def _dynamic_scripts_or_qa_loads(path: Path) -> list[tuple[int, str]]:
+    """Detect dynamic module/path loads targeting ``scripts`` or ``qa``."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    hits: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            callee = _call_name(node.func)
+            if callee in _DYNAMIC_LOADER_FUNCS:
+                for literal in _string_constants(node):
+                    if _names_forbidden_script_or_qa(literal):
+                        hits.append((node.lineno, f"{callee}({literal!r})"))
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get"
+                and isinstance(node.func.value, ast.Attribute)
+                and node.func.value.attr == "modules"
+            ):
+                for literal in _string_constants(node):
+                    if _names_forbidden_script_or_qa(literal):
+                        hits.append((node.lineno, f"sys.modules.get({literal!r})"))
+        elif (
+            isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.Div)
+            and isinstance(node.right, ast.Constant)
+            and isinstance(node.right.value, str)
+            and node.right.value.endswith(".py")
+        ):
+            # Catch Path(...) / "scripts" / "foo.py" or Path(...) / "qa" / "foo.py"
+            left_literals = _string_constants(node.left)
+            if any(lit in FORBIDDEN_LIBRARY_TARGETS for lit in left_literals):
+                hits.append((node.lineno, f"path load .../{node.right.value}"))
+    return hits
+
+
 def _has_cycle(graph: dict[str, set[str]]) -> list[str]:
     """Return a cycle path if ``graph`` is cyclic, otherwise an empty list."""
     state: dict[str, int] = {}
@@ -153,7 +214,7 @@ def test_core_packages_have_zero_top_level_circular_imports() -> None:
 
 
 def test_core_packages_have_zero_circular_imports_including_function_local() -> None:
-    """All core-package imports (including function-local) obey schema <- decision <- api <- pipeline."""
+    """All core-package imports (top-level and function-local) obey schema <- decision <- api <- pipeline."""
     graph: dict[str, set[str]] = {pkg: set() for pkg in CORE_PACKAGES}
     upward: list[str] = []
     for pkg in CORE_PACKAGES:
@@ -162,9 +223,6 @@ def test_core_packages_have_zero_circular_imports_including_function_local() -> 
             for lineno, mod in _iter_imports(path, include_function_local=True):
                 target = mod.split(".", 1)[0]
                 if target in graph and target != pkg:
-                    base_mod = ".".join(mod.split(".")[:2])
-                    if (rel, base_mod) in _WAVE4A_BOUNDARY_LOCAL_EXEMPTIONS:
-                        continue
                     graph[pkg].add(target)
                     if LAYER_RANK[pkg] < LAYER_RANK[target]:
                         upward.append(f"{rel}:{lineno} ({pkg} -> {mod})")
@@ -175,7 +233,7 @@ def test_core_packages_have_zero_circular_imports_including_function_local() -> 
 
 
 def test_library_packages_never_import_scripts_or_qa() -> None:
-    """No library package may import directly from ``scripts`` or ``qa``."""
+    """No library package may import or dynamically load modules from ``scripts`` or ``qa``."""
     violations: list[str] = []
     for pkg in LIBRARY_PACKAGES:
         for path in _package_python_files(pkg):
@@ -184,7 +242,12 @@ def test_library_packages_never_import_scripts_or_qa() -> None:
                 top = mod.split(".", 1)[0]
                 if top in FORBIDDEN_LIBRARY_TARGETS:
                     violations.append(f"{rel}:{lineno} imports {mod}")
-    assert not violations, "library imports from scripts/ or qa/:\n" + "\n".join(sorted(set(violations)))
+            for lineno, desc in _dynamic_scripts_or_qa_loads(path):
+                violations.append(f"{rel}:{lineno} dynamically loads {desc}")
+    assert not violations, (
+        "library imports or dynamic loads from scripts/ or qa/:\n"
+        + "\n".join(sorted(set(violations)))
+    )
 
 
 def test_worker_src_never_imports_snapshot_compiler_or_card_schema() -> None:
@@ -273,3 +336,57 @@ def test_snapshot_loader_has_no_offline_compiler_or_card_dependencies() -> None:
         if any(mod == prefix or mod.startswith(prefix + ".") for prefix in forbidden_prefixes):
             violations.append(f"decision/snapshot_loader.py:{lineno} imports {mod}")
     assert not violations, "offline imports in decision/snapshot_loader.py:\n" + "\n".join(violations)
+
+
+def test_decision_snapshot_wildcard_export_parity() -> None:
+    """``from decision.snapshot import *`` preserves pre-split public bindings."""
+    import decision.snapshot as snapshot_facade
+
+    exported: dict[str, object] = {}
+    exec("from decision.snapshot import *", exported)
+    wildcard_names = {name for name in exported if not name.startswith("__")}
+
+    required = {
+        "AUTHORED_STATES",
+        "DERIVED_FACETS",
+        "DERIVED_RECOMPUTE_METHOD",
+        "ExcludedSources",
+        "FACT_STATES",
+        "Fact",
+        "FactState",
+        "FactValue",
+        "JSONStreamReader",
+        "LoadedSnapshot",
+        "Measurement",
+        "NOT_APPLICABLE",
+        "Snapshot",
+        "SnapshotBuildError",
+        "SnapshotError",
+        "SnapshotIndex",
+        "SnapshotInputs",
+        "SnapshotIntegrityError",
+        "SourceRef",
+        "UNKNOWN",
+        "audit_build",
+        "build_from_repo",
+        "build_snapshot",
+        "collect_repo",
+        "content_hash",
+        "does_not_apply",
+        "excluded_sources",
+        "fact_citation",
+        "fact_verification_value",
+        "has_value",
+        "is_state",
+        "load_built_snapshot",
+        "load_public_keys",
+        "load_snapshot",
+        "load_snapshot_bytes",
+        "sign_vocabulary",
+        "value_hash",
+        "verify_hmac_signature",
+        "verify_vocabulary",
+    }
+    missing = sorted(required - wildcard_names)
+    assert not missing, f"missing from decision.snapshot wildcard export: {missing}"
+    assert set(snapshot_facade.__all__) == wildcard_names

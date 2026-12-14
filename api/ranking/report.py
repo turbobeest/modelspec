@@ -419,4 +419,3 @@ def format_report(report: dict[str, Any]) -> str:
             if "cite_only_not_machine_verified" in row.get("warnings", ()):
                 lines.append("     Cited, not machine-verified.")
     return "\n".join(lines)
-

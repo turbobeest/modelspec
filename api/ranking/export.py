@@ -195,4 +195,3 @@ def write_export(out_dir: Any, cards: list[Any], sink: CollectingSink,
         "featured": len(FEATURED_PROFILES),
         "precomputed": {k: len(v["ranked"]) for k, v in precomputed.items()},
     }
-

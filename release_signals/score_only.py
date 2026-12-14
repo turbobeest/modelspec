@@ -886,4 +886,3 @@ _OBSERVATION_SOURCE_URLS = frozenset({
     OSWORLD_URL,
     HLE_URL,
 })
-

@@ -292,4 +292,3 @@ def read_facts(subject, names, facets, references, regions, today, registry):
         elif len(candidates) > 1:
             issues.append(Gap(subject, subject, facet.id, "conflicting verified source readings"))
     return found, issues
-

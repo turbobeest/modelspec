@@ -1345,4 +1345,3 @@ def sweep_corpus(
             )
         )
     return hits
-
