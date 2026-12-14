@@ -101,9 +101,9 @@ feedback, once its storage is switched on, is another; and the visit gate on the
 decide page keeps hashed digests of each page question for the day, described
 under *The visit gate on the decide page*.
 
-The Worker binds two KV namespaces (`api/worker/wrangler.jsonc`), two Durable
-Objects (`CREDITS` and `HUMAN_GATE`), and one read-only R2 bucket
-(`CATALOGUE`), each described below. `DETERMINATIONS` holds **our own
+The Worker binds three KV namespaces (`DETERMINATIONS`, `ACCESS`, and `SIGNALS`,
+`api/worker/wrangler.jsonc`), two Durable Objects (`CREDITS` and `HUMAN_GATE`),
+and one read-only R2 bucket (`CATALOGUE`), each described below. `DETERMINATIONS` holds **our own
 research** — the licence and data-residency determinations the paid tier
 serves — and the Worker only ever reads from it. There is no code path that
 writes to it. `CATALOGUE` holds **our own catalogue exports** — versioned
@@ -160,12 +160,13 @@ Stripe.
 
 ### The release-signal queue
 
-The same `ACCESS` namespace can hold an authenticated **release signal** from
-Grok Bot (MODEL-113). This automation ships off behind `SIGNALS_ENABLED`; while
-that flag is false, the endpoint returns 404 and writes nothing. When Jamie
-enables it, each pending record contains exactly the public model name, provider
-name, first-seen X URL, timestamp, confidence and signal id submitted by the bot.
-X is discovery only: none of these values becomes model-card evidence.
+A dedicated `SIGNALS` KV namespace (previously shared with `ACCESS`) can hold an
+authenticated **release signal** from Grok Bot (MODEL-113). This automation
+ships off behind `SIGNALS_ENABLED`; while that flag is false, the endpoint
+returns 404 and writes nothing. When Jamie enables it, each pending record
+contains exactly the public model name, provider name, first-seen X URL,
+timestamp, confidence and signal id submitted by the bot. X is discovery only:
+none of these values becomes model-card evidence.
 
 A second submitter, our primary-source release watcher (MODEL-216,
 `release_signals/watch.py`), files the same fields for a release it finds on a
@@ -189,7 +190,7 @@ also protects retrieval and acknowledgement by the repository workflow
 
 ### The feedback store
 
-A third KV namespace, `FEEDBACK`, is to hold feedback on answers (MODEL-221). It
+A separate KV namespace, `FEEDBACK`, is to hold feedback on answers (MODEL-221). It
 is **not yet live**: `FEEDBACK_ENABLED` is `"false"` and the namespace is not
 bound, so feedback is checked, answered and not kept. While storage is off, the
 only limit applied is a per-minute count kept in the running Worker's memory,

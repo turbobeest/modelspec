@@ -70,13 +70,19 @@
   // through Checkout and issued at claim (MODEL-73). Live keys are checked
   // against this store; `test_` keys use the synthetic rank sandbox.
   //
+  // MODEL-681. SIGNALS isolates the release-signal queue (`release-signals/v1/*`)
+  // out of ACCESS so signal intake and polling never share a namespace with
+  // API-key or billing records. Provisioned 2026-12-14 on the Sparks & Sawdust
+  // LLC account.
+  //
   // MODEL-221. A FEEDBACK namespace is deliberately NOT bound yet. It is its
   // own namespace, never ACCESS: feedback has its own retention, and wiping it
   // must never touch a key record. It is created and bound as part of the
   // launch Jamie signs off (docs/design/feedback-privacy.md).
   "kv_namespaces": [
     { "binding": "DETERMINATIONS", "id": "2835fdaee6bf4a7283c29ca006787a78" },
-    { "binding": "ACCESS", "id": "f7d2155e91e34ef99db4c7eb3408fb0e" }
+    { "binding": "ACCESS", "id": "f7d2155e91e34ef99db4c7eb3408fb0e" },
+    { "binding": "SIGNALS", "id": "ee30f824efbc4916bf174bcca5e933fe" }
   ],
   // MODEL-680. Read-only from the Worker: holds our own versioned gzipped
   // catalogue exports uploaded at deploy time (`scripts/upload_catalogue.py`),
@@ -197,7 +203,7 @@
   // `staging` therefore becomes modelspec-rank-staging. It has a workers.dev
   // URL and deliberately clears the production route. Bindings and vars are
   // non-inheritable and are repeated so no staging request can reach a
-  // production store. Wrangler provisions the two id-less KV namespaces for
+  // production store. Wrangler provisions the three id-less KV namespaces for
   // the staging Worker on its first manual deploy. Source, read 2026-09-26:
   // https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning
   // https://developers.cloudflare.com/workers/wrangler/environments/#non-inheritable-keys-and-environments
@@ -207,7 +213,8 @@
       "routes": [],
       "kv_namespaces": [
         { "binding": "DETERMINATIONS" },
-        { "binding": "ACCESS" }
+        { "binding": "ACCESS" },
+        { "binding": "SIGNALS" }
       ],
       "r2_buckets": [
         { "binding": "CATALOGUE", "bucket_name": "modelspec-catalogue-staging" }

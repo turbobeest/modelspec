@@ -554,13 +554,18 @@ def test_the_privacy_statement_says_keys_are_wired_and_not_enforced() -> None:
 def test_the_privacy_statement_matches_what_the_worker_binds() -> None:
     """The statement promises nothing of a request's content is written. Keep that true.
 
-    The Worker may bind two KV namespaces, one Durable Object, and no other store:
+    The Worker may bind three KV namespaces, Durable Objects, one read-only R2
+    bucket (`CATALOGUE`), and no other store:
 
     * DETERMINATIONS — our own research, read-only from the Worker, disclosed;
+    * CATALOGUE (MODEL-680) — our own versioned catalogue exports, read-only
+      from the Worker, disclosed;
     * ACCESS (MODEL-69, MODEL-73) — key records, per-key counters, Stripe event
       ids, subscription rows, session pointers and keyrefs, only alongside the
       statement's section saying exactly what it holds, and described as not
       yet active for as long as the binding is staged as a comment;
+    * SIGNALS (MODEL-681) — isolated release-signal queue (`release-signals/v1/*`),
+      only alongside the statement's section saying exactly what it holds;
     * CREDITS (MODEL-75) — a Durable Object ledger of prepaid x402 balances and
       payment claims, only alongside the statement's section saying exactly
       what it holds.
@@ -614,14 +619,17 @@ def test_the_privacy_statement_matches_what_the_worker_binds() -> None:
     else:
         assert "CreditsObject" not in FLAT_PRIVACY or "not bound" in FLAT_PRIVACY
     bound = _kv_bindings(config)
-    assert bound <= {"DETERMINATIONS", "ACCESS"}, (
-        f"a KV namespace other than DETERMINATIONS and ACCESS is bound ({sorted(bound)}); "
+    assert bound <= {"DETERMINATIONS", "ACCESS", "SIGNALS"}, (
+        f"a KV namespace other than DETERMINATIONS, ACCESS and SIGNALS is bound ({sorted(bound)}); "
         "the privacy statement describes exactly those stores and says what is in each"
     )
     if "DETERMINATIONS" in bound:
         assert "DETERMINATIONS" in FLAT_PRIVACY, (
             "the Worker binds a store the privacy statement does not disclose")
         assert "only ever reads from it" in FLAT_PRIVACY
+    if "SIGNALS" in bound:
+        assert "`SIGNALS`" in FLAT_PRIVACY, (
+            "the Worker binds SIGNALS and the privacy statement does not disclose it")
 
     # ACCESS, staged or bound, must be disclosed with what it holds.
     access_staged = '"binding": "ACCESS"' in raw
@@ -658,7 +666,7 @@ def test_the_privacy_statement_matches_what_the_worker_binds() -> None:
     for claim in ("release signal", "model name", "provider name", "first-seen X URL",
                   "confidence", "signal id", "1, 7 and 30 days", "SIGNALS_ENABLED"):
         assert claim in FLAT_PRIVACY, (
-            f"the signal service writes ACCESS and the privacy statement does not say {claim!r}")
+            f"the signal service writes SIGNALS/ACCESS and the privacy statement does not say {claim!r}")
 
 
 def test_feedback_storage_is_unreachable_until_the_statement_covers_it() -> None:
