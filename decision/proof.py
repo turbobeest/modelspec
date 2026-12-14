@@ -582,23 +582,17 @@ _CLOSE_DELIMS = {v: k for k, v in _OPEN_DELIMS.items()}
 
 
 def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset[str],
-                 own: frozenset[tuple[int, int]]) -> bool:
+                 own: frozenset[tuple[int, int]], strict: bool = True) -> bool:
     """D19: the match of this model's name at ``folded[left:right]`` is joined to no word the
     check does not know. The word directly after it, with only spaces between, is absent (the
-    text ends or a mark follows) or one of ``after``; "at a glance" passes as one (F3). When
-    that word is a neutral/model bridge word, a bare word directly after it must pass too. The
+    text ends or a mark follows) or one of ``after``; "at a glance" passes as one (F3). The
     word directly before it is absent, is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins
-    with a lower-case letter in ``text`` (excluding variant/build modifiers and hyphenated
-    prefixes).
-
-    A bracket or quote directly beside the name is looked into (D20): the first word inside
-    "(", "[", "{", "<", '"' or "'" after the name is put to the first test, the last word
-    inside the matching closing delimiter before the name to the second, and a word that
-    begins with a digit, or one of this model's names (``own`` holds where each stands),
-    passes: "Widget 7B (128K context)", "Widget 7B (widget-7b)". A variant/build modifier
-    directly after a separator (",", "-", "/", "&") also refuses."""
+    with a lower-case letter in ``text``. A bracket directly beside the name is looked into
+    (D20). With ``strict``, also refuses an unknown word after a neutral/model bridge word, a
+    variant/build modifier after a separator, an unknown word in curly/angle brackets or
+    quotes, and a lower-case variant modifier or hyphenated prefix before the name."""
     begin, word = _word_after(folded, right)
-    if word and word in _MODEL_BRIDGE:
+    if strict and word and word in _MODEL_BRIDGE:
         next_begin, next_word = _word_after(folded, begin + len(word))
         if next_word and next_word not in after and not (
                 next_word == "at" and _GLANCE.match(folded, next_begin) is not None):
@@ -607,15 +601,16 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
         opener = folded[begin:begin + 1]
         possessive = opener == "'" and folded[begin:begin + 2] == "'s" \
             and (begin + 2 == len(folded) or not _in_word(folded[begin + 2]))
-        if opener in _OPEN_DELIMS and not possessive:
-            closer = _OPEN_DELIMS[opener]
+        openers = _OPEN_DELIMS if strict else {"(": ")", "[": "]"}
+        if opener in openers and not possessive:
+            closer = openers[opener]
             probe = begin + 1
             while probe < len(folded) and not _in_word(folded[probe]) and folded[probe] != closer:
                 probe += 1
             begin, word = _word_after(folded, probe)
             if any(start == begin for start, _ in own) or word[:1].isdigit():
                 word = ""
-        else:
+        elif strict:
             sep = _SEP_AFTER_NAME.match(folded, begin)
             if sep is not None:
                 _, after_sep = _word_after(folded, sep.end())
@@ -625,8 +620,9 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
             word == "at" and _GLANCE.match(folded, begin) is not None):
         return False
     start, word, end = _word_before(folded, left)
-    if not word and end > 0 and folded[end - 1] in _CLOSE_DELIMS:
-        opener = _CLOSE_DELIMS[folded[end - 1]]
+    closers = _CLOSE_DELIMS if strict else {")": "(", "]": "["}
+    if not word and end > 0 and folded[end - 1] in closers:
+        opener = closers[folded[end - 1]]
         probe = end - 1
         while probe > 0 and not _in_word(folded[probe - 1]) and folded[probe - 1] != opener:
             probe -= 1
@@ -635,13 +631,14 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
             word = ""
     if not word or word in _BEFORE_NAME:
         return True
-    if word in _VARIANT_MODIFIERS or "-" in word:
+    if strict and (word in _VARIANT_MODIFIERS or "-" in word):
         return False
     return _begins_lower(text, folded, start)
 
 
 def _naming(text: str | None, ctx: Context,
-            after: frozenset[str] | None = None) -> tuple[bool, bool, bool]:
+            after: frozenset[str] | None = None,
+            strict: bool = True) -> tuple[bool, bool, bool]:
     """(names this model, names another, sets this model's name against another). With
     ``after`` (the words that may follow the name), the text is a place above the quote's line
     and a match of this model's name joined to an unknown word is another model's (D19)."""
@@ -661,7 +658,8 @@ def _naming(text: str | None, ctx: Context,
         before = [folded[start:min(end, left)] for start, end in words[max(0, last - 5):last]]
         if _contrasted(before):
             contrast = True  # set against: the place is refused whatever is joined to the name
-        elif after is not None and not _stands_free(text, folded, left, right, after, ours):
+        elif after is not None \
+                and not _stands_free(text, folded, left, right, after, ours, strict=strict):
             other = True
             continue
         own = True
@@ -735,13 +733,14 @@ def _unlisted_name(text: str | None, ctx: Context) -> bool:
 
 
 def _verdict(texts: tuple[str | None, ...], ctx: Context,
-             after: frozenset[str] | None = None) -> str | None:
+             after: frozenset[str] | None = None,
+             strict: bool = True) -> str | None:
     """One place's verdict under A11 and A19: "pass", "no_proof" or "cannot_tell"; ``None``
     when the place names no model and holds no reference word. ``after`` is given for a place
     above the quote's line (D19, see ``_naming``)."""
     if any(_referenced(text, _A19_REFERENCES) for text in texts):
         return "cannot_tell"  # A22: it outranks a sibling's name in the same place
-    found = [_naming(text, ctx, after) for text in texts if text]
+    found = [_naming(text, ctx, after, strict=strict) for text in texts if text]
     own, other = any(f[0] for f in found), any(f[1] for f in found)
     if any(f[2] for f in found) or (own and other):
         return "cannot_tell"
@@ -2193,9 +2192,9 @@ def _read_other_via(reader: Callable[[Line, str, str | None, ProofSpec, Context]
                                      tuple[str, JsonValue]],
                     line: Line, text: str, header_cell: str | None, spec: ProofSpec,
                     ctx: Context) -> tuple[str, JsonValue]:
-    """Fail-closed conflict reader for second-value scans: runs the underlying rule reading
-    without the single-quote gate, and on a multi-cell row with no value column also tries the
-    first two cells as a label/value pair."""
+    """Conflict reader for second-value scans: reads a line or row with the rule's value
+    reader, and on a multi-cell row without a bound value column also reads the first two
+    cells as a label/value pair."""
     row_line = dataclasses.replace(line, kind="row") if line.kind == "header" else line
     res, val = reader(row_line, text, header_cell, spec, ctx)
     if res == "value":
@@ -2633,8 +2632,7 @@ _SENTENCE_VERB = frozenset({"is", "are", "was", "were", "has", "have", "get", "g
 
 def _scoping_caption(text: str | None, ctx: Context, spec: ProofSpec) -> bool:
     """A short caption, definition term, or prepositional scoping line directly above a quote
-    or table that narrows it ("Enterprise", "For enterprise customers.", "Batch API"). Full
-    clauses with a finite verb ("Enterprise customers get more.") are not captions."""
+    or table that narrows it."""
     if not text:
         return False
     folded = _without_names(fold(text), ctx)
@@ -2653,8 +2651,8 @@ def _scoping_caption(text: str | None, ctx: Context, spec: ProofSpec) -> bool:
 
 
 def _narrowing_title(title: str, ctx: Context, spec: ProofSpec) -> bool:
-    """The page title's own segment (before a site separator) narrows the page to a plan,
-    tier, mode or status ("Enterprise - docs.acme.example", "Batch API - docs.acme.example")."""
+    """The page title's own segment (before a site separator) holds a narrowing plan, tier,
+    mode, or status word."""
     if not title:
         return False
     seg = _TITLE_SEP.split(fold(title), maxsplit=1)[0]
@@ -3016,11 +3014,11 @@ class _Beside:
 def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
                     spec: ProofSpec, shown: list[str], memo: dict[str, bool],
                     tables: _Tables) -> bool:
-    """D25: fail-closed second-value scan across the page as shown to the reader. Whenever
-    another line of text, heading, table row, header row with a value, or adjacent label/value
-    pair (such as a definition list) yields a conflicting value for this model (or an
-    unattributed line in this model's section), refuse with ``cannot_tell`` regardless of
-    whether that second line would independently pass every single-quote gate.
+    """D25: fail-closed second-value scan across the page as shown to the reader. Reads other
+    lines of text, headings, table rows, value-bearing header rows, and adjacent label/value
+    pairs (such as definition lists) for this model (or unattributed lines in this model's
+    section), and refuses with ``cannot_tell`` whenever another sane value conflicts with the
+    quoted value.
 
     G3: at most ``MAX_OTHER_LINES`` candidate lines or rows are checked for one answer, and
     D21 reads at most ``MAX_OTHER_ROWS`` rows of their tables beside the rows among them.
@@ -3120,10 +3118,9 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
                 where = dataclasses.replace(
                     page, lines=page.lines[:i] + (active,) + page.lines[i + 1:])
                 seen = shown[:i] + [fold(active.text)] + shown[i + 1:]
-            again = _check(Answer(active.text, support, None), where, ctx, reg, spec, seen, memo,
-                           i, beside, tables)
-            if beside.second or (again.status == "proved" and _values_conflict(
-                    spec.rule, got.value, active, active.text, None, again.value, spec, plain)):
+            _check(Answer(active.text, support, None), where, ctx, reg, spec, seen, memo,
+                   i, beside, tables)
+            if beside.second:
                 return True
         if other.kind == "header" and other.table is not None and not is_header_value:
             headers[other.table] = other
@@ -3137,9 +3134,9 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     failure decides. ``shown`` is ``_shown(page)``; ``memo`` is ``_place_above``'s. With
     ``at`` (D25), the quote is the whole of line ``at`` and is checked on that line, whatever
     other lines hold its words. With ``beside`` (D25), the check runs in fail-closed
-    second-value mode: single-quote refusal gates (G2, G4, G5, D22, quote length, heading
-    kind, strict known-word checks) do not hide a conflicting value, and D21 reads the rows
-    of its table within the bound kept there (G3). ``tables`` is ``_tables(page)``."""
+    second-value conflict mode: it reads candidate lines and rows with the rule's conflict
+    reader and broad model attribution, marks ``beside.second`` on any conflicting sane value
+    or D21 conflict, and enforces the D21 row budget (G3). ``tables`` is ``_tables(page)``."""
     spans: list[Span] = []
     tables = _tables(page) if tables is None else tables
 
@@ -3294,16 +3291,19 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
         above = _place_above(page, at, skip, ctx, memo)
         if _copied(above.naming, ctx):
             return failed("cannot_tell", "bound", spec.rule)
-        after = spec_after
-        verdict = _verdict((above.lead, above.naming), ctx, after) or "no_proof"
+        strict_attr = beside is None
+        after = spec_after if strict_attr else _words(reg).after
+        verdict = _verdict((above.lead, above.naming), ctx, after,
+                           strict=strict_attr) or "no_proof"
         if beside is None:
             if verdict == "pass" and _verdict((above.naming,), ctx, after) != "pass":
                 verdict = "no_proof"  # this model is named by the lead line only
         elif verdict == "no_proof" and above.lead is None \
-                and _verdict((above.naming,), ctx, after) is None:
+                and _verdict((above.naming,), ctx, after, strict=False) is None:
             # Fail-closed second-value attribution: an unattributed line in this model's
             # section (or under an opening lead line naming this model) still belongs to it.
-            if (above.far is not None and _verdict((above.far,), ctx, after) == "pass") \
+            if (above.far is not None
+                    and _verdict((above.far,), ctx, after, strict=False) == "pass") \
                     or (beside.quote_at >= 0
                         and tables.heading_above[at] == tables.heading_above[beside.quote_at]):
                 verdict = "pass"
@@ -3323,7 +3323,10 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             # names this model and the row's first cell is the fact's label (E1): the corner
             # cell then says what the columns are.
             verdict = alone
-        elif _unlisted_name(line.text, ctx):
+        elif _unlisted_name(
+                line.cells[0] if beside is not None and line.kind == "row"
+                and line.cells and rule.about(line.cells[0], None, spec)
+                else line.text, ctx):
             verdict = alone  # D2
         elif beside is None:
             if any(_referenced(t, _D5_REFERENCES) or _qualifier(t) for t in here):
@@ -3378,6 +3381,7 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             check = _sanity(value, spec, ctx, reg)
             if check is not None:
                 return failed("sanity", check, spec.rule)
+            beside.second = True
             return Checked("proved", None, None, spec.rule, value, tuple(spans))
         headerless = line.kind == "row" and header is None
         twice = False
