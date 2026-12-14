@@ -10,6 +10,13 @@ import sys
 import types
 from pathlib import Path
 
+if __name__ == "__main__":
+    # Workflow link steps run `python -I engine/pipeline/data_source.py paths`
+    # before writing the engine `.pth` file, so `engine/` is not yet on sys.path.
+    _repo_root = str(Path(__file__).resolve().parent.parent)
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+
 from schema import data_source as _impl
 from schema.data_source import (
     DATA_DIR_ENV,
