@@ -231,6 +231,7 @@
   "tests/test_host_offload.py": 0.353,
   "tests/test_hosts.py": 0.032,
   "tests/test_human_gate.py": 0.448,
+  "tests/test_import_boundaries.py": 2.23,
   "tests/test_incomplete_evidence_ranking.py": 0.144,
   "tests/test_instrument_pages.py": 0.025,
   "tests/test_instrument_render.py": 0.037,
