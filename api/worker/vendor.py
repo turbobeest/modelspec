@@ -155,8 +155,15 @@ ALLOWED_TOP_LEVEL = {
 }
 
 
-def build(destination: Path | None = None, *, data_dir: Path | None = None,
-          private: bool = False) -> Path:
+def build(
+    destination: Path | None = None,
+    *,
+    data_dir: Path | None = None,
+    private: bool = False,
+    catalogue_out: Path | None = None,
+    catalogue_version: str | None = None,
+    skip_bundled_data: bool = False,
+) -> Path:
     """Write the bundle and return its root. Idempotent. ``private`` (``--private-data``) says
     ``data_dir`` is the private data, so its exports apply MODEL-491's counting rule; a public
     ``--data-dir`` build (a synthetic bundle, ``--data-dir .``) leaves it off."""
@@ -190,8 +197,18 @@ def build(destination: Path | None = None, *, data_dir: Path | None = None,
     write_sandbox_data(out)
     embedded = out / "bundled_data.py"
     embedded.unlink(missing_ok=True)
-    if data_dir is not None:
-        bundle_data(out, data_dir, private=private)
+    if data_dir is not None and (not skip_bundled_data or catalogue_out is not None):
+        if catalogue_out is None and catalogue_version is None and not skip_bundled_data:
+            bundle_data(out, data_dir, private=private)
+        else:
+            bundle_data(
+                out,
+                data_dir,
+                private=private,
+                catalogue_out=catalogue_out,
+                catalogue_version=catalogue_version,
+                skip_bundled_data=skip_bundled_data,
+            )
     return out
 
 
@@ -240,8 +257,99 @@ def snapshot_metadata(raw: bytes) -> dict:
     }
 
 
-def bundle_data(out: Path, data_dir: Path, *, private: bool = False) -> None:
-    """Generate private data as an imported module, never a public asset."""
+_CATALOGUE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_EXPORT_PATHS = (
+    "rank/candidates.json",
+    "rank/hardware.json",
+    "policy/catalogue.json",
+    "decision/snapshot.json.gz",
+    "decision/vocabulary.json",
+)
+_SUCCESSOR_SNAPSHOT_REL = "decision/snapshot-successor.json.gz"
+_SUCCESSOR_VOCABULARY_REL = "decision/vocabulary-successor.json"
+
+
+def resolve_catalogue_version(explicit: str | None = None, *, data_dir: Path | None = None) -> str:
+    """Resolve and validate the version segment used under ``catalogue/<version>/``."""
+    candidate = (explicit or "").strip()
+    if not candidate:
+        for var in ("CATALOGUE_VERSION", "BUILD_COMMIT", "GITHUB_SHA"):
+            value = (os.environ.get(var) or "").strip()
+            if value:
+                candidate = value
+                break
+    if not candidate:
+        for root in (data_dir, REPO_ROOT):
+            if root is None:
+                continue
+            probe = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "--short=12", "HEAD"],
+                capture_output=True, text=True, check=False,
+            )
+            if probe.returncode == 0 and probe.stdout.strip():
+                candidate = probe.stdout.strip()
+                break
+    candidate = candidate or "dev"
+    if candidate in (".", "..") or not _CATALOGUE_VERSION_RE.fullmatch(candidate):
+        raise ValueError(f"invalid catalogue version: {candidate!r}")
+    return candidate
+
+
+def write_catalogue_export(api: Path, catalogue_out: Path, version: str) -> dict:
+    """Emit deterministic ``.gz`` exports and ``manifest.json`` under ``<out>/catalogue/<version>/``."""
+    validated = resolve_catalogue_version(version)
+    paths = list(_EXPORT_PATHS)
+    if (api / _SUCCESSOR_SNAPSHOT_REL).is_file():
+        paths.extend((_SUCCESSOR_SNAPSHOT_REL, _SUCCESSOR_VOCABULARY_REL))
+    version_dir = catalogue_out / "catalogue" / validated
+    if version_dir.exists():
+        shutil.rmtree(version_dir)
+    version_dir.mkdir(parents=True, exist_ok=True)
+    files: list[dict] = []
+    snapshots: dict[str, dict] = {}
+    for rel in paths:
+        raw = (api / rel).read_bytes()
+        compressed = gzip.compress(raw, mtime=0)
+        rel_gz = f"{rel}.gz"
+        key = f"catalogue/{validated}/{rel_gz}"
+        target = version_dir / rel_gz
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(compressed)
+        files.append({
+            "path": "/api/" + rel,
+            "rel_path": rel_gz,
+            "key": key,
+            "sha256": hashlib.sha256(compressed).hexdigest(),
+            "uncompressed_sha256": hashlib.sha256(raw).hexdigest(),
+            "compressed_bytes": len(compressed),
+            "uncompressed_bytes": len(raw),
+        })
+        if rel == _SUCCESSOR_SNAPSHOT_REL:
+            snapshots["/api/" + rel] = snapshot_metadata(raw)
+    manifest = {
+        "schema_version": 1,
+        "version": validated,
+        "key_prefix": f"catalogue/{validated}",
+        "files": files,
+        "snapshots": snapshots,
+    }
+    (version_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def bundle_data(
+    out: Path,
+    data_dir: Path,
+    *,
+    private: bool = False,
+    catalogue_out: Path | None = None,
+    catalogue_version: str | None = None,
+    skip_bundled_data: bool = False,
+) -> None:
+    """Generate private data as an imported module and/or versioned R2 catalogue directory."""
     with tempfile.TemporaryDirectory(prefix="modelspec-worker-") as tmp:
         site = Path(tmp) / "site"
         env = dict(os.environ, DATA_SPLIT_ENABLED="false", MODELSPEC_REQUIRE_DATA_DIR="1",
@@ -263,11 +371,15 @@ def bundle_data(out: Path, data_dir: Path, *, private: bool = False) -> None:
                     print(_public_log_line(line, data_dir=data_dir), file=sys.stderr)
             raise RuntimeError("private Worker data build failed")
         api = site
-        paths = ("rank/candidates.json", "rank/hardware.json", "policy/catalogue.json",
-                 "decision/snapshot.json.gz", "decision/vocabulary.json")
-        successor = "decision/snapshot-successor.json.gz"
+        if catalogue_out is not None:
+            version = resolve_catalogue_version(catalogue_version, data_dir=data_dir)
+            write_catalogue_export(api, catalogue_out, version)
+        if skip_bundled_data:
+            return
+        paths = _EXPORT_PATHS
+        successor = _SUCCESSOR_SNAPSHOT_REL
         if (api / successor).is_file():
-            paths += (successor, "decision/vocabulary-successor.json")
+            paths += (successor, _SUCCESSOR_VOCABULARY_REL)
         blobs = {}
         snapshots = {}
         for rel in paths:
@@ -519,12 +631,21 @@ def _main() -> int:
     parser.add_argument("--export-data", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--private-data", action="store_true",
                         help="--data-dir is the private data: apply MODEL-491's counting rule.")
+    parser.add_argument("--catalogue-out", type=Path, default=None,
+                        help="Emit versioned .gz catalogue files + manifest.json for R2 upload.")
+    parser.add_argument("--catalogue-version", default=None,
+                        help="Version segment under catalogue/<version>/ (default: CATALOGUE_VERSION/BUILD_COMMIT/GITHUB_SHA/HEAD).")
+    parser.add_argument("--skip-bundled-data", action="store_true",
+                        help="Omit bundled_data.py from the Worker bundle (for R2-backed deploys).")
     parser.add_argument("--check", action="store_true",
                         help="Also import the bundle and fail on a non-stdlib dependency.")
     args = parser.parse_args()
 
     if args.private_data and args.data_dir is None:
         print("--private-data requires --data-dir", file=sys.stderr)
+        return 2
+    if args.catalogue_out is not None and args.data_dir is None:
+        print("--catalogue-out requires --data-dir", file=sys.stderr)
         return 2
     if os.environ.get("MODELSPEC_REQUIRE_DATA_DIR") == "1" and args.data_dir is None:
         print("private Worker build requires --data-dir", file=sys.stderr)
@@ -541,8 +662,14 @@ def _main() -> int:
         if args.export_data is not None:
             export_data(args.export_data, args.data_dir, private=args.private_data)
             return 0
-        bundle = build(Path(args.out) if args.out else None, data_dir=args.data_dir,
-                       private=args.private_data)
+        bundle = build(
+            Path(args.out) if args.out else None,
+            data_dir=args.data_dir,
+            private=args.private_data,
+            catalogue_out=args.catalogue_out,
+            catalogue_version=args.catalogue_version,
+            skip_bundled_data=args.skip_bundled_data,
+        )
         print(f"vendored {len(SOURCES)} files into {bundle}")
         if args.check:
             stray = check_imports_are_stdlib_only(bundle)
