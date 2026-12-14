@@ -84,6 +84,12 @@
     { "binding": "ACCESS", "id": "f7d2155e91e34ef99db4c7eb3408fb0e" },
     { "binding": "SIGNALS", "id": "ee30f824efbc4916bf174bcca5e933fe" }
   ],
+  // MODEL-680. Read-only from the Worker: holds our own versioned gzipped
+  // catalogue exports uploaded at deploy time (`scripts/upload_catalogue.py`),
+  // never written by any Worker request.
+  "r2_buckets": [
+    { "binding": "CATALOGUE", "bucket_name": "modelspec-catalogue" }
+  ],
   "observability": { "enabled": true },
   "vars": {
     // Where the published static export is read from. The Worker holds no data
@@ -209,6 +215,9 @@
         { "binding": "DETERMINATIONS" },
         { "binding": "ACCESS" },
         { "binding": "SIGNALS" }
+      ],
+      "r2_buckets": [
+        { "binding": "CATALOGUE", "bucket_name": "modelspec-catalogue-staging" }
       ],
       "vars": {
         "EXPORT_ORIGIN": "https://modelspec.dev",

@@ -828,7 +828,7 @@
     "api/worker/tiers.json":
       "e142a6a34d21803872eaed986a0b3b900f4f1e7af206943200a52c42684e3a39",
     "api/worker/wrangler.jsonc":
-      "f9ff579d0381db6c6bbc7265917242b2bed0a39e57f131da31e9f6fdc9ecf0c9",
+      "24f82ca1fc6fcead557556e5681a43408cfaa72284665f65b0f20d3bd2bde3b0",
     "docs/decision-contract.schema.json":
       "7864e7a24d15f5ffee0b71fae36690fc5e092edf84a03bb07dfbffc2709ba49f",
     "pipeline/agent_copy.py":

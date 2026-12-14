@@ -301,7 +301,7 @@ jobs:
           args=()
           if [ -d modelspec-data ]; then
             python -m pip install "pydantic==2.13.5" "PyYAML==6.0.3" "httpx==0.28.1" "cryptography>=43,<46"
-            args+=(--data-dir modelspec-data --private-data)
+            args+=(--data-dir modelspec-data --private-data --catalogue-out "$RUNNER_TEMP/r2-catalogue" --catalogue-version "$GITHUB_SHA" --skip-bundled-data)
           fi
           python api/worker/vendor.py "${args[@]}"
 
@@ -311,27 +311,34 @@ jobs:
           MODELSPEC_SNAPSHOT_KEY: ${{ secrets.MODELSPEC_SNAPSHOT_KEY }}
         run: |
           npm install --prefix "$RUNNER_TEMP/memory" --no-save pyodide@0.28.3
-          python - api/worker/src "$RUNNER_TEMP/private-period-mode" <<'PY'
-          import runpy
+          python - "$RUNNER_TEMP/r2-catalogue/catalogue/$GITHUB_SHA/manifest.json" "$RUNNER_TEMP/private-period-mode" <<'PY'
+          import json
           import sys
           from pathlib import Path
 
-          blobs = runpy.run_path(str(Path(sys.argv[1]) / "bundled_data.py"))["BLOBS"]
-          snapshot = "/api/decision/snapshot-successor.json.gz" in blobs
-          vocabulary = "/api/decision/vocabulary-successor.json" in blobs
+          with Path(sys.argv[1]).open(encoding="utf-8") as handle:
+              manifest = json.load(handle)
+          paths = {entry["path"] for entry in manifest["files"]}
+          snapshot = "/api/decision/snapshot-successor.json.gz" in paths
+          vocabulary = "/api/decision/vocabulary-successor.json" in paths
           if snapshot != vocabulary:
               raise SystemExit("Incomplete private successor pair")
           Path(sys.argv[2]).write_text("both\n" if snapshot else "current\n")
           PY
-          NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src
+          NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src --r2-dir "$RUNNER_TEMP/r2-catalogue"
           if [ "$(cat "$RUNNER_TEMP/private-period-mode")" = both ]; then
-            NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src --successor
+            NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src --r2-dir "$RUNNER_TEMP/r2-catalogue" --successor
           fi
 
       - name: Resolve the Worker's Python dependencies
         run: |
           uv sync --project api/worker --frozen
           npm install --prefix api/worker --no-save "wrangler@${WRANGLER_VERSION}"
+
+      - name: Upload versioned R2 catalogue to staging
+        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main'
+        working-directory: api/worker
+        run: PATH="$PWD/node_modules/.bin:$PATH" python3 "$GITHUB_WORKSPACE/scripts/upload_catalogue.py" --catalogue-dir "$RUNNER_TEMP/r2-catalogue" --bucket modelspec-catalogue-staging --version "$GITHUB_SHA" --remote
 
       - name: Deploy staging
         working-directory: api/worker
@@ -360,8 +367,9 @@ jobs:
       group: rank-api-deploy
       cancel-in-progress: false
     env:
-      # Scoped to Workers Scripts:Edit, Workers KV Storage:Edit and Workers
-      # Routes:Edit on the modelspec.dev zone. No DNS, no R2, no Containers.
+      # Scoped to Workers Scripts:Edit, Workers KV Storage:Edit, Workers R2
+      # Storage:Edit (MODEL-680 catalogue upload) and Workers Routes:Edit on
+      # the modelspec.dev zone. No DNS, no Containers.
       # CLOUDFLARE_API_TOKEN (Pages) is a different credential and is not used here.
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_MODELSPEC_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -416,7 +424,7 @@ jobs:
           args=()
           if [ -d modelspec-data ]; then
             python -m pip install "pydantic==2.13.5" "PyYAML==6.0.3" "httpx==0.28.1" "cryptography>=43,<46"
-            args+=(--data-dir modelspec-data --private-data)
+            args+=(--data-dir modelspec-data --private-data --catalogue-out "$RUNNER_TEMP/r2-catalogue" --catalogue-version "$GITHUB_SHA" --skip-bundled-data)
           fi
           python api/worker/vendor.py "${args[@]}"
 
@@ -426,21 +434,23 @@ jobs:
           MODELSPEC_SNAPSHOT_KEY: ${{ secrets.MODELSPEC_SNAPSHOT_KEY }}
         run: |
           npm install --prefix "$RUNNER_TEMP/memory" --no-save pyodide@0.28.3
-          python - api/worker/src "$RUNNER_TEMP/private-period-mode" <<'PY'
-          import runpy
+          python - "$RUNNER_TEMP/r2-catalogue/catalogue/$GITHUB_SHA/manifest.json" "$RUNNER_TEMP/private-period-mode" <<'PY'
+          import json
           import sys
           from pathlib import Path
 
-          blobs = runpy.run_path(str(Path(sys.argv[1]) / "bundled_data.py"))["BLOBS"]
-          snapshot = "/api/decision/snapshot-successor.json.gz" in blobs
-          vocabulary = "/api/decision/vocabulary-successor.json" in blobs
+          with Path(sys.argv[1]).open(encoding="utf-8") as handle:
+              manifest = json.load(handle)
+          paths = {entry["path"] for entry in manifest["files"]}
+          snapshot = "/api/decision/snapshot-successor.json.gz" in paths
+          vocabulary = "/api/decision/vocabulary-successor.json" in paths
           if snapshot != vocabulary:
               raise SystemExit("Incomplete private successor pair")
           Path(sys.argv[2]).write_text("both\n" if snapshot else "current\n")
           PY
-          NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src
+          NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src --r2-dir "$RUNNER_TEMP/r2-catalogue"
           if [ "$(cat "$RUNNER_TEMP/private-period-mode")" = both ]; then
-            NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src --successor
+            NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src --r2-dir "$RUNNER_TEMP/r2-catalogue" --successor
           fi
 
       - name: Resolve the Worker's Python dependencies
@@ -453,6 +463,11 @@ jobs:
         # imports the decide service, whose contract types need pydantic (the
         # same pin as the bundle job).
         run: python -m pip install "PyYAML==6.0.3" "pydantic==2.13.5"
+
+      - name: Upload versioned R2 catalogue
+        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main'
+        working-directory: api/worker
+        run: PATH="$PWD/node_modules/.bin:$PATH" python3 "$GITHUB_WORKSPACE/scripts/upload_catalogue.py" --catalogue-dir "$RUNNER_TEMP/r2-catalogue" --bucket modelspec-catalogue --version "$GITHUB_SHA" --remote
 
       - name: Deploy
         working-directory: api/worker

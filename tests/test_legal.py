@@ -527,6 +527,16 @@ def _kv_bindings(config: str) -> set[str]:
     return set(re.findall(r'"binding"\s*:\s*"([A-Z_]+)"', block.group(1))) if block else set()
 
 
+def _r2_bindings(config: str) -> set[str]:
+    from pipeline.worker_flags import parse_jsonc
+
+    parsed = parse_jsonc(config)
+    buckets = list(parsed.get("r2_buckets", []))
+    for env in parsed.get("env", {}).values():
+        buckets.extend(env.get("r2_buckets", []))
+    return {str(entry.get("binding", "")) for entry in buckets}
+
+
 def test_the_privacy_statement_says_keys_are_wired_and_not_enforced() -> None:
     """MODEL-69 is wired with enforcement off. `entry.py` and `wrangler.jsonc` are
     the evidence, so check them rather than the prose alone."""
@@ -544,9 +554,12 @@ def test_the_privacy_statement_says_keys_are_wired_and_not_enforced() -> None:
 def test_the_privacy_statement_matches_what_the_worker_binds() -> None:
     """The statement promises nothing of a request's content is written. Keep that true.
 
-    The Worker may bind three KV namespaces, Durable Objects, and no other store:
+    The Worker may bind three KV namespaces, Durable Objects, one read-only R2
+    bucket (`CATALOGUE`), and no other store:
 
     * DETERMINATIONS — our own research, read-only from the Worker, disclosed;
+    * CATALOGUE (MODEL-680) — our own versioned catalogue exports, read-only
+      from the Worker, disclosed;
     * ACCESS (MODEL-69, MODEL-73) — key records, per-key counters, Stripe event
       ids, subscription rows, session pointers and keyrefs, only alongside the
       statement's section saying exactly what it holds, and described as not
@@ -564,12 +577,34 @@ def test_the_privacy_statement_matches_what_the_worker_binds() -> None:
     worker = REPO_ROOT / "api" / "worker"
     raw = (worker / "wrangler.jsonc").read_text(encoding="utf-8")
     config = _wrangler_config()
-    for binding in ("d1_databases", "r2_buckets", "queues",
+    for binding in ("d1_databases", "queues",
                     "hyperdrive", "analytics_engine_datasets"):
         assert binding not in config, (
             f"the Worker now binds {binding}; the privacy statement says nothing "
             "from a request is written anywhere, and that has stopped being true"
         )
+    r2_bound = _r2_bindings(config)
+    assert r2_bound <= {"CATALOGUE"}, (
+        f"an R2 bucket other than CATALOGUE is bound ({sorted(r2_bound)}); "
+        "the privacy statement discloses only the read-only CATALOGUE bucket"
+    )
+    if "CATALOGUE" in r2_bound:
+        assert "`CATALOGUE`" in FLAT_PRIVACY, (
+            "the Worker binds R2 CATALOGUE and the privacy statement does not disclose it"
+        )
+        catalogue_section = FLAT_PRIVACY.split("`CATALOGUE`", 1)[1].split("No D1 database", 1)[0]
+        assert "only ever reads" in catalogue_section, (
+            "the privacy statement does not say the Worker only ever reads CATALOGUE"
+        )
+        assert "no code path" in catalogue_section, (
+            "the privacy statement does not say no code path writes to CATALOGUE"
+        )
+        assert "No D1 database, queue or analytics dataset is bound." in FLAT_PRIVACY
+        for src in sorted((worker / "src").glob("*.py")):
+            body = src.read_text(encoding="utf-8")
+            assert not re.search(r"\bCATALOGUE\.(?:put|delete)\s*\(", body), (
+                f"{src.name} writes to R2 CATALOGUE; the privacy statement says it is read-only"
+            )
     if "durable_objects" in config:
         assert "CreditsObject" in config and '"name": "CREDITS"' in config, (
             "a Durable Object other than CREDITS/CreditsObject is bound; "
