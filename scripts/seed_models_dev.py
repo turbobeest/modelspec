@@ -15,7 +15,7 @@ import os
 import re
 import sys
 import tempfile
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -744,6 +744,11 @@ def listing_availability(provider_id: str, raw: dict, model_key: str) -> Availab
     return availability
 
 
+def utc_today() -> date:
+    """Return today's calendar date in UTC (MODEL-666)."""
+    return datetime.now(timezone.utc).date()
+
+
 def build_model_card(
     raw: dict,
     provider_id: str,
@@ -782,7 +787,7 @@ def build_model_card(
 
     # Cost
     raw_cost = raw.get("cost", {})
-    card_date = date.today().isoformat()
+    card_date = utc_today().isoformat()
 
     # Build the card
     card = ModelCard(

@@ -8,7 +8,7 @@ onto zhipu/glm-5-2. Identity is an explicit registry, never a display-name match
 from __future__ import annotations
 
 import sys
-from datetime import date
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -185,7 +185,7 @@ def test_new_cards_record_the_day_the_seeder_created_them() -> None:
         seeder.PROVIDER_MAP["openai"],
     )
 
-    today = date.today().isoformat()
+    today = datetime.now(timezone.utc).date().isoformat()
     assert card.card_created == today
     assert card.card_updated == today
 

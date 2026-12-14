@@ -65,7 +65,7 @@ import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -77,6 +77,11 @@ from schema.suppliers import SUPPLIER_SLUGS
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = PROJECT_ROOT / "scripts" / "attribution.yaml"
 LEDGER_PATH = PROJECT_ROOT / "scripts" / "attribution_judgments.jsonl"
+
+
+def utc_today() -> date:
+    """Return today's calendar date in UTC (MODEL-666)."""
+    return datetime.now(timezone.utc).date()
 
 CANNOT_ESTABLISH = "cannot_establish"
 CREATOR_Q = "creator"
@@ -1102,7 +1107,7 @@ class Attributor:
                 self.budget.spent += input_tokens
             row = {
                 "key": key,
-                "date": date.today().isoformat(),
+                "date": utc_today().isoformat(),
                 "model": model,
                 "arm": ARM_JEV,
                 "platform": ev.listing.platform,
@@ -1149,7 +1154,7 @@ class Attributor:
             usage = body.get("usage") or {}
             row = {
                 "key": key,
-                "date": date.today().isoformat(),
+                "date": utc_today().isoformat(),
                 "model": self.escalator.model,
                 "arm": ARM_LLM,
                 "platform": ev.listing.platform,
