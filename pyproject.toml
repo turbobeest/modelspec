@@ -35,7 +35,6 @@ verify = ["pypdf==6.19.0"]
 dev = [
     "build>=1.2",
     "pydantic>=2.0",
-    "falkordb>=1.0",
     "rich>=13.0",
     "cryptography>=43,<46",
     "jsonschema[format]>=4.23",
@@ -45,11 +44,8 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.11",
 ]
-researcher = [
-    "beautifulsoup4>=4.12",
-    "celery>=5.4",
-    "anthropic>=0.39",
-]
+# Retired local graph exploration extra (only for legacy scripts and cli/modelspec/legacy.py).
+legacy-graph = ["falkordb>=1.0"]
 
 [project.scripts]
 modelspec = "cli.modelspec.cli:app"

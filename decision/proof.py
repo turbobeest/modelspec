@@ -196,11 +196,14 @@ class Rule:
     ``header_cell`` is the bound header's cell over the value's column, or ``None``.
     ``refuses(text, spec)``, when the rule has one, says that this text, standing beside the
     value in its row, takes the plain reading away (A18). ``scale(text, spec)``, when the rule
-    has one, is the narrower question for the places D10 added (E3): a note of scale only."""
+    has one, is the narrower question for the places D10 added (E3): a note of scale only.
+    ``read_other``, when given, is the fail-closed conflict reader for second-value scans."""
     about: Callable[[str, str | None, ProofSpec], bool]
     read: Callable[[Line, str, str | None, ProofSpec, Context], tuple[str, JsonValue]]
     refuses: Callable[[str, ProofSpec], bool] | None = None
     scale: Callable[[str, ProofSpec], bool] | None = None
+    read_other: Callable[[Line, str, str | None, ProofSpec, Context],
+                         tuple[str, JsonValue]] | None = None
 
 
 # ── patterns a rule or a place reads, compiled once ─────────────────────────────────────
@@ -218,14 +221,27 @@ _MARK_THEN_DIGIT = re.compile(r"[.,]\d")
 _DIGIT_NEXT = re.compile(r"\s*[0-9]")
 #: A name's parts are parted by these (``_segments``).
 _JOINERS = re.compile(r"[-_.\s]+")
-#: A word character and a ``:`` or ``@``: what joins this model's name to an owner (D24).
-_TAGGED = re.compile(r"[^\W_][:@]")
+#: A word character and a joiner (``:``, ``@``, ``::``, ``#``, ``~``) before this model's name (D24).
+_TAGGED = re.compile(r"[^\W_](?::[:@]?|[@#~])$")
 _RUNS_RIGHT = re.compile(r"[\w-]|\.\w")
 _JOINS_LEFT = re.compile(r"[\w./-]")
 #: A11, D4, D24: what runs on after a match of this model's name (``_runs_on``).
 _NEXT_WORD = re.compile(r"[-_.\s]+([^\W_]+)")
-_JOINED_ON = re.compile(r"\+|/\w|[:@][^\W_]")
+_JOINED_ON = re.compile(r"\+|/\w|(?:[:@#~]|::)[^\W_]")
 _BRACKET_OPEN = re.compile(r"\s*[(\[{]\s*")
+#: Variant or build modifiers that narrow a model name even when lower-case or after a separator.
+_VARIANT_MODIFIERS = frozenset(VARIANT_WORDS) | frozenset({
+    "quantized", "fine-tuned", "finetuned", "pruned", "gguf", "awq", "gptq", "fp8", "fp4",
+    "int8", "int4", "realtime", "hosted", "custom", "dedicated", "batch", "enterprise",
+    "provisioned", "long-context", "extended"})
+#: Tier, plan, mode or build words that narrow a heading, title, caption, cell or note.
+_NARROWING_WORDS = frozenset({
+    "enterprise", "realtime", "quantized", "fine-tuned", "fine-tuning", "finetuned",
+    "provisioned", "dedicated", "batch", "long-context", "extended", "paid", "free",
+    "team", "teams"})
+#: Neutral or model words that may bridge a model name and a following qualifier word.
+_MODEL_BRIDGE = frozenset({"model", "base", "standard", "default", "latest", "current"})
+_SEP_AFTER_NAME = re.compile(r"\s*(?:[,-]|/|&)\s*")
 #: B2: ``_`` or ``-`` between word characters (``_joined``).
 _JOINING = re.compile(r"(?<=\w)[_-](?=\w)")
 
@@ -332,7 +348,8 @@ def _hits(folded: str, ctx: Context) -> list[tuple[int, int, str]]:
         for match in name_matches(folded, name):
             start, end = match.span()
             if not whole.overlaps(start, end):
-                tagged = is_own and start >= 2 and _TAGGED.match(folded, start - 2) is not None
+                tagged = is_own and start >= 2 \
+                    and _TAGGED.search(folded[max(0, start - 3):start]) is not None
                 hits.append((start, end, "joined" if tagged else "own" if is_own else "other"))
                 whole.add(start, end)
     outer = _Outer(hits)  # every match so far, for whether a span lies inside one
@@ -560,44 +577,68 @@ def _lower_starts(text: str, folded: str) -> frozenset[int] | None:
     return frozenset(out)
 
 
+_OPEN_DELIMS = {"(": ")", "[": "]", "{": "}", "<": ">", '"': '"', "'": "'"}
+_CLOSE_DELIMS = {v: k for k, v in _OPEN_DELIMS.items()}
+
+
 def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset[str],
-                 own: frozenset[tuple[int, int]]) -> bool:
+                 own: frozenset[tuple[int, int]], strict: bool = True) -> bool:
     """D19: the match of this model's name at ``folded[left:right]`` is joined to no word the
     check does not know. The word directly after it, with only spaces between, is absent (the
     text ends or a mark follows) or one of ``after``; "at a glance" passes as one (F3). The
     word directly before it is absent, is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins
-    with a lower-case letter in ``text`` (the page's own words, of which ``folded`` is the
-    fold).
-
-    A bracket directly beside the name is looked into (D20): the first word inside "(" or "["
-    after the name is put to the first test, the last word inside ")" or "]" before the name
-    to the second, and a word that begins with a digit, or one of this model's names (``own``
-    holds where each stands), passes: "Widget 7B (128K context)", "Widget 7B (widget-7b)".
-    Marks inside the bracket are looked through for that word, up to the bracket's other end."""
+    with a lower-case letter in ``text``. A bracket directly beside the name is looked into
+    (D20). With ``strict``, also refuses an unknown word after a neutral/model bridge word, a
+    variant/build modifier after a separator, an unknown word in curly/angle brackets or
+    quotes, and a lower-case variant modifier or hyphenated prefix before the name."""
     begin, word = _word_after(folded, right)
-    if not word and folded[begin:begin + 1] in ("(", "["):
-        begin += 1
-        while begin < len(folded) and not _in_word(folded[begin]) and folded[begin] not in ")]":
-            begin += 1
-        begin, word = _word_after(folded, begin)
-        if any(start == begin for start, _ in own) or word[:1].isdigit():
-            word = ""
+    if strict and word and word in _MODEL_BRIDGE:
+        next_begin, next_word = _word_after(folded, begin + len(word))
+        if next_word and next_word not in after and not (
+                next_word == "at" and _GLANCE.match(folded, next_begin) is not None):
+            return False
+    if not word:
+        opener = folded[begin:begin + 1]
+        possessive = opener == "'" and folded[begin:begin + 2] == "'s" \
+            and (begin + 2 == len(folded) or not _in_word(folded[begin + 2]))
+        openers = _OPEN_DELIMS if strict else {"(": ")", "[": "]"}
+        if opener in openers and not possessive:
+            closer = openers[opener]
+            probe = begin + 1
+            while probe < len(folded) and not _in_word(folded[probe]) and folded[probe] != closer:
+                probe += 1
+            begin, word = _word_after(folded, probe)
+            if any(start == begin for start, _ in own) or word[:1].isdigit():
+                word = ""
+        elif strict:
+            sep = _SEP_AFTER_NAME.match(folded, begin)
+            if sep is not None:
+                _, after_sep = _word_after(folded, sep.end())
+                if after_sep in _VARIANT_MODIFIERS:
+                    return False
     if word and word not in after and not (
             word == "at" and _GLANCE.match(folded, begin) is not None):
         return False
     start, word, end = _word_before(folded, left)
-    if not word and end > 0 and folded[end - 1] in (")", "]"):
-        end -= 1
-        while end > 0 and not _in_word(folded[end - 1]) and folded[end - 1] not in "([":
-            end -= 1
-        start, word, end = _word_before(folded, end)
+    closers = _CLOSE_DELIMS if strict else {")": "(", "]": "["}
+    if not word and end > 0 and folded[end - 1] in closers:
+        opener = closers[folded[end - 1]]
+        probe = end - 1
+        while probe > 0 and not _in_word(folded[probe - 1]) and folded[probe - 1] != opener:
+            probe -= 1
+        start, word, end = _word_before(folded, probe)
         if any(stop == end for _, stop in own) or word[:1].isdigit():
             word = ""
-    return not word or word in _BEFORE_NAME or _begins_lower(text, folded, start)
+    if not word or word in _BEFORE_NAME:
+        return True
+    if strict and (word in _VARIANT_MODIFIERS or "-" in word):
+        return False
+    return _begins_lower(text, folded, start)
 
 
 def _naming(text: str | None, ctx: Context,
-            after: frozenset[str] | None = None) -> tuple[bool, bool, bool]:
+            after: frozenset[str] | None = None,
+            strict: bool = True) -> tuple[bool, bool, bool]:
     """(names this model, names another, sets this model's name against another). With
     ``after`` (the words that may follow the name), the text is a place above the quote's line
     and a match of this model's name joined to an unknown word is another model's (D19)."""
@@ -617,7 +658,8 @@ def _naming(text: str | None, ctx: Context,
         before = [folded[start:min(end, left)] for start, end in words[max(0, last - 5):last]]
         if _contrasted(before):
             contrast = True  # set against: the place is refused whatever is joined to the name
-        elif after is not None and not _stands_free(text, folded, left, right, after, ours):
+        elif after is not None \
+                and not _stands_free(text, folded, left, right, after, ours, strict=strict):
             other = True
             continue
         own = True
@@ -691,13 +733,14 @@ def _unlisted_name(text: str | None, ctx: Context) -> bool:
 
 
 def _verdict(texts: tuple[str | None, ...], ctx: Context,
-             after: frozenset[str] | None = None) -> str | None:
+             after: frozenset[str] | None = None,
+             strict: bool = True) -> str | None:
     """One place's verdict under A11 and A19: "pass", "no_proof" or "cannot_tell"; ``None``
     when the place names no model and holds no reference word. ``after`` is given for a place
     above the quote's line (D19, see ``_naming``)."""
     if any(_referenced(text, _A19_REFERENCES) for text in texts):
         return "cannot_tell"  # A22: it outranks a sibling's name in the same place
-    found = [_naming(text, ctx, after) for text in texts if text]
+    found = [_naming(text, ctx, after, strict=strict) for text in texts if text]
     own, other = any(f[0] for f in found), any(f[1] for f in found)
     if any(f[2] for f in found) or (own and other):
         return "cannot_tell"
@@ -719,6 +762,7 @@ class _Above(NamedTuple):
     headings: tuple[str, ...]  # D8 (b): the ancestor headings below `naming`
     far: str | None         # D8 (c): the lead line, when it stands in a section above
     side: str | None = None  # G4: the nearest heading below `naming` that names a model
+    hazard: bool = False    # an unclosed or struck-out ancestor heading stands above
 
     @property
     def read(self) -> tuple[str, ...]:
@@ -746,6 +790,7 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
     lowest: int | None = None
     headings: list[str] = []
     opening: list[str] = []  # the lines met since the last heading, nearest first
+    hazard = False
 
     def names(text: str) -> bool:
         if memo is None:
@@ -767,9 +812,14 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
             level = line.level if line.level is not None else 7
             if lowest is None or level < lowest:  # an ancestor
                 far = far_lead()
+                if line.continued or line.struck:
+                    hazard = True
+                    if line.continued:
+                        opening = []
+                        continue  # an unclosed heading continuation never scopes as a heading
                 lowest = level
                 if names(line.text):
-                    return _Above(lead, line.text, near, tuple(headings), far, side)
+                    return _Above(lead, line.text, near, tuple(headings), far, side, hazard)
                 headings.append(line.text)
             elif side is None and names(line.text):
                 side = line.text
@@ -782,7 +832,7 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
                 lead = line.text
         else:
             opening.append(line.text)
-    return _Above(lead, page.title, near, tuple(headings), far_lead(), side)
+    return _Above(lead, page.title, near, tuple(headings), far_lead(), side, hazard)
 
 
 class _Tables(NamedTuple):
@@ -824,24 +874,36 @@ def _rows_below(page: PageLines, at: int, tables: _Tables) -> list[str]:
 
 
 #: D9: how a note about the line above begins: a bracket, a footnote mark, a superscript digit,
-#: or one of these words ("Applies only to", "Footnote:").
-_NOTE = re.compile(r"[(\[{*†‡⁰¹²³⁴-⁹]|(?:note|applies|footnotes?|only)(?!\w)")
+#: or one of these words ("Applies only to", "Footnote:", "This applies to", "Above ...").
+_NOTE = re.compile(r"[(\[{*†‡⁰¹²³⁴-⁹]|(?:note|applies|footnotes?|only|this|the\s+above|above)(?!\w)")
 _ONLY = re.compile(r"(?<!\w)only(?!\w)")
 #: D9: in a note below, the word "only" may stand directly after this model's name ("* Widget
 #: 7B only"; C2, named in the tests). Nowhere else is it a word that may follow the name.
 _NOTE_AFTER = frozenset({"only"})
 
 
-def _note_refuses(below: str | None, ctx: Context, after: frozenset[str]) -> bool:
+def _note_refuses(below: str | None, ctx: Context, after: frozenset[str],
+                  spec: ProofSpec | None = None) -> bool:
     """D9: the line below is a note that points at another model, or that holds the word
-    "only" and does not name this model ("Footnote: Enterprise plan only."). It names this
-    model only where step 4 would take the name as this model's (D19 and D20, with ``after``
-    the words that may follow the name): "* Widget 7B (Realtime) only" names another."""
-    if below is None or _NOTE.match(fold(below)) is None:
+    "only" and does not name this model ("Footnote: Enterprise plan only."). A short
+    narrowing line ending with "only" ("Enterprise only", "Paid plans only", "Widget 7B Pro
+    only") also refuses when it does not name this model. It names this model only where step
+    4 would take the name as this model's (D19 and D20, with ``after`` the words that may
+    follow the name): "* Widget 7B (Realtime) only" names another."""
+    if below is None:
         return False
+    folded = fold(below)
     after = after | _NOTE_AFTER
-    return _points_away(below, ctx, own_too=False, after=after) \
-        or (_ONLY.search(fold(below)) is not None and not _naming(below, ctx, after)[0])
+    if _NOTE.match(folded) is not None:
+        return _points_away(below, ctx, own_too=False, after=after) \
+            or (_ONLY.search(folded) is not None and not _naming(below, ctx, after)[0])
+    if _ONLY.search(folded) is not None and _count_words(folded) <= 5 \
+            and not _naming(below, ctx, after)[0]:
+        own_labels = _label_words(spec) if spec is not None else frozenset()
+        narrow = _NARROWING_WORDS - own_labels
+        return _points_away(below, ctx, own_too=False, after=after) \
+            or bool(_spans(_without_names(folded, ctx), narrow))
+    return False
 
 
 def _points_away(text: str | None, ctx: Context, own_too: bool = True,
@@ -1321,24 +1383,21 @@ def _tokens_scale(text: str, spec: ProofSpec) -> bool:
     return _scale_note(folded) or _LEGEND.search(folded) is not None
 
 
-def _tokens_reading(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
-                    ctx: Context) -> tuple[str, JsonValue]:
-    """R1. Candidates are the numbers in a clause that holds a label of this fact, or, on a row,
-    in the value's cell when the header cell above it or the row's first cell holds the label.
-    A note of scale anywhere refuses (B8); each number is then read or set aside (B1). One
-    distinct full number left wins when every abbreviation agrees with it within 5%; else one
-    distinct abbreviated value; else ``cannot_tell``; none, ``no_proof``."""
+def _tokens_candidates(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                       ctx: Context) -> tuple[set[int], set[int], set[str]] | None:
+    """Shared clause scan for ``tokens@1``: returns ``(full, short, marks)``, or ``None`` when
+    a note of scale or conflicting label cell refuses the whole line/row."""
     folded = _without_names(fold(text or ""), ctx)
     head = _without_names(fold(header_cell or ""), ctx)
     first = _first_cell(line, ctx)
     if _scale_note(folded) or _scale_note(head) or _scale_note(first):
-        return ("cannot_tell", None)
+        return None
     # On a row, the label may stand over the value's column or in the row's first cell.
     context = False
     if line.kind == "row":
         if _own_labels(head, spec):
             if _other_size_label(head, spec) or _other_size_label(first, spec):
-                return ("cannot_tell", None)
+                return None
             context = True
         elif _own_labels(first, spec) and not _A_DIGIT.search(first) \
                 and not _other_size_label(first, spec):
@@ -1346,9 +1405,11 @@ def _tokens_reading(line: Line, text: str, header_cell: str | None, spec: ProofS
                 cell = _without_names(fold(cell), ctx)
                 if not _A_DIGIT.search(cell) \
                         and (_own_labels(cell, spec) or _other_size_label(cell, spec)):
-                    return ("cannot_tell", None)  # two label cells: which value is whose
+                    return None  # two label cells: which value is whose
             context = True
-    full, short, marks = set(), set(), set()
+    full: set[int] = set()
+    short: set[int] = set()
+    marks: set[str] = set()
     for start, end in _cuts(folded, commas="digits"):
         clause = folded[start:end]
         if not context and not _own_labels(clause, spec):
@@ -1356,7 +1417,8 @@ def _tokens_reading(line: Line, text: str, header_cell: str | None, spec: ProofS
         if _other_size_label(clause, spec) or _RATE.search(clause):
             marks.add("no_proof")
             continue  # another fact's clause, or a rate or a price
-        retired = _DENY.search(clause) is not None or _RETIRED.search(clause) is not None
+        retired = _DENY.search(clause) is not None or _RETIRED.search(clause) is not None \
+            or _FUTURE.search(clause) is not None
         for m in _SIZE.finditer(folded, start, end):
             kind, value, abbreviated = _size(folded, m, end, spec)
             if kind == "year":
@@ -1364,7 +1426,22 @@ def _tokens_reading(line: Line, text: str, header_cell: str | None, spec: ProofS
             if kind != "value" or retired:
                 marks.add("cannot_tell" if retired else kind)
                 continue
+            assert value is not None
             (short if abbreviated else full).add(value)
+    return full, short, marks
+
+
+def _tokens_reading(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                    ctx: Context) -> tuple[str, JsonValue]:
+    """R1. Candidates are the numbers in a clause that holds a label of this fact, or, on a row,
+    in the value's cell when the header cell above it or the row's first cell holds the label.
+    A note of scale anywhere refuses (B8); each number is then read or set aside (B1). One
+    distinct full number left wins when every abbreviation agrees with it within 5%; else one
+    distinct abbreviated value; else ``cannot_tell``; none, ``no_proof``."""
+    scanned = _tokens_candidates(line, text, header_cell, spec, ctx)
+    if scanned is None:
+        return ("cannot_tell", None)
+    full, short, marks = scanned
     if len(full) > 1 or len(short) > 1 and not full:
         return ("cannot_tell", None)
     if full:
@@ -2108,12 +2185,79 @@ def _set_read(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
     return (result, value)
 
 
+_TRAILING_FOOTNOTE = re.compile(r"(?:\s*[*†‡§#⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*[\(\[]\s*(?:\d+|[a-z]|[*†‡§#]+)\s*[\)\]])+\s*$")
+
+
+def _read_other_via(reader: Callable[[Line, str, str | None, ProofSpec, Context],
+                                     tuple[str, JsonValue]],
+                    line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                    ctx: Context) -> tuple[str, JsonValue]:
+    """Conflict reader for second-value scans: reads a line or row with the rule's value
+    reader, and on a multi-cell row without a bound value column also reads the first two
+    cells as a label/value pair."""
+    row_line = dataclasses.replace(line, kind="row") if line.kind == "header" else line
+    res, val = reader(row_line, text, header_cell, spec, ctx)
+    if res == "value":
+        return (res, val)
+    if row_line.kind == "row" and header_cell is None and len(row_line.cells) > 2:
+        two_cells = row_line.cells[:2]
+        two = Line(" | ".join(two_cells), "row", table=row_line.table, cells=two_cells)
+        res2, val2 = reader(two, two.text, None, spec, ctx)
+        if res2 == "value":
+            return (res2, val2)
+    return (res, val)
+
+
+def _tokens_read_other(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                       ctx: Context) -> tuple[str, JsonValue]:
+    res, val = _read_other_via(_tokens_reading, line, text, header_cell, spec, ctx)
+    if res == "value":
+        return (res, val)
+    row_line = dataclasses.replace(line, kind="row") if line.kind == "header" else line
+    scanned = _tokens_candidates(row_line, text, header_cell, spec, ctx)
+    if scanned is not None:
+        full, short, _ = scanned
+        in_range = sorted(
+            v for v in (full | short)
+            if (spec.minimum is None or v >= spec.minimum)
+            and (spec.maximum is None or v <= spec.maximum))
+        if len(in_range) == 1:
+            return ("value", in_range[0])
+        if len(in_range) > 1:
+            return ("values", in_range)
+    return (res, val)
+
+
+def _yes_no_read_other(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                       ctx: Context) -> tuple[str, JsonValue]:
+    res, val = _read_other_via(_yes_no_reading, line, text, header_cell, spec, ctx)
+    if res == "value":
+        return (res, val)
+    cleaned = _TRAILING_FOOTNOTE.sub("", text or "").strip()
+    if cleaned and cleaned != (text or "").strip():
+        return _read_other_via(_yes_no_reading, line, cleaned, header_cell, spec, ctx)
+    return (res, val)
+
+
+def _date_read_other(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                     ctx: Context) -> tuple[str, JsonValue]:
+    return _read_other_via(_date_reading, line, text, header_cell, spec, ctx)
+
+
+def _set_read_other(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                    ctx: Context) -> tuple[str, JsonValue]:
+    return _read_other_via(_set_reading, line, text, header_cell, spec, ctx)
+
+
 RULES: Mapping[str, Rule] = MappingProxyType({
     "tokens@1": Rule(about=_tokens_about, read=_tokens_read, refuses=_tokens_refuses,
-                     scale=_tokens_scale),
-    "yes_no@1": Rule(about=_yes_no_about, read=_yes_no_read, refuses=_qualified),
-    "date@1": Rule(about=_date_about, read=_date_read, refuses=_qualified),
-    "set@1": Rule(about=_set_about, read=_set_read, refuses=_qualified),
+                     scale=_tokens_scale, read_other=_tokens_read_other),
+    "yes_no@1": Rule(about=_yes_no_about, read=_yes_no_read, refuses=_qualified,
+                     read_other=_yes_no_read_other),
+    "date@1": Rule(about=_date_about, read=_date_read, refuses=_qualified,
+                   read_other=_date_read_other),
+    "set@1": Rule(about=_set_about, read=_set_read, refuses=_qualified,
+                  read_other=_set_read_other),
 })
 
 
@@ -2214,27 +2358,68 @@ def _beside(line: Line, header_cell: str | None, column: int | None, wide_cells:
     return full, scale
 
 
+def _is_group_row(line: Line) -> bool:
+    """A table row with a single non-empty cell (a section/group banner row inside a table)."""
+    return line.kind == "row" and bool(line.cells) and bool(line.cells[0].strip()) \
+        and all(not cell.strip() for cell in line.cells[1:])
+
+
+def _ancestor_headings(page: PageLines, heading_at: int | None, tables: _Tables) -> list[Line]:
+    """The nearest heading above a line and every higher ancestor heading above it, nearest first."""
+    out: list[Line] = []
+    lowest: int | None = None
+    h = heading_at
+    while h is not None:
+        line = page.lines[h]
+        level = line.level if line.level is not None else 7
+        if lowest is None or level < lowest:
+            out.append(line)
+            if not line.continued:
+                lowest = level
+                if level <= 1:
+                    break
+        h = tables.heading_above[h]
+    return out
+
+
 def _around(page: PageLines, at: int, header: Line | None, column: int | None,
-            heading_at: int | None, tables: _Tables) -> tuple[list[str], list[str]]:
-    """D10 (b), (c): more places that may hold a note about the value, in two lists. First
+            heading_at: int | None, tables: _Tables) -> tuple[list[str], list[str], list[str]]:
+    """D10 (b), (c): more places that may hold a note about the value, in three lists. First
     (b): the first cell of the header over the row, when it does not stand above the value's
-    column. Then (c): the caption of the quote's table (the text line just above the table: a
-    caption is no line of its own kind); each one-cell row of that table above the quote's
-    row; and, for every kind of line, the nearest heading above. Both are asked for a note of
-    scale; the places of (c) also for a status word (E3)."""
+    column. Second (c): the caption of the quote's table (the text line just above the table: a
+    caption is no line of its own kind); each one-cell or single-non-empty-cell group row of
+    that table above the quote's row; and, for every kind of line, the nearest heading above.
+    Third: wider scale-only places (higher ancestor headings, the page title, and up to two
+    text lines directly above the line or its table in the same section). All three are asked
+    for a note of scale; the places of (c) also for a status word (E3)."""
     line = page.lines[at]
     first_cell = []
     if header is not None and header.cells and column != 0:
         first_cell.append(header.cells[0])
     above = []
+    scale_only = []
+    first = at
     if line.kind == "row":
         first = at if line.table is None else tables.lines[line.table][0]
         if first > 0 and page.lines[first - 1].kind == "text":
             above.append(page.lines[first - 1].text)
-        above += [page.lines[i].text for i in range(first, at) if len(page.lines[i].cells) == 1]
-    if heading_at is not None:
-        above.append(page.lines[heading_at].text)
-    return first_cell, above
+        above += [page.lines[i].text for i in range(first, at) if _is_group_row(page.lines[i])]
+    for step in (1, 2):
+        idx = first - step
+        if idx < 0:
+            break
+        prev = page.lines[idx]
+        if prev.kind != "text" or prev.table is not None:
+            break
+        if step > 1 or line.kind != "row":
+            scale_only.append(prev.text)
+    ancestors = _ancestor_headings(page, heading_at, tables)
+    if ancestors:
+        above.append(ancestors[0].text)
+        scale_only += [h.text for h in ancestors[1:]]
+    if page.title:
+        scale_only.append(page.title)
+    return first_cell, above, scale_only
 
 
 #: D12: a cell that holds one of these, as a whole word, denies.
@@ -2331,16 +2516,46 @@ def _denied(line: Line, header: Line | None, column: int | None, reg: Registry,
     return False
 
 
-def _narrowed(line: Line, header: Line, column: int | None) -> bool:
+@functools.lru_cache(maxsize=64)
+def _spec_words(spec: ProofSpec) -> tuple[frozenset[str], frozenset[str]]:
+    """Facet-scoped word sets for a place above the quote: ``after`` (what may follow this
+    model's name) and ``known`` (what a heading, lead-in or group row may be made of). Only
+    this fact's own label words are included, so another fact's label ("Batch", "Streaming")
+    cannot pass as a neutral heading; bare "max" stays out of ``known``."""
+    own = {word for label in spec.labels for word in fold(label).split()}
+    after = frozenset(AFTER_NAME + NEUTRAL) | own
+    known = (after | frozenset(BEFORE_NAME + ("models", "available"))) - {"max"}
+    return after, known
+
+
+def _narrowed(line: Line, header: Line, column: int | None, reg: Registry | None = None,
+              spec: ProofSpec | None = None, ctx: Context | None = None) -> bool:
     """D22 (a): a cell of the row, outside its first cell and the value's, stands under a
     header cell that is, whole, one of ``NARROWING_HEADERS`` and holds more than marks and
-    ``NEUTRAL`` words: "Enterprise" under "Plan"."""
+    ``NEUTRAL`` words: "Enterprise" under "Plan". Under an unknown header (not a model name,
+    not a registered fact label and not one of ``NOTE_HEADERS``), a cell holding a narrowing
+    word or "only" (without naming this model) also refuses."""
+    all_labels = _words(reg).labels if reg is not None else ()
+    own_labels = _label_words(spec) if spec is not None else frozenset()
+    narrow = _NARROWING_WORDS - own_labels
     for i, (head, cell) in enumerate(zip(header.cells, line.cells)):
         name = " ".join(_WORDS.findall(fold(head)))
-        if i in (0, column) or name not in NARROWING_HEADERS:
+        if i in (0, column):
             continue
-        free = NEUTRAL + (ACCESS_FREE if name == "access" else ())
-        if not all(word in free for word in _WORDS.findall(fold(cell))):
+        if name in NARROWING_HEADERS:
+            free = NEUTRAL + (ACCESS_FREE if name == "access" else ())
+            if not all(word in free for word in _WORDS.findall(fold(cell))):
+                return True
+            continue
+        if name in NOTE_HEADERS or has_label(head, all_labels) \
+                or (ctx is not None and _names_a_model(head, ctx)):
+            continue
+        folded = fold(cell)
+        if _ONLY.search(folded) is not None \
+                and (ctx is None or not _naming(cell, ctx)[0]):
+            return True
+        plain = _without_names(folded, ctx) if ctx is not None else folded
+        if _spans(plain, narrow):
             return True
     return False
 
@@ -2350,15 +2565,23 @@ def _narrowed(line: Line, header: Line, column: int | None) -> bool:
 _AT_A_GLANCE = re.compile(r"(?<![\w-])at a glance(?![\w-])")
 
 
-def _unknown_word(text: str, ctx: Context, known: frozenset[str], every: bool = False) -> bool:
-    """D22: ``text`` holds a word that is not in ``known``. Numbers, marks and this model's
-    own names count as known; with ``every`` (G2), every model's name does. So does a
-    qualified noun directly after a ``NEUTRAL`` word, the pair D7 reads and lets through
-    ("The current version"; C2, named in the tests), and so do the three words "at a glance"
-    together."""
+def _unknown_word(text: str, ctx: Context, known: frozenset[str], every: bool = False,
+                  spec: ProofSpec | None = None) -> bool:
+    """D22: ``text`` holds a word that is not in ``known``. Numbers, marks, this fact's whole
+    labels and this model's own names count as known; with ``every`` (G2), every model's name
+    does. So does a qualified noun directly after a ``NEUTRAL`` word, the pair D7 reads and
+    lets through ("The current version"; C2, named in the tests), and so do the three words
+    "at a glance" together. For non-date facts, a heading made solely of digits refuses."""
     folded = _AT_A_GLANCE.sub(" ", fold(text))
     folded = _blank(folded, [hit for hit in _name_hits(folded, ctx) if hit[2] or every])
+    if spec is not None:
+        folded = _blank(folded, _spans(folded, spec.labels))
     words = _WORDS.findall(folded)
+    if spec is not None and words:
+        if words == ["default"]:
+            return True
+        if spec.rule != "date@1" and all(w.isdigit() for w in words):
+            return True
     return any(word not in known and not word.isdigit()
                and not (word in QUALIFIED_NOUNS and i > 0 and words[i - 1] in NEUTRAL)
                for i, word in enumerate(words))
@@ -2376,53 +2599,116 @@ def _another_models_heading(text: str | None, ctx: Context, known: frozenset[str
 
 
 def _short_lead_in(text: str | None, ctx: Context) -> bool:
-    """D22 (c): a line that ends with a colon, has at most four words and names no model.
-    A word is counted as D19 reads one ("With the long-context option:" is four words). A
-    character a reader does not see after the colon is looked through."""
+    """D22 (c): a line that ends with a colon or dash, has at most four words and names no
+    model. A word is counted as D19 reads one ("With the long-context option:" is four words).
+    A character a reader does not see after the mark is looked through."""
     if text is None:
         return False
     folded = fold(text)
     while folded and _no_mark(folded[-1]):
         folded = folded[:-1]
-    if not folded.endswith((":", "\uff1a")) or _names_a_model(text, ctx):
+    if not folded.endswith((":", "\uff1a", "-")) or _names_a_model(text, ctx):
         return False
     return _count_words(folded) <= 4
 
 
 def _ends_as_lead_in(text: str, ctx: Context) -> bool:
-    """G2: a line that ends with a colon and has at most four words besides model names. A
-    word is counted as D19 reads one, and a character a reader does not see after the colon
-    is looked through (D22 c)."""
+    """G2: a line that ends with a colon or dash and has at most four words besides model
+    names. A word is counted as D19 reads one, and a character a reader does not see after the
+    mark is looked through (D22 c)."""
     folded = fold(text)
     while folded and _no_mark(folded[-1]):
         folded = folded[:-1]
-    return folded.endswith((":", "\uff1a")) and _count_words(_without_names(folded, ctx)) <= 4
+    return folded.endswith((":", "\uff1a", "-")) \
+        and _count_words(_without_names(folded, ctx)) <= 4
+
+
+_SCOPING_PREP = re.compile(r"^(?:for|with|on|in|under|via|using|only)(?!\w)")
+_TITLE_SEP = re.compile(r"\s+(?:-|[\|])\s+")
+_SENTENCE_VERB = frozenset({"is", "are", "was", "were", "has", "have", "get", "gets", "give",
+                            "gives", "supports", "support", "offers", "offer", "provides",
+                            "provide", "includes", "include", "uses", "use", "can", "will"})
+
+
+def _scoping_caption(text: str | None, ctx: Context, spec: ProofSpec) -> bool:
+    """A short caption, definition term, or prepositional scoping line directly above a quote
+    or table that narrows it."""
+    if not text:
+        return False
+    folded = _without_names(fold(text), ctx)
+    folded = _blank(folded, _spans(folded, spec.labels))
+    own_labels = _label_words(spec)
+    narrow = _NARROWING_WORDS - own_labels
+    if not (_spans(folded, narrow) or _qualifier(text)):
+        return False
+    words = _WORDS.findall(folded)
+    if not words:
+        return False
+    if _SCOPING_PREP.match(folded) is not None and len(words) <= 6 \
+            and not (set(words) & _SENTENCE_VERB):
+        return True
+    return len(words) <= 3 and not (set(words) & _SENTENCE_VERB)
+
+
+def _narrowing_title(title: str, ctx: Context, spec: ProofSpec) -> bool:
+    """The page title's own segment (before a site separator) holds a narrowing plan, tier,
+    mode, or status word."""
+    if not title:
+        return False
+    seg = _TITLE_SEP.split(fold(title), maxsplit=1)[0]
+    seg = _blank(seg, [hit for hit in _name_hits(seg, ctx) if hit[2]])
+    seg = _blank(seg, _spans(seg, spec.labels))
+    own_labels = _label_words(spec)
+    narrow = _NARROWING_WORDS - own_labels
+    return bool(_spans(seg, narrow) or _spans(seg, STATUS_WORDS) or _qualifier(seg))
 
 
 def _unknown_above(page: PageLines, at: int, named_here: bool, heading_at: int | None,
-                   ctx: Context, known: frozenset[str], tables: _Tables) -> bool:
+                   ctx: Context, known: frozenset[str], tables: _Tables,
+                   spec: ProofSpec | None = None) -> bool:
     """G2: a place above the value holds a word the check does not know (D22's question, with
-    every model's name blanked). The places: the nearest one-cell row above the quote's row
-    in its table; and, when the quote's own line or the header cell over the value names the
-    model (``named_here``), the nearest heading above the line, and the line directly above
-    it or above its table when that line ends as a lead-in does."""
+    every model's name blanked). The places: the nearest group row (one-cell or single
+    non-empty cell) above the quote's row in its table; the page title when it narrows; and,
+    when the quote's own line or the header cell over the value names the model
+    (``named_here``), every ancestor heading above the line, a scoping caption/phrase directly
+    above it or its table, and a short lead-in up to two text lines above."""
     line = page.lines[at]
     first = at
     if line.kind == "row" and line.table is not None:
         first = tables.lines[line.table][0]
         row = next((page.lines[i] for i in range(at - 1, first - 1, -1)
-                    if page.lines[i].table == line.table and len(page.lines[i].cells) == 1),
+                    if page.lines[i].table == line.table and _is_group_row(page.lines[i])),
                    None)
-        if row is not None and _unknown_word(row.text, ctx, known, every=True):
+        if row is not None and _unknown_word(row.text, ctx, known, every=True, spec=spec):
             return True
-    if not named_here:
-        return False
-    if heading_at is not None \
-            and _unknown_word(page.lines[heading_at].text, ctx, known, every=True):
+    if spec is not None and _narrowing_title(page.title, ctx, spec):
         return True
+    if not named_here:
+        lead2 = page.lines[first - 2] if first >= 2 else None
+        if lead2 is not None and page.lines[first - 1].kind == "text" \
+                and lead2.kind == "text" and lead2.table is None \
+                and _short_lead_in(lead2.text, ctx) \
+                and _unknown_word(lead2.text, ctx, known, spec=spec):
+            return True
+        return False
+    for heading in _ancestor_headings(page, heading_at, tables):
+        if heading.continued or heading.struck \
+                or _unknown_word(heading.text, ctx, known, every=True, spec=spec):
+            return True
     lead = page.lines[first - 1] if first > 0 else None
-    return lead is not None and lead.kind != "heading" and _ends_as_lead_in(lead.text, ctx) \
-        and _unknown_word(lead.text, ctx, known, every=True)
+    if lead is not None and lead.kind != "heading":
+        if _ends_as_lead_in(lead.text, ctx) \
+                and _unknown_word(lead.text, ctx, known, every=True, spec=spec):
+            return True
+        if spec is not None and lead.kind == "text" and _scoping_caption(lead.text, ctx, spec):
+            return True
+    lead2 = page.lines[first - 2] if first >= 2 else None
+    if lead2 is not None and lead is not None and lead.kind == "text" \
+            and lead2.kind == "text" and lead2.table is None \
+            and _ends_as_lead_in(lead2.text, ctx) \
+            and _unknown_word(lead2.text, ctx, known, every=True, spec=spec):
+        return True
+    return False
 
 
 #: G1: a space between two digits, as ``page_lines`` sets one where a tag parts them.
@@ -2440,26 +2726,84 @@ def _as_joined(line: Line) -> tuple[Line, ...]:
     return (line, dataclasses.replace(line, text=_DIGITS_APART.sub("", line.text), cells=cells))
 
 
+_SUPER_TAIL = re.compile(r"[⁰¹²³⁴⁵⁶⁷⁸⁹]+$")
+_TWIN_NOTE_MODEL = re.compile(r"(?:\s*[\(\[]\s*(?:\d+|[a-z]|[*†‡§#]+|beta)\s*[\)\]]|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)+\s*$")
+_TWIN_NOTE_LABEL = re.compile(r"(?:\s*[\(\[][^\)\]]*[\)\]]|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)+\s*$")
+_TWIN_SINGLE_MARK = re.compile(r"[0-9a-z]$")
+
+
+def _twin_first_cell(base: str, other: str, is_label: bool) -> bool:
+    """Two rows' first cells differ only by case, spacing, punctuation, superscript digits,
+    parenthetical/bracketed footnote or note markers, or (for a fact-label cell) a single
+    glued footnote digit/letter from an inline tag."""
+    base_words = _reads_as(base)
+    if not base_words:
+        return False
+    if _reads_as(other) == base_words:
+        return True
+    stripper = _TWIN_NOTE_LABEL if is_label else _TWIN_NOTE_MODEL
+    clean_base = _reads_as(stripper.sub("", fold(base)))
+    clean_other = _reads_as(stripper.sub("", fold(other)))
+    if clean_base and clean_other == clean_base:
+        return True
+    if is_label:
+        folded_base = _SUPER_TAIL.sub("", fold(base)).rstrip(" :.*†‡§#")
+        folded_other = _SUPER_TAIL.sub("", fold(other)).rstrip(" :.*†‡§#")
+        if folded_base and folded_other.startswith(folded_base):
+            tail = folded_other[len(folded_base):].strip()
+            if _TWIN_SINGLE_MARK.fullmatch(tail) is not None:
+                return True
+    return False
+
+
+def _resolve_other(result: str, told: JsonValue, got_value: JsonValue) -> tuple[str, JsonValue]:
+    """Unpack a multi-candidate conflict result (``"values"``) into a single value, picking one
+    that differs from ``got_value`` when present."""
+    if result == "values" and isinstance(told, list) and told:
+        other = next((v for v in told if v != got_value), told[0])
+        return ("value", other)
+    return (result, told)
+
+
+def _values_conflict(rule_name: str, got_value: JsonValue, other_line: Line, other_text: str,
+                     header_cell: str | None, other_value: JsonValue, spec: ProofSpec,
+                     ctx: Context) -> bool:
+    """Whether ``other_value`` conflicts with ``got_value`` for the second-value check."""
+    if other_value == got_value:
+        return False
+    if rule_name != "set@1" or not isinstance(got_value, list) or not isinstance(other_value, list):
+        return True
+    if any(item not in got_value for item in other_value):
+        return True  # another line grants an extra modality not in the proved set
+    # A strict subset conflicts when the other line/cell states a list (including with a note).
+    if other_line.kind in ("row", "header") and (
+            header_cell is not None or (other_line.cells and _set_left(fold(other_line.cells[0]), spec, ctx))):
+        return True
+    folded = fold(other_text)
+    if _set_stated(other_line, folded, header_cell, spec, ctx):
+        return True
+    unnoted = _TRAILING_NOTE.sub("", folded).strip()
+    return bool(unnoted) and _set_stated(other_line, unnoted, header_cell, spec, ctx)
+
+
 def _told_twice(page: PageLines, at: int, header: Line | None, column: int,
                 header_cell: str | None, value: JsonValue, rule: Rule, spec: ProofSpec,
                 rctx: Context, tables: _Tables) -> bool:
     """D21: another row of the quote's table is about the same model (its first cell names
-    this model and no other, or reads the same as the first cell of the quote's row: case,
-    spacing and marks apart) and the rule reads another value from its cell in the value's
-    column. A row whose first cell reads the same is read twice: as it stands, and with the
-    first cell of the quote's row in place of its own, so that a mark on that cell hides no
-    value. A row that gives the same value, and another model's row, give this model no
-    second value. The rows are read as rows that are not the quote's (``Context.other``)."""
+    this model and no other, or matches the first cell of the quote's row up to a small mark)
+    and the rule reads another value from its cell in the value's column. Uses the fail-closed
+    conflict reader so a footnote or qualifier on the twin row hides no second value."""
     line = page.lines[at]
     if not line.cells:
         return False
-    first = _reads_as(line.cells[0])
+    is_label = rule.about(line.cells[0], None, spec)
+    read_fn = rule.read_other or rule.read
     rctx = dataclasses.replace(rctx, other=True)  # the rows read here are not the quote's
     for i in tables.lines[line.table]:
         other = page.lines[i]
         if i == at or other is header or other.kind != "row" or len(other.cells) <= column:
             continue
-        same = _reads_as(other.cells[0]) == first
+        same = _twin_first_cell(line.cells[0], other.cells[0], is_label)
         if not same and _verdict((other.cells[0],), rctx) != "pass":
             continue
         rows = [other]
@@ -2467,8 +2811,10 @@ def _told_twice(page: PageLines, at: int, header: Line | None, column: int,
             cells = (line.cells[0],) + other.cells[1:]
             rows.append(Line(" | ".join(cells), "row", table=other.table, cells=cells))
         for row in [read for each in rows for read in _as_joined(each)]:
-            result, told = rule.read(row, row.cells[column], header_cell, spec, rctx)
-            if result == "value" and told != value:
+            result, told = _resolve_other(
+                *read_fn(row, row.cells[column], header_cell, spec, rctx), value)
+            if result == "value" and _values_conflict(
+                    spec.rule, value, row, row.cells[column], header_cell, told, spec, rctx):
                 return True
     return False
 
@@ -2480,34 +2826,32 @@ def _reads_as(cell: str) -> tuple[str, ...]:
 
 def _told_twice_bare(page: PageLines, at: int, value: JsonValue, rule: Rule, spec: ProofSpec,
                      rctx: Context, tables: _Tables) -> bool:
-    """D21 (b): in a table with no header row, another row's first cell reads the same as the
-    first cell of the quote's row (case, spacing and marks apart) and the rule reads another
-    value from its cell in the value's position. That position is each cell after the first
-    that, read with the first cell as a row of two (D17), gives the value read; where no cell
-    does, the row is read whole. The other row is read twice: with its own first cell, and
-    with the first cell of the quote's row in its place, so that a mark on that cell hides no
-    value. The same value written another way is no second value. The other rows are read as
-    rows that are not the quote's (``Context.other``)."""
+    """D21 (b): in a table with no header row, another row's first cell matches the first cell
+    of the quote's row (up to a small mark) and the rule reads another value from its cell in
+    the value's position. Uses the fail-closed conflict reader so a mark or note on the twin
+    row hides no second value."""
     line = page.lines[at]
     if len(line.cells) < 2:
         return False
+    read_fn = rule.read_other or rule.read
 
     def told(row: Line, place: int | None, label: str | None = None,
-             ctx: Context = rctx) -> tuple[str, JsonValue]:
+             ctx: Context = rctx, conflict: bool = False) -> tuple[str, JsonValue]:
         cells = row.cells if place is None else (row.cells[0], row.cells[place])
         if label is not None:
             cells = (label,) + cells[1:]
         two = Line(" | ".join(cells), "row", table=row.table, cells=cells)
-        return rule.read(two, two.text, None, spec, ctx)
+        fn = read_fn if conflict else rule.read
+        return fn(two, two.text, None, spec, ctx)
 
-    first = _reads_as(line.cells[0])
+    is_label = rule.about(line.cells[0], None, spec)
     places: list[int | None] = [i for i in range(1, len(line.cells))
                                 if told(line, i) == ("value", value)]
     another = dataclasses.replace(rctx, other=True)  # the rows read below are not the quote's
     for i in tables.lines[line.table]:
         other = page.lines[i]
         if i == at or other.kind != "row" or not other.cells \
-                or _reads_as(other.cells[0]) != first:
+                or not _twin_first_cell(line.cells[0], other.cells[0], is_label):
             continue
         labels = [None] if other.cells[0] == line.cells[0] else [None, line.cells[0]]
         for place in places or [None]:
@@ -2515,8 +2859,10 @@ def _told_twice_bare(page: PageLines, at: int, value: JsonValue, rule: Rule, spe
                 continue
             for label in labels:
                 for row in _as_joined(other):
-                    result, again = told(row, place, label, another)
-                    if result == "value" and again != value:
+                    result, again = _resolve_other(
+                        *told(row, place, label, another, conflict=True), value)
+                    if result == "value" and _values_conflict(
+                            spec.rule, value, row, row.text, None, again, spec, another):
                         return True
     return False
 
@@ -2653,44 +2999,32 @@ def check_answer(answer: Answer, page: PageLines, ctx: Context,
 
 @dataclass
 class _Beside:
-    """D25, G3: what the second look keeps from one row it checks to the next: the number of
-    rows in each table (``sizes``), how many rows may still be read beside the rows it checks
-    (``left``), and whether a row it checked stands beside another row that gives its model
-    another value, or the bound on those rows was reached (``second``)."""
+    """D25, G3: what the second look keeps from one line or row it checks to the next: the
+    number of rows in each table (``sizes``), how many rows may still be read beside the rows
+    it checks (``left``), the quote's own line index and proved value, and whether a row it
+    checked stands beside another row that gives its model another value, or the bound on
+    those rows was reached (``second``)."""
     sizes: Mapping[int | None, int]
     left: int
     second: bool = False
+    quote_at: int = -1
+    quote_value: JsonValue = None
 
 
 def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
                     spec: ProofSpec, shown: list[str], memo: dict[str, bool],
                     tables: _Tables) -> bool:
-    """D25: another line of text or another row of a table on the page, taken as an answer
-    whose quote is that whole line, with no reader's value, is proved with a value other than
-    the one proved for the quote. A row is taken with the header line of its table as its
-    support. Each is checked where it stands on the page, as any answer is (``_check``),
-    without this rule: one that the check itself proves, with another value, refuses, and so
-    does a row that D21 refuses, for the rows of its table then give its model two values,
-    and one of them is not the quote's. G2 is asked of the quote alone: a word that the
-    check does not know above another line or row hides no second value. So are G4, G5 and
-    the two forms of B18, 3 that are about the model: another model's heading over the
-    section beside another line or row hides no second value, and the line or row is read
-    as one that is not the quote's (``Context.other``).
-    The lines and rows taken are those that may be quoted (shown whole to the reader, within
-    the length of a quote): a line of text or a row whose words are about the fact, and a row
-    that names a model under a header cell that is about the fact.
+    """D25: fail-closed second-value scan across the page as shown to the reader. Reads other
+    lines of text, headings, table rows, value-bearing header rows, and adjacent label/value
+    pairs (such as definition lists) for this model (or unattributed lines in this model's
+    section), and refuses with ``cannot_tell`` whenever another sane value conflicts with the
+    quoted value.
 
-    G3: at most ``MAX_OTHER_LINES`` of them are checked for one answer, and D21 reads at most
-    ``MAX_OTHER_ROWS`` rows of their tables beside the rows among them. A page that holds one
-    more is refused as a page with a second value is: when either bound is reached the answer
-    is "cannot tell".
-
-    The cheapest questions come first, and they read nothing of the page: a line of text from
-    whose words the rule reads no value cannot be proved, and one the reader was shown whole
-    is proved, if at all, with the value the rule reads from its words; a line or a row that
-    names another model is refused wherever it stands (A11)."""
+    G3: at most ``MAX_OTHER_LINES`` candidate lines or rows are checked for one answer, and
+    D21 reads at most ``MAX_OTHER_ROWS`` rows of their tables beside the rows among them.
+    When either bound is reached the answer is refused as "cannot tell"."""
     rule = RULES[spec.rule]
-    plain = dataclasses.replace(ctx, heading=None, other=True)
+    read_fn = rule.read_other or rule.read
     at = got.spans[0].line - 1  # the quote's line: its span is the first
     headers: dict[int, Line] = {}  # by table: the nearest header line above the row in hand
     checked = 0
@@ -2698,23 +3032,75 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
     for other in page.lines:
         if other.kind == "row":
             sizes[other.table] = sizes.get(other.table, 0) + 1
-    beside = _Beside(sizes, MAX_OTHER_ROWS)
+    beside = _Beside(sizes, MAX_OTHER_ROWS, quote_at=at, quote_value=got.value)
     for i, other in enumerate(page.lines):
-        if other.kind == "header" and other.table is not None:
-            headers[other.table] = other
-        if i == at or other.kind not in ("text", "row") or not shown[i] \
-                or len(other.text) > MAX_QUOTE_CHARS or shown[i] != fold(other.text):
+        prev_header = headers.get(other.table) if other.table is not None else None
+        is_header_value = False
+        if i == at or not shown[i] or shown[i] != fold(other.text):
+            if other.kind == "header" and other.table is not None:
+                headers[other.table] = other
             continue
+        heading_i = tables.heading_above[i]
+        line_heading = page.lines[heading_i].text if heading_i is not None else None
+        plain = dataclasses.replace(ctx, heading=line_heading, other=True)
         for n, read in enumerate(_as_joined(other)):
             support: tuple[str, ...] = ()
-            if read.kind == "text":
+            synthetic: Line | None = None
+            if read.kind in ("text", "heading"):
                 if not rule.about(read.text, None, spec):
                     continue
-                result, told = rule.read(read, read.text, None, spec, plain)
-                if result != "value" or told == got.value or _naming(read.text, ctx)[1]:
+                result, told = _resolve_other(
+                    *read_fn(read, read.text, None, spec, plain), got.value)
+                if result == "value":
+                    if not _values_conflict(spec.rule, got.value, read, read.text, None, told,
+                                            spec, plain) or _naming(read.text, ctx)[1]:
+                        continue
+                elif read.kind == "text" and n == 0 and result == "no_proof" \
+                        and len(read.text) <= 80 and not _naming(read.text, ctx)[1] \
+                        and i + 1 < len(page.lines) and i + 1 != at \
+                        and page.lines[i + 1].kind == "text" and shown[i + 1] \
+                        and not _naming(page.lines[i + 1].text, ctx)[1]:
+                    paired_text = f"{read.text}: {page.lines[i + 1].text}"
+                    paired_line = Line(paired_text, "text")
+                    res2, told2 = _resolve_other(
+                        *read_fn(paired_line, paired_text, None, spec, plain), got.value)
+                    if res2 != "value" or not _values_conflict(
+                            spec.rule, got.value, paired_line, paired_text, None, told2,
+                            spec, plain):
+                        continue
+                    synthetic = paired_line
+                else:
                     continue
+            elif read.kind == "header":
+                if len(read.cells) < 2:
+                    continue
+                own, another, _ = _naming(read.text, ctx)
+                if another:
+                    continue
+                under = prev_header is not None and any(rule.about("", cell, spec)
+                                                        for cell in prev_header.cells)
+                if not under and not rule.about(read.text, None, spec):
+                    continue
+                if not (own or rule.about(read.text, None, spec)):
+                    continue
+                header_cell_probe = None
+                probe_text = read.text
+                if prev_header is not None and len(prev_header.cells) == len(read.cells):
+                    labelled = [k for k, c in enumerate(prev_header.cells)
+                                if has_label(c, spec.labels)]
+                    if len(labelled) == 1:
+                        header_cell_probe = prev_header.cells[labelled[0]]
+                        probe_text = read.cells[labelled[0]]
+                res_h, told_h = _resolve_other(
+                    *read_fn(read, probe_text, header_cell_probe, spec, plain), got.value)
+                if res_h != "value" or not _values_conflict(
+                        spec.rule, got.value, read, probe_text, header_cell_probe, told_h,
+                        spec, plain):
+                    continue
+                is_header_value = True
+                support = () if prev_header is None else (prev_header.text,)
             else:
-                header = headers.get(read.table) if read.table is not None else None
+                header = prev_header
                 under = header is not None and any(rule.about("", cell, spec)
                                                    for cell in header.cells)
                 if not under and not rule.about(read.text, None, spec):
@@ -2726,30 +3112,31 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
             if checked == MAX_OTHER_LINES:
                 return True  # G3
             checked += 1
+            active = synthetic if synthetic is not None else read
             where, seen = page, shown
-            if n:  # G1: the line with its digits joined, in its own place on the page
+            if n or synthetic is not None:  # G1 or paired definition line in its own place
                 where = dataclasses.replace(
-                    page, lines=page.lines[:i] + (read,) + page.lines[i + 1:])
-                seen = shown[:i] + [fold(read.text)] + shown[i + 1:]
-            # a line read with its digits joined keeps its kind and table: ``tables`` holds
-            again = _check(Answer(read.text, support, None), where, ctx, reg, spec, seen, memo,
-                           i, beside, tables)
-            if beside.second or (again.status == "proved" and again.value != got.value):
+                    page, lines=page.lines[:i] + (active,) + page.lines[i + 1:])
+                seen = shown[:i] + [fold(active.text)] + shown[i + 1:]
+            _check(Answer(active.text, support, None), where, ctx, reg, spec, seen, memo,
+                   i, beside, tables)
+            if beside.second:
                 return True
+        if other.kind == "header" and other.table is not None and not is_header_value:
+            headers[other.table] = other
     return False
 
 
 def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: ProofSpec,
            shown: list[str], memo: dict[str, bool], at: int | None = None,
            beside: _Beside | None = None, tables: _Tables | None = None) -> Checked:
-    """``check_answer`` without D25: one answer against the page, in order; the first
-    failure decides. ``shown`` is ``_shown(page)``; ``memo`` is ``_place_above``'s. With
-    ``at`` (D25), the quote is the whole of line ``at`` and is checked on that line, whatever
-    other lines hold its words. With ``beside`` (D25), the line is read whatever word stands
-    above it under G2 and whatever heading stands over the section beside it under G4, as a
-    line that is not the quote's (``Context.other``); a row that D21 refuses is marked there
-    as one that stands beside a second value, and D21 reads the rows of its table within the
-    bound kept there (G3). ``tables`` is ``_tables(page)``, found here when not given."""
+    """Read and check one answer against the page in order; the first failure decides.
+    ``shown`` is ``_shown(page)``; ``memo`` is ``_place_above``'s; ``tables`` is
+    ``_tables(page)``. With ``at`` (D25), the quote is checked at line index ``at``. With
+    ``beside`` (D25), the check runs in fail-closed second-value conflict mode: it reads
+    candidate lines and rows with the rule's conflict reader and broad model attribution,
+    marks ``beside.second`` on any conflicting sane value or D21 conflict, and enforces the
+    D21 row budget (G3)."""
     spans: list[Span] = []
     tables = _tables(page) if tables is None else tables
 
@@ -2764,7 +3151,8 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             return Checked("silent", None, None, None, None, ())
         return failed("no_proof", "answer")
     quote = fold(answer.quote)
-    if not quote or len(answer.quote) > MAX_QUOTE_CHARS or len(answer.support) > MAX_SUPPORT:
+    if not quote or (beside is None and len(answer.quote) > MAX_QUOTE_CHARS) \
+            or len(answer.support) > MAX_SUPPORT:
         return failed("no_proof", "answer")
 
     # 1. On the page, as the reader was shown it, in whole tokens (A4, A13).
@@ -2802,7 +3190,8 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             return failed("no_proof", "on_page")
 
     # 2. Bound: the header line of the quote's table, the nearest heading above it.
-    header_at = _table_header(page, at, tables) if line.kind == "row" else None
+    header_at = _table_header(page, at, tables) \
+        if line.kind == "row" or (beside is not None and line.kind == "header") else None
     heading_at = tables.heading_above[at]
     bound: dict[str, int] = {}  # role -> line index, in support order; at most one of each
     unbound = False
@@ -2816,7 +3205,8 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             continue
         bound[role] = i
         spans.append(_span(role, i, shown[i], ctx))
-    if unbound or line.kind == "header" or (header_at is not None and "header" not in bound):
+    if unbound or (beside is None and line.kind == "header") \
+            or (header_at is not None and "header" not in bound):
         return failed("cannot_tell", "bound")
     # The header over the quote's row: the bound header line or, in a table with no header line,
     # its first row when that names a model (A20, read for A7 and A15 only; no span, no support).
@@ -2835,7 +3225,7 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     comparison = False
     if header_idx is not None:
         header = page.lines[header_idx]
-        if not touched or len(header.cells) != len(line.cells):
+        if (not touched or len(header.cells) != len(line.cells)) and beside is None:
             return failed("cannot_tell", "bound")
         named = [_naming(cell, ctx) for cell in header.cells]
         comparison = any(own or other for own, other, _ in named)
@@ -2845,26 +3235,32 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             # beside another: not ours, and with a column of ours nothing says which is meant
             loose = [i for i, cell in enumerate(header.cells)
                      if i not in ours and _named_before(cell, ctx)]
-            column = ours[0] if len(ours) == 1 and not loose and ours[0] in touched else None
+            if len(ours) == 1 and not loose and ours[0] < len(line.cells) \
+                    and (beside is not None or (touched is not None and ours[0] in touched)):
+                column = ours[0]
             no_column = "cannot_tell" if len(ours) + len(loose) > 1 else "no_proof"
         elif header_idx == header_at:
             labelled = [i for i, cell in enumerate(header.cells) if has_label(cell, spec.labels)]
-            beyond_first = [i for i in touched if i != 0]
+            beyond_first = [i for i in (touched or ()) if i != 0]
             if len(labelled) > 1:  # D16: two columns for one fact; nothing says which is meant
-                return failed("cannot_tell", "bound")
-            if len(labelled) == 1:
+                if beside is None:
+                    return failed("cannot_tell", "bound")
+            elif len(labelled) == 1 and labelled[0] < len(line.cells):
                 column = labelled[0]
             elif len(beyond_first) == 1:
                 column = beyond_first[0]
-            elif len(touched) == 1:
+            elif touched is not None and len(touched) == 1:
                 column = touched[0]
-            else:
+            elif beside is None:
                 return failed("cannot_tell", "bound")
         if column is not None:
-            left, right = bounds[column]
-            s = starts[0]
             header_cell = header.cells[column]
-            own_text = text[max(s, left):min(s + len(quote), right)]
+            if bounds is not None and column < len(bounds) and starts:
+                left, right = bounds[column]
+                s = starts[0]
+                own_text = text[max(s, left):min(s + len(quote), right)]
+            else:
+                own_text = line.cells[column]
             wide_text = line.cells[column]
             wide_cells = {column}
 
@@ -2885,6 +3281,7 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
         return failed("cannot_tell", "bound", spec.rule)
     if no_column is not None and header_cell is None:
         return failed(no_column, "about_model", spec.rule)
+    spec_after, spec_known = _spec_words(spec)
     here = (line.text, header_cell)
     verdict = _verdict(here, ctx)
     above = None
@@ -2894,10 +3291,22 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
         above = _place_above(page, at, skip, ctx, memo)
         if _copied(above.naming, ctx):
             return failed("cannot_tell", "bound", spec.rule)
-        after = _words(reg).after
-        verdict = _verdict((above.lead, above.naming), ctx, after) or "no_proof"
-        if verdict == "pass" and _verdict((above.naming,), ctx, after) != "pass":
-            verdict = "no_proof"  # this model is named by the lead line only
+        strict_attr = beside is None
+        after = spec_after if strict_attr else _words(reg).after
+        verdict = _verdict((above.lead, above.naming), ctx, after,
+                           strict=strict_attr) or "no_proof"
+        if beside is None:
+            if verdict == "pass" and _verdict((above.naming,), ctx, after) != "pass":
+                verdict = "no_proof"  # this model is named by the lead line only
+        elif verdict == "no_proof" and above.lead is None \
+                and _verdict((above.naming,), ctx, after, strict=False) is None:
+            # Fail-closed second-value attribution: an unattributed line in this model's
+            # section (or under an opening lead line naming this model) still belongs to it.
+            if (above.far is not None
+                    and _verdict((above.far,), ctx, after, strict=False) == "pass") \
+                    or (beside.quote_at >= 0
+                        and tables.heading_above[at] == tables.heading_above[beside.quote_at]):
+                verdict = "pass"
     # D19 is part of the verdict above: in a place above, this model's name joined to a word
     # the check does not know counts as another model's, with what follows from that (A11).
     # The readings from D1 on are asked only of what passes so far, so each may only refuse
@@ -2914,29 +3323,37 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             # names this model and the row's first cell is the fact's label (E1): the corner
             # cell then says what the columns are.
             verdict = alone
-        elif _unlisted_name(line.text, ctx):
+        elif _unlisted_name(
+                line.cells[0] if beside is not None and line.kind == "row"
+                and line.cells and rule.about(line.cells[0], None, spec)
+                else line.text, ctx):
             verdict = alone  # D2
-        elif any(_referenced(t, _D5_REFERENCES) or _qualifier(t) for t in here):
-            verdict = "cannot_tell"  # D5, D7
-        elif header is not None and _narrowed(line, header, column):
-            verdict = "cannot_tell"  # D22 (a): a column that says which plan or build is meant
-        elif above is not None and (
-                any(_referenced(t, _D5_REFERENCES) or _qualifier(t)
-                    for t in (above.lead, above.naming, above.far))
-                or any(_points_away(t, ctx) for t in above.read)
-                or (above.far is not None
-                    and _verdict((above.far, above.naming), ctx, after) != "pass")):
-            verdict = "cannot_tell"  # D5, D7 in the place above; D8 (a) to (c)
-        elif above is not None and (
-                any(_unknown_word(t, ctx, _words(reg).known) for t in above.headings)
-                or (_short_lead_in(above.near, ctx)
-                    and _unknown_word(above.near or "", ctx, _words(reg).known))):
-            verdict = "cannot_tell"  # D22 (b), (c): a word the check does not know, between
-        elif _note_refuses(_line_below(page, at, tables), ctx, _words(reg).after):
-            verdict = "cannot_tell"  # D9
-        elif beside is None and above is not None \
-                and _another_models_heading(above.side, ctx, _words(reg).known):
-            verdict = "cannot_tell"  # G4, asked of the quote: the section beside is another's
+        elif beside is None:
+            if any(_referenced(t, _D5_REFERENCES) or _qualifier(t) for t in here):
+                verdict = "cannot_tell"  # D5, D7
+            elif header is not None and _narrowed(line, header, column, reg, spec, ctx):
+                verdict = "cannot_tell"  # D22 (a): a column that narrows the row
+            elif above is not None and (
+                    above.hazard
+                    or _unlisted_name(above.naming, ctx)
+                    or _unlisted_name(above.lead, ctx)
+                    or any(_referenced(t, _D5_REFERENCES) or _qualifier(t)
+                           for t in (above.lead, above.naming, above.far))
+                    or any(_points_away(t, ctx) for t in above.read)
+                    or (above.far is not None
+                        and _verdict((above.far, above.naming), ctx, after) != "pass")):
+                verdict = "cannot_tell"  # D5, D7 in the place above; D8 (a) to (c)
+            elif above is not None and (
+                    any(_unknown_word(t, ctx, spec_known, spec=spec) for t in above.headings)
+                    or (_short_lead_in(above.near, ctx)
+                        and _unknown_word(above.near or "", ctx, spec_known, spec=spec))
+                    or _scoping_caption(above.near, ctx, spec)):
+                verdict = "cannot_tell"  # D22 (b), (c): a word the check does not know, between
+            elif _note_refuses(_line_below(page, at, tables), ctx, spec_after, spec):
+                verdict = "cannot_tell"  # D9
+            elif above is not None \
+                    and _another_models_heading(above.side, ctx, spec_known):
+                verdict = "cannot_tell"  # G4, asked of the quote: the section beside is another's
     if verdict != "pass":
         return failed(verdict, "about_model", spec.rule)
 
@@ -2949,8 +3366,42 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     # else of the page above. A row with no header over it is one statement (D13): the rule
     # reads the whole row too, and when its first cell holds the label, the value stands in
     # the second (D17).
+    if beside is not None:
+        heading = page.lines[heading_at].text if heading_at is not None else None
+        rctx = dataclasses.replace(ctx, heading=heading, other=True)
+        read_fn = rule.read_other or rule.read
+        row_line = dataclasses.replace(line, kind="row") if line.kind == "header" else line
+        result, value = _resolve_other(
+            *read_fn(row_line, own_text, header_cell, spec, rctx), beside.quote_value)
+        if result != "value":
+            return failed("cannot_tell" if result == "cannot_tell" else "no_proof", "read",
+                          spec.rule)
+        if _values_conflict(spec.rule, beside.quote_value, row_line, own_text, header_cell,
+                            value, spec, rctx):
+            check = _sanity(value, spec, ctx, reg)
+            if check is not None:
+                return failed("sanity", check, spec.rule)
+            beside.second = True
+            return Checked("proved", None, None, spec.rule, value, tuple(spans))
+        headerless = line.kind == "row" and header is None
+        twice = False
+        if line.kind == "row" and (column is not None or headerless):
+            beside.left -= beside.sizes.get(line.table, 0)
+            twice = beside.left < 0  # G3: more rows than D21 may read beside the rows checked
+        if not twice and line.kind == "row" and column is not None:
+            twice = _told_twice(page, at, header, column, header_cell, value, rule, spec, rctx,
+                                tables)  # D21
+        if not twice and headerless:
+            twice = _told_twice_bare(page, at, value, rule, spec, rctx, tables)  # D21 (b)
+        if twice:
+            beside.second = True
+            return failed("cannot_tell", "about_model", spec.rule)
+        return Checked("proved", None, None, spec.rule, value, tuple(spans))
+
+    if line.struck:
+        return failed("cannot_tell", "read", spec.rule)
     heading = page.lines[bound["heading"]].text if "heading" in bound else None
-    rctx = dataclasses.replace(ctx, heading=heading, other=beside is not None)
+    rctx = dataclasses.replace(ctx, heading=heading, other=False)
     headerless = line.kind == "row" and header is None
     result, value = rule.read(line, own_text, header_cell, spec, rctx)
     wider = [wide_text] + ([line.text] if headerless and line.text != wide_text else [])
@@ -2973,9 +3424,10 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     if result == "value":
         full, scale = _beside(line, header_cell, column, wide_cells, ctx) \
             if line.kind == "row" else ([], [])
-        first_cell, around = _around(page, at, header, column, heading_at, tables)  # D10 (b), (c)
+        first_cell, around, scale_only = _around(page, at, header, column, heading_at,
+                                                 tables)  # D10 (b), (c)
         around = [_without_names(fold(t), ctx) for t in around]
-        scale += [_without_names(fold(t), ctx) for t in first_cell] + around
+        scale += [_without_names(fold(t), ctx) for t in first_cell + scale_only] + around
         scale += [_without_names(fold(t), ctx)  # D10 (d): the scale question and no more
                   for t in [_line_below(page, at, tables), *_rows_below(page, at, tables)]
                   if t is not None]
@@ -2995,22 +3447,15 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
         return failed("cannot_tell", "read", spec.rule)
     if result != "value":
         return failed("no_proof", "read", spec.rule)
-    if beside is None \
-            and _unknown_above(page, at, above is None, heading_at, ctx, _words(reg).known,
-                              tables):
+    if _unknown_above(page, at, above is None, heading_at, ctx, spec_known, tables, spec):
         return failed("cannot_tell", "about_model", spec.rule)  # G2: asked of the quote
     twice = False
-    if beside is not None and line.kind == "row" and (column is not None or headerless):
-        beside.left -= beside.sizes.get(line.table, 0)
-        twice = beside.left < 0  # G3: more rows than D21 may read beside the rows checked
-    if not twice and line.kind == "row" and column is not None:
+    if line.kind == "row" and column is not None:
         twice = _told_twice(page, at, header, column, header_cell, value, rule, spec, rctx,
                             tables)  # D21
     if not twice and headerless:
         twice = _told_twice_bare(page, at, value, rule, spec, rctx, tables)  # D21 (b)
     if twice:
-        if beside is not None:
-            beside.second = True
         return failed("cannot_tell", "about_model", spec.rule)
 
     # 6. Sane.

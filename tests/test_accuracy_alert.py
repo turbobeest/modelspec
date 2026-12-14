@@ -1671,12 +1671,6 @@ def _private_reference_exceptions() -> dict:
     fails `private_reference_problems`.
     """
     exceptions = {}
-    for stub in ("curation-benchmarks", "daily-research", "leaderboard-refresh",
-                 "price-reread", "release-signals", "speed-probe"):
-        exceptions[(f"{stub}.yml", "moved")] = frozenset({
-            ("/steps[0]/name", "Run this writer in https://github.com/turbobeest/"
-                               f"modelspec-data/actions/workflows/{stub}.yml"),
-        })
     for filename, job, path, writer in (
         ("curation-gate.yml", "dispatch", "/steps[0]", "curation-benchmarks.yml"),
         ("release-signals-gate.yml", "pending", "/steps[1]", "release-signals.yml"),

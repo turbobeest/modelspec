@@ -58,7 +58,7 @@ export default defineConfig({
   define: handoffDefines(),
   plugins: [react(), tailwindcss(), siteFonts(), decisionPage()],
   build: {
-    rolldownOptions: { input: { main: "index.html", decide: "decide.html", details: "decide-details.html", decision: "decision.html" } },
+    rolldownOptions: { input: { decide: "decide.html", details: "decide-details.html", decision: "decision.html" } },
   },
   server: {
     fs: { allow: [".."] },

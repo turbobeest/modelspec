@@ -445,7 +445,7 @@ def test_the_privacy_statement_names_every_browser_storage_key() -> None:
     import re
 
     keys = set()
-    for folder in ("web", "web3d", "pipeline", "site"):
+    for folder in ("web", "pipeline", "site"):
         for src in (REPO_ROOT / folder).rglob("*"):
             if (src.suffix not in {".ts", ".tsx", ".html", ".js", ".mjs", ".py"}
                     or not src.is_file()
@@ -821,7 +821,7 @@ def test_pages_load_no_third_party_script_but_the_disclosed_beacon(tmp_path: Pat
     is Cloudflare's analytics script. Any other third-party script, stylesheet or
     font in a page's source, or in a rendered legal page, fails here."""
     hits: dict[str, set[str]] = {}
-    for folder in ("site", "web", "web3d", "pipeline"):
+    for folder in ("site", "web", "pipeline"):
         for src in (REPO_ROOT / folder).rglob("*"):
             if (src.suffix not in {".html", ".js", ".mjs", ".ts", ".tsx", ".py", ".css"}
                     or not src.is_file()
