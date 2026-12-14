@@ -48,6 +48,7 @@ issue per target.
 | `premier-speed-age` | Every lineup offering has a ModelSpec speed measurement that ended within 14 days | 14 days | no: in force when the MODEL-230 pilot and baseline have run |
 | `workflow-health` | The latest completed run on main of each scheduled workflow, here and in modelspec-data, succeeded, and is not overdue | 1.5 × its cron cadence | yes |
 | `refresh-pr-merged` | The newest PR on each scheduled refresh branch merged within 3 days of opening | 3 days | yes |
+| `determinations-freshness` | Production policy determinations bundle was generated within 30 days | 30 days | yes |
 
 ### How each target is measured
 
@@ -131,6 +132,14 @@ issue per target.
   that blocked #337. Three days gives a blocked refresh one working day before
   the alert, and the alert plus its 24-hour escalation still land before the
   next weekly run replaces the PR.
+- **`determinations-freshness`.** One unauthenticated GET reads the public
+  `/v1/health` endpoint on `api.modelspec.dev` and inspects its
+  `determinations` object (`bound`, `loaded`, `state`, `generated_on`).
+  Unreachable, non-200, or malformed responses are an `error`. When the bundle
+  is not bound and loaded (`state != "loaded"`), `generated_on` is missing or
+  not a strict `YYYY-MM-DD` date, `generated_on` is more than 1 day in the
+  future (allowing a 1-day UTC boundary), or its age exceeds 30 days
+  (`max_age_days`), the target is in breach (MODEL-676).
 
 ## Release-stage coverage
 
