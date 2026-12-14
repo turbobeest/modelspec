@@ -35,7 +35,7 @@ from pipeline.load import REPO_ROOT, load_benchmarks, load_catalogue, load_model
 #: about. Nothing else may.
 ALLOWED = (
     Path(__file__).resolve().relative_to(REPO_ROOT).as_posix(),
-    "decision/excluded.py",
+    "schema/excluded.py",
 )
 ALLOWED_GLOBS = ("docs/research/source-terms-*.md",)
 

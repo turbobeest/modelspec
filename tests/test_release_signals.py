@@ -1986,11 +1986,13 @@ def test_the_process_job_gates_on_approved_private_answers_before_push() -> None
 def test_the_approved_answer_outputs_wire_the_pull_request_step() -> None:
     gate = _process_step("Compare approved answers on private data")
     opened = _process_step("Open or update the pull request")
-    writer = (ROOT / "scripts" / "accuracy.py").read_text(encoding="utf-8")
+    cli_facade = (ROOT / "scripts" / "accuracy.py").read_text(encoding="utf-8")
+    writer = (ROOT / "pipeline" / "accuracy.py").read_text(encoding="utf-8")
     step_id = gate["id"]
 
     assert step_id == "approved"
     assert '--step-output "$GITHUB_OUTPUT"' in gate["run"]
+    assert "from pipeline import accuracy" in cli_facade
     assert 'handle.write(f"regressed=' in writer
     assert 'handle.write(f"regression_ids=' in writer
     assert opened["env"]["REGRESSED"] == f"${{{{ steps.{step_id}.outputs.regressed }}}}"

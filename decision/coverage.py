@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, Iterable
 
-from api.classes import CLASS_BY_ID
+from schema.classes import CLASS_BY_ID
 from decision.contract import (
     AllOf, AnyOf, Compare, CoverageRefusal, InSet, InventoryProfile, NotOf, Spec,
 )

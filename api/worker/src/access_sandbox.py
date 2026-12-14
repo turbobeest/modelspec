@@ -47,7 +47,7 @@ import json
 from typing import Any
 
 from api.ranking.engine import BENCHMARK_RANGES, USE_CASE_PROFILES, ranking_policy
-from pipeline.ranking import Candidate, rank_report
+from api.ranking.report import Candidate, rank_report
 
 #: Marked on every sandbox response. A caller that ignores it and ships these
 #: rows has at least been told.
@@ -263,7 +263,7 @@ def _load_decision_data() -> tuple[Any, dict[str, Any], str]:
             raise SandboxDataMissing(
                 "this deployment carries no sandbox decision snapshot; "
                 "api/worker/vendor.py generates it") from None
-        from decision.snapshot import load_snapshot_bytes
+        from decision.snapshot_loader import load_snapshot_bytes
 
         # Unsigned and said to be: no publisher key signs synthetic data, so
         # every decision answered from it reports `signature_verified: false`.

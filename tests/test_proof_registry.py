@@ -826,10 +826,10 @@ def test_the_proof_rules_are_the_four_kinds():
         "decimal_abbreviation@1", "no_needs_denial@1", "thinking_switch@1", "lab_release_date@1")
 
 
-#: Every module ``decision/registry.py`` imports, at any depth, as on main before MODEL-646.
+#: Every module ``decision/registry.py`` imports, at any depth (MODEL-684 moved ``api.classes`` -> ``schema.classes``).
 REGISTRY_IMPORTS = {
-    "__future__", "api.classes", "dataclasses", "datetime", "difflib", "functools", "pathlib",
-    "re", "schema", "schema.availability", "schema.enums", "sys", "types", "typing", "yaml",
+    "__future__", "dataclasses", "datetime", "difflib", "functools", "pathlib",
+    "re", "schema", "schema.availability", "schema.classes", "schema.enums", "sys", "types", "typing", "yaml",
 }
 
 

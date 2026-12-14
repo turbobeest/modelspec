@@ -65,7 +65,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.residency.platforms import is_local_runtime  # noqa: E402
+from schema.platforms import is_local_runtime  # noqa: E402
 
 #: Bumped when the blob shape changes incompatibly. The Worker refuses a bundle
 #: it does not recognise rather than reading unfamiliar fields as absences.

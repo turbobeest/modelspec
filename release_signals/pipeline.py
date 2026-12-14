@@ -34,10 +34,9 @@ from decision.sources import CopyStore, load_sources
 from decision.sources import FetchResult as SourceFetchResult
 from schema.card import ModelCard
 from schema.evidence import BenchmarkEvidence
-from scripts import attribution
-from scripts.refresh_leaderboards import check_score_only
-from scripts.seed_huggingface import slugify
-from scripts.seed_models_dev import PROVIDER_MAP, load_known_identities
+from release_signals import attribution
+from release_signals.identities import PROVIDER_MAP, load_known_identities, slugify
+from release_signals.score_only import check_score_only
 
 MODELS_DEV_URL = "https://models.dev/api.json"
 PRIMARY_URL_FIELDS = ("release_url", "homepage", "url")
@@ -352,7 +351,7 @@ def registered_lab_hosts(root: Path, provider: str) -> frozenset[str]:
     The watch file is read only when ``root/registry/release-watch.yaml`` exists.
     A test root with no watch file does not inherit the repository watch list.
     """
-    from scripts.admission_drafter import LAB_HOSTS
+    from release_signals.admission import LAB_HOSTS
 
     wanted = attribution.normalise(provider)
     hosts: set[str] = set()
@@ -606,7 +605,7 @@ def hub_scope_for_signal(
 
     from release_signals.scope import hub_hold_reason, hub_metadata
     from release_signals.watch import Seen, Source
-    from scripts.release_watch_filter import _hub_scope_reason
+    from release_signals.scope import _hub_scope_reason
 
     repository = f"{org}/{repo}"
     pipeline_tag, tags, base_model, base_models = hub_metadata(payload, repository)
@@ -1829,9 +1828,9 @@ def draft_signal(
         encoding="utf-8",
     )
     ModelCard.from_yaml_file(card_path)
-    from scripts.admission_drafter import load_source_terms
-    from scripts.offering_drafter import draft_offering
-    from scripts.offering_fetch import OfferingFetcher
+    from release_signals.admission import load_source_terms
+    from release_signals.offering_drafter import draft_offering
+    from release_signals.offering_fetch import OfferingFetcher
 
     pricing = nullcontext(price_fetcher) if price_fetcher is not None else OfferingFetcher(
         _PriceTransport(fetch), lab=provider, terms=load_source_terms(root),

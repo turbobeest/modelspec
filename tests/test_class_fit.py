@@ -191,9 +191,14 @@ def test_the_scorer_does_not_import_class_fit_in_either_direction() -> None:
     within-class composite. If the scorer could see this package, a measurement
     of one task could lift a model in a ranking of another, invisibly.
     """
-    for relative in ("api/ranking/engine.py", "pipeline/ranking.py"):
+    for relative in (
+        "api/ranking/engine.py",
+        "api/ranking/report.py",
+        "api/ranking/export.py",
+        "pipeline/ranking.py",
+    ):
         imported = _imports(REPO_ROOT / relative)
-        assert not {"api.classes", "api.class_fit"} & imported, relative
+        assert not {"api.classes", "api.class_fit", "schema.classes"} & imported, relative
 
 
 def test_the_rule_imports_only_the_taxonomy_and_the_standard_library() -> None:
@@ -201,13 +206,19 @@ def test_the_rule_imports_only_the_taxonomy_and_the_standard_library() -> None:
 
 
 def test_the_taxonomy_reaches_only_for_the_engine_and_only_to_read_it() -> None:
-    """`api/classes.py` calls `neutrality_commitment()` rather than copying its
-    strings, and derives `rank_profiles` from `preferred_types` rather than
-    hand-listing them. Both need the engine, and the Worker bundle already
-    carries that file, so this adds no bundle surface. The direction that
-    matters is the other one, and the test below holds it.
+    """`schema/classes.py` holds the pure taxonomy with zero repo imports;
+    `api/classes.py` re-exports it, calls `neutrality_commitment()` rather than
+    copying its strings, and derives `rank_profiles` from `preferred_types`.
+    Both need only the engine and pure stdlib taxonomy, so this adds no bundle
+    surface. The direction that matters is the other one, held above.
     """
-    assert _repo_imports(REPO_ROOT / "api" / "classes.py") == {
+    assert _repo_imports(REPO_ROOT / "schema" / "classes.py") == set()
+    api_imports = _repo_imports(REPO_ROOT / "api" / "classes.py")
+    non_taxonomy = {
+        name for name in api_imports
+        if name != "schema.classes" and not name.startswith("schema.classes.")
+    }
+    assert non_taxonomy == {
         "api.ranking.engine",
         "api.ranking.engine.USE_CASE_PROFILES",
         "api.ranking.engine.neutrality_commitment",

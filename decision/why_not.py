@@ -35,7 +35,7 @@ from decision.not_applicable import (
 from decision.registry import facet as registry_facet
 
 if TYPE_CHECKING:
-    from decision.snapshot import SnapshotIndex
+    from decision.snapshot_loader import SnapshotIndex
 
 Verdict = Literal["ranked", "may_qualify", "eliminated", "not_in_decision"]
 

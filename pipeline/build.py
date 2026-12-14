@@ -462,36 +462,18 @@ def write_decision_vocabulary(
     ed25519_signer: object = _FROM_ENV,
 ) -> Path:
     """Write ``vocabulary.json`` beside the snapshot it describes (MODEL-153)."""
-    import json
+    from decision import vocabulary_writer
 
-    from decision import snapshot as decision_snapshot
-    from decision.vocabulary import build_vocabulary
-    from pipeline.load import load_benchmarks, load_models
-
-    loaded = decision_snapshot.load_snapshot(snapshot_path, key=key, include_archive=True)
-    pages = {b.benchmark_id: b.front for b in load_benchmarks(root)}
-    cards = {m.model_id: m.front for m in load_models(root)}
-    target = snapshot_path.parent / "vocabulary.json"
-    vocabulary = build_vocabulary(
-        loaded,
-        pages=pages,
-        cards=cards,
-        enforce_frontier_coverage=True,
+    return vocabulary_writer.write_decision_vocabulary(
+        root,
+        snapshot_path,
+        key=key,
+        ed25519_signer=(
+            vocabulary_writer._FROM_ENV
+            if ed25519_signer is _FROM_ENV
+            else ed25519_signer
+        ),
     )
-    signer = (decision_snapshot.env_ed25519_signer()
-              if ed25519_signer is _FROM_ENV else ed25519_signer)
-    if signer is not None:
-        vocabulary = decision_snapshot.sign_vocabulary(vocabulary, signer)
-    target.write_text(
-        json.dumps(
-            vocabulary,
-            indent=2,
-            ensure_ascii=False,
-            allow_nan=False,
-        ) + "\n",
-        encoding="utf-8",
-    )
-    return target
 
 
 def write_decision_snapshot_if_ready(
@@ -1283,6 +1265,27 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
     }
     print(json.dumps(summary, indent=1))
     return 0
+
+
+import types as _types  # noqa: E402
+
+
+class _BuildFacade(_types.ModuleType):
+    def __setattr__(self, name: str, value) -> None:
+        super().__setattr__(name, value)
+        if name == "write_decision_vocabulary":
+            from decision import vocabulary_writer
+            setattr(vocabulary_writer, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        super().__delattr__(name)
+        if name == "write_decision_vocabulary":
+            from decision import vocabulary_writer
+            if hasattr(vocabulary_writer, name):
+                delattr(vocabulary_writer, name)
+
+
+sys.modules[__name__].__class__ = _BuildFacade
 
 
 if __name__ == "__main__":

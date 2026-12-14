@@ -28,8 +28,8 @@ from decision.hardware import (
     DECODE_EFFICIENCY_HIGH, DECODE_EFFICIENCY_LOW, DECODE_TPS, HARDWARE_FACETS,
     WEIGHTS_GB, DeviceInput, compute_fit, decode_estimate,
 )
-from decision.snapshot import UNKNOWN, Bitset3, FactValue, _FacetBitsets, _holds
-from pipeline.hardware import BANDWIDTH_EFFICIENCY, QUANT_BYTES, WORKING_ALLOWANCE
+from decision.snapshot_loader import UNKNOWN, Bitset3, FactValue, _FacetBitsets, _holds
+from decision.hardware_math import BANDWIDTH_EFFICIENCY, QUANT_BYTES, WORKING_ALLOWANCE
 
 COST_PER_TASK = "offering.cost_per_task"
 PLAN_PRICE_MONTHLY = "offering.plan.price_monthly"

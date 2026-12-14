@@ -125,7 +125,7 @@ def accuracy(
     seed: str | None = typer.Option(None, "--seed"),
 ) -> None:
     """Run the decision-engine accuracy harness and print its Markdown report."""
-    from scripts import accuracy as harness
+    from pipeline import accuracy as harness
 
     if profile not in harness.PROFILES:
         raise typer.BadParameter(
@@ -157,5 +157,5 @@ def accuracy(
 # The accuracy harness runs repository tests and reads repository-only recall
 # material. Keep it available in a source checkout, but do not advertise a
 # command that an installed wheel cannot execute.
-if (v.REPO_ROOT / "scripts" / "accuracy.py").is_file():
+if (v.REPO_ROOT / "pipeline" / "accuracy.py").is_file():
     app.command("accuracy")(accuracy)

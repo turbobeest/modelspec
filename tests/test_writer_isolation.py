@@ -2099,6 +2099,10 @@ def _workspace(tmp_path: Path) -> Path:
     engine_pipeline.mkdir(parents=True)
     shutil.copy(ROOT / "pipeline" / "__init__.py", engine_pipeline / "__init__.py")
     shutil.copy(ROOT / "pipeline" / "data_source.py", engine_pipeline / "data_source.py")
+    engine_schema = workspace / "engine" / "schema"
+    engine_schema.mkdir(parents=True)
+    shutil.copy(ROOT / "schema" / "__init__.py", engine_schema / "__init__.py")
+    shutil.copy(ROOT / "schema" / "data_source.py", engine_schema / "data_source.py")
     (workspace / "data" / "sitecustomize.py").write_text(
         "import os\nfrom pathlib import Path\nPath(os.environ['MARKER']).write_text('ran')\n",
         encoding="utf-8",

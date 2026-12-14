@@ -224,8 +224,8 @@ def _lab_names(found: Lookup, own: Sequence[str]) -> tuple[str, ...]:
     """The display names and id parts of the other cards in the subject's lab directory, each
     card's front matter read by ``cited_change._front``, as the gate reads a card; none that is
     one of ``own``. Names are read only from a card: a file with front matter
-    (``pipeline.load.FRONT_MATTER``) that names a ``model_id``, as the site loader reads one."""
-    from pipeline.load import FRONT_MATTER
+    (``decision.repo_load.FRONT_MATTER``) that names a ``model_id``, as the site loader reads one."""
+    from decision.repo_load import FRONT_MATTER
 
     mine = {name.casefold() for name in own}
     out: list[str] = []

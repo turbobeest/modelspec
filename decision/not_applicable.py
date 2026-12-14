@@ -12,12 +12,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
-from api.classes import CLASS_BY_ID, class_for_model_type
+from schema.classes import CLASS_BY_ID, class_for_model_type
 from decision.fact_state import does_not_apply, has_value
 
 if TYPE_CHECKING:
     from decision.contract import Objective
-    from decision.snapshot import SnapshotIndex
+    from decision.snapshot_loader import SnapshotIndex
 
 #: The decide page splits an elimination's condition here; keep the two in step.
 ELIMINATION_MARK = " does not apply to this model: "

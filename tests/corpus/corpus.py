@@ -268,7 +268,7 @@ def snapshot_bytes(name: str, cache: Path | None = None) -> bytes:
 
 
 def load(raw: bytes):
-    from decision.snapshot import load_snapshot_bytes
+    from decision.snapshot_loader import load_snapshot_bytes
 
     return load_snapshot_bytes(raw, key=KEY, include_archive=True, source="corpus snapshot")
 

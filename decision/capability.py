@@ -986,7 +986,7 @@ class BenchmarkExclusionView:
     def evidence_where(self, benchmark_id: str, op: str, arg: Any, **qualifiers: Any) -> Any:
         if benchmark_id not in self._excluded:
             return self._base.evidence_where(benchmark_id, op, arg, **qualifiers)
-        from decision.snapshot import Bitset3
+        from decision.snapshot_loader import Bitset3
 
         everyone = (1 << len(self.candidates())) - 1
         return Bitset3(0, 0, everyone)
@@ -999,7 +999,7 @@ class BenchmarkExclusionView:
         )
 
     def capability_estimate(self, cid: str, domain_id: str) -> Any:
-        from decision.snapshot import CapabilityEstimateValue
+        from decision.snapshot_loader import CapabilityEstimateValue
 
         estimate = self._fit.estimate(self.model_of(cid), domain_id)
         if estimate is None:
@@ -1007,7 +1007,7 @@ class BenchmarkExclusionView:
         return CapabilityEstimateValue(estimate.value, estimate.low, estimate.high, estimate.sd)
 
     def capability_drivers(self, cid: str, domain_id: str) -> Sequence[Any]:
-        from decision.snapshot import CapabilityDriverValue
+        from decision.snapshot_loader import CapabilityDriverValue
 
         return tuple(
             CapabilityDriverValue(
@@ -1028,7 +1028,7 @@ class BenchmarkExclusionView:
                                        self._cited_evidence_ids, benchmarks)
 
     def refinement_estimate(self, cid: str, key: str) -> Any:
-        from decision.snapshot import CapabilityEstimateValue, RefinementEstimateValue
+        from decision.snapshot_loader import CapabilityEstimateValue, RefinementEstimateValue
 
         if key not in self._base.refinement_keys() or not self._base.refinement_eligible(cid, key):
             return None
@@ -1041,7 +1041,7 @@ class BenchmarkExclusionView:
         )
 
     def refinement_drivers(self, cid: str, key: str) -> Sequence[Any]:
-        from decision.snapshot import CapabilityDriverValue
+        from decision.snapshot_loader import CapabilityDriverValue
 
         return tuple(
             CapabilityDriverValue(
