@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 from datetime import UTC, datetime
 from typing import Any
+
+import credits_ratelimit
 
 from credits import (
     PAYMENT_RETENTION_SECONDS,
@@ -262,6 +265,7 @@ class CreditsObject(DurableObject):
             "alias TEXT PRIMARY KEY, target TEXT NOT NULL, meter_id TEXT NOT NULL)"
         )
         sql.exec("CREATE INDEX IF NOT EXISTS idx_ledger_aliases_target ON ledger_aliases (target)")
+        credits_ratelimit.ensure_sqlite_table(sql)
         self._migrate_sqlite_if_needed()
         self._sqlite_ready = True
 
@@ -908,6 +912,55 @@ class CreditsObject(DurableObject):
         if row is not None:
             await self._kv_put(name, json.dumps(row))
         return json.dumps(row) if encoded else row
+
+    # ── Atomic rate-limit counters (MODEL-681) ────────────────────────────────
+
+    def _rate_limit_lock(self) -> asyncio.Lock:
+        lock = getattr(self, "_rl_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._rl_lock = lock
+        return lock
+
+    async def consume_rate_limit(
+        self,
+        identifier: str,
+        day_bucket: str,
+        minute_bucket: str,
+        daily_limit: int | None,
+        burst_limit: int | None,
+        now_iso: str,
+        encoded: bool = False,
+    ) -> Any:
+        mode = self._storage_mode()
+        if mode == "sqlite":
+            self._ensure_sqlite_tables()
+            outcome = credits_ratelimit.consume_sqlite(
+                self.ctx.storage,
+                str(identifier), str(day_bucket), str(minute_bucket),
+                daily_limit, burst_limit, str(now_iso),
+                one_row=_one_row, cell=_cell,
+            )
+        elif mode == "kv_txn":
+            outcome = await credits_ratelimit.consume_kv_txn(
+                self.ctx.storage, self._rate_limit_lock(),
+                str(identifier), str(day_bucket), str(minute_bucket),
+                daily_limit, burst_limit, str(now_iso),
+                supports_batch_put=_supports_batch_put,
+            )
+        elif mode == "kv_single":
+            outcome = await credits_ratelimit.consume_kv_single(
+                self.ctx.storage, self._rate_limit_lock(),
+                str(identifier), str(day_bucket), str(minute_bucket),
+                daily_limit, burst_limit, str(now_iso),
+            )
+        else:
+            outcome = credits_ratelimit.consume_legacy_kv_sql(
+                self._get, self._put,
+                str(identifier), str(day_bucket), str(minute_bucket),
+                daily_limit, burst_limit, str(now_iso),
+            )
+        return json.dumps(outcome) if encoded else outcome
 
     # ── Serialized billing flows ──────────────────────────────────────────────
 

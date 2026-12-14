@@ -1252,10 +1252,14 @@ def test_entry_meter_writes_neither_the_ip_nor_its_bare_hash(entry):
     env = _entry_env()
     ip = "203.0.113.8"
     asyncio.run(_decision_worker(entry, env).fetch(_decision_request("https://modelspec.dev", ip=ip)))
-    blob = " ".join(env.ACCESS.store.data) + " " + " ".join(env.ACCESS.store.data.values())
-    assert env.ACCESS.store.data
-    assert ip not in blob
-    assert hashlib.sha256(ip.encode()).hexdigest() not in blob
+    kv_blob = " ".join(env.ACCESS.store.data) + " " + " ".join(env.ACCESS.store.data.values())
+    do_blob = " ".join(env.CREDITS._rate_limits) + " " + " ".join(
+        f"{used}:{exp}" for used, exp in env.CREDITS._rate_limits.values()
+    )
+    assert env.CREDITS._rate_limits
+    assert ip not in kv_blob and ip not in do_blob
+    assert hashlib.sha256(ip.encode()).hexdigest() not in kv_blob
+    assert hashlib.sha256(ip.encode()).hexdigest() not in do_blob
 
 
 def test_entry_site_origin_without_the_visitor_key_takes_the_paid_path(entry):

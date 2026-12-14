@@ -79,6 +79,7 @@ SNAPSHOT_KEY_VAR = "MODELSPEC_SNAPSHOT_KEY"
 SIGNALS_ENABLED_VAR = "SIGNALS_ENABLED"
 SIGNALS_HMAC_SECRET_VAR = "SIGNALS_HMAC_SECRET"
 SIGNALS_READ_KEY_VAR = "SIGNALS_READ_KEY"
+SIGNALS_BINDING = "SIGNALS"
 FEEDBACK_ENABLED_VAR = "FEEDBACK_ENABLED"
 FEEDBACK_BINDING = "FEEDBACK"
 FEEDBACK_PEPPER_VAR = "FEEDBACK_LIMIT_PEPPER"
@@ -275,6 +276,20 @@ def _access_store(env):
     return access_kv.CloudflareKV(binding)
 
 
+def _signals_store(env):
+    binding = getattr(env, SIGNALS_BINDING, None)
+    if binding is None:
+        return _access_store(env)
+    if isinstance(binding, (access_kv.CloudflareKV, access_kv.MemoryKV, access_kv.UnboundKV)):
+        return binding
+    return access_kv.CloudflareKV(binding)
+
+
+def _rate_limiter(env):
+    ledger = credits.ledger_from_env(env)
+    return None if isinstance(ledger, credits.UnboundLedger) else ledger
+
+
 def _key_authority(env):
     return billing.key_authority(credits.ledger_from_env(env))
 
@@ -436,6 +451,7 @@ class Default(WorkerEntrypoint):
             enforced=access.enforcement(getattr(self.env, ACCESS_ENFORCED_VAR, None)),
             require_key=require_key,
             kv=_access_store(self.env), authority=_key_authority(self.env),
+            rate_limiter=_rate_limiter(self.env),
             load_policy=lambda: access_config.load_policy(self.env),
             anonymous=anonymous, live=live, sandbox=sandbox, envelope=envelope,
             limits_for=self._limits_for(api_key),
