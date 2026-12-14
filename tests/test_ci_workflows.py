@@ -277,6 +277,73 @@ def test_shard_timings_cover_the_current_suite_and_browser_modules() -> None:
     )
 
 
+def test_worker_aware_8_shard_balance_stays_within_target() -> None:
+    """MODEL-613: predicted slowest/median wall-clock ratio stays <= 1.20 on 4-vCPU runners."""
+    import shlex
+    import statistics
+
+    from scripts.pytest_shards import (
+        DEFAULT_DURATIONS_PATH,
+        file_weights,
+        load_durations,
+        partition_files,
+        test_files,
+    )
+
+    workflow = yaml.safe_load((WORKFLOWS / "test.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["pytest-shards"]
+    matrix = job["strategy"]["matrix"]["include"]
+    selection = next(
+        step["run"]
+        for step in job["steps"]
+        if step.get("name") == "Select test files and collect node ids"
+    )
+    command = selection.split(" > shard-files.txt", 1)[0].replace("\\\n", "")
+    tokens = shlex.split(command)
+    isolated: list[Path] = []
+    for index, token in enumerate(tokens):
+        if token == "--isolate":
+            isolated.append(REPO_ROOT / tokens[index + 1])
+
+    files = test_files(REPO_ROOT)
+    durations = load_durations(REPO_ROOT / DEFAULT_DURATIONS_PATH)
+    discovered = {path.relative_to(REPO_ROOT).as_posix() for path in files}
+    assert discovered <= durations.keys(), (
+        f"missing shard durations for: {sorted(discovered - durations.keys())}"
+    )
+
+    weights = file_weights(files, REPO_ROOT, durations)
+    shards = partition_files(
+        files, len(matrix), root=REPO_ROOT, durations=durations, isolated_files=isolated,
+    )
+    runner_vcpus = 4
+    wall_times = []
+    for entry, shard in zip(matrix, shards, strict=True):
+        workers = runner_vcpus if entry["workers"] == "auto" else max(1, int(entry["workers"]))
+        wall_times.append(sum(weights[path] for path in shard) / workers)
+
+    ratio = max(wall_times) / statistics.median(wall_times)
+    assert ratio <= 1.20, (
+        f"8-shard predicted slowest/median wall ratio {ratio:.3f} exceeds 1.20 "
+        f"(wall_times={[round(t, 2) for t in wall_times]})"
+    )
+
+
+def test_legacy_falkordb_scripts_import_cleanly_without_falkordb(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MODEL-686: legacy graph scripts do not import falkordb at module import time."""
+    import importlib
+    import sys
+
+    monkeypatch.setitem(sys.modules, "falkordb", None)
+    for module_name in ("scripts.ingest_all", "scripts.compute_competition"):
+        sys.modules.pop(module_name, None)
+        module = importlib.import_module(module_name)
+        with pytest.raises(RuntimeError, match="legacy-graph"):
+            module._connect_falkordb()
+
+
 def test_pytest_shards_have_a_bounded_job_timeout() -> None:
     import yaml
 

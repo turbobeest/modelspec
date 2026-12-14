@@ -44,6 +44,8 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.11",
 ]
+# Retired local graph exploration extra (only for legacy scripts and cli/modelspec/legacy.py).
+legacy-graph = ["falkordb>=1.0"]
 
 [project.scripts]
 modelspec = "cli.modelspec.cli:app"

@@ -697,3 +697,13 @@ def test_legacy_v1_urls_redirect_to_decide_and_the_api_is_untouched(trees):
         assert f"{source}  /decide/  301\n" in rules, source
     assert "/landing/  /  301\n" in rules
     assert "/api" not in rules
+
+
+def test_built_public_site_is_read_only_on_disk(built_public_site: Path) -> None:
+    """MODEL-691: the shared session fixture strips write bits so mutations fail immediately."""
+    with pytest.raises(PermissionError):
+        (built_public_site / "modelspec" / "index.html").write_text("tamper", encoding="utf-8")
+    with pytest.raises(PermissionError):
+        (built_public_site / "modelspec" / "unexpected-file.txt").write_text(
+            "tamper", encoding="utf-8",
+        )

@@ -18,14 +18,34 @@ def _tree_digest(root: Path) -> dict[str, str]:
     }
 
 
+def _set_tree_writable(root: Path, writable: bool) -> None:
+    """Toggle write permission bits on every file and directory under ``root``."""
+    if writable:
+        for current, _, files in os.walk(root):
+            cur = Path(current)
+            cur.chmod(cur.stat().st_mode | 0o200)
+            for name in files:
+                path = cur / name
+                path.chmod(path.stat().st_mode | 0o200)
+    else:
+        for current, _, files in os.walk(root, topdown=False):
+            cur = Path(current)
+            for name in files:
+                path = cur / name
+                path.chmod(path.stat().st_mode & ~0o222)
+            cur.chmod(cur.stat().st_mode & ~0o222)
+
+
 @pytest.fixture(scope="session")
 def built_public_site(tmp_path_factory: pytest.TempPathFactory):
     """Read-only full public site built once per pytest worker session (MODEL-691).
 
     Tests that only inspect the standard public build share this tree instead of
     re-running ``pipeline.build`` from scratch. Tests that mutate outputs or
-    exercise custom build flags must build into their own ``tmp_path``. Teardown
-    verifies the tree digest is unchanged so any accidental mutation fails loudly.
+    exercise custom build flags must build into their own ``tmp_path``. After
+    building, all write bits (``0o222``) are stripped recursively so any write
+    attempt fails immediately with ``PermissionError``; teardown also verifies
+    the SHA-256 digest before restoring ``u+w`` for temp-dir cleanup.
     """
     from pipeline import build as builder
     from pipeline import social_cards
@@ -50,8 +70,12 @@ def built_public_site(tmp_path_factory: pytest.TempPathFactory):
         assert builder.main(["--out", str(out), "--root", str(repo_root)]) == 0
 
     before = _tree_digest(out)
-    yield out
-    assert _tree_digest(out) == before, "a test mutated the shared built_public_site fixture"
+    _set_tree_writable(out, False)
+    try:
+        yield out
+        assert _tree_digest(out) == before, "a test mutated the shared built_public_site fixture"
+    finally:
+        _set_tree_writable(out, True)
 
 
 @pytest.fixture(autouse=True)
