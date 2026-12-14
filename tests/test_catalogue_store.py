@@ -26,6 +26,7 @@ if str(WORKER_SRC) not in sys.path:
 import catalogue_store  # noqa: E402
 import entry_exports  # noqa: E402
 from scripts import upload_catalogue  # noqa: E402
+from tests.test_x402 import _entry_env, _Req, entry  # noqa: E402, F401
 
 
 def _load_vendor():
@@ -659,6 +660,230 @@ def test_upload_catalogue_detects_tampered_gz_and_traversal_keys(tmp_path: Path,
     )
     assert code == 1
     assert "unsafe path segment" in capsys.readouterr().err
+
+
+def test_upload_catalogue_detects_uncompressed_sha256_size_and_corrupt_gzip(
+    tmp_path: Path, capsys,
+):
+    vendor = _load_vendor()
+    api_dir = tmp_path / "api"
+    _write_synthetic_export_dir(api_dir, include_successor=False)
+    cat_out = tmp_path / "cat"
+    vendor.write_catalogue_export(api_dir, cat_out, "sha-uncomp")
+    manifest_path = cat_out / "catalogue" / "sha-uncomp" / "manifest.json"
+    original_manifest = manifest_path.read_text(encoding="utf-8")
+
+    # 1. Tampered uncompressed_sha256 must be rejected even when compressed sha256 matches.
+    bad_sha = json.loads(original_manifest)
+    bad_sha["files"][0]["uncompressed_sha256"] = "0" * 64
+    manifest_path.write_text(json.dumps(bad_sha), encoding="utf-8")
+    code = upload_catalogue.main(
+        ["--catalogue-dir", str(cat_out), "--bucket", "modelspec-catalogue", "--dry-run"],
+    )
+    assert code == 1
+    assert "uncompressed_sha256 mismatch" in capsys.readouterr().err
+
+    # 2. Tampered uncompressed_bytes must be rejected.
+    bad_len = json.loads(original_manifest)
+    bad_len["files"][0]["uncompressed_bytes"] += 1
+    manifest_path.write_text(json.dumps(bad_len), encoding="utf-8")
+    code = upload_catalogue.main(
+        ["--catalogue-dir", str(cat_out), "--bucket", "modelspec-catalogue", "--dry-run"],
+    )
+    assert code == 1
+    assert "uncompressed_bytes mismatch" in capsys.readouterr().err
+
+    # 3. Corrupt gzip bytes must be rejected even if compressed sha256/size are forged.
+    corrupt_bytes = b"not-a-valid-gzip-stream"
+    first_rel = json.loads(original_manifest)["files"][0]["rel_path"]
+    (cat_out / "catalogue" / "sha-uncomp" / first_rel).write_bytes(corrupt_bytes)
+    forged = json.loads(original_manifest)
+    forged["files"][0]["compressed_bytes"] = len(corrupt_bytes)
+    forged["files"][0]["sha256"] = hashlib.sha256(corrupt_bytes).hexdigest()
+    manifest_path.write_text(json.dumps(forged), encoding="utf-8")
+    code = upload_catalogue.main(
+        ["--catalogue-dir", str(cat_out), "--bucket", "modelspec-catalogue", "--dry-run"],
+    )
+    assert code == 1
+    assert "invalid gzip stream" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# 7. End-to-end Default.fetch() wiring with R2 CATALOGUE (no bundled_data)
+# ---------------------------------------------------------------------------
+
+
+def test_default_fetch_end_to_end_reads_from_r2_catalogue_and_fails_closed(entry, monkeypatch):  # noqa: F811
+    from decision.snapshot import SnapshotInputs, build_snapshot
+    from tests.snapshot_records import SOURCES, fact, model, offering
+
+    # Load a fresh entry module with NO bundled_data module and NO manual _catalogue_env.
+    monkeypatch.delitem(sys.modules, "bundled_data", raising=False)
+    spec = importlib.util.spec_from_file_location(
+        "r2_e2e_entry", entry.__file__,
+    )
+    entry_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entry_mod)
+    assert entry_mod._has_bundled_data() is False
+    assert getattr(entry_mod, "_catalogue_env", None) is None
+
+    http_calls: list[str] = []
+
+    async def fail_fetch(url, *args, **kwargs):
+        http_calls.append(str(url))
+        raise AssertionError(f"R2-backed Worker attempted HTTP fetch to {url}")
+
+    monkeypatch.setattr(entry_mod, "fetch", fail_fetch)
+
+    key = "wave6c-e2e-snapshot-key"
+    snap_models = [
+        model(
+            "acme/m1",
+            facts=[
+                fact("model", "acme/m1", "model.context_window", 128_000),
+                fact("model", "acme/m1", "model.max_output_tokens", 8_000),
+            ],
+        ),
+    ]
+    snap_offerings = [
+        offering(
+            "acme/m1",
+            "acme",
+            facts=[fact("offering", "acme/acme/m1/global/standard", "offering.price.input", 1.0)],
+        ),
+    ]
+    built = build_snapshot(
+        SnapshotInputs(models=snap_models, offerings=snap_offerings, sources=SOURCES),
+    )
+    snap_gz = built.to_bytes(key=key, ed25519_signer=None)
+
+    vocab_payload = {
+        "snapshot": built.snapshot_id,
+        "facets": [],
+        "domains": [],
+        "templates": [],
+        "models": {},
+        "estate": {},
+    }
+    from tests.test_rank_worker import _guided_export
+
+    rank_payload = _guided_export()
+    rank_payload["build"]["commit"] = "e2e-r2"
+    hw_payload = {"hardware": [{"id": "gpu-1", "name": "GPU 1"}]}
+    policy_payload = {
+        "build": {"commit": "e2e-r2"},
+        "models": [
+            {
+                "model_id": "acme/m1",
+                "display_name": "M1",
+                "provider": "acme",
+                "primary_provider": {"slug": "acme", "data_residency_disclosure": "none"},
+            },
+        ],
+    }
+
+    ver = "e2e-v1"
+    bucket = _FakeBucket({
+        f"catalogue/{ver}/decision/snapshot.json.gz.gz": _FakeR2Object(
+            gzip.compress(snap_gz, mtime=0), http_etag='"snap-e2e"',
+        ),
+        f"catalogue/{ver}/decision/vocabulary.json.gz": _FakeR2Object(
+            gzip.compress(json.dumps(vocab_payload).encode(), mtime=0), http_etag='"vocab-e2e"',
+        ),
+        f"catalogue/{ver}/rank/candidates.json.gz": _FakeR2Object(
+            gzip.compress(json.dumps(rank_payload).encode(), mtime=0), http_etag='"rank-e2e"',
+        ),
+        f"catalogue/{ver}/rank/hardware.json.gz": _FakeR2Object(
+            gzip.compress(json.dumps(hw_payload).encode(), mtime=0), http_etag='"hw-e2e"',
+        ),
+        f"catalogue/{ver}/policy/catalogue.json.gz": _FakeR2Object(
+            gzip.compress(json.dumps(policy_payload).encode(), mtime=0), http_etag='"policy-e2e"',
+        ),
+    })
+
+    worker = entry_mod.Default()
+    worker.env = _entry_env(
+        ACCESS_ENFORCED="false",
+        X402_ENABLED="false",
+        MODELSPEC_SNAPSHOT_KEY=key,
+        BUILD_COMMIT="e2e-r2",
+        CATALOGUE=bucket,
+        CATALOGUE_VERSION=ver,
+    )
+
+    # 1. All 4 real endpoints succeed exclusively via env.CATALOGUE.
+    decide_resp = asyncio.run(
+        worker.fetch(_Req("/v1/decide", {
+            "spec_version": 1,
+            "snapshot": "latest",
+            "optimize": {"min": "offering.price.input"},
+            "limit": 1,
+            "explain": "none",
+        }))
+    )
+    assert decide_resp.status == 200, decide_resp.body
+    assert decide_resp.json()["snapshot"] == built.snapshot_id
+
+    vocab_resp = asyncio.run(worker.fetch(_Req("/v1/vocabulary", method="GET")))
+    assert vocab_resp.status == 200, vocab_resp.body
+    assert vocab_resp.json()["snapshot"] == built.snapshot_id
+
+    rank_resp = asyncio.run(worker.fetch(_Req("/v1/rank", {"use_case": "coding", "limit": 5})))
+    assert rank_resp.status == 200, rank_resp.body
+    assert rank_resp.json()["result"][0]["model_id"] == "acme/guided"
+
+    policy_resp = asyncio.run(
+        worker.fetch(_Req("/v1/policy-check", {"policy": {"commercial_use": {"required": True}}}))
+    )
+    assert policy_resp.status == 200, policy_resp.body
+
+    unknown_resp = asyncio.run(worker.fetch(_Req("/v1/unknown", method="GET")))
+    assert unknown_resp.status == 404
+    assert "GET /v1/vocabulary" in unknown_resp.json()["error"]["accepted"]
+
+    assert http_calls == []
+    assert catalogue_store.active_env() is None
+
+    # 2. Missing objects in a bound R2 bucket fail closed (never hit public HTTP).
+    entry_mod._decision_holders.clear()
+    entry_mod._cache.update({"at": 0.0, "candidates": None, "hardware": None, "prepared": None, "error": None})
+    entry_mod._policy_cache.update({"at": 0.0, "catalogue": None, "error": None})
+    catalogue_store.clear_cache()
+
+    empty_worker = entry_mod.Default()
+    empty_worker.env = _entry_env(
+        ACCESS_ENFORCED="false",
+        X402_ENABLED="false",
+        MODELSPEC_SNAPSHOT_KEY=key,
+        BUILD_COMMIT="e2e-empty",
+        CATALOGUE=_FakeBucket({}),
+        CATALOGUE_VERSION="e2e-empty",
+    )
+
+    r_decide = asyncio.run(
+        empty_worker.fetch(_Req("/v1/decide", {
+            "spec_version": 1,
+            "snapshot": "latest",
+            "optimize": {"min": "offering.price.input"},
+            "limit": 1,
+            "explain": "none",
+        }))
+    )
+    assert r_decide.status == 503
+
+    r_vocab = asyncio.run(empty_worker.fetch(_Req("/v1/vocabulary", method="GET")))
+    assert r_vocab.status == 503
+
+    r_rank = asyncio.run(empty_worker.fetch(_Req("/v1/rank", {"use_case": "coding", "limit": 5})))
+    assert r_rank.status == 502
+
+    r_policy = asyncio.run(
+        empty_worker.fetch(_Req("/v1/policy-check", {"policy": {"commercial_use": {"required": True}}}))
+    )
+    assert r_policy.status == 502
+
+    assert http_calls == []
+    assert catalogue_store.active_env() is None
 
 
 def test_upload_catalogue_executes_wrangler_r2_put_with_manifest_last(tmp_path: Path):

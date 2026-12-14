@@ -196,7 +196,7 @@ if not r2_root:
     import bundled_data, entry
 else:
     assert not os.path.exists('/bundle/bundled_data.py'), 'R2 probe expects a bundle without bundled_data.py'
-    import entry, entry_exports, catalogue_store
+    import entry, catalogue_store
     catalogue_store.clear_cache()
 record_stage('after_worker_import')
 worker = entry.Default()
@@ -209,7 +209,6 @@ else:
         CATALOGUE=LocalR2Bucket(r2_root),
         CATALOGUE_VERSION=r2_version,
     )
-    entry._catalogue_env = worker.env
 if probe_successor:
     from datetime import UTC, datetime
     try:
@@ -220,7 +219,8 @@ if probe_successor:
         probe_boundary = entry._bundled_decision_snapshot.valid_until
         probe_previous_id = entry._bundled_decision_snapshot.snapshot_id
     else:
-        current_snap = await entry._decision_holder("https://modelspec.dev").current(verification_key)
+        with catalogue_store.use_env(worker.env):
+            current_snap = await entry._decision_holder("https://modelspec.dev").current(verification_key)
         probe_boundary = current_snap.valid_until
         probe_previous_id = current_snap.snapshot_id
         del current_snap
@@ -251,12 +251,6 @@ if probe_successor:
     assert response.headers['x-modelspec-snapshot'] == held.snapshot_id
 record_peak()
 record_stage('after_decide')
-if r2_root:
-    vocab_pair = await entry_exports.read_vocabulary(entry._MOD, 'https://modelspec.dev', env=worker.env)
-    assert vocab_pair is not None, 'R2 catalogue is missing decision vocabulary'
-    entry._bundled_vocabulary, entry._bundled_vocabulary_text = vocab_pair
-    entry._has_bundled_data = lambda: True
-    del vocab_pair
 response = await worker.fetch(Request('GET', '/v1/vocabulary'))
 assert response.status == 200
 if probe_successor:
@@ -289,7 +283,7 @@ record_stage('after_policy_check')
   const steady = wasm + liveNonWasm;
   // Allocator break: the heap beyond it is the margin before the next growth.
   const brk = readHeapBreak(py._module);
-  const result = { runtime: 'Pyodide 0.28.3', mode: r2Catalogue ? 'r2' : 'bundled', period, before_bytes: before,
+  const result = { runtime: 'Pyodide 0.28.3', ...(r2Catalogue ? { mode: 'r2' } : {}), period, before_bytes: before,
     heap_margin_bytes: brk !== null && brk <= wasm ? wasm - brk : null,
     peak_bytes: peak, peak_mib: peak / 1048576,
     wasm_peak_bytes: wasmPeak, wasm_peak_mib: wasmPeak / 1048576,

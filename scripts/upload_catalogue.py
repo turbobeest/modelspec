@@ -9,11 +9,14 @@ and either prints the upload plan (``--dry-run``) or uploads every object via
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import re
 import subprocess
 import sys
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -141,10 +144,20 @@ def verify_manifest(
         key = entry.get("key")
         expected_sha = entry.get("sha256")
         expected_size = entry.get("compressed_bytes")
+        expected_uncompressed_sha = entry.get("uncompressed_sha256")
+        expected_uncompressed_size = entry.get("uncompressed_bytes")
         if not isinstance(expected_sha, str) or len(expected_sha) != 64:
             raise CatalogueUploadError(f"invalid sha256 for {key!r} in {MANIFEST_NAME}")
         if not isinstance(expected_size, int) or expected_size < 0:
             raise CatalogueUploadError(f"invalid compressed_bytes for {key!r} in {MANIFEST_NAME}")
+        if not isinstance(expected_uncompressed_sha, str) or len(expected_uncompressed_sha) != 64:
+            raise CatalogueUploadError(
+                f"invalid uncompressed_sha256 for {key!r} in {MANIFEST_NAME}"
+            )
+        if not isinstance(expected_uncompressed_size, int) or expected_uncompressed_size < 0:
+            raise CatalogueUploadError(
+                f"invalid uncompressed_bytes for {key!r} in {MANIFEST_NAME}"
+            )
         if key in seen_keys:
             raise CatalogueUploadError(f"duplicate manifest key: {key!r}")
         local_path = _safe_relative_path(version_dir, str(key), expected_prefix)
@@ -159,6 +172,29 @@ def verify_manifest(
         if actual_sha != expected_sha:
             raise CatalogueUploadError(
                 f"sha256 mismatch for {key}: expected {expected_sha}, got {actual_sha}"
+            )
+        uncompressed_hasher = hashlib.sha256()
+        uncompressed_size = 0
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as handle:
+                while True:
+                    chunk = handle.read(65536)
+                    if not chunk:
+                        break
+                    uncompressed_hasher.update(chunk)
+                    uncompressed_size += len(chunk)
+        except (OSError, EOFError, zlib.error) as exc:
+            raise CatalogueUploadError(f"invalid gzip stream for {key}: {exc}") from exc
+        if uncompressed_size != expected_uncompressed_size:
+            raise CatalogueUploadError(
+                f"uncompressed_bytes mismatch for {key}: expected {expected_uncompressed_size} "
+                f"bytes, got {uncompressed_size}"
+            )
+        actual_uncompressed_sha = uncompressed_hasher.hexdigest()
+        if actual_uncompressed_sha != expected_uncompressed_sha:
+            raise CatalogueUploadError(
+                f"uncompressed_sha256 mismatch for {key}: expected {expected_uncompressed_sha}, "
+                f"got {actual_uncompressed_sha}"
             )
         seen_keys.add(str(key))
         items.append(

@@ -15,10 +15,12 @@ import access_config
 import access_keys
 import access_sandbox
 import body_json
+import catalogue_store
 import credits
 import decide_service
 import decision_link
 import display_vocabulary
+import entry_exports
 import human_gate
 import rank_service as service
 import telemetry
@@ -180,24 +182,32 @@ async def handle_vocabulary(worker, entry_mod, request, path: str, method: str,
                 429, {"error": {"code": human_gate.LIMIT_CODES[meter["reason"]],
                                 "message": "Vocabulary lookup limit reached."}},
                 {**cors, "retry-after": str(meter["retry_after"])})
-    if entry_mod._bundled_decision_snapshot is not None or entry_mod._bundled_decision_holder is not None:
+    r2_catalogue = catalogue_store.is_configured(worker.env)
+    snapshot_key = str(getattr(worker.env, entry_mod.SNAPSHOT_KEY_VAR, "") or "") or None
+    snapshot = None
+    if (entry_mod._bundled_decision_snapshot is not None
+            or entry_mod._bundled_decision_holder is not None
+            or (r2_catalogue and snapshot_key is not None)):
         try:
-            snapshot = await entry_mod._decision_holder(origin).current(
-                str(getattr(worker.env, entry_mod.SNAPSHOT_KEY_VAR, "") or "") or None)
+            snapshot = await entry_mod._decision_holder(origin).current(snapshot_key)
         except (decide_service.SnapshotMissingError, decide_service.SnapshotValidityError) as exc:
             return entry_mod._json_response(503, {"error": {"code": "no_snapshot", "message": str(exc)}}, cors)
         except decide_service.SnapshotRefusalError as exc:
             return entry_mod._json_response(503, {"error": {"code": "snapshot_refused", "message": str(exc)}}, cors)
         if snapshot.valid_from is not None or snapshot.valid_until is not None:
             cache_control = "no-store"
-        if (entry_mod._bundled_vocabulary is not None
-                and entry_mod._bundled_vocabulary.get("snapshot") != snapshot.snapshot_id):
+    if r2_catalogue:
+        loaded = await entry_exports.read_vocabulary(entry_mod, origin, env=worker.env)
+        vocabulary, text = loaded if loaded is not None else (None, None)
+    else:
+        text = entry_mod._bundled_vocabulary_text
+        vocabulary = entry_mod._bundled_vocabulary
+    if snapshot is not None:
+        if vocabulary is not None and vocabulary.get("snapshot") != snapshot.snapshot_id:
             return entry_mod._json_response(service.HTTP_BAD_GATEWAY, {"error": {
                 "code": "export_unavailable", "message": "bundled vocabulary snapshot does not match",
             }}, cors)
         del snapshot
-    text = entry_mod._bundled_vocabulary_text
-    vocabulary = entry_mod._bundled_vocabulary
     if text is None:
         return entry_mod._json_response(service.HTTP_BAD_GATEWAY, {"error": {
             "code": "export_unavailable", "message": "bundled vocabulary is missing",
