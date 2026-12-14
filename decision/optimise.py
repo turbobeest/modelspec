@@ -36,7 +36,7 @@ OPTIMISER_DIAGNOSTICS = frozenset({
 OBJECTIVE_GAP_PREFIX = "no model that meets the requirements has a value for "
 
 if TYPE_CHECKING:
-    from decision.snapshot import CapabilityEstimateValue, EvidenceValue, SnapshotIndex
+    from decision.snapshot_loader import CapabilityEstimateValue, EvidenceValue, SnapshotIndex
 
 
 def gap_facts(relax: Iterable[str], names: Sequence[str]) -> list[str]:

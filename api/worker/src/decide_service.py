@@ -24,7 +24,7 @@ from decision.registry import facet
 from decision.reading import for_refusal
 from decision.recovery import recovery_hints
 from decision.router_config import EmptyAllowListError
-from decision.snapshot import (
+from decision.snapshot_loader import (
     SnapshotError,
     SnapshotIntegrityError,
     load_snapshot_bytes,

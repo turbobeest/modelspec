@@ -295,15 +295,17 @@ def test_annotation_only_import_inside_a_function_is_not_a_bundle_dependency(
     ]
 
 
-def test_builder_exclusion_does_not_hide_a_runtime_import(tmp_path: Path) -> None:
+def test_bundle_check_has_no_non_worker_scopes_exclusions(tmp_path: Path) -> None:
+    """MODEL-684: bundle_check enforces full reachability without NON_WORKER_SCOPES."""
     checker = _load_checker()
-    (tmp_path / "entry.py").write_text("import decision.snapshot\n", encoding="utf-8")
+    assert not hasattr(checker, "NON_WORKER_SCOPES")
+    (tmp_path / "entry.py").write_text("import decision.snapshot_loader\n", encoding="utf-8")
     package = tmp_path / "decision"
     package.mkdir()
     (package / "__init__.py").touch()
-    (package / "snapshot.py").write_text(
+    (package / "snapshot_loader.py").write_text(
         "def collect_repo():\n"
-        "    import pipeline.load\n"
+        "    import decision.repo_load\n"
         "class _Compiler:\n"
         "    def compile(self):\n"
         "        import decision.labs\n"
@@ -315,30 +317,9 @@ def test_builder_exclusion_does_not_hide_a_runtime_import(tmp_path: Path) -> Non
     missing, _visited = checker.missing_imports(tmp_path)
 
     assert [(item.module, item.imported_by) for item in missing] == [
-        ("missing_runtime_package", "decision.snapshot")
-    ]
-
-
-def test_builder_name_in_a_nested_function_does_not_inherit_the_exclusion(
-    tmp_path: Path,
-) -> None:
-    checker = _load_checker()
-    (tmp_path / "entry.py").write_text("import decision.snapshot\n", encoding="utf-8")
-    package = tmp_path / "decision"
-    package.mkdir()
-    (package / "__init__.py").touch()
-    (package / "snapshot.py").write_text(
-        "def runtime():\n"
-        "    def collect_repo():\n"
-        "        import missing_runtime_package\n"
-        "    return collect_repo()\n",
-        encoding="utf-8",
-    )
-
-    missing, _visited = checker.missing_imports(tmp_path)
-
-    assert [(item.module, item.imported_by) for item in missing] == [
-        ("missing_runtime_package", "decision.snapshot")
+        ("decision.labs", "decision.snapshot_loader"),
+        ("decision.repo_load", "decision.snapshot_loader"),
+        ("missing_runtime_package", "decision.snapshot_loader"),
     ]
 
 
@@ -350,11 +331,11 @@ def test_ed25519_imports_stay_excluded_only_inside_load_snapshot_bytes(
         "cryptography.exceptions",
         "cryptography.hazmat.primitives.asymmetric.ed25519",
     }
-    (tmp_path / "entry.py").write_text("import decision.snapshot\n", encoding="utf-8")
+    (tmp_path / "entry.py").write_text("import decision.snapshot_loader\n", encoding="utf-8")
     package = tmp_path / "decision"
     package.mkdir()
     (package / "__init__.py").touch()
-    (package / "snapshot.py").write_text(
+    (package / "snapshot_loader.py").write_text(
         "def load_snapshot_bytes():\n"
         "    import missing_runtime_package\n"
         "    from missing_from_package import answer\n"
@@ -369,10 +350,10 @@ def test_ed25519_imports_stay_excluded_only_inside_load_snapshot_bytes(
     missing, _visited = checker.missing_imports(tmp_path)
 
     assert sorted((item.module, item.imported_by) for item in missing) == [
-        ("cryptography.exceptions", "decision.snapshot"),
-        ("cryptography.hazmat.primitives", "decision.snapshot"),
-        ("missing_from_package", "decision.snapshot"),
-        ("missing_runtime_package", "decision.snapshot"),
+        ("cryptography.exceptions", "decision.snapshot_loader"),
+        ("cryptography.hazmat.primitives", "decision.snapshot_loader"),
+        ("missing_from_package", "decision.snapshot_loader"),
+        ("missing_runtime_package", "decision.snapshot_loader"),
     ]
 
 
@@ -603,13 +584,17 @@ def _snapshot_loader_bindings(tree: ast.AST) -> tuple[dict[str, str], set[str]]:
                     bound[local] = alias.name
                 elif alias.name == "load_built_snapshot":
                     bound[local] = alias.name
-                elif alias.name == "load_snapshot" and node.module == "decision.snapshot":
+                elif alias.name == "load_snapshot" and node.module in {
+                    "decision.snapshot", "decision.snapshot_loader",
+                }:
                     bound[local] = alias.name
-                elif node.module == "decision" and alias.name == "snapshot":
+                elif node.module == "decision" and alias.name in {
+                    "snapshot", "snapshot_loader",
+                }:
                     modules.add(local)
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "decision.snapshot" and alias.asname:
+                if alias.name in {"decision.snapshot", "decision.snapshot_loader"} and alias.asname:
                     modules.add(alias.asname)
     return bound, modules
 
@@ -664,7 +649,7 @@ def _snapshot_call_kind(
     value = func.value
     if (
         isinstance(value, ast.Attribute)
-        and value.attr == "snapshot"
+        and value.attr in {"snapshot", "snapshot_loader"}
         and isinstance(value.value, ast.Name)
         and value.value.id == "decision"
     ):
@@ -715,9 +700,9 @@ def _worker_snapshot_call_sites() -> list[tuple[str, str, str]]:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         sites.extend(_snapshot_sites_in_tree(tree, path.relative_to(root).as_posix()))
-    repo_snapshot = REPO_ROOT / "decision" / "snapshot.py"
-    tree = ast.parse(repo_snapshot.read_text(encoding="utf-8"), filename=str(repo_snapshot))
-    sites.extend(_snapshot_sites_in_tree(tree, "decision/snapshot.py"))
+    repo_loader = REPO_ROOT / "decision" / "snapshot_loader.py"
+    tree = ast.parse(repo_loader.read_text(encoding="utf-8"), filename=str(repo_loader))
+    sites.extend(_snapshot_sites_in_tree(tree, "decision/snapshot_loader.py"))
     return sites
 
 
@@ -727,8 +712,7 @@ def test_every_worker_snapshot_call_is_a_site_the_hmac_test_checks() -> None:
         # only; held by test_the_sandbox_snapshot_site_loads_only_synthetic_data.
         ("access_sandbox.py", "_load_decision_data", "load_snapshot_bytes"),
         ("decide_service.py", "load_snapshot", "load_snapshot_bytes"),
-        ("decision/snapshot.py", "load_built_snapshot", "load_snapshot_bytes"),
-        ("decision/snapshot.py", "load_snapshot", "load_snapshot_bytes"),
+        ("decision/snapshot_loader.py", "load_snapshot", "load_snapshot_bytes"),
         ("entry.py", "<module>", "load_snapshot_bytes"),
     ]
 

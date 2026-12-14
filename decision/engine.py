@@ -66,7 +66,7 @@ from decision.relax import (
     task_tokens_hint,
 )
 from decision.resolve import Resolved, resolve
-from decision.snapshot import ExplanationIndex
+from decision.snapshot_loader import ExplanationIndex
 
 
 def _objective_gap(spec: Spec, snapshot, rows: Iterable[str]) -> str:

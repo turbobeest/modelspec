@@ -801,7 +801,7 @@ def test_vendor_copies_the_shared_decision_engine_and_registry(tmp_path: Path) -
         Path("decision/contract.py"),
         Path("decision/engine.py"),
         Path("decision/explain.py"),
-        Path("decision/snapshot.py"),
+        Path("decision/snapshot_loader.py"),
         Path("decision/vocabulary.py"),
         Path("registry/facets.yaml"),
         Path("registry/domains.yaml"),

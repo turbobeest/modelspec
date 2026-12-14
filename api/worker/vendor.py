@@ -55,10 +55,8 @@ SOURCES = {
     Path("api/__init__.py"): Path("api/__init__.py"),
     Path("api/ranking/__init__.py"): Path("api/ranking/__init__.py"),
     Path("api/ranking/engine.py"): Path("api/ranking/engine.py"),
+    Path("api/ranking/report.py"): Path("api/ranking/report.py"),
     Path("api/classes.py"): Path("api/classes.py"),
-    Path("pipeline/__init__.py"): Path("pipeline/__init__.py"),
-    Path("pipeline/ranking.py"): Path("pipeline/ranking.py"),
-    Path("pipeline/hardware.py"): Path("pipeline/hardware.py"),
     Path("pipeline/vocab_synonyms.json"): Path("pipeline/vocab_synonyms.json"),
     Path("decision/__init__.py"): Path("decision/__init__.py"),
     Path("decision/bands.py"): Path("decision/bands.py"),
@@ -78,11 +76,12 @@ SOURCES = {
     Path("decision/filter.py"): Path("decision/filter.py"),
     Path("decision/hardware.py"): Path("decision/hardware.py"),
     Path("decision/hardware_fit.py"): Path("decision/hardware_fit.py"),
+    Path("decision/hardware_math.py"): Path("decision/hardware_math.py"),
     Path("decision/json_stream.py"): Path("decision/json_stream.py"),
     Path("decision/model.py"): Path("decision/model.py"),
     Path("decision/model_comparison.py"): Path("decision/model_comparison.py"),
     Path("decision/next_move.py"): Path("decision/next_move.py"),
-    Path("decision/normalise.py"): Path("decision/normalise.py"),
+    Path("decision/normalise_spec.py"): Path("decision/normalise_spec.py"),
     Path("decision/not_applicable.py"): Path("decision/not_applicable.py"),
     Path("decision/optimise.py"): Path("decision/optimise.py"),
     Path("decision/plans.py"): Path("decision/plans.py"),
@@ -97,7 +96,7 @@ SOURCES = {
     Path("decision/recovery.py"): Path("decision/recovery.py"),
     Path("decision/router_config.py"): Path("decision/router_config.py"),
     Path("decision/resolve.py"): Path("decision/resolve.py"),
-    Path("decision/snapshot.py"): Path("decision/snapshot.py"),
+    Path("decision/snapshot_loader.py"): Path("decision/snapshot_loader.py"),
     Path("decision/supersession.py"): Path("decision/supersession.py"),
     Path("decision/templates.py"): Path("decision/templates.py"),
     Path("decision/units.py"): Path("decision/units.py"),
@@ -106,12 +105,14 @@ SOURCES = {
     Path("schema/__init__.py"): Path("schema/__init__.py"),
     Path("schema/applicability.py"): Path("schema/applicability.py"),
     # The decision path needs these shared definitions, not every card section.
-    # pipeline.ranking imports ModelCard only under TYPE_CHECKING.
     Path("schema/availability.py"): Path("schema/availability.py"),
-    Path("schema/evidence.py"): Path("schema/evidence.py"),
     Path("schema/benchmark_values.py"): Path("schema/benchmark_values.py"),
+    Path("schema/classes.py"): Path("schema/classes.py"),
     Path("schema/enums.py"): Path("schema/enums.py"),
-    # decision.snapshot reads offering files with the shared refusing loader (MODEL-554).
+    Path("schema/evidence.py"): Path("schema/evidence.py"),
+    Path("schema/excluded.py"): Path("schema/excluded.py"),
+    Path("schema/fact_state.py"): Path("schema/fact_state.py"),
+    Path("schema/units.py"): Path("schema/units.py"),
     Path("schema/yaml_loader.py"): Path("schema/yaml_loader.py"),
     Path("release_signals/__init__.py"): Path("release_signals/__init__.py"),
     Path("release_signals/contract.py"): Path("release_signals/contract.py"),
@@ -399,20 +400,24 @@ def export_data(out: Path, data_dir: Path, *, private: bool = False) -> None:
     sys.path.insert(0, str(REPO_ROOT))
     _show_coverage_log()
     from datetime import UTC, date, datetime
+    from api import policy_catalogue as policy_export
+    from api.ranking import export as ranking
+    from decision import build_info as export
+    from decision import hardware_devices as hardware
     from decision import registry, snapshot
-    from pipeline import data_source, export, hardware, policy_export, ranking
-    from pipeline.build import write_decision_vocabulary
-    from pipeline.load import load_models, load_catalogue
+    from decision import repo_load
+    from decision import vocabulary_writer
+    from schema import data_source
     from schema.card import ModelCard
     from schema.graph import derive_graph
 
     with tempfile.TemporaryDirectory(prefix="modelspec-worker-root-") as tmp:
         root = data_source.overlay(REPO_ROOT, data_dir, Path(tmp) / "root")
         registry.use_root(root)
-        models = load_models(root, private=private)
+        models = repo_load.load_models(root, private=private)
         cards = [ModelCard.from_yaml_file(str(model.path)) for model in models]
         require_consistent_modalities(cards, [model.front.get("facts") for model in models])
-        build = export.make_build(load_catalogue(root), root).to_json()
+        build = export.make_build(repo_load.load_catalogue(root), root).to_json()
         devices = hardware.load_devices(root)
         graph = derive_graph(cards, hardware.device_classes(devices))
         hardware.compute(graph, cards, devices)
@@ -445,7 +450,7 @@ def export_data(out: Path, data_dir: Path, *, private: bool = False) -> None:
                           if model.front.get("lifecycle") != "retired"}
         values = facet_values(registry.default())
         for snapshot_path, target in vocabularies:
-            write_decision_vocabulary(root, snapshot_path, key=snapshot.env_key())
+            vocabulary_writer.write_decision_vocabulary(root, snapshot_path, key=snapshot.env_key())
             vocabulary = trim(json.loads(vocabulary_path.read_text()), model_ids=display_models, facet_values=values)
             target.write_text(json.dumps(vocabulary), encoding="utf-8")
 
@@ -473,8 +478,9 @@ def check_imports_are_stdlib_only(bundle: Path) -> list[str]:
     before = set(sys.modules)
     sys.path.insert(0, str(bundle))
     try:
+        import api.ranking.report  # noqa: F401 - imported for its side effects
         import decision.registry
-        import pipeline.ranking  # noqa: F401 - imported for its side effects
+        import decision.snapshot_loader  # noqa: F401 - imported for its side effects
 
         registry = decision.registry.default()
         if not registry.allowed_values(registry.facet("model.fits_hardware")):

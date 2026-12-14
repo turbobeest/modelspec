@@ -12,7 +12,7 @@ from decision.explain import DISPLAY_FACETS, source_ids, verified_at
 from decision.fact_state import does_not_apply, has_value
 from decision.not_applicable import reason_for
 from decision.registry import facet as registry_facet
-from decision.snapshot import ExplanationIndex
+from decision.snapshot_loader import ExplanationIndex
 
 
 def collect_models(

@@ -41,7 +41,7 @@ from api.ranking.engine import (
     USE_CASE_PROFILES,
     ranking_policy,
 )
-from pipeline.ranking import Candidate, rank_report
+from api.ranking.report import Candidate, rank_report
 
 #: Bumped only for an incompatible change to this envelope. Distinct from
 #: `build.export_schema_version` (the published JSON tree) and from the CLI's

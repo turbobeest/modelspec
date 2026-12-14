@@ -484,7 +484,7 @@ def test_the_vendored_bundle_is_the_repositorys_own_files(tmp_path: Path) -> Non
     for source, target in vendor.SOURCES.items():
         assert (bundle / target).read_bytes() == (REPO_ROOT / source).read_bytes(), (
             f"{target} in the Worker bundle is not {source} from this repository")
-    assert (bundle / "pipeline" / "ranking.py").exists()
+    assert (bundle / "api" / "ranking" / "report.py").exists()
     assert (bundle / "api" / "ranking" / "engine.py").exists()
 
 
@@ -505,7 +505,7 @@ def test_the_service_module_imports_no_workers_runtime() -> None:
     source = (WORKER_SRC / "rank_service.py").read_text(encoding="utf-8")
     assert "from js import" not in source
     assert "from workers import" not in source
-    assert "import pipeline.ranking" in source or "from pipeline.ranking import" in source
+    assert "import api.ranking.report" in source or "from api.ranking.report import" in source
 
 
 def test_the_entry_point_holds_no_ranking_logic() -> None:
@@ -536,7 +536,7 @@ def test_the_export_publishes_the_device_vocabulary_the_worker_needs(tmp_path: P
         f"{sorted(fitted - published)[:5]}")
 
     # And the writer really does emit the file, not just this fixture.
-    source = (REPO_ROOT / "pipeline" / "ranking.py").read_text(encoding="utf-8")
+    source = (REPO_ROOT / "api" / "ranking" / "export.py").read_text(encoding="utf-8")
     assert 'dump("hardware.json"' in source
     assert 'authoring_guides' in source
 
