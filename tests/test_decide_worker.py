@@ -814,18 +814,20 @@ def test_vendor_copies_the_shared_decision_engine_and_registry(tmp_path: Path) -
 
 def test_entry_routes_decide_through_the_existing_access_gate() -> None:
     source = (WORKER_SRC / "entry.py").read_text(encoding="utf-8")
+    post_source = (WORKER_SRC / "routes_post.py").read_text(encoding="utf-8")
     assert '"POST /v1/decide"' in source
     assert '"/v1/decide"' in source
     assert "await access.gate(" in source
-    assert "await self._decide(" in source
+    assert "await self._decide(" in source or "await worker._decide(" in post_source
 
 
 def test_entry_routes_compare_through_the_existing_access_gate() -> None:
     source = (WORKER_SRC / "entry.py").read_text(encoding="utf-8")
+    post_source = (WORKER_SRC / "routes_post.py").read_text(encoding="utf-8")
     assert '"POST /v1/compare"' in source
     assert '"/v1/compare"' in source
     assert "await access.gate(" in source
-    assert "await self._compare(" in source
+    assert "await self._compare(" in source or "await worker._compare(" in post_source
 
 
 def test_entry_prepares_bundle_before_the_first_request(monkeypatch, snapshot_bytes):

@@ -609,6 +609,29 @@ def human_error_codes() -> dict[str, int]:
     return {**human_gate.REFUSALS, **visit_token.REFUSALS}
 
 
+#: The Worker entry point and its decomposed route/helper modules (MODEL-685).
+WORKER_ENTRY_MODULES = (
+    "entry",
+    "entry_exports",
+    "entry_http",
+    "routes_billing",
+    "routes_credits",
+    "routes_decision",
+    "routes_feedback",
+    "routes_post",
+    "routes_rank",
+    "routes_signals",
+)
+
+
+def _is_json_response_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    if isinstance(node.func, ast.Name) and node.func.id == "_json_response":
+        return True
+    return isinstance(node.func, ast.Attribute) and node.func.attr == "_json_response"
+
+
 def source_error_codes() -> set[str]:
     """Every `error.code` string any Worker module can emit.
 
@@ -620,7 +643,7 @@ def source_error_codes() -> set[str]:
         SRC / "rank_service.py",
         SRC / "decide_service.py",
         SRC / "policy_service.py",
-        SRC / "entry.py",
+        *(SRC / f"{name}.py" for name in WORKER_ENTRY_MODULES),
         REPO_ROOT / "decision" / "hardware_fit.py",
     ):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -647,32 +670,32 @@ def source_error_codes() -> set[str]:
 
 
 def entry_error_codes() -> dict[str, int]:
-    """`code -> HTTP status` for the refusals `entry.py` writes directly."""
-    tree = ast.parse((SRC / "entry.py").read_text(encoding="utf-8"))
+    """`code -> HTTP status` for the refusals `entry.py` and its route modules write directly."""
     found: dict[str, int] = {}
-    for node in ast.walk(tree):
-        # `_json_response(service.HTTP_X, {...})`, or the `(service.HTTP_X, {...})`
-        # a handler returns for the access gate to wrap.
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id == "_json_response" and len(node.args) >= 2):
-            status_node, body_node = node.args[:2]
-        elif isinstance(node, ast.Tuple) and len(node.elts) == 2:
-            status_node, body_node = node.elts
-        else:
-            continue
-        if not (isinstance(status_node, ast.Attribute)
-                and status_node.attr.startswith("HTTP_")
-                and isinstance(body_node, ast.Dict)):
-            continue
-        status = getattr(service, status_node.attr, None)
-        for key, value in zip(body_node.keys, body_node.values):
-            if not (isinstance(key, ast.Constant) and key.value == "error"
-                    and isinstance(value, ast.Dict)):
+    for name in WORKER_ENTRY_MODULES:
+        tree = ast.parse((SRC / f"{name}.py").read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            # `_json_response(service.HTTP_X, {...})`, or the `(service.HTTP_X, {...})`
+            # a handler returns for the access gate to wrap.
+            if _is_json_response_call(node) and len(node.args) >= 2:
+                status_node, body_node = node.args[:2]
+            elif isinstance(node, ast.Tuple) and len(node.elts) == 2:
+                status_node, body_node = node.elts
+            else:
                 continue
-            for inner_key, inner_value in zip(value.keys, value.values):
-                if (isinstance(inner_key, ast.Constant) and inner_key.value == "code"
-                        and isinstance(inner_value, ast.Constant) and isinstance(status, int)):
-                    found[str(inner_value.value)] = status
+            if not (isinstance(status_node, ast.Attribute)
+                    and status_node.attr.startswith("HTTP_")
+                    and isinstance(body_node, ast.Dict)):
+                continue
+            status = getattr(service, status_node.attr, None)
+            for key, value in zip(body_node.keys, body_node.values):
+                if not (isinstance(key, ast.Constant) and key.value == "error"
+                        and isinstance(value, ast.Dict)):
+                    continue
+                for inner_key, inner_value in zip(value.keys, value.values):
+                    if (isinstance(inner_key, ast.Constant) and inner_key.value == "code"
+                            and isinstance(inner_value, ast.Constant) and isinstance(status, int)):
+                        found[str(inner_value.value)] = status
     return found
 
 
@@ -3608,22 +3631,22 @@ def _with_html(response: dict[str, Any]) -> dict[str, Any]:
 
 
 def _entry_body_keys(function: str) -> set[str]:
-    """Keys of every dict literal `function` in entry.py writes as a body or returns."""
-    tree = ast.parse((SRC / "entry.py").read_text(encoding="utf-8"))
+    """Keys of every dict literal `function` in the Worker entry/route modules writes or returns."""
     keys: set[str] = set()
-    for node in ast.walk(tree):
-        if not (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and node.name == function):
-            continue
-        for child in ast.walk(node):
-            body = None
-            if (isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
-                    and child.func.id == "_json_response" and len(child.args) == 2):
-                body = child.args[1]
-            elif isinstance(child, ast.Return):
-                body = child.value
-            if isinstance(body, ast.Dict):
-                keys |= {k.value for k in body.keys if isinstance(k, ast.Constant)}
+    for name in WORKER_ENTRY_MODULES:
+        tree = ast.parse((SRC / f"{name}.py").read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == function):
+                continue
+            for child in ast.walk(node):
+                body = None
+                if _is_json_response_call(child) and len(child.args) == 2:
+                    body = child.args[1]
+                elif isinstance(child, ast.Return):
+                    body = child.value
+                if isinstance(body, ast.Dict):
+                    keys |= {k.value for k in body.keys if isinstance(k, ast.Constant)}
     return keys
 
 

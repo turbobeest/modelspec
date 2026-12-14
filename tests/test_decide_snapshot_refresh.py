@@ -254,7 +254,10 @@ def test_a_matching_vocabulary_request_is_answered(service, new_bytes) -> None:
 
 
 def test_entry_revalidates_and_reads_the_snapshot_header() -> None:
-    source = (WORKER_SRC / "entry.py").read_text(encoding="utf-8")
+    source = "\n".join(
+        (WORKER_SRC / name).read_text(encoding="utf-8")
+        for name in ("entry.py", "entry_exports.py", "entry_http.py", "routes_decision.py")
+    )
     assert "SnapshotHolder(" in source
     assert "x-modelspec-snapshot" in source.lower()
     assert "force=True" in source

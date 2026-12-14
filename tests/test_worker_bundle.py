@@ -561,7 +561,6 @@ def test_the_sandbox_snapshot_site_loads_only_synthetic_data() -> None:
                 for alias in node.names}
     assert imported == {"sandbox_data"}
 
-    entry_tree = ast.parse((WORKER_ROOT / "src" / "entry.py").read_text(encoding="utf-8"))
     reached: list[str] = []
     branches: list[str] = []
 
@@ -571,7 +570,7 @@ def test_the_sandbox_snapshot_site_loads_only_synthetic_data() -> None:
             if target.startswith("access_sandbox.") and node.func.attr in {
                     "decision_snapshot", "vocabulary", "_load_decision_data"}:
                 reached.append(scope)
-            if target == "self._sandbox_vocabulary":
+            if target in {"self._sandbox_vocabulary", "worker._sandbox_vocabulary"}:
                 branches.append(guard or "")
         for child in ast.iter_child_nodes(node):
             child_scope = (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -580,7 +579,9 @@ def test_the_sandbox_snapshot_site_loads_only_synthetic_data() -> None:
                            if isinstance(node, ast.If) and child in node.body else guard)
             walk(child, child_scope, child_guard)
 
-    walk(entry_tree, "<module>", None)
+    src_root = WORKER_ROOT / "src"
+    for path in sorted({src_root / "entry.py", *src_root.glob("entry_*.py"), *src_root.glob("routes_*.py")}):
+        walk(ast.parse(path.read_text(encoding="utf-8")), "<module>", None)
     assert reached and set(reached) <= _SANDBOX_DATA_CALLERS
     assert branches == ["sandboxed"]
 

@@ -1131,29 +1131,7 @@ def test_nested_discovery_json_returns_client_error(signals_service) -> None:
 
 
 def test_nested_acknowledgement_json_returns_client_error(signals_service) -> None:
-    import ast
-
-    tree = ast.parse((ROOT / "api/worker/src/entry.py").read_text())
-    function = next(
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_signals"
-    )
     kv = SignalKV()
-    namespace = {
-        "json": json,
-        "datetime": datetime,
-        "UTC": UTC,
-        "signals_service": signals_service,
-        "body_json": _worker_module("body_json"),
-        "SIGNALS_ENABLED_VAR": "SIGNALS_ENABLED",
-        "SIGNALS_READ_KEY_VAR": "SIGNALS_READ_KEY",
-        "_access_store": lambda _env: kv,
-        "_json_response": lambda status, body: (status, body),
-    }
-    compiled = compile(
-        ast.Module(body=[function], type_ignores=[]), "entry.py::_signals", "exec",
-    )
-    exec(compiled, namespace)
 
     class Env:
         SIGNALS_ENABLED = "true"
@@ -1168,7 +1146,7 @@ def test_nested_acknowledgement_json_returns_client_error(signals_service) -> No
     class Worker:
         env = Env()
 
-    status, body = asyncio.run(namespace["_signals"](
+    status, body = asyncio.run(_signals_route(signals_service, kv)(
         Worker(), Request(), "/v1/signals/ack", "POST", "audit",
     ))
 
@@ -1178,30 +1156,27 @@ def test_nested_acknowledgement_json_returns_client_error(signals_service) -> No
 
 
 def _signals_route(signals_service, kv):
-    import ast
+    from types import SimpleNamespace
 
-    tree = ast.parse((ROOT / "api/worker/src/entry.py").read_text())
-    function = next(
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_signals"
+    src = str(ROOT / "api/worker/src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    routes_signals = _worker_module("routes_signals")
+    entry_mod = SimpleNamespace(
+        SIGNALS_ENABLED_VAR="SIGNALS_ENABLED",
+        SIGNALS_HMAC_SECRET_VAR="SIGNALS_HMAC_SECRET",
+        SIGNALS_READ_KEY_VAR="SIGNALS_READ_KEY",
+        _access_store=lambda _env: kv,
+        _json_response=lambda status, body: (status, body),
     )
-    namespace = {
-        "json": json,
-        "datetime": datetime,
-        "UTC": UTC,
-        "signals_service": signals_service,
-        "body_json": _worker_module("body_json"),
-        "SIGNALS_ENABLED_VAR": "SIGNALS_ENABLED",
-        "SIGNALS_HMAC_SECRET_VAR": "SIGNALS_HMAC_SECRET",
-        "SIGNALS_READ_KEY_VAR": "SIGNALS_READ_KEY",
-        "_access_store": lambda _env: kv,
-        "_json_response": lambda status, body: (status, body),
-    }
-    compiled = compile(
-        ast.Module(body=[function], type_ignores=[]), "entry.py::_signals", "exec",
-    )
-    exec(compiled, namespace)
-    return namespace["_signals"]
+
+    async def call(worker, request, path: str, method: str, service_commit: str):
+        routes_signals.signals_service = signals_service
+        return await routes_signals.handle_signals(
+            worker, entry_mod, request, path, method, service_commit,
+        )
+
+    return call
 
 
 class _BodyRequest:
