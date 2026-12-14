@@ -871,7 +871,8 @@ def test_pack_adds_credits_with_12_month_expiry(policy):
     assert later.packs == 0
 
 
-def test_monthly_is_spent_before_packs(policy):
+def test_monthly_is_spent_before_packs(policy, monkeypatch):
+    monkeypatch.setattr(credits, "_unix_now", lambda: int(datetime(2026, 9, 17, tzinfo=UTC).timestamp()))
     ledger = credits.MemoryLedger()
     holder = "key:" + "ab" * 32
     run(ledger.set_monthly(holder, 10, "in_m", "Solo"))
@@ -885,7 +886,8 @@ def test_monthly_is_spent_before_packs(policy):
     assert bal.packs == 10
 
 
-def test_oldest_pack_is_spent_first():
+def test_oldest_pack_is_spent_first(monkeypatch):
+    monkeypatch.setattr(credits, "_unix_now", lambda: int(datetime(2026, 9, 17, tzinfo=UTC).timestamp()))
     ledger = credits.MemoryLedger()
     holder = "key:" + "cd" * 32
     run(ledger.credit(holder, "newer", 5, "tx1",

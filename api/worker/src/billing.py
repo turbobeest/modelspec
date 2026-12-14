@@ -16,6 +16,7 @@ import body_json
 import billing_stripe
 import credits
 import sale_alerts
+import telemetry
 from access_config import AccessPolicy, PolicyError, PriceMapping, friends_price
 from access_kv import MemoryKV, StoreNotConfigured, UnboundKV
 from billing_stripe import SignatureError
@@ -985,7 +986,13 @@ async def _expect_pack(ledger: Any, session_id: str, units: int,
         return
     try:
         await ledger.expect(f"pack:{session_id}", units, payment_intent, "pack")
-    except credits.StoreNotConfigured:
+    except credits.StoreNotConfigured as exc:
+        telemetry.log_error(
+            event="billing_expect_pack_skipped",
+            where="billing._expect_pack",
+            exc=exc,
+            error_code=STORE_NOT_CONFIGURED,
+        )
         return
 
 
@@ -1124,6 +1131,12 @@ async def webhook(*, payload: str, signature: str | None, secret: str | None,
                 event = await _resolve_friends_event(
                     event, policy=policy, secret=stripe_secret, http=http)
             except (RuntimeError, OSError, ValueError) as exc:
+                telemetry.log_error(
+                    event="billing_stripe_unavailable",
+                    where="billing.webhook.resolve_friends",
+                    exc=exc,
+                    error_code=STRIPE_UNAVAILABLE,
+                )
                 return _refusal(STRIPE_UNAVAILABLE, str(exc),
                                 service_commit=service_commit, endpoint=endpoint)
         return await apply_event(event, kv=kv, policy=policy, now=now,
@@ -1404,6 +1417,12 @@ async def checkout(*, payload: Any, flag: bool, secret: str | None, origin: str,
             allow_promotion_codes=(mapping.kind == "plan"
                                    and bool(policy.billing.friends_promotion_code_prefix)))
     except RuntimeError as exc:
+        telemetry.log_error(
+            event="billing_stripe_unavailable",
+            where="billing.checkout.create_session",
+            exc=exc,
+            error_code=STRIPE_UNAVAILABLE,
+        )
         return _refusal(STRIPE_UNAVAILABLE, str(exc),
                         service_commit=service_commit, endpoint=endpoint)
     extra: dict[str, Any] = {

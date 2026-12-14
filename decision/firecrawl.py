@@ -17,11 +17,16 @@ from decision.sources import FetchResult
 # Exact canonical registry hosts, never a suffix match or a registry-controlled flag.
 FIRECRAWL_HOSTS = frozenset(
     {
+        "ai.google.dev",
+        "aistudio.google.com",
         "chatgpt.com",
-        "learn.chatgpt.com",
-        "help.openai.com",
-        "x.ai",
+        "docs.modelstudio.console.alibabacloud.com",
         "docs.x.ai",
+        "help.openai.com",
+        "learn.chatgpt.com",
+        "qwen.ai",
+        "www.alibabacloud.com",
+        "x.ai",
     }
 )
 FIRECRAWL_MAX_CREDITS_PER_RUN = 12

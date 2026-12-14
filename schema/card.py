@@ -15,12 +15,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import date, datetime
+from enum import Enum
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 import yaml
-from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from .applicability import FIELD_RULES, model_types
 from .availability import (
@@ -824,6 +825,144 @@ class AuthoringGuide(BaseModel):
 
 
 # ═══════════════════════════════════════════════════════════════
+# Section 17: Machine-Owned Facts & Human Editorial Nuance (MODEL-701)
+# ═══════════════════════════════════════════════════════════════
+
+class FactEntry(BaseModel):
+    """One machine-owned provenance fact in a card's ``facts:`` frontmatter list.
+
+    Extra provenance keys (such as ``checked_sources``, ``derivation``, ``id``,
+    ``subject``, rulings, proofs, or corrections) are preserved verbatim.
+    Explicit falsy values (``False``, ``0``, ``None``, ``[]``) are never pruned.
+    """
+    model_config = ConfigDict(extra="allow")
+
+    facet: str
+    value: Any = None
+    state: str = ""
+    sources: list[dict[str, Any]] | None = None
+
+    def to_yaml_dict(self) -> dict[str, Any]:
+        """Serialize preserving every present key and exact value without pruning."""
+        data = self.model_dump(mode="json", exclude_unset=True)
+        if "facet" not in data:
+            data = {"facet": self.facet, **data}
+        return data
+
+
+class EditorialNuance(BaseModel):
+    """Human-authored qualitative context, strictly separate from machine provenance.
+
+    Editorial nuance never overwrites ``facts:``, ``benchmarks.evidence``, or
+    ranking inputs. It captures human-curated notes, caveats, and summary context
+    that can be rendered alongside (not inside) verified specifications.
+    """
+    summary: str = ""
+    strengths: list[str] = Field(default_factory=list)
+    caveats: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    overrides: dict[str, str] = Field(default_factory=dict)
+    author: str = ""
+    updated_at: str = ""
+
+
+def _strict_eq(a: Any, b: Any) -> bool:
+    """Type-aware equality so ``False`` never compares equal to ``0`` or ``0.0``."""
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if isinstance(a, BaseModel) and isinstance(b, BaseModel):
+        if type(a) is not type(b):
+            return False
+        if a.model_extra != b.model_extra:
+            return False
+        return all(
+            _strict_eq(getattr(a, name), getattr(b, name))
+            for name in type(a).model_fields
+        )
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_strict_eq(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_strict_eq(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _to_plain_json(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    if isinstance(value, list):
+        return [_to_plain_json(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _to_plain_json(v) for k, v in value.items()}
+    return value
+
+
+def _is_boilerplate_stub(val: Any, def_val: Any) -> bool:
+    """True for default-valued placeholder stubs that should always be pruned.
+
+    Nulls (``None``), empty strings (``""``), default ``PlatformEntry`` stubs
+    (``available: false``), and default ``HardwareProfile`` stubs are template
+    boilerplate rather than authored claims. Explicitly authored default
+    booleans/numbers/collections (e.g., ``licensing.open_weights: false`` or
+    explicit ``[]``/``{}``) are NOT stubs and are preserved when present in
+    ``model_fields_set``.
+    """
+    if val is None and def_val is None:
+        return True
+    if val == "" and def_val == "":
+        return True
+    if isinstance(val, (PlatformEntry, HardwareProfile)) and _strict_eq(val, def_val):
+        return True
+    return False
+
+
+def _dump_pruned(model: BaseModel, default: BaseModel, *,
+                 keep_fields: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Dump authored and non-default fields, guaranteed lossless on reload.
+
+    Respects ``model.model_fields_set`` so explicitly authored default-valued
+    fields (such as ``licensing.open_weights: false`` or explicitly authored
+    empty lists/dicts) are preserved, while unauthored defaults and template
+    boilerplate stubs (``None``, ``""``, default ``PlatformEntry`` /
+    ``HardwareProfile`` entries) are omitted. Comparison uses ``_strict_eq``
+    so explicit ``False``/``0``/``[]`` never match ``None`` or each other.
+    """
+    out: dict[str, Any] = {}
+    fields_set = model.model_fields_set
+    for name in type(model).model_fields:
+        val = getattr(model, name)
+        def_val = getattr(default, name)
+        same_as_default = _strict_eq(val, def_val)
+        if name not in keep_fields and same_as_default:
+            if name not in fields_set or _is_boilerplate_stub(val, def_val):
+                continue
+            if name == "hardware_profiles" and isinstance(val, dict):
+                continue
+        if isinstance(val, BaseModel):
+            # Prune nested BaseModel against its own bare constructor defaults,
+            # because Pydantic validates a present sub-dict with type(val)(**d).
+            try:
+                bare = type(val)()
+            except Exception:
+                # Required fields (e.g. PolicySource, AuthoringGuide): keep full dump.
+                out[name] = val.model_dump(mode="json")
+            else:
+                sub = _dump_pruned(val, bare)
+                if sub or not same_as_default or name in keep_fields:
+                    out[name] = sub
+        elif name == "hardware_profiles" and isinstance(val, dict):
+            out[name] = {
+                k: (_dump_pruned(v, HardwareProfile()) if isinstance(v, HardwareProfile)
+                    else _to_plain_json(v))
+                for k, v in val.items()
+            }
+        else:
+            out[name] = _to_plain_json(val)
+    return out
+
+
+# ═══════════════════════════════════════════════════════════════
 # THE COMPLETE MODEL CARD
 # ═══════════════════════════════════════════════════════════════
 
@@ -863,6 +1002,10 @@ class ModelCard(BaseModel):
     sources: Sources = Sources()
     # Optional, additive (MODEL-8). Absent guides serialize and count as before.
     authoring_guide: AuthoringGuide | None = None
+    # Machine-owned provenance facts (MODEL-701): preserved losslessly on round-trip.
+    facts: list[FactEntry] = Field(default_factory=list)
+    # Human-owned editorial context (MODEL-701): distinct from machine provenance.
+    editorial_nuance: EditorialNuance | None = None
 
     # Card metadata
     card_schema_version: str = "3.0"
@@ -870,6 +1013,11 @@ class ModelCard(BaseModel):
     card_created: str = ""
     card_updated: str = ""
     prose_body: str = ""  # The markdown content below the YAML frontmatter
+
+    @property
+    def body(self) -> str:
+        """Alias for ``prose_body`` (not serialized into YAML frontmatter)."""
+        return self.prose_body
 
     @model_validator(mode="after")
     def _guide_matches_card(self) -> "ModelCard":
@@ -927,16 +1075,18 @@ class ModelCard(BaseModel):
                 )
         return out
 
-    def modality_fact_errors(self, facts: Iterable[Any] | None) -> list[str]:
+    def modality_fact_errors(self, facts: Iterable[Any] | None = None) -> list[str]:
         """Front-matter modalities that contradict the filed modality facts (MODEL-462).
 
-        ``facts`` is the card's front-matter ``facts`` list. The legacy
-        ``modalities.input`` and ``modalities.output`` lists are compared with
-        the known ``model.input_modalities`` and ``model.output_modalities``
-        facts, over the modalities both vocabularies name (``pdf`` is the
-        legacy name for ``document``). A direction with no known fact is not
-        compared. Like :meth:`modality_errors`, an error and not a validator.
+        ``facts`` is the card's front-matter ``facts`` list (defaults to
+        ``self.facts`` when omitted). The legacy ``modalities.input`` and
+        ``modalities.output`` lists are compared with the known
+        ``model.input_modalities`` and ``model.output_modalities`` facts, over
+        the modalities both vocabularies name (``pdf`` is the legacy name for
+        ``document``). A direction with no known fact is not compared. Like
+        :meth:`modality_errors`, an error and not a validator.
         """
+        raw_facts = self.facts if facts is None else facts
         out: list[str] = []
         for direction, facet, names in (
             ("input", "model.input_modalities", _LEGACY_INPUT_MODALITIES),
@@ -944,7 +1094,8 @@ class ModelCard(BaseModel):
         ):
             listed = getattr(self.modalities, direction)
             legacy = {names[m.value] for m in listed if m.value in names}
-            for fact in facts or ():
+            for item in raw_facts or ():
+                fact = item.to_yaml_dict() if isinstance(item, FactEntry) else item
                 if not isinstance(fact, dict) or fact.get("facet") != facet:
                     continue
                 value = fact.get("value")
@@ -1031,8 +1182,8 @@ class ModelCard(BaseModel):
                         if _inapplicable is None else _inapplicable)
         for field_name, field_info in type(obj).model_fields.items():
             value = getattr(obj, field_name)
-            if field_name == "authoring_guide":
-                continue  # guidance, not model facts: never moves coverage
+            if field_name in ("authoring_guide", "facts", "editorial_nuance"):
+                continue  # guidance, provenance facts, and editorial notes never move coverage
             # A field this class cannot answer is outside the denominator: it
             # is not a gap, and counting it would be a permanent deduction for
             # a question that has no answer (MODEL-97).
@@ -1090,6 +1241,11 @@ class ModelCard(BaseModel):
             raise
 
     @classmethod
+    def from_markdown(cls, content: str) -> "ModelCard":
+        """Parse a model card from a Markdown document with YAML frontmatter."""
+        return cls.from_yaml_string(content)
+
+    @classmethod
     def _parse_yaml_string(cls, content: str) -> "ModelCard":
         parts = content.split("---", 2)
         if len(parts) >= 3:
@@ -1110,7 +1266,7 @@ class ModelCard(BaseModel):
             if k in Identity.model_fields
         }
 
-        card_data = {
+        card_data: dict[str, Any] = {
             "identity": identity_data,
             "prose_body": prose,
         }
@@ -1132,11 +1288,17 @@ class ModelCard(BaseModel):
             "downselect": Downselect,
             "sources": Sources,
             "authoring_guide": AuthoringGuide,
+            "editorial_nuance": EditorialNuance,
         }
 
-        for section_key, section_cls in section_map.items():
+        for section_key in section_map:
             if section_key in data:
                 card_data[section_key] = data.pop(section_key)
+
+        if "facts" in data:
+            raw_facts = data.pop("facts")
+            if raw_facts is not None:
+                card_data["facts"] = raw_facts
 
         # Remaining flat keys go to card metadata
         for k in ("card_schema_version", "card_author", "card_created", "card_updated"):
@@ -1145,25 +1307,82 @@ class ModelCard(BaseModel):
 
         return cls(**card_data)
 
-    def to_yaml(self) -> str:
+    def to_yaml(self, *, include_defaults: bool = False) -> str:
         """Serialize back to YAML frontmatter + Markdown.
 
         The inverse of `from_yaml_string`: identity fields flat at the top
         level, every other section nested, enums as their string values.
+
+        By default (``include_defaults=False``), empty/default unset stubs
+        (such as ``available: false`` platform boilerplate, unset ``None``s,
+        and default empty collections) are omitted while remaining 100%
+        lossless on reload (``ModelCard.from_markdown(card.to_markdown()) == card``).
+        Entries in ``facts:`` are never pruned. Pass ``include_defaults=True``
+        to emit the full expanded schema.
         """
-        data = self.model_dump(
-            mode="json",
-            exclude_none=False,
-            exclude={"prose_body", "applicable_field_coverage"},
-        )
-        if self.authoring_guide is None:
-            data.pop("authoring_guide", None)
-        out = data.pop("identity")
-        for key in ModelCard.model_fields:
-            if key in data:
-                out[key] = data.pop(key)
+        if include_defaults:
+            data = self.model_dump(
+                mode="json",
+                exclude_none=False,
+                exclude={"prose_body", "applicable_field_coverage", "facts"},
+            )
+            if self.authoring_guide is None:
+                data.pop("authoring_guide", None)
+            if self.editorial_nuance is None:
+                data.pop("editorial_nuance", None)
+            out = data.pop("identity")
+            for key in ModelCard.model_fields:
+                if key == "facts":
+                    if self.facts:
+                        out["facts"] = [f.to_yaml_dict() for f in self.facts]
+                elif key in data:
+                    out[key] = data.pop(key)
+        else:
+            default_identity = Identity(
+                model_id=self.identity.model_id,
+                display_name=self.identity.display_name,
+                provider=self.identity.provider,
+            )
+            out = _dump_pruned(
+                self.identity,
+                default_identity,
+                keep_fields=frozenset({"model_id", "display_name", "provider", "status"}),
+            )
+            default_card = ModelCard(identity=default_identity)
+            skip = {"identity", "prose_body", "facts", "authoring_guide", "editorial_nuance"}
+            for key in ModelCard.model_fields:
+                if key == "facts":
+                    if self.facts:
+                        out["facts"] = [f.to_yaml_dict() for f in self.facts]
+                elif key == "authoring_guide":
+                    if self.authoring_guide is not None:
+                        out["authoring_guide"] = self.authoring_guide.model_dump(mode="json")
+                elif key == "editorial_nuance":
+                    if self.editorial_nuance is not None:
+                        out["editorial_nuance"] = _dump_pruned(
+                            self.editorial_nuance, EditorialNuance())
+                elif key in skip:
+                    continue
+                else:
+                    val = getattr(self, key)
+                    def_val = getattr(default_card, key)
+                    same_as_default = _strict_eq(val, def_val)
+                    if same_as_default and (
+                        key not in self.model_fields_set or _is_boilerplate_stub(val, def_val)
+                    ):
+                        continue
+                    if isinstance(val, BaseModel):
+                        sub = _dump_pruned(val, type(val)())
+                        if sub or not same_as_default:
+                            out[key] = sub
+                    else:
+                        out[key] = _to_plain_json(val)
         yaml_str = yaml.dump(out, default_flow_style=False, sort_keys=False, allow_unicode=True)
         return f"---\n{yaml_str}---\n\n{self.prose_body}"
+
+    def to_markdown(self, *, include_defaults: bool = False) -> str:
+        """Alias for ``to_yaml`` returning YAML frontmatter + Markdown prose."""
+        return self.to_yaml(include_defaults=include_defaults)
 
 
 # ═══════════════════════════════════════════════════════════════
