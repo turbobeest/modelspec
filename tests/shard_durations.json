@@ -28,6 +28,7 @@
   "tests/test_architecture_facts.py": 0.912,
   "tests/test_arena_compound_qualifier.py": 1.432,
   "tests/test_arena_revision.py": 1.679,
+  "tests/test_atomic_rate_limits.py": 0.79,
   "tests/test_attach_evidence.py": 522.002,
   "tests/test_attribution.py": 4.162,
   "tests/test_audit_data_quality.py": 0.049,

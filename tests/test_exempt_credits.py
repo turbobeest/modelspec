@@ -69,8 +69,8 @@ def test_exempt_decisions_do_not_meter_credits(
     assert environment.X402_FACILITATOR.calls == []
     assert environment.HUMAN_GATE.objects == {}
     counters = {
-        name.split(":")[2]: value
-        for name, value in environment.ACCESS.store.data.items()
+        name.split(":")[2]: str(used)
+        for name, (used, _exp) in environment.CREDITS._rate_limits.items()
         if name.startswith(f"count:{access_keys.key_id(key)}:")
     }
     assert counters == {"daily": "1", "burst": "1"}

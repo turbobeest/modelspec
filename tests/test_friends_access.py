@@ -165,7 +165,11 @@ def test_friends_decide_needs_no_credits_and_records_usage(
     assert outcome.meter.window("burst").used == 1
     assert outcome.meter.window("burst").limit == 60
     daily = access_limits.counter_name(access_keys.key_id(SECRET), "daily", "2026-10-14")
-    assert worker.binding.values[daily] == "1"
+    if ledger_bound:
+        assert worker.ledger._rate_limits[daily][0] == 1
+        assert daily not in worker.binding.values
+    else:
+        assert worker.binding.values[daily] == "1"
 
 
 def test_friends_has_no_daily_cap_but_enforces_the_paid_burst(friends_worker):
@@ -173,7 +177,10 @@ def test_friends_has_no_daily_cap_but_enforces_the_paid_burst(friends_worker):
     fingerprint = access_keys.key_id(SECRET)
     daily = access_limits.counter_name(fingerprint, "daily", "2026-10-14")
     burst = access_limits.counter_name(fingerprint, "burst", "2026-10-14T12:30")
-    worker.binding.values.update({daily: "10000", burst: "59"})
+    worker.ledger._rate_limits.update({
+        daily: (10000, "2099-01-01T00:00:00Z"),
+        burst: (59, "2099-01-01T00:00:00Z"),
+    })
 
     admitted = worker.call()
     refused = worker.call()
@@ -184,8 +191,8 @@ def test_friends_has_no_daily_cap_but_enforces_the_paid_burst(friends_worker):
     assert error["code"] == "rate_limited"
     assert error["scope"] == "burst"
     assert error["limit"] == error["used"] == 60
-    assert worker.binding.values[daily] == "10001"
-    assert worker.binding.values[burst] == "60"
+    assert worker.ledger._rate_limits[daily][0] == 10001
+    assert worker.ledger._rate_limits[burst][0] == 60
     assert worker.produced == ["decide"]
 
 

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Callable, Protocol
 
+import credits_ratelimit
 from credits_models import (
     LEGACY_EXPIRY,
     PAYMENT_RETENTION_SECONDS,
@@ -1489,6 +1490,15 @@ class Ledger(Protocol):
     async def create_key_state(self, fingerprint: str, record: dict[str, Any]) -> bool: ...
     async def retire_key_state(self, fingerprint: str, reason: str) -> None: ...
     async def set_key_tier(self, fingerprint: str, tier: str) -> dict[str, Any] | None: ...
+    async def consume_rate_limit(
+        self,
+        identifier: str,
+        day_bucket: str,
+        minute_bucket: str,
+        daily_limit: int | None,
+        burst_limit: int | None,
+        now_iso: str,
+    ) -> dict[str, Any]: ...
     async def claim_purchase(self, kv: Any, session_id: str, *, now: datetime, policy: Any) -> Any: ...
     async def rotate_key(self, kv: Any, current_key: str, *, now: datetime, policy: Any, retry_token: str = "") -> Any: ...
     async def credit(self, holder: str, payment_id: str, units: int, tx: str, expires_at: str = "", source: str = "x402") -> CreditResult: ...
@@ -1512,6 +1522,7 @@ class MemoryLedger:
         self.state = state or LedgerState(reservation_ttl_seconds=reservation_ttl_seconds)
         self._lock, self._billing_lock = asyncio.Lock(), asyncio.Lock()
         self.key_states: dict[str, dict[str, Any]] = {}
+        self._rate_limits: dict[str, tuple[int, str]] = {}
 
     async def key_state(self, fingerprint: str) -> dict[str, Any] | None:
         async with self._lock:
@@ -1542,6 +1553,27 @@ class MemoryLedger:
             if row is not None:
                 self.key_states[name] = row
             return dict(row) if row is not None else None
+
+    async def consume_rate_limit(
+        self,
+        identifier: str,
+        day_bucket: str,
+        minute_bucket: str,
+        daily_limit: int | None,
+        burst_limit: int | None,
+        now_iso: str,
+    ) -> dict[str, Any]:
+        async with self._lock:
+            outcome, _ = credits_ratelimit.consume_in_map(
+                self._rate_limits,
+                str(identifier),
+                str(day_bucket),
+                str(minute_bucket),
+                daily_limit,
+                burst_limit,
+                str(now_iso),
+            )
+            return outcome
 
     async def claim_purchase(self, kv: Any, session_id: str, *, now: datetime, policy: Any) -> Any:
         from access_billing import _consume_claim_serialized
@@ -1585,6 +1617,27 @@ class DurableLedger:
     async def set_key_tier(self, fingerprint: str, tier: str) -> dict[str, Any] | None:
         return json.loads(str(await self._call("set_key_tier", fingerprint, tier, True)))
 
+    async def consume_rate_limit(
+        self,
+        identifier: str,
+        day_bucket: str,
+        minute_bucket: str,
+        daily_limit: int | None,
+        burst_limit: int | None,
+        now_iso: str,
+    ) -> dict[str, Any]:
+        raw = await self._call(
+            "consume_rate_limit",
+            str(identifier),
+            str(day_bucket),
+            str(minute_bucket),
+            -1 if daily_limit is None else int(daily_limit),
+            -1 if burst_limit is None else int(burst_limit),
+            str(now_iso),
+            True,
+        )
+        return json.loads(raw) if isinstance(raw, str) else dict(_to_py(raw))
+
     async def claim_purchase(self, kv: Any, session_id: str, *, now: datetime, policy: Any) -> Any:
         from access_billing import ClaimResult, SubscriptionRecord
 
@@ -1605,7 +1658,7 @@ class DurableLedger:
 def _bind_adapter_methods() -> None:
     for special in (
         "key_state", "save_key_state", "create_key_state", "retire_key_state",
-        "set_key_tier", "claim_purchase", "rotate_key",
+        "set_key_tier", "consume_rate_limit", "claim_purchase", "rotate_key",
     ):
         sig = inspect.signature(getattr(MemoryLedger, special))
 
