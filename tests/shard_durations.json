@@ -188,6 +188,7 @@
   "tests/test_empty_tag_retypes.py": 0.325,
   "tests/test_engine_pin.py": 7.01,
   "tests/test_entity.py": 121.951,
+  "tests/test_eu_resident_facet.py": 0.5,
   "tests/test_evidence_reread.py": 0.271,
   "tests/test_exempt_credits.py": 0.171,
   "tests/test_export.py": 0.01,

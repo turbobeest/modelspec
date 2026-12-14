@@ -81,6 +81,7 @@ const GROUPS: Readonly<Record<string, string>> = {
   "model.max_output_tokens": "Size of work",
   "offering.provider": "Where it runs",
   "offering.region": "Where it runs",
+  "offering.eu_resident": "Where it runs",
   "offering.private_deployment": "Where it runs",
   "model.fits_hardware": "Where it runs",
   "offering.data.trains_on_customer_data": "Your data",

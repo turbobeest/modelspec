@@ -1098,6 +1098,21 @@ facets:
     tier: guaranteed
     risk: governance
     permitted_source_kinds: [provider_terms, provider_documentation]
+  - id: offering.eu_resident
+    label: EU data residency
+    subject: offering
+    value_type: {kind: boolean}
+    definition: >-
+      True only when the provider contractually documents that inference
+      processing and in-scope customer data for this offering remain
+      exclusively within the European Union residency boundary by default or
+      under the offering's configuration (never inferred from a global
+      endpoint or from a cross-region profile that includes non-EU countries
+      like CH or GB). False when the offering routes globally or outside the
+      EU. Unknown when not verified.
+    tier: best_effort
+    risk: governance
+    permitted_source_kinds: [provider_documentation, provider_terms]
 
   # ── Offering: attestations (governance; documented, never certified) ──────
   - id: offering.attestation.soc2
