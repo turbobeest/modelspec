@@ -12,6 +12,7 @@ Targets and thresholds: ``scripts/slo/targets.yaml``. Prose:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -1071,7 +1072,7 @@ def fetch_determinations_health(
         return "request failed (URLError)"
     except TimeoutError:
         return "request timed out"
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         return f"request failed ({type(exc).__name__})"
     if len(raw) > MAX_HEALTH_BYTES:
         return "health response exceeded size limit"

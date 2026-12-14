@@ -1414,6 +1414,46 @@ def test_fetch_determinations_health_parses_payload_and_handles_failures(monkeyp
     assert "unsupported" in fetch_determinations_health("file:///etc/passwd")
 
 
+def test_fetch_determinations_health_catches_http_client_exceptions(monkeypatch) -> None:
+    import http.client
+    import urllib.request
+
+    class TruncatedResp:
+        status = 200
+
+        def read(self, n: int = -1) -> bytes:
+            raise http.client.IncompleteRead(b"secret partial payload", expected=512)
+
+        def __enter__(self) -> TruncatedResp:
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: TruncatedResp())
+    err = fetch_determinations_health("https://api.modelspec.dev/v1/health")
+    assert err == "request failed (IncompleteRead)"
+    assert "secret" not in err
+    res = settle(
+        CONFIG.target("determinations-freshness"),
+        check_determinations_freshness(err, AS_OF, 30),
+    )
+    assert res.status == "error"
+
+    def bad_status(req, timeout=None):
+        raise http.client.BadStatusLine("SECRET_BAD_LINE")
+
+    monkeypatch.setattr(urllib.request, "urlopen", bad_status)
+    err = fetch_determinations_health("https://api.modelspec.dev/v1/health")
+    assert err == "request failed (BadStatusLine)"
+    assert "SECRET_BAD_LINE" not in err
+    res = settle(
+        CONFIG.target("determinations-freshness"),
+        check_determinations_freshness(err, AS_OF, 30),
+    )
+    assert res.status == "error"
+
+
 def test_determinations_freshness_alert_creates_on_breach_and_closes_when_met(
         tmp_path: Path) -> None:
     stale_report = _measured(
