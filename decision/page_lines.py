@@ -334,7 +334,6 @@ def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
     pending_tag: list[str] | None = None
     pending_quote: str | None = None
     stack: list[tuple[str, bool]] = []
-    last_gt = max((idx for idx, ln in enumerate(raw_lines) if ">" in ln), default=-1)
 
     def _apply_tag(full_tok: str, parts: list[str]) -> None:
         nonlocal raw_tag
@@ -366,7 +365,7 @@ def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
         if not tag_hidden:
             parts.append(full_tok)
 
-    for line_idx, line in enumerate(raw_lines):
+    for line in raw_lines:
         hidden_now = bool(stack and stack[-1][1])
         if not in_comment and raw_tag is None and pending_tag is None:
             fence = _MD_FENCE.match(line)
@@ -455,14 +454,10 @@ def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
                 full_tok = line[match.start():gt + 1]
                 pos = gt + 1
                 _apply_tag(full_tok, parts)
-            elif line_idx < last_gt:
+            else:
                 pending_tag = [line[match.start():]]
                 pending_quote = quote_state
                 pos = length
-            else:
-                if not is_hidden_ctx:
-                    parts.append(tok)
-                pos = match.end()
 
         out.append("".join(parts))
     return out

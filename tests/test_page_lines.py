@@ -382,6 +382,26 @@ def test_markdown_excludes_multiline_split_html_start_tags() -> None:
     assert res_out.status == "failed" and res_out.check == "on_page"
 
 
+def test_markdown_excludes_unterminated_raw_and_hidden_tags_without_gt_before_eof() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                  others=(), lab_source=True, related={},
+                  today=date(2026, 12, 14), keeps_copies=True)
+
+    for md in (
+        b"# Widget 7B\n\n<ScRiPt\nContext window: 128K\n",
+        b"# Widget 7B\n\n<DiV\nhidden\nContext window: 128K\n",
+    ):
+        got = page_lines(md)
+        shown = "\n".join(ln.text for ln in got.lines)
+        assert "128K" not in shown, md
+        res = check_answer(Answer("Context window: 128K", (), 128000), got, ctx)
+        assert res.status == "failed" and res.check == "on_page", (md, res)
+
+
 def test_markdown_empty_header_row_becomes_headerless_table_and_inline_html_keeps_g1() -> None:
     md = (
         b"# Widget 7B\n\n"
