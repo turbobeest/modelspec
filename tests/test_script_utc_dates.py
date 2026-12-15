@@ -13,15 +13,17 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+from release_signals import attribution as release_signals_attribution  # noqa: E402
 from scripts import attribution, card_confirmed_leaderboard_gaps, seed_models_dev  # noqa: E402
 
-# 2026-12-14T02:00:00Z is 2026-12-13 21:00:00 EST in America/New_York:
-# local date = 2026-12-13, UTC date = 2026-12-14.
+# Non-current historical instant so a drifted monkeypatch can never accidentally
+# match wall-clock UTC today: 2024-07-04T02:00:00Z is 2024-07-03 22:00:00 EDT in
+# America/New_York (local date = 2024-07-03, UTC date = 2024-07-04).
 FIXED_UTC_INSTANT = real_datetime.datetime(
-    2026, 12, 14, 2, 0, 0, tzinfo=real_datetime.timezone.utc
+    2024, 7, 4, 2, 0, 0, tzinfo=real_datetime.timezone.utc
 )
-EXPECTED_UTC_DATE = "2026-12-14"
-EXPECTED_NY_LOCAL_DATE = "2026-12-13"
+EXPECTED_UTC_DATE = "2024-07-04"
+EXPECTED_NY_LOCAL_DATE = "2024-07-03"
 
 
 def _make_fixed_datetime_cls(instant_utc: real_datetime.datetime) -> type[real_datetime.datetime]:
@@ -37,13 +39,14 @@ def _make_fixed_datetime_cls(instant_utc: real_datetime.datetime) -> type[real_d
 
 @pytest.fixture
 def ny_timezone_at_utc_rollover(monkeypatch: pytest.MonkeyPatch):
-    """Set TZ=America/New_York and freeze datetime.now at 2026-12-14T02:00:00Z."""
+    """Set TZ=America/New_York and freeze datetime.now at 2024-07-04T02:00:00Z."""
     prev_tz = os.environ.get("TZ")
     monkeypatch.setenv("TZ", "America/New_York")
     if hasattr(time, "tzset"):
         time.tzset()
 
     fixed_dt = _make_fixed_datetime_cls(FIXED_UTC_INSTANT)
+    monkeypatch.setattr(release_signals_attribution, "datetime", fixed_dt)
     monkeypatch.setattr(attribution, "datetime", fixed_dt)
     monkeypatch.setattr(seed_models_dev, "datetime", fixed_dt)
     monkeypatch.setattr(card_confirmed_leaderboard_gaps, "datetime", fixed_dt)
@@ -215,6 +218,7 @@ def test_attribution_ledger_rows_stamp_utc_dates_under_ny_tz(
 @pytest.mark.parametrize(
     "script_rel",
     [
+        "release_signals/attribution.py",
         "scripts/attribution.py",
         "scripts/seed_models_dev.py",
         "scripts/card_confirmed_leaderboard_gaps.py",
