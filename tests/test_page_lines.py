@@ -332,6 +332,56 @@ def test_markdown_excludes_front_matter_comments_and_multiline_hidden_html() -> 
     assert res.status == "failed" and res.check == "on_page"
 
 
+def test_markdown_excludes_multiline_split_html_start_tags() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    md = (
+        b"# Widget 7B\n\n"
+        b"<script\n"
+        b"  type=\"application/ld+json\">\n"
+        b"Context window: 128K\n"
+        b"</script\n"
+        b">\n"
+        b"<div\n"
+        b"  hidden>\n"
+        b"Max output tokens: 64K\n"
+        b"</div>\n"
+        b"<div\n"
+        b"  aria-hidden=\"true\"\n"
+        b"  data-gt=\"a>b\">\n"
+        b"Context window: 256K\n"
+        b"</div>\n"
+        b"```html\n"
+        b"<script\n"
+        b"  type=\"text/plain\">\n"
+        b"literal code sample\n"
+        b"</script>\n"
+        b"```\n"
+        b"Visible after split tags.\n"
+    )
+    got = page_lines(md)
+    shown = "\n".join(ln.text for ln in got.lines)
+    assert "128K" not in shown
+    assert "64K" not in shown
+    assert "256K" not in shown
+    assert "literal code sample" in shown
+    assert "Visible after split tags." in shown
+
+    ctx_cw = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                     others=(), lab_source=True, related={},
+                     today=date(2026, 12, 14), keeps_copies=True)
+    res_cw = check_answer(Answer("Context window: 128K", (), 128000), got, ctx_cw)
+    assert res_cw.status == "failed" and res_cw.check == "on_page"
+
+    ctx_out = Context(facet="model.max_output_tokens", names=("Widget 7B", "widget-7b"),
+                      others=(), lab_source=True, related={},
+                      today=date(2026, 12, 14), keeps_copies=True)
+    res_out = check_answer(Answer("Max output tokens: 64K", (), 64000), got, ctx_out)
+    assert res_out.status == "failed" and res_out.check == "on_page"
+
+
 def test_markdown_empty_header_row_becomes_headerless_table_and_inline_html_keeps_g1() -> None:
     md = (
         b"# Widget 7B\n\n"

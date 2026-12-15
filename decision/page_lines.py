@@ -285,9 +285,13 @@ _MD_BOLD_UNDER = re.compile(r"(?<!\w)__([^_\n]+?)__(?!\w)")
 _MD_ITALIC_STAR = re.compile(r"(?<!\*)\*([^*\s][^*\n]*?[^*\s]|[^*\s])\*(?!\*)")
 _MD_HTML_TABLE_OPEN = re.compile(r"(?i)<table\b")
 _MD_HTML_TABLE_CLOSE = re.compile(r"(?i)</table\s*>")
-_MD_HTML_TOKEN = re.compile(
-    r"<!--|`[^`\n]+`|<(?P<close>/?)(?P<tag>[a-zA-Z][a-zA-Z0-9-]*)"
-    r"(?P<attrs>(?:\s+(?:[^<>\"']|\"[^\"]*\"|'[^']*')*)?)\s*(?P<self>/?)>"
+_MD_HTML_TOKEN_START = re.compile(
+    r"<!--|`[^`\n]+`|<(?P<close>/?)(?P<tag>[a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>]|$)"
+)
+_MD_HTML_TAG_FULL = re.compile(
+    r"\A<(?P<close>/?)(?P<tag>[a-zA-Z][a-zA-Z0-9-]*)"
+    r"(?P<attrs>(?:\s+(?:[^\"'>]|\"[^\"]*\"|'[^']*')*)?)\s*(?P<self>/?)>\Z",
+    re.S,
 )
 _MD_HTML_ATTR = re.compile(
     r"([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?"
@@ -302,20 +306,69 @@ def _parse_attrs(raw: str) -> list[tuple[str, str]]:
     return attrs
 
 
+def _find_tag_end(line: str, pos: int, quote: str | None) -> tuple[int | None, str | None]:
+    """Scan ``line[pos:]`` for an unquoted ``>``, tracking ``"``/``'`` attribute quotes."""
+    for idx in range(pos, len(line)):
+        ch = line[idx]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == ">":
+            return idx, None
+    return None, quote
+
+
 def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
     """Strip multiline HTML comments (``<!-- ... -->``), raw text elements
     (``<script>``, ``<style>``), and hidden HTML blocks (``SKIP_TAGS`` or
     ``hidden`` / ``aria-hidden="true"`` / ``display:none`` / ``visibility:hidden``)
-    across Markdown lines while preserving visible inline HTML and fenced code."""
+    across Markdown lines—including start and end tags split across lines—while
+    preserving visible inline HTML, inline code spans and fenced code."""
     out: list[str] = []
     in_fence: str | None = None
     in_comment = False
     raw_tag: str | None = None
+    pending_raw_close = False
+    pending_tag: list[str] | None = None
+    pending_quote: str | None = None
     stack: list[tuple[str, bool]] = []
+    last_gt = max((idx for idx, ln in enumerate(raw_lines) if ">" in ln), default=-1)
 
-    for line in raw_lines:
+    def _apply_tag(full_tok: str, parts: list[str]) -> None:
+        nonlocal raw_tag
+        parsed = _MD_HTML_TAG_FULL.match(full_tok)
+        is_hidden_ctx = bool(stack and stack[-1][1])
+        if parsed is None:
+            if not is_hidden_ctx:
+                parts.append(full_tok)
+            return
+        tag = parsed.group("tag").lower()
+        is_close = bool(parsed.group("close"))
+        is_self = bool(parsed.group("self"))
+        if is_close:
+            was_hidden = is_hidden_ctx
+            for idx in range(len(stack) - 1, -1, -1):
+                if stack[idx][0] == tag:
+                    del stack[idx:]
+                    break
+            if not was_hidden and tag not in SKIP_TAGS:
+                parts.append(full_tok)
+            return
+        attrs = _parse_attrs(parsed.group("attrs") or "")
+        tag_hidden = is_hidden_ctx or is_hidden(tag, attrs)
+        if tag in ("script", "style") and not is_self:
+            raw_tag = tag
+            return
+        if not is_self and tag not in VOID_TAGS:
+            stack.append((tag, tag_hidden))
+        if not tag_hidden:
+            parts.append(full_tok)
+
+    for line_idx, line in enumerate(raw_lines):
         hidden_now = bool(stack and stack[-1][1])
-        if not in_comment and raw_tag is None:
+        if not in_comment and raw_tag is None and pending_tag is None:
             fence = _MD_FENCE.match(line)
             if fence:
                 marker = fence.group(1)[0]
@@ -342,15 +395,42 @@ def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
                     pos = end + 3
                 continue
             if raw_tag is not None:
-                close_m = re.search(rf"(?i)</{re.escape(raw_tag)}\b[^>]*>", line[pos:])
+                if pending_raw_close:
+                    gt = line.find(">", pos)
+                    if gt == -1:
+                        pos = length
+                    else:
+                        pending_raw_close = False
+                        raw_tag = None
+                        pos = gt + 1
+                    continue
+                close_m = re.search(rf"(?i)</{re.escape(raw_tag)}(?=[\s>]|$)", line[pos:])
                 if close_m is None:
                     pos = length
                 else:
-                    raw_tag = None
-                    pos += close_m.end()
+                    gt = line.find(">", pos + close_m.end())
+                    if gt == -1:
+                        pending_raw_close = True
+                        pos = length
+                    else:
+                        raw_tag = None
+                        pos = gt + 1
+                continue
+            if pending_tag is not None:
+                gt, pending_quote = _find_tag_end(line, pos, pending_quote)
+                if gt is None:
+                    pending_tag.append(line[pos:])
+                    pos = length
+                else:
+                    pending_tag.append(line[pos:gt + 1])
+                    full_tok = " ".join(pending_tag)
+                    pending_tag = None
+                    pending_quote = None
+                    pos = gt + 1
+                    _apply_tag(full_tok, parts)
                 continue
 
-            match = _MD_HTML_TOKEN.search(line, pos)
+            match = _MD_HTML_TOKEN_START.search(line, pos)
             is_hidden_ctx = bool(stack and stack[-1][1])
             if match is None:
                 if not is_hidden_ctx:
@@ -359,38 +439,30 @@ def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
             if not is_hidden_ctx and match.start() > pos:
                 parts.append(line[pos:match.start()])
             tok = match.group(0)
-            pos = match.end()
 
             if tok == "<!--":
                 in_comment = True
+                pos = match.end()
                 continue
             if tok.startswith("`"):
                 if not is_hidden_ctx:
                     parts.append(tok)
+                pos = match.end()
                 continue
 
-            tag = match.group("tag").lower()
-            is_close = bool(match.group("close"))
-            is_self = bool(match.group("self"))
-            if is_close:
-                was_hidden = is_hidden_ctx
-                for idx in range(len(stack) - 1, -1, -1):
-                    if stack[idx][0] == tag:
-                        del stack[idx:]
-                        break
-                if not was_hidden and tag not in SKIP_TAGS:
+            gt, quote_state = _find_tag_end(line, match.end(), None)
+            if gt is not None:
+                full_tok = line[match.start():gt + 1]
+                pos = gt + 1
+                _apply_tag(full_tok, parts)
+            elif line_idx < last_gt:
+                pending_tag = [line[match.start():]]
+                pending_quote = quote_state
+                pos = length
+            else:
+                if not is_hidden_ctx:
                     parts.append(tok)
-                continue
-
-            attrs = _parse_attrs(match.group("attrs") or "")
-            tag_hidden = is_hidden_ctx or is_hidden(tag, attrs)
-            if tag in ("script", "style") and not is_self:
-                raw_tag = tag
-                continue
-            if not is_self and tag not in VOID_TAGS:
-                stack.append((tag, tag_hidden))
-            if not tag_hidden:
-                parts.append(tok)
+                pos = match.end()
 
         out.append("".join(parts))
     return out
