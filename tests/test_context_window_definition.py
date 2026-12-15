@@ -1,6 +1,7 @@
-"""MODEL-491: `model.context_window` definition version 2 is the lab-stated window, and the input
-limit when a lab states separate input and output limits (never their sum). A definition version
-leaves earlier rule-15 attempts valid for their epoch and opens no epoch.
+"""MODEL-491 / MODEL-646: `model.context_window` definition version 2 (2026-11-27, epoch `def2`)
+is the lab-stated window, and the input limit when a lab states separate input and output limits
+(never their sum); version 3 (2026-12-18, epoch `def3`) opens the `tokens@1` proof epoch without
+rewording version 2. Earlier rule-15 attempts stay valid for their own epoch.
 
 Synthetic pages and attempts only: no card, no page text, no private value."""
 
@@ -42,9 +43,10 @@ def registry() -> reg.Registry:
     return reg.load()
 
 
-def test_context_window_definition_is_version_2_and_states_the_rule(registry):
+def test_context_window_definition_is_version_3_and_states_the_rule(registry):
     facet = registry.facet(FACET)
-    assert facet.definition_version == 2
+    # Version 3 (MODEL-646 phase 7, 2026-12-18) opens the tokens@1 proof epoch without rewording v2.
+    assert facet.definition_version == 3
     assert hashlib.sha256(facet.definition.encode()).hexdigest() == V2_SHA256
     text = facet.definition
     assert "the lab states for this model" in text
@@ -88,33 +90,42 @@ def test_an_attempt_read_under_version_1_stays_evidence_for_its_epoch():
 # --- E6 (MODEL-491): a definition version with epoch_version opens the facet's first epoch ------
 
 
-def test_the_registry_versions_only_context_windows_first_epoch(registry):
+def test_the_registry_versions_only_token_count_epochs(registry):
+    from datetime import date
+
     from decision.cited_reader import epoch_root
 
     split = {f.id: f.epoch_version for f in registry.facets() if f.epoch_version != 1}
-    assert split == {FACET: 2}
-    assert epoch_root(FACET) == "def2"
+    assert split == {FACET: 3, "model.max_output_tokens": 2}
+    assert epoch_root(FACET, date(2026, 12, 17)) == "def2"
+    assert epoch_root(FACET, date(2026, 12, 18)) == "def3"
+    assert epoch_root("model.max_output_tokens", date(2026, 12, 17)) == "initial"
+    assert epoch_root("model.max_output_tokens", date(2026, 12, 18)) == "def2"
     # weights_openness is version 2 (#1198), but its version opens no epoch: its version 2 reads
     # were logged in ``initial`` epochs, and they still count there.
     assert registry.facet("model.weights_openness").definition_version == 2
     assert epoch_root("model.weights_openness") == "initial"
-    assert epoch_root("model.max_output_tokens") == "initial"
     assert epoch_root("benchmark:swe-bench") == "initial"  # not a registry facet
 
 
 def test_a_plain_fact_is_read_in_its_facets_first_epoch():
+    from datetime import date
+
     from decision.cited_change import fact_epoch
 
     plain = {"facet": FACET, "value": 1000, "state": "known"}
-    assert fact_epoch(plain) == "def2"
+    assert fact_epoch(plain, at=date(2026, 12, 17)) == "def2"
+    assert fact_epoch(plain, at=date(2026, 12, 18)) == "def3"
     assert fact_epoch({**plain, "facet": "model.weights_openness"}) == "initial"
     # A forged version in the data line changes nothing: the version is the registry's alone.
     for forged in ({"definition_version": 1}, {"epoch_version": 1}, {"epoch": "initial"},
                    {"definition_version": 3, "epoch_version": 3}):
-        assert fact_epoch({**plain, **forged}) == "def2"
+        assert fact_epoch({**plain, **forged}, at=date(2026, 12, 17)) == "def2"
+        assert fact_epoch({**plain, **forged}, at=date(2026, 12, 18)) == "def3"
     # A ruled fact is in the first epoch in force on its ruling day; a block's is its own page's.
     for ruled_at, epoch in (("2026-10-12", "initial"), ("2026-11-27", "def2"),
-                            ("2027-01-01", "def2"), ("not a day", "initial"), (None, "initial")):
+                            ("2026-12-17", "def2"), ("2026-12-18", "def3"),
+                            ("2027-01-01", "def3"), ("not a day", "initial"), (None, "initial")):
         ruled = {**plain, "derivation": {"owner_ruling": {"subject": "x", "ruled_at": ruled_at}}}
         assert fact_epoch(ruled) == epoch, ruled_at
     block = {"text_sha256": "b" * 64}
@@ -136,7 +147,10 @@ def data(tmp_path, monkeypatch):
     return gate.Data(tmp_path / "data", monkeypatch)
 
 
-def test_a_version_bump_opens_an_epoch_where_a_version_1_split_does_not_block(data):
+def test_a_version_bump_opens_an_epoch_where_a_version_1_split_does_not_block(data, monkeypatch):
+    from tests.test_reader_template_v2 import close_facet
+
+    close_facet(monkeypatch, FACET)
     _seed(data, epoch="initial", complete=True, agreed=False, harness=True)
     # Also a forged line claiming the new version, in the old epoch: it is still in ``initial``.
     _seed(data, epoch="initial", complete=True, agreed=False, harness=True, definition_version=2)
@@ -146,7 +160,10 @@ def test_a_version_bump_opens_an_epoch_where_a_version_1_split_does_not_block(da
     assert len(attempts(gate.SUBJECT, FACET, "initial")) == 2  # the old splits stay in their epoch
 
 
-def test_a_split_in_the_new_epoch_still_blocks_it(data):
+def test_a_split_in_the_new_epoch_still_blocks_it(data, monkeypatch):
+    from tests.test_reader_template_v2 import close_facet
+
+    close_facet(monkeypatch, FACET)
     gate.refused("readers_disagree",
                  readers=[gate.reader("codex", "gpt-5", 1), gate.reader("grok", "xai", 2)])
     gate.refused("prior_attempt_disagreed")
@@ -165,7 +182,7 @@ def test_without_a_version_bump_no_new_epoch(data, monkeypatch):
     gate.refused("prior_attempt_disagreed")
 
 
-def test_a_clearing_in_the_new_epoch_ignores_a_version_1_split_and_names_def2(data):
+def test_a_clearing_in_the_new_epoch_ignores_a_version_1_split_and_names_def2(data, monkeypatch):
     from datetime import UTC, datetime
 
     from decision.quarantine_clearing import (
@@ -176,6 +193,9 @@ def test_a_clearing_in_the_new_epoch_ignores_a_version_1_split_and_names_def2(da
         verdict_sha256,
     )
     from tests import test_quarantine_clearing as qc
+    from tests.test_reader_template_v2 import close_facet
+
+    close_facet(monkeypatch, FACET)
 
     verdict = qc.held_mismatch(data)
     old = clearing_epoch("initial", verdict_sha256(verdict))

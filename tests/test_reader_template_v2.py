@@ -104,11 +104,23 @@ def open_facet(monkeypatch, facet_id, since=SINCE):
     reg = registry_module.default()
     facet = reg.facet(facet_id)
     opens = facet.proof.opens
+    prior = tuple((v, d) for v, d in facet.epoch_versions if v != opens)
     opened = dataclasses.replace(facet, definition_version=opens,
-                                 epoch_versions=(*facet.epoch_versions, (opens, since)))
+                                 epoch_versions=(*prior, (opens, since)))
     monkeypatch.setattr(reg, "_facets", MappingProxyType({**reg._facets, facet_id: opened}))
     assert reg.proof_open(facet_id)
     return opens
+
+
+def close_facet(monkeypatch, facet_id):
+    """Keep the fact's proof block pending in the default registry's own table, for this test."""
+    reg = registry_module.default()
+    facet = reg.facet(facet_id)
+    opens = facet.proof.opens
+    prior = tuple((v, d) for v, d in facet.epoch_versions if v < opens)
+    closed = dataclasses.replace(facet, definition_version=opens - 1, epoch_versions=prior)
+    monkeypatch.setattr(reg, "_facets", MappingProxyType({**reg._facets, facet_id: closed}))
+    assert not reg.proof_open(facet_id)
 
 
 def test_the_v1_prompt_and_manifest_are_byte_identical():
@@ -309,8 +321,15 @@ def test_template_for(monkeypatch, facet_id):
     v2_line = {"template": TEMPLATE_V2}
     confirm_line = {"template": CONFIRM_TEMPLATE}
 
-    assert not registry_module.default().proof_open(facet_id)
-    assert template_for(facet_id, top, []) == TEMPLATE  # not open
+    if facet_id == CONTEXT:
+        assert registry_module.default().proof_open(facet_id)
+        assert template_for(facet_id, top, []) == TEMPLATE_V2
+        with pytest.MonkeyPatch.context() as mp:
+            close_facet(mp, facet_id)
+            assert template_for(facet_id, top, []) == TEMPLATE  # not open
+    else:
+        assert not registry_module.default().proof_open(facet_id)
+        assert template_for(facet_id, top, []) == TEMPLATE  # not open
 
     open_facet(monkeypatch, facet_id)
     assert template_for(facet_id, top, []) == TEMPLATE_V2
@@ -342,14 +361,21 @@ def test_template_for_a_fact_outside_the_registry_is_v1():
 
 def test_the_registry_is_as_it_was_after_a_test_opens_a_fact():
     reg = registry_module.default()
-    for facet_id in (CONTEXT, TOOLS):
-        before = (reg.proof_open(facet_id), reg.facet(facet_id), template_for(facet_id, "def3", []))
+    for facet_id in (TOOLS, "model.release_date"):
+        before = (reg.proof_open(facet_id), reg.facet(facet_id), template_for(facet_id, "def2", []))
         assert before[0] is False
         with pytest.MonkeyPatch.context() as mp:
             open_facet(mp, facet_id)
             assert reg.proof_open(facet_id)
         assert (reg.proof_open(facet_id), reg.facet(facet_id),
-                template_for(facet_id, "def3", [])) == before
+                template_for(facet_id, "def2", [])) == before
+    before_ctx = (reg.proof_open(CONTEXT), reg.facet(CONTEXT), template_for(CONTEXT, "def3", []))
+    assert before_ctx[0] is True
+    with pytest.MonkeyPatch.context() as mp:
+        close_facet(mp, CONTEXT)
+        assert reg.proof_open(CONTEXT) is False
+    assert (reg.proof_open(CONTEXT), reg.facet(CONTEXT),
+            template_for(CONTEXT, "def3", [])) == before_ctx
 
 
 # ── the @2 read, its attempt line, and the confirmation line ────────────────────────────────
@@ -694,7 +720,9 @@ def test_a_callers_mistake_asks_no_reader_and_logs_no_line(data, monkeypatch, mi
     calls = []
     kw = {"readers": [answering("reader-a", PROVED, calls), answering("reader-b", PROVED, calls)]}
     mistake(data, monkeypatch, kw)
-    if not kw.pop("closed", False):
+    if kw.pop("closed", False):
+        close_facet(monkeypatch, FACET)
+    else:
         open_facet(monkeypatch, FACET)
     before = raw_log(data)
     with pytest.raises(ValueError):

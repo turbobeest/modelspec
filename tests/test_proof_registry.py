@@ -25,8 +25,8 @@ from decision.registry import RegistryError
 
 ROOT = Path(__file__).resolve().parent.parent
 
-CONTEXT = "model.context_window"      # number, unit tokens, definition_version 2, epoch 2
-OUTPUT = "model.max_output_tokens"    # number, unit tokens, definition_version 1
+CONTEXT = "model.context_window"      # number, unit tokens, definition_version 3, epochs 2 & 3
+OUTPUT = "model.max_output_tokens"    # number, unit tokens, definition_version 2, epoch 2
 TOOLS = "feature.tool_calling"        # boolean
 RELEASE = "model.release_date"        # date
 INPUTS = "model.input_modalities"     # set
@@ -218,7 +218,7 @@ KIND_LABELS = ("embedding model", "embeddings model", "reranker", "reranking mod
                "vision model", "multimodal model", "speech model", "image model", "chat model",
                "text model")
 
-#: Every shipped block, whole. Each ``opens`` is the facet's definition version plus one.
+#: Every shipped block, whole. Token-count blocks are open; the other eight remain pending.
 SHIPPED_PROOFS = {
     "model.context_window": reg.ProofSpec(
         opens=3, rule="tokens@1", conventions=("R1",),
@@ -272,17 +272,24 @@ SHIPPED_PROOFS = {
 }
 
 
-def test_exactly_the_ten_facts_carry_a_proof_and_none_is_open():
-    """The gate that keeps the ten blocks pending until step 6: do not relax it before then.
+OPEN_FACETS = (CONTEXT, OUTPUT)
+PENDING_FACETS = tuple(f for f in TEN if f not in OPEN_FACETS)
+TOKEN_OPEN_DAY = date(2026, 12, 18)
 
-    The loader alone does not keep them pending. For model.context_window a one-digit edit of
-    ``opens`` (3 to 2) opens the block, because epoch 2 exists; and a definition change that
-    opens an epoch on any of the ten opens its block too, though the block was not touched.
+
+def test_exactly_the_ten_facts_carry_a_proof_and_only_token_counts_are_open():
+    """The gate that pins which proof blocks are open (MODEL-646 phase 7: token counts only).
+
+    The loader alone does not keep the remaining eight blocks pending: a definition change that
+    opens an epoch on any of the eight opens its block too, though the block was not touched.
     """
     loaded = reg.load()
     assert {f.id for f in loaded.facets() if f.proof} == set(TEN)
-    assert not any(loaded.proof_open(f) for f in TEN)
-    for facet_id in TEN:
+    assert {f for f in TEN if loaded.proof_open(f)} == set(OPEN_FACETS)
+    for facet_id in OPEN_FACETS:
+        facet = loaded.facet(facet_id)
+        assert facet.proof.opens == facet.definition_version, facet_id
+    for facet_id in PENDING_FACETS:
         facet = loaded.facet(facet_id)
         assert facet.proof.opens == facet.definition_version + 1, facet_id
 
@@ -342,19 +349,25 @@ def test_nothing_a_reader_sees_changes():
         == READER_DEFINITION_SHA256
 
 
-def test_no_epoch_moves():
-    """With the test above, the gate that keeps the ten blocks pending until step 6.
+def test_only_token_count_epochs_are_scheduled():
+    """With the test above, the gate that pins every definition version and epoch of the ten.
 
-    A definition change that opens an epoch on any of the ten opens its pending block too, and
-    for model.context_window, whose epoch 2 exists, editing ``opens`` alone does; this pins
-    every definition version and epoch of the ten so neither happens unseen.
+    Phase 7 opens only the two token-count epochs on 2026-12-18; the other eight stay at version 1
+    with no epoch entries.
     """
     from decision.cited_reader import epoch_root
     loaded = reg.load()
-    assert {f: epoch_root(f) for f in TEN} == {
-        f: ("def2" if f == "model.context_window" else "initial") for f in TEN}
+    before_open = date(2026, 12, 17)
+    assert {f: epoch_root(f, before_open) for f in TEN} == {
+        f: ("def2" if f == CONTEXT else "initial") for f in TEN}
+    assert {f: epoch_root(f, TOKEN_OPEN_DAY) for f in TEN} == {
+        f: ("def3" if f == CONTEXT else "def2" if f == OUTPUT else "initial") for f in TEN}
     assert {f: (loaded.facet(f).definition_version, loaded.facet(f).epoch_versions) for f in TEN} == {
-        f: ((2, ((2, date(2026, 11, 27)),)) if f == "model.context_window" else (1, ()))
+        f: (
+            (3, ((2, date(2026, 11, 27)), (3, TOKEN_OPEN_DAY))) if f == CONTEXT
+            else (2, ((2, TOKEN_OPEN_DAY),)) if f == OUTPUT
+            else (1, ())
+        )
         for f in TEN}
 
 
@@ -362,19 +375,29 @@ def test_no_epoch_moves():
 
 
 def test_a_pending_proof_is_not_open_and_an_opened_one_is(tmp_path):
-    pending = _load(_write(tmp_path / "pending"))
+    pending = _load(_write(
+        tmp_path / "pending",
+        _facet_set(CONTEXT, definition_version=2,
+                   epoch_versions=[{"version": 2, "since": "2026-11-27"}]),
+        _facet_set(OUTPUT, definition_version=1, epoch_versions=[]),
+    ))
     assert pending.facet(CONTEXT).definition_version == 2
     assert pending.facet(CONTEXT).proof.opens == 3
     assert pending.proof_open(CONTEXT) is False
     assert pending.proof_open(OUTPUT) is False
+    assert pending.proof_open(TOOLS) is False
     assert pending.proof_open("model.weights_openness") is False  # no proof at all
 
-    opened = _load(_write(tmp_path / "opened", _facet_set(
-        CONTEXT, definition_version=3,
-        epoch_versions=[{"version": 2, "since": "2026-11-27"},
-                        {"version": 3, "since": "2026-12-10"}])))
+    opened = _load(_write(
+        tmp_path / "opened",
+        _facet_set(CONTEXT, definition_version=3,
+                   epoch_versions=[{"version": 2, "since": "2026-11-27"},
+                                   {"version": 3, "since": "2026-12-10"}]),
+        _facet_set(OUTPUT, definition_version=1, epoch_versions=[]),
+    ))
     assert opened.proof_open(CONTEXT) is True
     assert opened.proof_open(OUTPUT) is False
+    assert opened.proof_open(TOOLS) is False
 
 
 def test_proof_open_names_an_unknown_facet_loudly(tmp_path):
@@ -386,11 +409,11 @@ def test_proof_open_names_an_unknown_facet_loudly(tmp_path):
 def test_proof_open_refuses_a_block_the_loader_would_have_refused(tmp_path):
     """Opened at the definition version with no epoch for it: only a hand-built registry has one."""
     loaded = _load(_write(tmp_path))
-    unopened = dataclasses.replace(loaded.facet(OUTPUT), definition_version=2)
-    loaded._facets = {**loaded._facets, OUTPUT: unopened}
+    unopened = dataclasses.replace(loaded.facet(TOOLS), definition_version=2)
+    loaded._facets = {**loaded._facets, TOOLS: unopened}
     with pytest.raises(RegistryError, match=re.escape(
-            f"facet {OUTPUT!r}: proof opens 2 with definition_version 2 and no epoch for it")):
-        loaded.proof_open(OUTPUT)
+            f"facet {TOOLS!r}: proof opens 2 with definition_version 2 and no epoch for it")):
+        loaded.proof_open(TOOLS)
 
 
 # ── refusals ───────────────────────────────────────────────────────────────

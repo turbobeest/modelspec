@@ -53,6 +53,7 @@ from tests.test_reader_template_v2 import (
     TOOLS,
     answering,
     assert_no_words,
+    close_facet,
     confirm,
     ctx,
     fake_check,
@@ -275,6 +276,7 @@ def test_words_problem_refuses_words_and_hashes_on_a_cite_only_block(data, opene
 def at1_record(monkeypatch):
     """A record the @1 gate files, read before the fact's proof block opens: an epoch never
     holds lines of both reader templates."""
+    close_facet(monkeypatch, FACET)
     filed = gate.run().record
     assert filed is not None
     open_facet(monkeypatch, FACET)

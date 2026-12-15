@@ -26,7 +26,11 @@ from tests.test_cited_change import FACET, SUBJECT, URL, pair, reader, seed, ser
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
+    from tests.test_reader_template_v2 import close_facet
+
     monkeypatch.setattr(socket.socket, "connect", lambda *a: pytest.fail("Network attempted"))
+    # These tests exercise @1 reconfirmation (MODEL-572); keep FACET on @1 after 2026-12-18.
+    close_facet(monkeypatch, FACET)
 
 
 @pytest.fixture

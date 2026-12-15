@@ -51,7 +51,7 @@ from tests.test_proof_gate import (
     serve,
     v1_pair,
 )
-from tests.test_reader_template_v2 import PROVED, answering, open_facet
+from tests.test_reader_template_v2 import PROVED, answering, close_facet, open_facet
 
 
 @pytest.fixture(autouse=True)
@@ -694,6 +694,7 @@ def test_the_build_reads_the_attempt_log_when_a_card_claims_a_proof(data, filed)
 
 
 def test_an_at1_block_is_served_as_before(data, monkeypatch):
+    close_facet(monkeypatch, FACET)
     out = cited_change(subject=SUBJECT, facet=FACET, source_id="s1", readers=v1_pair(128000),
                        request=serve())
     assert out.changed
@@ -724,9 +725,10 @@ def test_a_clearing_refuses_an_at2_line_as_its_agreement(data, opened):
     assert agreement_problem(entry, 128000, FACET) is not None
 
 
-def test_a_clearing_takes_an_at1_line_as_before(data):
+def test_a_clearing_takes_an_at1_line_as_before(data, monkeypatch):
     from decision.quarantine_clearing import agreement_problem
 
+    close_facet(monkeypatch, FACET)
     assert cited_change(subject=SUBJECT, facet=FACET, source_id="s1", readers=v1_pair(128000),
                         request=serve()).changed
     (entry,) = entries(data)
