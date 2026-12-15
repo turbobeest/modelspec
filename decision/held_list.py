@@ -103,14 +103,34 @@ def _spelled(attempt: Mapping[str, Any], value: Any, facet: str) -> str:
     return value_key(value, facet) if is_v2(attempt) else canonical(value, facet)
 
 
+def _allowed_epochs(fact: Mapping[str, Any], *, at: object = None) -> tuple[str, ...]:
+    """The epoch(s) a held listing on ``fact`` resolves in on ``at`` (today when ``None``):
+    normally the fact's epoch on ``at`` (``cited_change.fact_epoch``). Before a scheduled
+    ``epoch_versions`` transition day (``next_epoch_root`` is non-None on ``at``), a plain fact's
+    listing resolves in either the epoch in force on ``at`` or that next scheduled epoch, so
+    historical ``as_of`` builds and pre-opening data PRs (MODEL-646 section 9.11) both resolve
+    cleanly while builds on or after ``since`` enforce only the opened epoch."""
+    from decision.cited_change import cited_change_block, fact_epoch
+    from decision.cited_reader import next_epoch_root
+    from decision.owner_ruling import ruling_block
+
+    current = fact_epoch(fact, at=at)
+    if cited_change_block(fact) is None and ruling_block(fact) is None:
+        nxt = next_epoch_root(str(fact.get("facet")), at)
+        if nxt is not None and nxt != current:
+            return (current, nxt)
+    return (current,)
+
+
 def entry_problem(entry: Mapping[str, Any], *, fact: Mapping[str, Any] | None, log: Any,
                   verdicts: Mapping[tuple[str, str, str], Any],
-                  refusals: Sequence[str] = (), legacy: Sequence[str] = ()) -> str | None:
+                  refusals: Sequence[str] = (), legacy: Sequence[str] = (),
+                  at: object = None) -> str | None:
     """Why one listing does not resolve, or ``None``. ``fact`` is the card's fact at the
     listing's location (``None`` when there is none), ``log`` the attempt log
     (``quarantine_clearing.AttemptLog``) and ``verdicts`` the verification log ranked by the
     build's own rule."""
-    from decision.cited_change import _check_identities, fact_epoch
+    from decision.cited_change import _check_identities
     from decision.cited_reader import logged_filed_value
     from decision.hold_evidence import hold_kind
     from decision.model import fact_verification_value, matching_value_hashes
@@ -142,7 +162,7 @@ def entry_problem(entry: Mapping[str, Any], *, fact: Mapping[str, Any] | None, l
             or not _REF.fullmatch(entry["line"]):
         return "a split, silent or refused hold names one line and no verdicts"
     if reason == "refused":
-        return _refusal_problem(entry, fact, refusals or (), unordered=unordered)
+        return _refusal_problem(entry, fact, refusals or (), unordered=unordered, at=at)
     raws = [raw for raw in log.lines if line_hash(raw) == entry["line"]]
     if len(raws) != 1:
         return "the held line's attempt is not a line of the attempt log"
@@ -174,8 +194,9 @@ def entry_problem(entry: Mapping[str, Any], *, fact: Mapping[str, Any] | None, l
                                    and attempt.get("agreed_value") is None
                                    and all(r["value"] is None for r in readers)):
         return "a silent hold names an attempt whose readers did not both find nothing"
-    if attempt.get("epoch") != fact_epoch(fact) and not _clearing_read(attempt, entry, fact,
-                                                                       verdicts):
+    allowed = _allowed_epochs(fact, at=at)
+    if attempt.get("epoch") not in allowed and not _clearing_read(attempt, entry, fact, verdicts,
+                                                                  at=at):
         return "the attempt was not read in the fact's epoch or a holding verdict's clearing epoch"
     # The value the gate logs for this fact now (``cited_reader.logged_filed_value``, the very
     # function ``read_page`` writes it with): a legacy line is bound to the fact's current value
@@ -191,16 +212,17 @@ def entry_problem(entry: Mapping[str, Any], *, fact: Mapping[str, Any] | None, l
 
 
 def _clearing_read(attempt: Mapping[str, Any], entry: Mapping[str, Any], fact: Mapping[str, Any],
-                   verdicts: Mapping[tuple[str, str, str], Any]) -> bool:
+                   verdicts: Mapping[tuple[str, str, str], Any], *, at: object = None) -> bool:
     """Whether the attempt was read in the clearing epoch (``quarantine_clearing.clearing_epoch``)
-    of a verdict that holds the fact now on its current value, opened in the fact's current
-    epoch (``cited_change.fact_epoch``): the gate's read when asked to clear that very hold."""
-    from decision.cited_change import fact_epoch, held_rows
+    of a verdict that holds the fact now on its current value, opened in one of the fact's
+    allowed epochs (``_allowed_epochs``): the gate's read when asked to clear that very hold."""
+    from decision.cited_change import held_rows
     from decision.model import fact_verification_value, matching_value_hashes
     from decision.quarantine_clearing import base_epoch, verdict_sha256
     from decision.retained_correction import _unordered
 
-    base, value = fact_epoch(fact), fact_verification_value(fact)
+    allowed = _allowed_epochs(fact, at=at)
+    value = fact_verification_value(fact)
     unordered = _unordered(str(entry["facet"]))
     try:
         holding = [verdict_sha256(row) for key, row in
@@ -215,13 +237,12 @@ def _clearing_read(attempt: Mapping[str, Any], entry: Mapping[str, Any], fact: M
                     and matching_value_hashes(value, [key[2]], unordered=unordered)]
     except (KeyError, TypeError, AttributeError, ValueError):
         return False
-    return any(base_epoch(attempt.get("epoch"), h) == base for h in holding)
+    return any(base_epoch(attempt.get("epoch"), h) in allowed for h in holding)
 
 
 def _refusal_problem(entry: Mapping[str, Any], fact: Mapping[str, Any], refusals: Sequence[str],
-                     *, unordered: bool) -> str | None:
+                     *, unordered: bool, at: object = None) -> str | None:
     """Why a ``refused`` listing's line is not the gate's refusal of this fact, as filed now."""
-    from decision.cited_change import fact_epoch
     from decision.hold_evidence import REFUSAL_FIELDS, REFUSAL_RULE
     from decision.model import matching_value_hashes
     from decision.owner_ruling import loads
@@ -248,7 +269,7 @@ def _refusal_problem(entry: Mapping[str, Any], fact: Mapping[str, Any], refusals
     if not matching_value_hashes(fact_verification_value(fact), [str(refusal.get("value_hash"))],
                                  unordered=unordered):
         return "the refusal was of another value of the fact"
-    if refusal.get("epoch") != fact_epoch(fact):
+    if refusal.get("epoch") not in _allowed_epochs(fact, at=at):
         return "the refusal was not in the fact's current epoch"
     return None
 
@@ -352,7 +373,8 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
              clearings: Sequence[Mapping[str, Any]] = (), sources: Mapping[str, str] | None = None,
              history: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
              cutoff: Any = None, refusals: Sequence[str] = (),
-             legacy: Sequence[str] = ()) -> tuple[set[tuple[str, str]], list[str]]:
+             legacy: Sequence[str] = (),
+             at: object = None) -> tuple[set[tuple[str, str]], list[str]]:
     """``(the (subject, facet) pairs a standing listing holds, problems)``. The latest listing
     of a fact decides. It no longer stands once a clearing releases the fact by the same shared
     test the gate and the build use (``quarantine_clearing.fact_released``), for this fact and
@@ -378,7 +400,7 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
             out.add(key)
             continue
         problem = entry_problem(entry, fact=fact, log=log, verdicts=verdicts, refusals=refusals,
-                                legacy=legacy)
+                                legacy=legacy, at=at)
         if problem is not None:
             problems.append(problem)
             continue

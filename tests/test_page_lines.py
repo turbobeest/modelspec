@@ -256,3 +256,249 @@ def test_the_fresh_read_takes_a_quote_where_the_proof_check_does_on_a_long_page(
     for body in SAME_PAGES:
         assert fresh_cited_read.quote_lines(_page(body)) == proof.shown_lines(
             page_lines(_page(body))), body
+
+
+def test_markdown_headings_tables_frontmatter_and_fences() -> None:
+    md = (
+        b"---\n"
+        b"license: apache-2.0\n"
+        b"# yaml comment not a heading\n"
+        b"---\n\n"
+        b"# Widget 7B Model Card\n\n"
+        b"## **Specs**\n\n"
+        b"- Context Length: 32k\n\n"
+        b"| **Model** | **Context Length** | **Links** |\n"
+        b"| :---: | :---: | :---: |\n"
+        b"| Widget 7B | 128K | [Hub](https://docs.acme.example/w7)"
+        b" \\| [Docs](https://docs.acme.example/d) |\n\n"
+        b"```python\n"
+        b"# code comment not a heading\n"
+        b"| not | a | table |\n"
+        b"```\n"
+    )
+    got = page_lines(md)
+    assert got.title == ""
+    assert Line("Widget 7B Model Card", "heading", level=1) in got.lines
+    assert Line("Specs", "heading", level=2) in got.lines
+    assert Line("Context Length: 32k", "text") in got.lines
+    assert Line("Model | Context Length | Links", "header", table=0,
+                cells=("Model", "Context Length", "Links")) in got.lines
+    assert Line("Widget 7B | 128K | Hub | Docs", "row", table=0,
+                cells=("Widget 7B", "128K", "Hub | Docs")) in got.lines
+    # YAML front matter is metadata only and never appears in visible body lines.
+    all_text = "\n".join(ln.text for ln in got.lines)
+    assert "apache-2.0" not in all_text
+    assert "yaml comment" not in all_text
+    # Comments inside fenced code blocks are plain text, never headings.
+    headings = [ln.text for ln in got.lines if ln.kind == "heading"]
+    assert headings == ["Widget 7B Model Card", "Specs"]
+
+
+def test_markdown_excludes_front_matter_comments_and_multiline_hidden_html() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    md = (
+        b"---\n"
+        b"title: Fake Frontmatter Title\n"
+        b"context_window: 128K\n"
+        b"notes: Context window: 128K\n"
+        b"---\n\n"
+        b"# Widget 7B\n\n"
+        b"<!--\nContext window: 128K\n-->\n"
+        b"<script>\nconst limit = 'Context window: 128K';\n</script>\n"
+        b"<style>\n/* Context window: 128K */\n</style>\n"
+        b"<template>\nContext window: 128K\n</template>\n"
+        b"<noscript>\nContext window: 128K\n</noscript>\n"
+        b"<div hidden>\n| Model | Context window |\n|---|---|\n| Widget 7B | 128K |\n</div>\n"
+        b"<div aria-hidden=\"true\">\nContext window: 128K\n</div>\n"
+        b"<div style=\"display: none\">\nContext window: 128K\n</div>\n"
+        b"<section style=\"visibility: hidden\">\nContext window: 128K\n</section>\n"
+        b"Visible line mentioning `<script>` tag and <!-- inline hidden 128K --> ok.\n"
+    )
+    got = page_lines(md)
+    assert got.title == ""
+    shown = "\n".join(ln.text for ln in got.lines)
+    assert "128K" not in shown
+    assert "Fake Frontmatter" not in shown
+    assert "Visible line mentioning <script> tag and ok." in shown
+    assert [ln.text for ln in got.lines if ln.kind == "heading"] == ["Widget 7B"]
+
+    ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                  others=(), lab_source=True, related={},
+                  today=date(2026, 12, 14), keeps_copies=True)
+    res = check_answer(Answer("Context window: 128K", (), 128000), got, ctx)
+    assert res.status == "failed" and res.check == "on_page"
+
+
+def test_markdown_excludes_multiline_split_html_start_tags() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    md = (
+        b"# Widget 7B\n\n"
+        b"<script\n"
+        b"  type=\"application/ld+json\">\n"
+        b"Context window: 128K\n"
+        b"</script\n"
+        b">\n"
+        b"<div\n"
+        b"  hidden>\n"
+        b"Max output tokens: 64K\n"
+        b"</div>\n"
+        b"<div\n"
+        b"  aria-hidden=\"true\"\n"
+        b"  data-gt=\"a>b\">\n"
+        b"Context window: 256K\n"
+        b"</div>\n"
+        b"```html\n"
+        b"<script\n"
+        b"  type=\"text/plain\">\n"
+        b"literal code sample\n"
+        b"</script>\n"
+        b"```\n"
+        b"Visible after split tags.\n"
+    )
+    got = page_lines(md)
+    shown = "\n".join(ln.text for ln in got.lines)
+    assert "128K" not in shown
+    assert "64K" not in shown
+    assert "256K" not in shown
+    assert "literal code sample" in shown
+    assert "Visible after split tags." in shown
+
+    ctx_cw = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                     others=(), lab_source=True, related={},
+                     today=date(2026, 12, 14), keeps_copies=True)
+    res_cw = check_answer(Answer("Context window: 128K", (), 128000), got, ctx_cw)
+    assert res_cw.status == "failed" and res_cw.check == "on_page"
+
+    ctx_out = Context(facet="model.max_output_tokens", names=("Widget 7B", "widget-7b"),
+                      others=(), lab_source=True, related={},
+                      today=date(2026, 12, 14), keeps_copies=True)
+    res_out = check_answer(Answer("Max output tokens: 64K", (), 64000), got, ctx_out)
+    assert res_out.status == "failed" and res_out.check == "on_page"
+
+
+def test_markdown_excludes_unterminated_raw_and_hidden_tags_without_gt_before_eof() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                  others=(), lab_source=True, related={},
+                  today=date(2026, 12, 14), keeps_copies=True)
+
+    for md in (
+        b"# Widget 7B\n\n<ScRiPt\nContext window: 128K\n",
+        b"# Widget 7B\n\n<DiV\nhidden\nContext window: 128K\n",
+        b"# Widget 7B\n\n<div hidden\nContext window: 128K\n",
+        b"# Widget 7B\n\n<style\nContext window: 128K\n",
+        b"# Widget 7B\n\n<template\nContext window: 128K\n",
+        b"# Widget 7B\n\n<noscript\nContext window: 128K\n",
+        b"# Widget 7B\n\n<section aria-hidden=\"true\"\nContext window: 128K\n",
+        b"# Widget 7B\n\n<section\naria-hidden=\"true\"\nContext window: 128K\n",
+    ):
+        got = page_lines(md)
+        shown = "\n".join(ln.text for ln in got.lines)
+        assert "128K" not in shown, md
+        res = check_answer(Answer("Context window: 128K", (), 128000), got, ctx)
+        assert res.status == "failed" and res.check == "on_page", (md, res)
+
+
+def test_markdown_preserves_non_html_angle_prose_and_benign_unterminated_tags() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                  others=(), lab_source=True, related={},
+                  today=date(2026, 12, 14), keeps_copies=True)
+
+    md_non_html = (
+        b"# Widget 7B\n\n"
+        b"Math/text: alpha <word beta stays visible\n"
+        b"Math/text: alpha <word ... > bar\n"
+        b"Context window: 128K\n"
+    )
+    got_non_html = page_lines(md_non_html)
+    texts = [ln.text for ln in got_non_html.lines]
+    assert "Math/text: alpha <word beta stays visible" in texts
+    assert "Math/text: alpha <word ... > bar" in texts
+    assert "Context window: 128K" in texts
+    res = check_answer(Answer("Context window: 128K", (), 128000), got_non_html, ctx)
+    assert (res.status, res.value) == ("proved", 128000)
+
+    md_benign_tag = (
+        b"# Widget 7B\n\n"
+        b"Prefix <span text\n\n"
+        b"Context window: 128K\n"
+    )
+    got_benign = page_lines(md_benign_tag)
+    benign_texts = [ln.text for ln in got_benign.lines]
+    assert "Prefix <span text" in benign_texts
+    assert "Context window: 128K" in benign_texts
+    res_benign = check_answer(Answer("Context window: 128K", (), 128000), got_benign, ctx)
+    assert (res_benign.status, res_benign.value) == ("proved", 128000)
+
+
+def test_markdown_empty_header_row_becomes_headerless_table_and_inline_html_keeps_g1() -> None:
+    md = (
+        b"# Widget 7B\n\n"
+        b"|   |   |\n"
+        b"|---|---|\n"
+        b"| **Release date** | December 12, 2024 |\n"
+        b"| **Context length** | 128000<sup>1</sup> |\n"
+        b"| **Old limit** | ~~64K~~ |\n"
+    )
+    got = page_lines(md)
+    assert not any(ln.kind == "header" for ln in got.lines)
+    rows = [ln for ln in got.lines if ln.kind == "row"]
+    assert rows[0] == Line("Release date | December 12, 2024", "row", table=0,
+                           cells=("Release date", "December 12, 2024"))
+    assert rows[1] == Line("Context length | 128000 1", "row", table=0,
+                           cells=("Context length", "128000 1"))
+    assert rows[2].struck is True and rows[2].cells == ("Old limit", "64K")
+
+
+def test_markdown_proves_token_count_and_release_date_through_check_answer() -> None:
+    from datetime import date
+
+    from decision import proof
+    from decision.proof import Answer, Context, check_answer
+
+    md = (
+        b"---\n"
+        b"license: mit\n"
+        b"---\n"
+        b"# Widget 7B\n\n"
+        b"## Overview\n\n"
+        b"- Context Length: 32k\n"
+    )
+    parsed = page_lines(md)
+    ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                  others=("Widget 7B Pro",), lab_source=True, related={},
+                  today=date(2026, 12, 14), keeps_copies=True)
+    res = check_answer(Answer("Context Length: 32k", ("Overview",), 32000), parsed, ctx)
+    assert (res.status, res.value) == ("proved", 32000)
+
+    # Raw Markdown table with header and escaped pipe
+    md_tbl = (
+        b"# Widget 7B\n\n"
+        b"| **Model** | **Context Length** | **Download** |\n"
+        b"| :--: | :--: | :--: |\n"
+        b"| Widget 7B | 128K | [Hub](https://docs.acme.example/a)"
+        b" \\| [Mirror](https://docs.acme.example/b) |\n"
+    )
+    parsed_tbl = page_lines(md_tbl)
+    res_tbl = check_answer(
+        Answer("128K", ("Model | Context Length | Download",), 128000), parsed_tbl, ctx
+    )
+    assert (res_tbl.status, res_tbl.value) == ("proved", 128000)
+
+    # Fresh cited read stays aligned with page_lines on Markdown too
+    assert fresh_cited_read.quote_lines(md) == proof.shown_lines(parsed)
+    lines = [fold(" ".join(x.cells) if x.cells else x.text) for x in parsed.lines]
+    assert fold(fresh_cited_read.visible_text(md)) == " ".join(lines)

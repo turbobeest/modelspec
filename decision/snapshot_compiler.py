@@ -942,13 +942,14 @@ class _Compiler:
                     self.log.ruling_inputs = self._ruling_inputs()
                 except AttributeError:
                     pass  # a plain mapping carries none: a ruled listing stands
+                cutoff = self._clearing_cutoff()
                 listed, problems = standing(
                     self.inputs.held, fact_at=lambda s, fa: facts.get((s, fa)),
                     log=self._clearing_log(), verdicts=self.log,
                     clearings=self.quarantine_clearings, sources=self.sources,
-                    history=self.inputs.clearing_history, cutoff=self._clearing_cutoff(),
+                    history=self.inputs.clearing_history, cutoff=cutoff,
                     refusals=self.inputs.cited_refusal_lines,
-                    legacy=self.inputs.cited_attempt_legacy)
+                    legacy=self.inputs.cited_attempt_legacy, at=cutoff)
                 if problems:
                     raise SnapshotBuildError(
                         f"held list: {len(problems)} listing(s) do not resolve "

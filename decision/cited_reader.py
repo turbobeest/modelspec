@@ -89,6 +89,26 @@ def page_text(page_bytes: bytes) -> str:
     return normalised_text(page_bytes)[:MAX_PAGE_CHARS]
 
 
+def _utc_day(at: object = None):
+    """The UTC date of ``at`` (today when ``None``; a date, datetime or ISO text), or ``None``."""
+    from datetime import date as _date
+
+    if at is None:
+        return datetime.now(UTC).date()
+    if isinstance(at, datetime):
+        return (at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(UTC).date()
+    if isinstance(at, _date):
+        return at
+    try:
+        parsed = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            return _date.fromisoformat(str(at))
+        except ValueError:
+            return None
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).astimezone(UTC).date()
+
+
 def epoch_root(facet_id: str, at: object = None) -> str:
     """The rule-15 first epoch of a record of this facet on the UTC day of ``at`` (now when
     ``None``; a date, a datetime or ISO text), MODEL-491 E6: ``initial``, or ``def<v>`` for the
@@ -97,8 +117,6 @@ def epoch_root(facet_id: str, at: object = None) -> str:
     from a data line, so a verdict, ruling, clearing or reconfirmation is judged by the version in
     force when it was made. A facet that is not in the registry (a board reading) is ``initial``,
     and so is a time that cannot be read (the oldest epoch: a record never gains by it)."""
-    from datetime import date as _date
-
     from decision.registry import default
 
     try:
@@ -107,27 +125,62 @@ def epoch_root(facet_id: str, at: object = None) -> str:
         return "initial"
     if not versions:
         return "initial"
-    if at is None:
-        day = datetime.now(UTC).date()
-    elif isinstance(at, datetime):
-        day = (at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(UTC).date()
-    elif isinstance(at, _date):
-        day = at
-    else:
-        try:
-            parsed = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
-        except ValueError:
-            try:
-                day = _date.fromisoformat(str(at))
-            except ValueError:
-                return "initial"
-        else:
-            day = (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).astimezone(UTC).date()
+    day = _utc_day(at)
+    if day is None:
+        return "initial"
     root = "initial"
     for version, since in versions:
         if since <= day:
             root = f"def{version}"
     return root
+
+
+def next_epoch_root(facet_id: str, at: object = None) -> str | None:
+    """The earliest scheduled future ``epoch_versions`` entry for ``facet_id`` after the UTC day
+    of ``at`` (today when ``None``), as ``def<version>``, or ``None`` when no future entry exists.
+    Used by ``decision.held_list._allowed_epochs`` so historical ``as_of`` builds and pre-opening
+    transition windows resolve both the epoch in force on ``at`` and the next scheduled epoch,
+    while builds on or after ``since`` enforce only the opened epoch."""
+    from decision.registry import default
+
+    try:
+        versions = default().facet(facet_id).epoch_versions
+    except KeyError:
+        return None
+    if not versions:
+        return None
+    day = _utc_day(at)
+    if day is None:
+        return None
+    for version, since in versions:
+        if since > day:
+            return f"def{version}"
+    return None
+
+
+def upcoming_epoch_root(facet_id: str, at: object = None) -> str | None:
+    """MODEL-646 (section 9.11 transition rule): when ``facet_id`` has a proof block whose
+    opening epoch is already registered in ``registry/facets.yaml`` (``Registry.proof_open``)
+    with a future ``since`` day (``since > day``), return that scheduled opening epoch
+    (``def<opens>``). Returns ``None`` once ``day >= since`` or when no future proof opening
+    is scheduled. This lets the data PR re-read and re-list held facts under template @2 before
+    the opening day while keeping the build green both before and on that day."""
+    from decision.registry import default
+
+    registry = default()
+    try:
+        facet = registry.facet(facet_id)
+        if facet.proof is None or not registry.proof_open(facet_id):
+            return None
+    except KeyError:
+        return None
+    day = _utc_day(at)
+    if day is None:
+        return None
+    for version, since in facet.epoch_versions:
+        if version == facet.proof.opens and since > day:
+            return f"def{version}"
+    return None
 
 
 def facet_definition(facet_id: str) -> str:

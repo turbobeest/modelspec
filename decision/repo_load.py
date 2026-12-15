@@ -472,7 +472,7 @@ def _held_standing(root: Path, directory: Path, private: bool,
                                 verdicts=verdicts, clearings=clearings, sources=sources,
                                 history=history, cutoff=cutoff,
                                 refusals=read_refusals(root / REFUSALS_FILE),
-                                legacy=read_legacy(root))
+                                legacy=read_legacy(root), at=cutoff)
     if problems:
         raise LoadError(f"held list: {len(problems)} listing(s) do not resolve "
                         f"({summary(problems)})")

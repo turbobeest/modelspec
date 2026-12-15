@@ -603,7 +603,7 @@ Learned expensively during 2026-09-09/10.
 
     **The command** for every fact on an open facet is `python -m scripts.prove_fact --data-dir
     <data checkout> --subject <model id> --facet <facet> --source <source id>
-    [--accept-not-disclosed] [--no-write] [--private-data]`. Only it writes a proof block: the
+    [--accept-not-disclosed] [--no-write] [--private-data] [--upcoming-epoch]`. Only it writes a proof block: the
     card fact, its claim in the queue, then the end row of a held listing, once the filed fact
     passes the build's own test (`proof_record.proof_problem`, which the build and the site
     loader apply to every proof block). Its readers are two subscription CLIs of different
