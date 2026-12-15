@@ -48,10 +48,11 @@ PROVIDER_REGIONS: dict[str, frozenset[str] | None] = {
     "global-cross-region": None,
     "global-short-context": None,
     "singapore": frozenset({"SG"}),
-    # AWS Bedrock EU cross-region inference profile called from an EU member-state
-    # source region (eu-central-1 DE, eu-north-1 SE, eu-south-1 IT, eu-south-2 ES,
-    # eu-west-1 IE, eu-west-3 FR); excludes eu-central-2 (CH) and eu-west-2 (GB).
-    "eu-cross-region": frozenset({"DE", "ES", "FR", "IE", "IT", "SE"}),
+    # AWS Bedrock EU cross-region inference profile name. Destination regions vary
+    # by model/profile and source Region, so the generic name guarantees no fixed
+    # country set on its own; each offering stores its own sourced country-code
+    # set on `offering.region` (MODEL-326/671).
+    "eu-cross-region": None,
     # Google Cloud Vertex AI EU multi-region (`eu`): processing remains within the
     # European Union member states, excluding CH and GB.
     "eu-multi-region": _EU_MEMBER_STATES,

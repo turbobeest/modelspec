@@ -674,14 +674,15 @@ def test_eu_provider_region_country_sets() -> None:
     })
     eu_plus_efta = eu27 | frozenset({"CH", "IS", "LI", "NO"})
 
-    assert countries_of("eu-cross-region") == frozenset({"DE", "ES", "FR", "IE", "IT", "SE"})
+    # Generic eu-cross-region name guarantees no fixed country set on its own
+    # because Bedrock EU destination regions vary by model/profile and source Region.
+    assert countries_of("eu-cross-region") is None
     assert countries_of("eu-multi-region") == eu27
     assert countries_of("eu-data-zone") == eu_plus_efta
     assert countries_of("eu-data-zone-short-context") == eu_plus_efta
     assert countries_of("europe-eea-ch") == eu_plus_efta
 
     for name in (
-        "eu-cross-region",
         "eu-multi-region",
         "eu-data-zone",
         "eu-data-zone-short-context",
@@ -693,17 +694,16 @@ def test_eu_provider_region_country_sets() -> None:
         assert "GB" not in countries
         assert "US" not in countries
 
-    for strict_eu in ("eu-cross-region", "eu-multi-region"):
-        countries = countries_of(strict_eu)
-        assert countries is not None
-        assert countries <= eu27
-        assert "CH" not in countries
-        assert "NO" not in countries
+    eu_multi = countries_of("eu-multi-region")
+    assert eu_multi is not None
+    assert eu_multi <= eu27
+    assert "CH" not in eu_multi
+    assert "NO" not in eu_multi
 
 
 def test_eu_provider_regions_filter_strict_eu_vs_efta_accurately() -> None:
     index = index_of([
-        ("aws-eu", "eu-cross-region"),
+        ("aws-eu-generic", "eu-cross-region"),
         ("gcp-eu", "eu-multi-region"),
         ("azure-dz", "eu-data-zone"),
         ("azure-dz-sc", "eu-data-zone-short-context"),
@@ -711,16 +711,20 @@ def test_eu_provider_regions_filter_strict_eu_vs_efta_accurately() -> None:
         ("global", "global"),
     ])
 
-    # All five match EU member state DE; global stays may_qualify.
+    # Generic eu-cross-region without a per-offering country set stays may_qualify
+    # (never falsely claims IT or DE).
     de = decide(_spec("offering.region in {DE}"), index, facets=facets)
     assert {row.offering.model for row in de.results} == {
-        "lab/aws-eu",
         "lab/gcp-eu",
         "lab/azure-dz",
         "lab/azure-dz-sc",
         "lab/openai-eu",
     }
-    assert [row.model for row in de.may_qualify] == ["lab/global"]
+    assert {row.model for row in de.may_qualify} == {"lab/aws-eu-generic", "lab/global"}
+
+    it = decide(_spec("offering.region in {IT}"), index, facets=facets)
+    assert "lab/aws-eu-generic" not in {row.offering.model for row in it.results}
+    assert {row.model for row in it.may_qualify} == {"lab/aws-eu-generic", "lab/global"}
 
     # CH is in Azure EU Data Zone and OpenAI EEA+CH, never in strict EU regions.
     ch = decide(_spec("offering.region in {CH}"), index, facets=facets)
@@ -729,17 +733,69 @@ def test_eu_provider_regions_filter_strict_eu_vs_efta_accurately() -> None:
         "lab/azure-dz-sc",
         "lab/openai-eu",
     }
-    assert {row.model for row in ch.eliminated.models} == {"lab/aws-eu", "lab/gcp-eu"}
-    assert [row.model for row in ch.may_qualify] == ["lab/global"]
+    assert {row.model for row in ch.eliminated.models} == {"lab/gcp-eu"}
+    assert {row.model for row in ch.may_qualify} == {"lab/aws-eu-generic", "lab/global"}
 
-    # GB is excluded by all five EU / EEA+CH regions.
+    # GB is excluded by all guaranteed EU / EEA+CH regions.
     gb = decide(_spec("offering.region in {GB}"), index, facets=facets)
     assert gb.results == []
     assert {row.model for row in gb.eliminated.models} == {
-        "lab/aws-eu",
         "lab/gcp-eu",
         "lab/azure-dz",
         "lab/azure-dz-sc",
         "lab/openai-eu",
     }
-    assert [row.model for row in gb.may_qualify] == ["lab/global"]
+    assert {row.model for row in gb.may_qualify} == {"lab/aws-eu-generic", "lab/global"}
+
+
+def test_eu_cross_region_per_offering_country_sets_separate_profiles_with_and_without_it() -> None:
+    def _eu_cross_offering(mid: str, countries: list[str] | None) -> dict:
+        row = _offering(mid, "eu-cross-region")
+        if countries is not None:
+            oid = f"lab-api/{mid}/eu-cross-region/standard"
+            row["facts"].append(
+                fact("offering", oid, "offering.region", countries, source="src-pricing")
+            )
+        return row
+
+    built = build_snapshot(
+        SnapshotInputs(
+            models=[
+                model("lab/with-it"),
+                model("lab/no-it"),
+                model("lab/generic"),
+            ],
+            offerings=[
+                _eu_cross_offering("lab/with-it", ["DE", "ES", "FR", "IE", "IT", "SE"]),
+                _eu_cross_offering("lab/no-it", ["DE", "ES", "FR", "IE", "SE"]),
+                _eu_cross_offering("lab/generic", None),
+            ],
+            sources=SOURCES,
+        ),
+        gate=False,
+    )
+    index = load_built_snapshot(built, include_archive=True, source="eu-cross-region test")
+
+    # Querying IT admits only the profile that actually lists IT, eliminates the
+    # profile omitting IT, and keeps the unsourced generic name in may_qualify.
+    it = decide(_spec("offering.region in {IT}"), index, facets=facets)
+    assert [(row.offering.model, row.offering.region) for row in it.results] == [
+        ("lab/with-it", "eu-cross-region"),
+    ]
+    assert {row.model for row in it.eliminated.models} == {"lab/no-it"}
+    assert [row.model for row in it.may_qualify] == ["lab/generic"]
+
+    # Both sourced profiles match DE and EU_MEMBERS, and both reject CH and GB.
+    de = decide(_spec("offering.region in {DE}"), index, facets=facets)
+    assert {row.offering.model for row in de.results} == {"lab/with-it", "lab/no-it"}
+    assert [row.model for row in de.may_qualify] == ["lab/generic"]
+
+    eu = decide(_spec(EU_MEMBERS), index, facets=facets)
+    assert {row.offering.model for row in eu.results} == {"lab/with-it", "lab/no-it"}
+    assert [row.model for row in eu.may_qualify] == ["lab/generic"]
+
+    for non_eu in ("CH", "GB"):
+        res = decide(_spec(f"offering.region in {{{non_eu}}}"), index, facets=facets)
+        assert res.results == []
+        assert {row.model for row in res.eliminated.models} == {"lab/with-it", "lab/no-it"}
+        assert [row.model for row in res.may_qualify] == ["lab/generic"]
