@@ -25,8 +25,8 @@ from decision.registry import RegistryError
 
 ROOT = Path(__file__).resolve().parent.parent
 
-CONTEXT = "model.context_window"      # number, unit tokens, definition_version 2, epoch 2
-OUTPUT = "model.max_output_tokens"    # number, unit tokens, definition_version 1
+CONTEXT = "model.context_window"      # number, unit tokens, definition_version 3, epochs 2 & 3
+OUTPUT = "model.max_output_tokens"    # number, unit tokens, definition_version 2, epoch 2
 TOOLS = "feature.tool_calling"        # boolean
 RELEASE = "model.release_date"        # date
 INPUTS = "model.input_modalities"     # set
@@ -218,7 +218,7 @@ KIND_LABELS = ("embedding model", "embeddings model", "reranker", "reranking mod
                "vision model", "multimodal model", "speech model", "image model", "chat model",
                "text model")
 
-#: Every shipped block, whole. Each ``opens`` is the facet's definition version plus one.
+#: Every shipped block, whole. Token-count blocks are open; the other eight remain pending.
 SHIPPED_PROOFS = {
     "model.context_window": reg.ProofSpec(
         opens=3, rule="tokens@1", conventions=("R1",),

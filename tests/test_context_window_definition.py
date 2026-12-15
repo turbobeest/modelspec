@@ -1,6 +1,7 @@
-"""MODEL-491: `model.context_window` definition version 2 is the lab-stated window, and the input
-limit when a lab states separate input and output limits (never their sum). A definition version
-leaves earlier rule-15 attempts valid for their epoch and opens no epoch.
+"""MODEL-491 / MODEL-646: `model.context_window` definition version 2 (2026-11-27, epoch `def2`)
+is the lab-stated window, and the input limit when a lab states separate input and output limits
+(never their sum); version 3 (2026-12-18, epoch `def3`) opens the `tokens@1` proof epoch without
+rewording version 2. Earlier rule-15 attempts stay valid for their own epoch.
 
 Synthetic pages and attempts only: no card, no page text, no private value."""
 
