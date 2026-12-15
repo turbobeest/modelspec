@@ -38,6 +38,11 @@ def test_invalid_handles_fail_instead_of_publishing_bad_urls(
         social_profiles.profile_urls(config)
 
 
+def test_default_config_publishes_verified_x_handle() -> None:
+    urls = social_profiles.profile_urls()
+    assert "https://x.com/modelspecdev" in urls
+
+
 def test_profile_kit_has_the_documented_pixel_sizes() -> None:
     expected = {
         "x-avatar.png": (400, 400),
