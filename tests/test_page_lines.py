@@ -394,12 +394,54 @@ def test_markdown_excludes_unterminated_raw_and_hidden_tags_without_gt_before_eo
     for md in (
         b"# Widget 7B\n\n<ScRiPt\nContext window: 128K\n",
         b"# Widget 7B\n\n<DiV\nhidden\nContext window: 128K\n",
+        b"# Widget 7B\n\n<div hidden\nContext window: 128K\n",
+        b"# Widget 7B\n\n<style\nContext window: 128K\n",
+        b"# Widget 7B\n\n<template\nContext window: 128K\n",
+        b"# Widget 7B\n\n<noscript\nContext window: 128K\n",
+        b"# Widget 7B\n\n<section aria-hidden=\"true\"\nContext window: 128K\n",
+        b"# Widget 7B\n\n<section\naria-hidden=\"true\"\nContext window: 128K\n",
     ):
         got = page_lines(md)
         shown = "\n".join(ln.text for ln in got.lines)
         assert "128K" not in shown, md
         res = check_answer(Answer("Context window: 128K", (), 128000), got, ctx)
         assert res.status == "failed" and res.check == "on_page", (md, res)
+
+
+def test_markdown_preserves_non_html_angle_prose_and_benign_unterminated_tags() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                  others=(), lab_source=True, related={},
+                  today=date(2026, 12, 14), keeps_copies=True)
+
+    md_non_html = (
+        b"# Widget 7B\n\n"
+        b"Math/text: alpha <word beta stays visible\n"
+        b"Math/text: alpha <word ... > bar\n"
+        b"Context window: 128K\n"
+    )
+    got_non_html = page_lines(md_non_html)
+    texts = [ln.text for ln in got_non_html.lines]
+    assert "Math/text: alpha <word beta stays visible" in texts
+    assert "Math/text: alpha <word ... > bar" in texts
+    assert "Context window: 128K" in texts
+    res = check_answer(Answer("Context window: 128K", (), 128000), got_non_html, ctx)
+    assert (res.status, res.value) == ("proved", 128000)
+
+    md_benign_tag = (
+        b"# Widget 7B\n\n"
+        b"Prefix <span text\n\n"
+        b"Context window: 128K\n"
+    )
+    got_benign = page_lines(md_benign_tag)
+    benign_texts = [ln.text for ln in got_benign.lines]
+    assert "Prefix <span text" in benign_texts
+    assert "Context window: 128K" in benign_texts
+    res_benign = check_answer(Answer("Context window: 128K", (), 128000), got_benign, ctx)
+    assert (res_benign.status, res_benign.value) == ("proved", 128000)
 
 
 def test_markdown_empty_header_row_becomes_headerless_table_and_inline_html_keeps_g1() -> None:

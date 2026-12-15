@@ -283,6 +283,21 @@ _MD_CODE = re.compile(r"`([^`\n]+?)`")
 _MD_BOLD_STAR = re.compile(r"\*\*([^*\n]+?)\*\*")
 _MD_BOLD_UNDER = re.compile(r"(?<!\w)__([^_\n]+?)__(?!\w)")
 _MD_ITALIC_STAR = re.compile(r"(?<!\*)\*([^*\s][^*\n]*?[^*\s]|[^*\s])\*(?!\*)")
+_MD_HTML_INLINE_AND_OTHER_TAGS = frozenset({
+    "a", "abbr", "audio", "b", "bdi", "bdo", "big", "button", "canvas", "caption",
+    "center", "cite", "code", "colgroup", "data", "datalist", "dfn", "dialog", "em",
+    "fieldset", "font", "hgroup", "i", "iframe", "ins", "kbd", "label", "legend",
+    "map", "mark", "math", "menu", "meter", "object", "optgroup", "option", "output",
+    "param", "picture", "progress", "q", "rp", "rt", "ruby", "samp", "search",
+    "select", "slot", "small", "span", "strong", "sub", "sup", "svg", "textarea",
+    "time", "tt", "u", "var", "video",
+})
+#: Exact HTML tag allowlist (R27) so non-HTML prose like ``alpha <word beta`` is never treated as
+#: an HTML start tag in Markdown.
+_MD_HTML_TAGS = (
+    SKIP_TAGS | BLOCK_TAGS | VOID_TAGS | _STRUCK_TAGS | _MD_HTML_INLINE_AND_OTHER_TAGS
+)
+_MD_HTML_ANY_TAG = re.compile(r"<(/?)([a-zA-Z][^\s/>]*)")
 _MD_HTML_TABLE_OPEN = re.compile(r"(?i)<table\b")
 _MD_HTML_TABLE_CLOSE = re.compile(r"(?i)</table\s*>")
 _MD_HTML_TOKEN_START = re.compile(
@@ -320,12 +335,13 @@ def _find_tag_end(line: str, pos: int, quote: str | None) -> tuple[int | None, s
     return None, quote
 
 
-def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
+def _strip_md_nonvisible(raw_lines: list[str], *, _allow_first_fence: bool = True) -> list[str]:
     """Strip multiline HTML comments (``<!-- ... -->``), raw text elements
     (``<script>``, ``<style>``), and hidden HTML blocks (``SKIP_TAGS`` or
     ``hidden`` / ``aria-hidden="true"`` / ``display:none`` / ``visibility:hidden``)
     across Markdown lines—including start and end tags split across lines—while
-    preserving visible inline HTML, inline code spans and fenced code."""
+    preserving visible inline HTML, non-HTML ``<word`` prose, inline code spans
+    and fenced code."""
     out: list[str] = []
     in_fence: str | None = None
     in_comment = False
@@ -333,6 +349,8 @@ def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
     pending_raw_close = False
     pending_tag: list[str] | None = None
     pending_quote: str | None = None
+    pending_out_idx: int | None = None
+    pending_hidden_ctx = False
     stack: list[tuple[str, bool]] = []
 
     def _apply_tag(full_tok: str, parts: list[str]) -> None:
@@ -365,10 +383,10 @@ def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
         if not tag_hidden:
             parts.append(full_tok)
 
-    for line in raw_lines:
+    for line_idx, line in enumerate(raw_lines):
         hidden_now = bool(stack and stack[-1][1])
         if not in_comment and raw_tag is None and pending_tag is None:
-            fence = _MD_FENCE.match(line)
+            fence = _MD_FENCE.match(line) if (line_idx > 0 or _allow_first_fence) else None
             if fence:
                 marker = fence.group(1)[0]
                 if in_fence is None:
@@ -425,6 +443,8 @@ def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
                     full_tok = " ".join(pending_tag)
                     pending_tag = None
                     pending_quote = None
+                    pending_out_idx = None
+                    pending_hidden_ctx = False
                     pos = gt + 1
                     _apply_tag(full_tok, parts)
                 continue
@@ -449,6 +469,12 @@ def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
                 pos = match.end()
                 continue
 
+            if match.group("tag").lower() not in _MD_HTML_TAGS:
+                if not is_hidden_ctx:
+                    parts.append(tok)
+                pos = match.end()
+                continue
+
             gt, quote_state = _find_tag_end(line, match.end(), None)
             if gt is not None:
                 full_tok = line[match.start():gt + 1]
@@ -457,9 +483,34 @@ def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
             else:
                 pending_tag = [line[match.start():]]
                 pending_quote = quote_state
+                pending_out_idx = len(out)
+                pending_hidden_ctx = is_hidden_ctx
                 pos = length
 
         out.append("".join(parts))
+
+    if pending_tag is not None and pending_out_idx is not None:
+        head = _MD_HTML_TOKEN_START.match(pending_tag[0])
+        is_close = bool(head and head.group("close"))
+        tag = head.group("tag").lower() if head and head.group("tag") else ""
+        joined = " ".join(pending_tag)
+        attrs_raw = joined[head.end():] if head else ""
+        if pending_quote is not None:
+            attrs_raw += pending_quote
+        drop_pending = pending_hidden_ctx or (
+            not is_close and is_hidden(tag, _parse_attrs(attrs_raw))
+        )
+        if not drop_pending and head is not None:
+            first_tok = pending_tag[0][:head.end()]
+            rest_of_line = pending_tag[0][head.end():]
+            rest = _strip_md_nonvisible(
+                [rest_of_line, *raw_lines[pending_out_idx + 1:]],
+                _allow_first_fence=False,
+            )
+            out[pending_out_idx] += first_tok + rest[0]
+            if pending_out_idx + 1 < len(raw_lines):
+                out[pending_out_idx + 1:] = rest[1:]
+
     return out
 
 
@@ -493,8 +544,12 @@ def _md_inline(raw: str) -> tuple[str, bool]:
                 return f"\x00CODE{len(code_spans) - 1}\x00"
             text = _MD_CODE.sub(_save_code, text)
         if "<" in text and ">" in text:
+            def _escape_non_html(match: re.Match[str]) -> str:
+                if match.group(2).lower() in _MD_HTML_TAGS:
+                    return match.group(0)
+                return f"&lt;{match.group(1)}{match.group(2)}"
             parser = _Lines()
-            parser.feed(text)
+            parser.feed(_MD_HTML_ANY_TAG.sub(_escape_non_html, text))
             parser.close()
             parsed = parser.finish()
             if any(line.struck for line in parsed):
