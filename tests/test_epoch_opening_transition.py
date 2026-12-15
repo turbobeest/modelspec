@@ -101,14 +101,14 @@ def test_held_listing_transition_before_and_on_opening_day(tmp_path, monkeypatch
         # Before OPEN_DAY: old def2 listing resolves.
         listed, problems = held_list.standing(
             [old_listing], fact_at=lambda s, f: fact if (s, f) == (SUBJECT, FACET) else None,
-            log=log, verdicts={}, cutoff=BEFORE, refusals=refusals,
+            log=log, verdicts={}, cutoff=BEFORE, refusals=refusals, at=BEFORE,
         )
         assert problems == [] and (SUBJECT, FACET) in listed
 
         # On OPEN_DAY: old def2 listing fails; build error carries counts and fixed phrases only.
         listed_open, problems_open = held_list.standing(
             [old_listing], fact_at=lambda s, f: fact if (s, f) == (SUBJECT, FACET) else None,
-            log=log, verdicts={}, cutoff=OPEN_DAY, refusals=refusals,
+            log=log, verdicts={}, cutoff=OPEN_DAY, refusals=refusals, at=OPEN_DAY,
         )
         assert len(problems_open) == 1
         assert listed_open == set()
@@ -137,7 +137,7 @@ def test_held_listing_transition_before_and_on_opening_day(tmp_path, monkeypatch
             listed_d, probs_d = held_list.standing(
                 [old_listing, new_listing],
                 fact_at=lambda s, f: fact if (s, f) == (SUBJECT, FACET) else None,
-                log=log, verdicts={}, cutoff=day, refusals=refusals,
+                log=log, verdicts={}, cutoff=day, refusals=refusals, at=day,
             )
             assert probs_d == [], day
             assert (SUBJECT, FACET) in listed_d, day

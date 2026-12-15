@@ -373,7 +373,8 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
              clearings: Sequence[Mapping[str, Any]] = (), sources: Mapping[str, str] | None = None,
              history: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
              cutoff: Any = None, refusals: Sequence[str] = (),
-             legacy: Sequence[str] = ()) -> tuple[set[tuple[str, str]], list[str]]:
+             legacy: Sequence[str] = (),
+             at: object = None) -> tuple[set[tuple[str, str]], list[str]]:
     """``(the (subject, facet) pairs a standing listing holds, problems)``. The latest listing
     of a fact decides. It no longer stands once a clearing releases the fact by the same shared
     test the gate and the build use (``quarantine_clearing.fact_released``), for this fact and
@@ -399,7 +400,7 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
             out.add(key)
             continue
         problem = entry_problem(entry, fact=fact, log=log, verdicts=verdicts, refusals=refusals,
-                                legacy=legacy, at=cutoff)
+                                legacy=legacy, at=at)
         if problem is not None:
             problems.append(problem)
             continue
