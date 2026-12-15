@@ -183,8 +183,10 @@ def test_contract_only_zero_retention_is_not_filed_as_unconditional() -> None:
             continue
         for zero_retention in offering.facts:
             if zero_retention.facet == "offering.data.zero_retention":
-                assert zero_retention.state == "requires_contract"
-                assert zero_retention.value is None
+                assert (zero_retention.state, zero_retention.value) in {
+                    ("requires_contract", None),
+                    ("known", False),
+                }, (offering.id, zero_retention.state, zero_retention.value)
 
 
 def test_nonpremier_verified_price_draft_passes_offering_checks(tmp_path, monkeypatch):
@@ -232,6 +234,35 @@ def test_nonpremier_price_only_offering_has_no_zero_retention_claim(tmp_path, mo
     path.write_text(yaml.safe_dump([row]))
     with pytest.raises(AssertionError):
         test_contract_only_zero_retention_is_not_filed_as_unconditional()
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+@pytest.mark.parametrize(
+    ("state", "value", "allowed"),
+    [
+        ("requires_contract", None, True),
+        ("known", False, True),
+        ("known", True, False),
+        ("not_disclosed", None, False),
+    ],
+)
+def test_contract_only_zero_retention_state_and_value_bounds(
+    tmp_path, monkeypatch, provider, state, value, allowed,
+) -> None:
+    oid = f"{provider}/test/model/global/standard"
+    path = tmp_path / "offerings" / provider / "test" / "model.yaml"
+    path.parent.mkdir(parents=True)
+    row = offering("test/model", provider, facts=[
+        fact("offering", oid, "offering.data.zero_retention", value, state=state),
+    ])
+    path.write_text(yaml.safe_dump([row]))
+    monkeypatch.setattr(f"{__name__}.ROOT", tmp_path)
+
+    if allowed:
+        test_contract_only_zero_retention_is_not_filed_as_unconditional()
+    else:
+        with pytest.raises(AssertionError):
+            test_contract_only_zero_retention_is_not_filed_as_unconditional()
 
 
 def test_client_rendered_cloud_sources_are_registered_as_rendered() -> None:
