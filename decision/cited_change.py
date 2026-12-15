@@ -712,6 +712,19 @@ def _verdict_rank(entry: Any) -> tuple[date, int] | None:
     return (day, line_no)
 
 
+def _strictly_later(later: tuple[date, int], earlier: tuple[date, int]) -> bool:
+    """Whether ``later`` is provably strictly after ``earlier``.
+
+    ``Verification.date`` is date-only (``YYYY-MM-DD``). Append-only log rows carry
+    ``line_no >= 1`` and are ordered within a day by log line; inline records carry
+    ``line_no == 0`` whose intra-day order relative to log lines is unknown, so an inline
+    record requires a strictly later date (``v_day > m_day``) to compare strictly later.
+    """
+    v_day, v_line = later
+    m_day, m_line = earlier
+    return v_day > m_day or (v_day == m_day and m_line >= 1 and v_line > m_line)
+
+
 def _mismatch_superseded_by_verified(
     latest: Mapping[tuple[str, str, str], Any],
     key: tuple[str, str, str],
@@ -724,19 +737,20 @@ def _mismatch_superseded_by_verified(
     independent ``verified`` verdict on the same fact id for a replacement value ``V2 != V1``
     (MODEL-667, orchestrator ruling J11, 2026-12-15).
 
+    ``Verification.date`` is date-only (``YYYY-MM-DD``): append-only log rows (``line >= 1``) are
+    ordered by ``(date, log_line)``, while inline records (``line == 0``) have unknown intra-day
+    order relative to log lines and therefore require a strictly later date (``v_day > m_day``).
+    Unordered-set facets fail closed because distinct legacy hashes can encode the same set.
+
     Fails closed unless ALL four conditions hold:
-    1. Strictly later (by ``(date, log_line)``) independent ``verified`` verdict on the same fact
-       id for ``V2 != V1``;
+    1. Strictly later independent ``verified`` verdict on the same fact id for ``V2 != V1``;
     2. ``V1`` is not the fact's current filed value (reverting to ``V1`` remains quarantined);
     3. The held verdict is ``mismatch`` (never ``unreachable``);
     4. No ``mismatch`` or ``unreachable`` (any non-``verified`` verdict) on the fact's ids is
-       logged at or after that later independent ``verified`` verdict.
+       logged at or after that later independent ``verified`` verdict (or on the same date as an
+       inline record).
     """
-    from decision.model import (
-        exceeds_legacy_orderings,
-        fact_verification_value,
-        matching_value_hashes,
-    )
+    from decision.model import fact_verification_value, matching_value_hashes
     from decision.retained_correction import _unordered
     from decision.snapshot import _counts
 
@@ -751,11 +765,12 @@ def _mismatch_superseded_by_verified(
         return False
     if "value" not in fact and "state" not in fact:
         return False
-    current_value = fact_verification_value(fact)
-    unordered = _unordered(fact.get("facet"))
-    if exceeds_legacy_orderings(current_value, unordered=unordered):
+    # Fail closed for unordered-set facets: raw hash inequality cannot distinguish two legacy
+    # hashes encoding different orderings of the same member set.
+    if _unordered(fact.get("facet")):
         return False
-    if matching_value_hashes(current_value, [vh1], unordered=unordered):
+    current_value = fact_verification_value(fact)
+    if matching_value_hashes(current_value, [vh1], unordered=False):
         return False
 
     bad_ranks: list[tuple[date, int]] = []
@@ -774,7 +789,8 @@ def _mismatch_superseded_by_verified(
             verified_ranks.append(r2)
 
     return any(
-        v_rank > m_rank and not any(b_rank >= v_rank for b_rank in bad_ranks)
+        _strictly_later(v_rank, m_rank)
+        and all(_strictly_later(v_rank, b_rank) for b_rank in bad_ranks)
         for v_rank in verified_ranks
     )
 
