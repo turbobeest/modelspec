@@ -82,14 +82,17 @@ Run these steps in order from the repository root.
      npx wrangler secret put CDP_API_KEY_SECRET --env staging --config api/worker/wrangler.jsonc
    ```
 
-3. Issue a zero-balance key into the staging `ACCESS` namespace:
+3. Issue a zero-balance key on the staging Worker. Its `OPERATOR_KEY_SECRET`
+   must be set (`npx wrangler secret put OPERATOR_KEY_SECRET --env staging
+   --config api/worker/wrangler.jsonc`) and the same value exported for the
+   command:
 
    ```sh
    python scripts/issue_api_key.py \
      --owner x402-sepolia-smoke \
      --label "Base Sepolia x402 smoke test" \
      --tier free \
-     --env staging \
+     --api-base https://modelspec-rank-staging.<sub>.workers.dev \
      --put
    ```
 

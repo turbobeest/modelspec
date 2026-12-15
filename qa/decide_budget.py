@@ -1,11 +1,14 @@
 """Regenerate the real public-catalogue responses used by MCP size tests.
 
-    python -m qa.decide_budget
+    python -m qa.decide_budget           # rewrite the fixture
+    python -m qa.decide_budget --check   # fail if the committed fixture is stale
 """
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -49,14 +52,33 @@ def responses(service, snapshot):
             "speech_request": speech_spec, "speech": speech}
 
 
-def main():
+def render() -> str:
     loader = importlib.util.spec_from_file_location("decide_budget_service", ROOT / "api/worker/src/decide_service.py")
     service = importlib.util.module_from_spec(loader)
     loader.loader.exec_module(service)
+    return json.dumps(responses(service, public_snapshot()), ensure_ascii=False, indent=2) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true",
+                        help="fail if the committed fixture is not what this generates")
+    args = parser.parse_args(argv)
+    text = render()
+    name = FIXTURE.relative_to(ROOT) if FIXTURE.is_relative_to(ROOT) else FIXTURE
+    if args.check:
+        current = FIXTURE.read_text(encoding="utf-8") if FIXTURE.exists() else ""
+        if current != text:
+            print(f"{name} is stale: run python -m qa.decide_budget and commit the result",
+                  file=sys.stderr)
+            return 1
+        print(f"{name} matches a fresh run")
+        return 0
     FIXTURE.parent.mkdir(parents=True, exist_ok=True)
-    FIXTURE.write_text(json.dumps(responses(service, public_snapshot()), ensure_ascii=False, indent=2) + "\n")
-    print(f"wrote {FIXTURE.relative_to(ROOT)}")
+    FIXTURE.write_text(text, encoding="utf-8")
+    print(f"wrote {name}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

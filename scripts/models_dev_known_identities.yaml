@@ -5,9 +5,11 @@
 # serving or aggregator provider, so that path check re-proposes cards we
 # already merged (PR #43 re-added GLM-5.2 under Mistral and Qwen).
 #
-# Each row is a reviewable identity, not a name match. A display-name-only
-# collision must still be proposed — dropping a real new model is worse than
-# a duplicate a person can reject.
+# Each row is a reviewable identity, not a name match. A display-name
+# collision across labs must still be proposed — dropping a real new model is
+# worse than a duplicate a person can reject. Inside one lab the seeder itself
+# treats an exact display-name match, or the slug with a leading "<lab>-"
+# removed, as the card that lab already holds (MODEL-604, held_by_lab).
 #
 # models_dev:  <provider>/<id> as published by https://models.dev/api.json
 # seeder:      optional identity after PROVIDER_MAP + slugify (what NEW prints)

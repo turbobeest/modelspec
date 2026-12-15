@@ -45,6 +45,7 @@ sys.path.insert(0, str(ROOT))
 
 from api.classes import class_for_model_type  # noqa: E402
 from decision.excluded import excluded_sources  # noqa: E402
+from decision.log_segments import read_log  # noqa: E402
 from decision.model import value_hash, verification_row_counts  # noqa: E402
 from decision.registry import default as default_registry  # noqa: E402
 from decision.sources import load_sources  # noqa: E402
@@ -556,21 +557,53 @@ def _verification_index(root: Path = ROOT, *,
                         private: bool = False) -> dict[tuple[str, str, str], dict]:
     """Latest counting verification for each exact record value."""
     latest: dict[tuple[str, str, str], tuple[str, int, dict]] = {}
-    path = root / "verification" / "log.jsonl"
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
-        row = json.loads(line)
-        # The frozen public image keeps its rule as filed; the live lineup's caller states that it
-        # reads the private data (``private``), and MODEL-491's rule applies (premier_live).
-        if not verification_row_counts(row, retire=private):
-            continue
+    for line_number, row in _counting_rows(root, private=private):
         target = row["target"]
         key = (str(target["kind"]), str(target["id"]), str(target["value_hash"]))
         candidate = (str(row["date"]), line_number, row)
         if key not in latest or candidate[:2] >= latest[key][:2]:
             latest[key] = candidate
     return {key: row for key, (_, _, row) in latest.items()}
+
+
+def log_rows_by_target(root: Path = ROOT, *,
+                       private: bool = False) -> dict[tuple[str, str], list[tuple[str, int, dict]]]:
+    """Every counting row for each record, whatever value it read, as ``(date, line, row)``:
+    the order ``_verification_index`` keeps (date, then line), for MODEL-673's cited prices."""
+    rows: dict[tuple[str, str], list[tuple[str, int, dict]]] = {}
+    for line_number, row in _counting_rows(root, private=private):
+        key = (str(row["target"]["kind"]), str(row["target"]["id"]))
+        rows.setdefault(key, []).append((str(row["date"]), line_number, row))
+    return rows
+
+
+def _counting_rows(root: Path, *, private: bool):
+    path = root / "verification" / "log.jsonl"
+    # The legacy file, then its monthly segments in name order: one line order (MODEL-599).
+    for line_number, line in enumerate(read_log(path).splitlines(), 1):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        # The frozen public image keeps its rule as filed; the live lineup's caller states that it
+        # reads the private data (``private``), and MODEL-491's rule applies (premier_live).
+        if verification_row_counts(row, retire=private):
+            yield line_number, row
+
+
+def _sources_admitted(record: dict, *, kind: str, source_urls: dict[str, str]) -> bool:
+    """The record has an id and sources, every source resolves, and none is excluded."""
+    sources = record.get("sources") or []
+    source_ids = [str(source.get("source_id") or "") for source in sources]
+    if (
+        not record.get("id")
+        or not source_ids
+        or any(source_id not in source_urls for source_id in source_ids)
+    ):
+        return False
+    guard = excluded_sources()
+    if any(guard.url(source_urls[source_id]) for source_id in source_ids):
+        return False
+    return not (kind == "evidence" and guard.benchmark(record.get("benchmark_id")))
 
 
 def _record_is_admitted(
@@ -581,30 +614,45 @@ def _record_is_admitted(
     verifications: dict[tuple[str, str, str], dict],
     source_urls: dict[str, str],
 ) -> bool:
-    record_id = record.get("id")
-    sources = record.get("sources") or []
-    source_ids = [str(source.get("source_id") or "") for source in sources]
-    if (
-        not record_id
-        or not source_ids
-        or any(source_id not in source_urls for source_id in source_ids)
-    ):
+    if not _sources_admitted(record, kind=kind, source_urls=source_urls):
         return False
-    guard = excluded_sources()
-    if any(guard.url(source_urls[source_id]) for source_id in source_ids):
-        return False
-    if kind == "evidence" and guard.benchmark(record.get("benchmark_id")):
-        return False
-    key = (kind, str(record_id), value_hash(record.get(value_field)))
+    key = (kind, str(record["id"]), value_hash(record.get(value_field)))
     verification = verifications.get(key)
     return verification is not None and verification["outcome"] == "verified"
+
+
+# Clause 5's wording. A seat whose price is verified keeps the approved text byte for byte; a
+# seat admitted through a cited price that matches its last verified reading (MODEL-673) says so.
+CLAUSE5_NOTE = "Within the cheapest verified, benchmarked candidates in its class."
+CLAUSE5_CITED_NOTE = (
+    "Within the cheapest priced, benchmarked candidates in its class "
+    "(price cited; matches its last verified reading)."
+)
+CLAUSE5_LAPSE = "not among the cheapest verified, benchmarked candidates in its class"
+CLAUSE5_CITED_LAPSE = "not among the cheapest priced, benchmarked candidates in its class"
+CLAUSE5_RULE = (
+    "Among the cheapest verified candidates in its class with admitted benchmark evidence."
+)
+CLAUSE5_CITED_RULE = (
+    "Among the cheapest candidates in its class with admitted benchmark evidence whose prices "
+    "are verified, or cited and matching their last verified reading."
+)
+
+
+def _cited_prices_count() -> bool:
+    """``premier_live.CITE_ONLY_PRICES_COUNT_AS_VERIFIED``, read when called (it imports this)."""
+    from scripts import premier_live
+
+    return bool(premier_live.CITE_ONLY_PRICES_COUNT_AS_VERIFIED)
 
 
 def select_budget_candidates(candidates: list[dict], *, quota_per_class: int) -> list[dict]:
     """Select the cheapest eligible candidates in each class."""
     by_class: dict[str, list[dict]] = {}
     for candidate in candidates:
-        if not candidate.get("prices_verified") or not candidate.get("has_admitted_evidence"):
+        priced = candidate.get("prices_verified") or (
+            _cited_prices_count() and candidate.get("prices_cited"))
+        if not priced or not candidate.get("has_admitted_evidence"):
             continue
         by_class.setdefault(str(candidate["class"]), []).append(candidate)
     selected = []
@@ -670,15 +718,52 @@ def local_candidate_universe(candidates: list[dict], root: Path = ROOT, *,
     return normalized
 
 
-def budget_candidate_universe(cards: dict[str, dict]) -> list[dict]:
+def _price_fact_reading(fact: dict, *, verifications: dict, source_urls: dict[str, str],
+                        log_rows: dict) -> dict | None:
+    """How one filed price counts for clause 5, or None.
+
+    The approved rule admits any price, cited or not, whose exact value the log verifies; a
+    boolean is never a price. With ``premier_live.CITE_ONLY_PRICES_COUNT_AS_VERIFIED`` that rule
+    stays, so nothing it admitted stops counting, and a cited price also counts through
+    ``premier_live.cited_price_reading``, as on the live path (MODEL-673). Off, it is exactly
+    the approved rule."""
+    from decision.citation import fact_citation
+    from scripts import premier_live
+
+    value = fact.get("value")
+    if (
+        fact.get("state") != "known"
+        or isinstance(value, bool)
+        or not isinstance(value, int | float)
+    ):
+        return None
+    approved = _record_is_admitted(fact, kind="fact", value_field="value",
+                                   verifications=verifications, source_urls=source_urls)
+    if premier_live.CITE_ONLY_PRICES_COUNT_AS_VERIFIED and _sources_admitted(
+            fact, kind="fact", source_urls=source_urls):
+        try:
+            cited = fact_citation(fact, source_urls) is not None
+        except ValueError:
+            cited = False
+        reading = cited and premier_live.cited_price_reading(str(fact["id"]), value, log_rows)
+        if reading:
+            return reading
+    if not approved:
+        return None
+    return {"cited": False, "date": fact.get("verified_at") or "2026-09-26"}
+
+
+def budget_candidate_universe(cards: dict[str, dict], root: Path | None = None) -> list[dict]:
     """Derive budget candidates from admitted offering prices and card evidence."""
-    verifications = _verification_index()
-    sources = load_sources(ROOT / "registry" / "sources.yaml")
+    root = ROOT if root is None else root
+    verifications = _verification_index(root)
+    log_rows = log_rows_by_target(root)
+    sources = load_sources(root / "registry" / "sources.yaml")
     source_urls = {source_id: str(source.url) for source_id, source in sources.items()}
 
     evidence_by_model: dict[str, dict] = {}
     for model_id, card in cards.items():
-        raw = yaml.safe_load((ROOT / card["path"]).read_text(encoding="utf-8").split("---", 2)[1])
+        raw = yaml.safe_load((root / card["path"]).read_text(encoding="utf-8").split("---", 2)[1])
         for evidence in (raw.get("benchmarks") or {}).get("evidence") or []:
             if _record_is_admitted(
                 evidence,
@@ -691,7 +776,7 @@ def budget_candidate_universe(cards: dict[str, dict]) -> list[dict]:
                 break
 
     cheapest: dict[str, dict] = {}
-    for path in sorted((ROOT / "offerings").glob("*/*/*.yaml")):
+    for path in sorted((root / "offerings").glob("*/*/*.yaml")):
         for offering in yaml.safe_load(path.read_text(encoding="utf-8")) or []:
             model_id = str(offering.get("model") or "")
             card = cards.get(model_id)
@@ -702,20 +787,14 @@ def budget_candidate_universe(cards: dict[str, dict]) -> list[dict]:
             output_fact = facts.get("offering.price.output")
             if not input_fact or not output_fact:
                 continue
-            prices_verified = all(
-                _record_is_admitted(
-                    fact,
-                    kind="fact",
-                    value_field="value",
-                    verifications=verifications,
-                    source_urls=source_urls,
-                )
-                and fact.get("state") == "known"
-                and isinstance(fact.get("value"), int | float)
+            readings = [
+                _price_fact_reading(fact, verifications=verifications,
+                                    source_urls=source_urls, log_rows=log_rows)
                 for fact in (input_fact, output_fact)
-            )
-            if not prices_verified:
+            ]
+            if not all(readings):
                 continue
+            cited = any(reading["cited"] for reading in readings)
             source_id = str((input_fact.get("sources") or [{}])[0].get("source_id") or "")
             candidate = {
                 "model_id": model_id,
@@ -724,10 +803,12 @@ def budget_candidate_universe(cards: dict[str, dict]) -> list[dict]:
                 "output_price_per_million": output_fact["value"],
                 "benchmark_id": evidence_by_model[model_id]["benchmark_id"],
                 "source_url": source_urls[source_id],
-                "read_date": str(input_fact.get("verified_at") or "2026-09-26")[:10],
-                "prices_verified": True,
+                "read_date": str(readings[0]["date"])[:10],
+                "prices_verified": not cited,
                 "has_admitted_evidence": True,
             }
+            if cited:
+                candidate["prices_cited"] = True
             current = cheapest.get(model_id)
             key = (candidate["input_price_per_million"], candidate["output_price_per_million"])
             if current is None or key < (
@@ -921,13 +1002,19 @@ def build(*, data_dir: Path | None = None, as_of: date | None = None,
 
     missing: list[dict] = []
     by_model: dict[str, dict] = {}
+    # MODEL-670: every model's place on every current board, top 10 or not.
+    board_places: dict[str, dict[str, dict]] = {}
     for board in boards:
         for hit in rank_board(board, minimum_rows=minimum_rows):
+            model_id = hit.get("model_id") or index.get(hit["slug"])
+            if model_id is not None:
+                board_places.setdefault(model_id, {}).setdefault(board["id"], {
+                    "rank": hit["rank"], "top10": hit["top10"], "date": hit["date"],
+                })
             if not hit["top10"]:
                 continue
             if hit["date"] and hit["date"] < year_start:
                 continue
-            model_id = hit.get("model_id") or index.get(hit["slug"])
             if model_id is None:
                 missing.append(
                     {
@@ -1253,7 +1340,8 @@ def build(*, data_dir: Path | None = None, as_of: date | None = None,
                     "benchmark": candidate["benchmark_id"],
                     "url": candidate["source_url"],
                     "read_date": candidate["read_date"],
-                    "note": "Within the cheapest verified, benchmarked candidates in its class.",
+                    "note": CLAUSE5_CITED_NOTE if candidate.get("prices_cited")
+                    else CLAUSE5_NOTE,
                 }
             )
         if 6 in entry["clauses"]:
@@ -1363,7 +1451,7 @@ def build(*, data_dir: Path | None = None, as_of: date | None = None,
         "Released on or after the window start by a lab that has a model in the first clause.",
         "At least three major providers recorded on the card.",
         "A reviewer added it. Slice 1 adds the TypeSafe Jev card.",
-        "Among the cheapest verified candidates in its class with admitted benchmark evidence.",
+        CLAUSE5_RULE,
         "Verified parameter count, quantised artifact size, and runtime/peak memory "
         "at the stated quantisation and context all fit the 24 GB consumer-hardware limit.",
     ]
@@ -1373,6 +1461,8 @@ def build(*, data_dir: Path | None = None, as_of: date | None = None,
             "settings of the same model. A current top 10 stays when its group "
             "quota is full. The quota limits only seats with no board row."
         )
+    if any(candidate.get("prices_cited") for candidate in budget_candidates):
+        rule[4] = CLAUSE5_CITED_RULE
     counts = {
         "selected": len(models),
         "clause_1_cards": sum(1 for entry in by_model.values() if 1 in entry["clauses"]),
@@ -1409,6 +1499,35 @@ def build(*, data_dir: Path | None = None, as_of: date | None = None,
     if not_proposed:
         document["not_proposed"] = not_proposed  # main() moves it out of the YAML
     if audit_note is not None:
+        stale = live.get("stale_readings") or {}
+        unverified_prices = set(live.get("unverified_prices") or ())
+        audit_note["standing"] = {
+            "current_boards": {board["id"]: len(board["rows"]) for board in boards},
+            "minimum_rows": minimum_rows,
+            "read_date": read_date,
+            "window_start": window_start,
+            "year_start": year_start,
+            "qualifying_labs": sorted(qualifying_labs),
+            "minimum_major_providers": int(slice2["widely_offered"]["minimum_major_providers"]),
+            "models": {
+                model_id: {
+                    "status": card["status"],
+                    "class": card["class_id"],
+                    "lab": card["provider"],
+                    "release_date": card["release_date"] or None,
+                    "major_providers": len(set(card.get("platforms") or [])),
+                    "guaranteed_facts_verified": bool(card.get("guaranteed_facts_verified")),
+                    "price_unverified": model_id in unverified_prices,
+                    "clauses": sorted(by_model[model_id]["clauses"]) if model_id in by_model
+                    else [],
+                    "boards": board_places.get(model_id, {}),
+                    "stale": {board: readings[model_id]
+                              for board, readings in sorted(stale.items())
+                              if model_id in readings},
+                }
+                for model_id, card in cards.items()
+            },
+        }
         document["audit_note"] = audit_note  # main() moves it out of the YAML
     return document
 
@@ -1432,22 +1551,115 @@ def _dump(document: dict) -> str:
     )
 
 
-def membership_diff(document: dict, baseline: dict) -> dict:
-    """Report changed seats, with the clauses that admitted each old or new seat."""
+GENERIC_REMOVAL = "No current admission clause selects this model."
+
+
+def clause_lapse(clause: dict, model: dict | None, standing: dict) -> str | None:
+    """Why an approved clause no longer admits its model today (MODEL-670).
+
+    ``model`` and ``standing`` come from the build's audit note. None when no
+    specific lapse is known, so the row keeps the generic reason.
+    """
+    number = clause.get("clause")
+    if model is None:
+        return "no current card"
+    if model["status"] == "sunset":
+        return "card sunset"
+    if model["class"] not in SLICE_CLASSES:
+        return "class outside the slice"
+    holds = number in model["clauses"]
+    if number == 1:
+        board = clause.get("board")
+        place = model["boards"].get(board)
+        if holds and place and place["top10"]:
+            return "quota full"
+        if board not in standing["current_boards"]:
+            return "board not current"
+        if place is None:
+            return "outside the window" if board in model["stale"] else "not on the board"
+        if not place["top10"]:
+            if place["rank"] <= 10:
+                return f"board below {standing['minimum_rows']} rows"
+            return f"rank {place['rank']} outside the cut"
+        if place["date"] and place["date"] < standing["year_start"]:
+            return "outside the window"
+        return "quota full"
+    if number == 2:
+        release = model["release_date"]
+        if not release or release < standing["window_start"]:
+            return "outside the window"
+        if release > standing["read_date"]:
+            return "released after the read date"
+        if model["lab"] not in standing["qualifying_labs"]:
+            return "lab no longer qualifying"
+        return "quota full"
+    if number == 3:
+        if not model["guaranteed_facts_verified"]:
+            return "clause-3 facts not verified"
+        if model["major_providers"] < standing["minimum_major_providers"]:
+            return (f"{model['major_providers']} major providers, fewer than "
+                    f"{standing['minimum_major_providers']}")
+        return "quota full"
+    if number == 4:
+        from scripts.premier_live import REVIEWER_MARKER
+
+        text = (clause.get("note") or clause.get("reason") or "").strip()
+        if not text.startswith(REVIEWER_MARKER):
+            return "not a reviewer addition"
+        return None
+    if number == 5:
+        if model.get("price_unverified"):
+            return "price not verified"
+        if clause.get("note") == CLAUSE5_CITED_NOTE:
+            return CLAUSE5_CITED_LAPSE
+        return CLAUSE5_LAPSE
+    if number == 6:
+        return "local size facts not verified or over the memory limit"
+    return None
+
+
+def _removal_reason(clauses: list[dict]) -> str | None:
+    parts = []
+    for clause in clauses:
+        if "now" not in clause:
+            continue
+        where = f" on {clause['board']}" if clause.get("board") else ""
+        parts.append(f"clause {clause['clause']}{where}: {clause['now']}")
+    if not parts:
+        return None
+    return "No current admission clause selects this model: " + "; ".join(parts) + "."
+
+
+def membership_diff(document: dict, baseline: dict, standing: dict | None = None) -> dict:
+    """Report changed seats, with the clauses that admitted each old or new seat.
+
+    A removed seat's old clauses each carry ``now``, the reason that clause no
+    longer admits it, when the build's audit note gives the current standing.
+    """
+    if standing is None:
+        standing = (document.get("audit_note") or {}).get("standing")
     current = {row["model_id"]: row for row in document["models"]}
     previous = {
         row if isinstance(row, str) else row["model_id"]:
         {"model_id": row, "clauses": []} if isinstance(row, str) else row
         for row in baseline["models"]
     }
-    reasons = {row["model_id"]: row["why"] for row in document["near_misses"]}
-    reasons.update({row["model_id"]: row["why"] for row in document["archived"]})
+    near = {row["model_id"]: row["why"] for row in document["near_misses"]}
+    archived = {row["model_id"]: row["why"] for row in document["archived"]}
     added = [current[mid] for mid in sorted(current.keys() - previous.keys())]
-    removed = [
-        {**previous[mid], "reason": reasons.get(
-            mid, "No current admission clause selects this model.")}
-        for mid in sorted(previous.keys() - current.keys())
-    ]
+    removed = []
+    for mid in sorted(previous.keys() - current.keys()):
+        row = dict(previous[mid])
+        if standing is not None:
+            model = standing["models"].get(mid)
+            clauses = []
+            for clause in row.get("clauses") or []:
+                now = clause_lapse(clause, model, standing)
+                clauses.append(clause if now is None else {**clause, "now": now})
+            row["clauses"] = clauses
+        row["reason"] = (archived.get(mid) or _removal_reason(row.get("clauses") or [])
+                         or near.get(mid) or GENERIC_REMOVAL)
+        removed.append(row)
     return {"added": added, "removed": removed, "changed": bool(added or removed)}
 
 
@@ -1531,7 +1743,8 @@ def main() -> int:
             return 3
         not_proposed = document.pop("not_proposed", [])
         audit_note = document.pop("audit_note", None)
-        changes = membership_diff(document, baseline)
+        changes = membership_diff(document, baseline,
+                                  (audit_note or {}).get("standing"))
         if audit_note is not None:
             changes["completeness_audit"] = audit_note["completeness_audit"]
             if audit_note["unregistered_offerings"]:

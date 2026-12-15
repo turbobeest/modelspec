@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections.abc import Callable
 from html import escape
 from urllib.parse import urlsplit
 
@@ -16,11 +17,16 @@ from decision.sources import FetchResult
 # Exact canonical registry hosts, never a suffix match or a registry-controlled flag.
 FIRECRAWL_HOSTS = frozenset(
     {
+        "ai.google.dev",
+        "aistudio.google.com",
         "chatgpt.com",
-        "learn.chatgpt.com",
-        "help.openai.com",
-        "x.ai",
+        "docs.modelstudio.console.alibabacloud.com",
         "docs.x.ai",
+        "help.openai.com",
+        "learn.chatgpt.com",
+        "qwen.ai",
+        "www.alibabacloud.com",
+        "x.ai",
     }
 )
 FIRECRAWL_MAX_CREDITS_PER_RUN = 12
@@ -83,14 +89,20 @@ class FirecrawlFetcher:
 
     Only FIRECRAWL_API_KEY supplies credentials. An injected transport lets tests
     exercise the actual HTTP boundary without any network or vendor spend.
+
+    ``allowed`` replaces the price re-read's host allow-list (``firecrawl_allowed``) for a
+    caller with its own gate, such as the release-signal Finder (MODEL-698). It is checked
+    before the balance read and before any credit is reserved.
     """
 
     fake = False
     credits_per_call = FIRECRAWL_CREDITS_PER_CALL
 
-    def __init__(self, *, allowance: int, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, *, allowance: int, transport: httpx.BaseTransport | None = None,
+                 allowed: Callable[[str], bool] | None = None) -> None:
         if type(allowance) is not int or allowance < 0:
             raise ValueError("Firecrawl allowance must be a nonnegative integer")
+        self._allowed = allowed or firecrawl_allowed
         self.allowance = min(allowance, FIRECRAWL_MAX_CREDITS_PER_RUN)
         self.credits_spent = 0
         self.team_balance: int | float | None = None
@@ -178,7 +190,7 @@ class FirecrawlFetcher:
         return True
 
     def fetch(self, url: str) -> FetchResult:
-        if not firecrawl_allowed(url):
+        if not self._allowed(url):
             return FetchResult("unreachable", error="Firecrawl host is not allowed")
         if not self.prepare():
             return FetchResult("unreachable", error=self.stop_reason)

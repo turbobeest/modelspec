@@ -97,3 +97,49 @@ def test_command_without_a_key_skips_before_curl_and_writes_a_skip_report(
     assert json.loads(output.read_text()) == {
         "origin": "https://api.modelspec.dev", "status": "skipped", "reason": "no key", "shapes": [],
     }
+
+
+@pytest.mark.parametrize(
+    "count, encoding, ok",
+    [
+        ("30", "br, gzip", True),
+        ("1", "gzip", True),
+        ("100", "identity", True),
+        ("0", "gzip", False),
+        ("101", "gzip", False),
+        ("1000", "gzip", False),
+        ("010", "gzip", False),
+        ("-1", "gzip", False),
+        ("", "gzip", False),
+        (" 30", "gzip", False),
+        ("30 ", "gzip", False),
+        ("3e1", "gzip", False),
+        ("30\n31", "gzip", False),
+        ("x", "gzip", False),
+        ("99999999999999999999", "gzip", False),
+        ("30", "br", False),
+        ("30", "", False),
+        ("30", "gzip, identity", False),
+    ],
+)
+def test_the_dispatch_inputs_are_validated_before_the_key_step(count, encoding, ok):
+    """MODEL-592: the step that holds the key never runs on a bad dispatch value."""
+    import subprocess
+
+    import yaml
+
+    workflow = yaml.safe_load((Path(__file__).resolve().parent.parent
+                               / ".github/workflows/latency-probe.yml").read_text())
+    steps = workflow["jobs"]["probe"]["steps"]
+    step = next(s for s in steps if s.get("id") == "validate-inputs")
+    key_step = next(s for s in steps if "secrets." in json.dumps(s.get("env", {})))
+    assert steps.index(step) < steps.index(key_step)
+    # The script checks the same variables, from the same inputs, that the key step reads.
+    bound = {"PROBE_COUNT": "${{ inputs.count }}", "PROBE_ENCODING": "${{ inputs.encoding }}"}
+    assert step["env"] == bound
+    assert {k: key_step["env"][k] for k in bound} == bound
+    # GitHub runs a step with no shell as `bash -e {0}`.
+    result = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True,
+                            env={"PATH": "/usr/bin:/bin", "PROBE_COUNT": count,
+                                 "PROBE_ENCODING": encoding})
+    assert (result.returncode == 0) is ok, result.stderr

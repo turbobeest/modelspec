@@ -74,6 +74,21 @@ def test_remote_manifest_validates_and_matches_the_deployed_route():
     assert re.fullmatch(r"[0-9a-f]{40}", manifest["version"])
 
 
+def test_registry_icons_are_marks_the_site_build_serves():
+    """MODEL-642: each icon is a PNG that pipeline.brand writes to the site root."""
+    from pipeline import brand
+
+    icons = json.loads((ROOT / "server.json").read_text())["icons"]
+    assert icons, "the registry listing carries the ModelSpec mark"
+    for icon in icons:
+        name = icon["src"].removeprefix(f"{brand.SITE}/")
+        assert name in brand.COPIED, icon["src"]
+        png = brand.COPIED[name].read_bytes()
+        assert png[:8] == b"\x89PNG\r\n\x1a\n" and icon["mimeType"] == "image/png"
+        width, height = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+        assert icon["sizes"] == [f"{width}x{height}"]
+
+
 def test_registry_publishing_is_manual_and_uses_oidc():
     path = ROOT / ".github/workflows/publish-mcp-registry.yml"
     assert path.is_file(), "registry publishing must be available for operator dispatch"

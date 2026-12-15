@@ -186,7 +186,7 @@ def verify(measurement: dict[str, Any], runs: list[dict[str, Any]],
     ``runs`` must be every run file in the measurement's window: a run the
     measurement leaves out, or one it names that is missing, is a mismatch.
     """
-    today = today or datetime.date.today()
+    today = today or datetime.datetime.now(datetime.UTC).date()
     problems = []
     named = set(measurement["runs"]) | set(measurement["dropped_runs"])
     given = Counter(r["run_id"] for r in runs)

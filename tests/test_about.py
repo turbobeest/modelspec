@@ -102,12 +102,21 @@ def test_every_about_string_is_a_registry_or_tier_string() -> None:
 def test_no_claim_or_call_appears_only_on_about(data_path: Path = ROOT) -> None:
     from pipeline import about
 
+    from pipeline import worker_flags
+
     data = landing.build_data(str(data_path), __import__("datetime").date.today())
     tiers = pricing.load_tiers(data_path)
+    flags = worker_flags.production_vars(data_path)
     homes = " ".join((
         _norm(landing.render(data, variant="live")),
         _norm(method.page(data, method.SigningState((), None))),
-        _norm(pricing.page(tiers, access_enforced=True, x402_live=False, billing_live=True)),
+        # Rendered as production renders it (MODEL-677): the x402 claim lives in
+        # the /pricing/ agents panel, which shows only while x402 is live.
+        _norm(pricing.page(tiers, access_enforced=True, billing_live=True,
+                           x402_live=pricing.x402_is_live(
+                               worker_flags.enabled(flags, "X402_ENABLED"),
+                               worker_flags.enabled(flags, "X402_MAINNET")),
+                           x402_network=str(flags.get("X402_NETWORK", "eip155:84532")))),
     ))
     about_text = " ".join(_blocks(about.page(tiers, data_path)))
     for claim in entity.CLAIMS:

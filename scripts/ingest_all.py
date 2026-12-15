@@ -21,10 +21,21 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from falkordb import FalkorDB
-
 from schema.card import ModelCard
 from schema.graph import create_indexes, ingest_model_card
+
+_FALKORDB_RETIRED_ERROR = (
+    "FalkorDB support is retired; install optional extra 'legacy-graph' "
+    "if running legacy scripts."
+)
+
+
+def _connect_falkordb():
+    try:
+        from falkordb import FalkorDB
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(_FALKORDB_RETIRED_ERROR) from exc
+    return FalkorDB(host=FALKORDB_HOST, port=FALKORDB_PORT)
 
 # ── Configuration ──────────────────────────────────────────────
 FALKORDB_HOST = "localhost"
@@ -37,7 +48,7 @@ PROGRESS_INTERVAL = 10
 def main() -> None:
     # ── 1. Connect to FalkorDB ─────────────────────────────────
     print(f"Connecting to FalkorDB at {FALKORDB_HOST}:{FALKORDB_PORT} ...")
-    db = FalkorDB(host=FALKORDB_HOST, port=FALKORDB_PORT)
+    db = _connect_falkordb()
     graph = db.select_graph(GRAPH_NAME)
     print(f"Connected. Graph: {GRAPH_NAME}")
 

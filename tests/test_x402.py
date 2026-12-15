@@ -327,7 +327,9 @@ def test_settled_payment_credits_the_balance_exactly_once():
     assert bal.available == 1
 
 
-def test_keyed_pack_payment_adds_the_exact_pack_to_the_card_balance():
+def test_keyed_pack_payment_adds_the_exact_pack_to_the_card_balance(monkeypatch):
+    fixed_now = datetime(2026, 9, 26, tzinfo=UTC)
+    monkeypatch.setattr(credits, "_unix_now", lambda: int(fixed_now.timestamp()))
     ledger = credits.MemoryLedger()
     holder = "key:" + "9" * 64
     policy = __import__("access_config").load_policy()
@@ -337,7 +339,7 @@ def test_keyed_pack_payment_adds_the_exact_pack_to_the_card_balance():
         get_header=_get_header(_header(_payload(value="5000000"))), holder=holder,
         resource_url=RESOURCE, envelope=ENVELOPE, produce=_ok,
         units=1, pack_expiry_days=policy.credits.pack_expiry_days,
-        now=__import__("datetime").datetime(2026, 9, 26, tzinfo=__import__("datetime").UTC)))
+        now=fixed_now))
     assert status == 200
     balance = _run(ledger.balance(holder))
     assert balance.available == 249
@@ -457,6 +459,28 @@ def test_full_decision_reserves_two_credits_and_releases_them_on_error():
         get_header=_get_header({}), holder=holder, resource_url=RESOURCE,
         envelope=ENVELOPE, produce=refused, units=2))
     assert status == 400
+    balance = _run(ledger.balance(holder))
+    assert balance.available == 2
+    assert balance.reserved == 0
+
+
+@pytest.mark.parametrize("enabled", [True, False], ids=["x402_on", "x402_off"])
+def test_an_exception_after_reservation_releases_the_credits(enabled):
+    """MODEL-661: the producer raising after the reservation, as a decide that
+    cannot evaluate its spec would, gives every reserved credit back."""
+    ledger = credits.MemoryLedger()
+    holder = "key:" + "9" * 64
+    _run(ledger.credit(holder, "seed", 2, "0x1"))
+
+    async def raises_after_reserving():
+        assert (await ledger.balance(holder)).reserved == 2
+        raise RuntimeError("the producer failed")
+
+    with pytest.raises(RuntimeError, match="the producer failed"):
+        _run(x402.charge(
+            config=_cfg(enabled=enabled), ledger=ledger, facilitator=StubFacilitator(),
+            get_header=_get_header({}), holder=holder, resource_url=RESOURCE,
+            envelope=ENVELOPE, produce=raises_after_reserving, units=2))
     balance = _run(ledger.balance(holder))
     assert balance.available == 2
     assert balance.reserved == 0
@@ -1228,10 +1252,14 @@ def test_entry_meter_writes_neither_the_ip_nor_its_bare_hash(entry):
     env = _entry_env()
     ip = "203.0.113.8"
     asyncio.run(_decision_worker(entry, env).fetch(_decision_request("https://modelspec.dev", ip=ip)))
-    blob = " ".join(env.ACCESS.store.data) + " " + " ".join(env.ACCESS.store.data.values())
-    assert env.ACCESS.store.data
-    assert ip not in blob
-    assert hashlib.sha256(ip.encode()).hexdigest() not in blob
+    kv_blob = " ".join(env.ACCESS.store.data) + " " + " ".join(env.ACCESS.store.data.values())
+    do_blob = " ".join(env.CREDITS._rate_limits) + " " + " ".join(
+        f"{used}:{exp}" for used, exp in env.CREDITS._rate_limits.values()
+    )
+    assert env.CREDITS._rate_limits
+    assert ip not in kv_blob and ip not in do_blob
+    assert hashlib.sha256(ip.encode()).hexdigest() not in kv_blob
+    assert hashlib.sha256(ip.encode()).hexdigest() not in do_blob
 
 
 def test_entry_site_origin_without_the_visitor_key_takes_the_paid_path(entry):

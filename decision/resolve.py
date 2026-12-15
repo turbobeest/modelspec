@@ -1,13 +1,16 @@
 """Resolve a spec before filtering (MODEL-141, design §6.1).
 
 Validate every facet against the registry, reject a free-text ``task``, and
-place the inventory profile's standing rules in front of ``where``.
+place the inventory profile's standing rules, then its budget, in front of
+``where``. The profile's inventory (``offerings`` and ``local``) is applied by
+the filter to the lineup (MODEL-657).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from math import isfinite
 from typing import Any
 
 from decision.contract import (
@@ -30,7 +33,7 @@ from decision.registry import facet as registry_facet
 
 @dataclass(frozen=True)
 class Resolved:
-    """A spec that has passed the registry, with profile rules already in front.
+    """A spec that has passed the registry, with profile rules and budget already in front.
 
     ``include_retired`` is stored from the conditions present at resolution.
     Dropping a gate goes through ``without``, which recomputes it from the
@@ -77,6 +80,34 @@ def asks_for_retired(cond: Any) -> bool:
     return False
 
 
+#: The facet a profile's ``budget.max_cost_per_task_usd`` bounds (MODEL-657).
+BUDGET_FACET = "offering.cost_per_task"
+
+
+def budget_condition(profile: InventoryProfile | None) -> Compare | None:
+    """``offering.cost_per_task <= <budget>``, the condition a profile's budget applies.
+
+    It is the same condition a ``where`` list would write, so it filters, explains
+    and relaxes exactly as that condition does. An infinite budget bounds nothing
+    and adds no condition.
+    """
+    if profile is None or profile.budget is None:
+        return None
+    bound = profile.budget.max_cost_per_task_usd
+    if bound is None or not isfinite(bound):
+        return None
+    value: float | int = int(bound) if bound.is_integer() and bound < 1e15 else bound
+    return Compare(facet=BUDGET_FACET, op="<=", value=value)
+
+
+def profile_conditions(profile: InventoryProfile | None) -> tuple[Any, ...]:
+    """The conditions a profile contributes, in order: its ``rules``, then its budget."""
+    if profile is None:
+        return ()
+    budget = budget_condition(profile)
+    return tuple(profile.rules) + (() if budget is None else (budget,))
+
+
 def _loaded_profile(
     spec: Spec, profiles: Mapping[str, InventoryProfile] | None,
 ) -> InventoryProfile | None:
@@ -114,8 +145,7 @@ def resolve(
         issues.append(Issue(None, "task", TASK_REASON, "task"))
     if issues:
         raise SpecError(issues)
-    rules = () if profile is None else tuple(profile.rules)
-    conditions = rules + tuple(spec.where)
+    conditions = profile_conditions(profile) + tuple(spec.where)
     return Resolved(
         spec=spec,
         profile=profile,

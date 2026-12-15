@@ -12,9 +12,13 @@ Targets and thresholds: ``scripts/slo/targets.yaml``. Prose:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import re
 import subprocess
+import urllib.error
+import urllib.request
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -791,15 +795,92 @@ def _hours(hours: float) -> str:
     return f"{hours / 24:g} d" if hours >= 48 and hours % 24 == 0 else f"{hours:.0f} h"
 
 
+#: A run's ``status`` on GitHub. Any other value, a padded one included, is
+#: unreadable (MODEL-576): only an exact ``completed`` is judged by its conclusion.
+RUN_STATUSES = frozenset({"requested", "queued", "pending", "waiting", "in_progress",
+                          "completed"})
+
+
+#: A completed run's ``conclusion`` on GitHub. Any other value is unreadable.
+RUN_CONCLUSIONS = frozenset({"success", "failure", "neutral", "cancelled", "skipped",
+                             "timed_out", "action_required", "stale", "startup_failure"})
+
+
+#: How far past ``now`` a run's ``created_at`` may be and still read as a time
+#: GitHub gave it: allowance for the clock skew between GitHub and the runner
+#: that measures (MODEL-594). A run dated later than that is unreadable.
+RUN_CLOCK_SKEW = timedelta(minutes=5)
+
+#: A run's ``created_at`` as GitHub writes it: an RFC 3339 time with a zone.
+#: ``datetime.fromisoformat`` alone also takes forms GitHub never writes, some
+#: of which shift the time (an offset of ``+00:60``), so they are unreadable.
+RUN_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?"
+                      r"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", re.ASCII)
+
+
+def _count(value: Any) -> bool:
+    """A positive whole number: a run's ``id`` or ``run_number``, never a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _newest_first(runs: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Runs by ``created_at``, newest first; ties go to the higher ``run_number``,
+    then the higher ``id`` (MODEL-594), so input order never decides."""
+    return sorted(runs, key=lambda r: (_when(r["created_at"]), r["run_number"], r["id"]),
+                  reverse=True)
+
+
+def _readable_runs(runs: Any, now: datetime) -> bool:
+    """Whether a run listing can be judged at all (MODEL-576).
+
+    Fails closed, as an unreadable workflow state does (MODEL-574): the listing
+    must be a list, and every run in it a mapping with a known ``status``
+    (``RUN_STATUSES``), a ``created_at`` in RFC 3339 with a zone (``RUN_TIME``),
+    is no later than ``now`` plus ``RUN_CLOCK_SKEW``, and a positive whole
+    ``id`` and ``run_number``, the ``id`` unique in the listing (MODEL-594: a
+    future-dated run would sort first and hide newer ones; equal times are
+    ordered by ``run_number``, then ``id``).
+    A ``completed`` run must also have a known ``conclusion``
+    (``RUN_CONCLUSIONS``). A queued or in-progress run has none yet; that is
+    normal, not unreadable. One that does have a conclusion is unreadable: its
+    conclusion would otherwise go unjudged.
+    """
+    if not isinstance(runs, (list, tuple)):
+        return False
+    ids = set()
+    for r in runs:
+        if not isinstance(r, Mapping) or not isinstance(r.get("status"), str) \
+                or r["status"] not in RUN_STATUSES or not isinstance(r.get("created_at"), str) \
+                or not RUN_TIME.fullmatch(r["created_at"]) \
+                or not _count(r.get("id")) or not _count(r.get("run_number")) \
+                or r["id"] in ids:
+            return False
+        ids.add(r["id"])
+        try:
+            created = _when(r["created_at"])
+            if created.tzinfo is None or created > now + RUN_CLOCK_SKEW:
+                return False
+        except (ValueError, OverflowError):
+            return False
+        if r["status"] == "completed":
+            if not isinstance(r.get("conclusion"), str) or r["conclusion"] not in RUN_CONCLUSIONS:
+                return False
+        elif r.get("conclusion") is not None:
+            return False
+    return True
+
+
 def _red(w: WatchedWorkflow, runs: Sequence[Mapping[str, Any]], now: datetime) -> list[str]:
     """Why one workflow is red, naming each run; empty when it is green.
 
-    A disabled workflow is never red: it is switched off, not failing.
+    A disabled workflow is never red: it is switched off, not failing. The
+    runs must be readable (``_readable_runs``); ``check_workflows`` reports an
+    unreadable listing as an error before it gets here.
     """
     if not w.enabled:
         return []
     why = []
-    newest_first = sorted(runs, key=lambda r: r["created_at"], reverse=True)
+    newest_first = _newest_first(runs)
     done = [r for r in newest_first if r.get("status") == "completed"]
     if done and done[0].get("conclusion") not in GREEN:
         latest = done[0]
@@ -836,6 +917,11 @@ def check_workflows(runs: Mapping[str, Sequence[Mapping[str, Any]] | str],
     of any kind, finished or not, started more than ``max_age_hours`` ago.
     Each finding names the run and links to it.
 
+    A run listing that is not readable (MODEL-576: a run with no ``status``, a
+    completed run with no ``conclusion``; MODEL-594: a run dated in the
+    future, or one with no ``run_number`` or ``id`` to order it by) is an
+    error, never a pass.
+
     A repository in ``private`` is reported only as counts: how many of its
     scheduled workflows are red and how many could not be read. The names,
     runs and reasons go to that repository's own workflow-health issue
@@ -861,11 +947,13 @@ def check_workflows(runs: Mapping[str, Sequence[Mapping[str, Any]] | str],
     for w in watched:
         total[w.repo] += 1
         got = runs.get(w.key)
-        if got is None or isinstance(got, str):
+        if got is None or isinstance(got, str) or not _readable_runs(got, now):
             if w.repo in private:
                 unread[w.repo] += 1
-            else:
+            elif got is None or isinstance(got, str):
                 out.append(f"{w.key}: {got or 'runs not fetched'}")
+            else:
+                out.append(f"{w.key}: {UNREADABLE}")
             continue
         measured += 1
         why = _red(w, got, now)
@@ -932,6 +1020,134 @@ def check_refresh_prs(prs: Mapping[str, Sequence[Mapping[str, Any]] | str],
                                         f"{days:.0f} days without merging, limit "
                                         f"{max_open_days:g}: {latest['html_url']}"))
     return Check(measured, tuple(findings), tuple(errors))
+
+
+# ── checks over the production determinations bundle ───────────────────────
+
+
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+HEALTH_USER_AGENT = "modelspec-coverage-slo"
+MAX_HEALTH_BYTES = 65536
+
+
+def _bounded(value: Any, *, limit: int = 40) -> Any:
+    """Keep structured finding values short and bounded."""
+    if isinstance(value, (bool, int, type(None))):
+        return value
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + "..."
+    return type(value).__name__
+
+
+def fetch_determinations_health(
+    health_url: str, *, timeout: float = 10.0,
+) -> dict[str, Any] | str:
+    """Read the public ``determinations`` block from ``/v1/health`` (MODEL-676).
+
+    Returns the parsed ``determinations`` mapping on HTTP 200 valid JSON, or a
+    concise bounded error string when the request fails, times out, returns
+    non-200, or lacks a JSON object ``determinations`` field. Raw response
+    bodies are never returned.
+    """
+    if not isinstance(health_url, str) or not health_url.startswith(("https://", "http://")):
+        return "unsupported health URL scheme"
+    request = urllib.request.Request(
+        health_url,
+        headers={"User-Agent": HEALTH_USER_AGENT, "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = getattr(response, "status", 200)
+            if status != 200:
+                return f"HTTP {status}"
+            raw = response.read(MAX_HEALTH_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        return f"HTTP {exc.code}"
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, TimeoutError):
+            return "request timed out"
+        if isinstance(reason, BaseException):
+            return f"request failed ({type(reason).__name__})"
+        return "request failed (URLError)"
+    except TimeoutError:
+        return "request timed out"
+    except (OSError, http.client.HTTPException) as exc:
+        return f"request failed ({type(exc).__name__})"
+    if len(raw) > MAX_HEALTH_BYTES:
+        return "health response exceeded size limit"
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return "invalid JSON in health response"
+    if not isinstance(payload, Mapping):
+        return "health response is not a JSON object"
+    determinations = payload.get("determinations")
+    if not isinstance(determinations, Mapping):
+        return "health response missing determinations object"
+    return dict(determinations)
+
+
+def check_determinations_freshness(
+    health: Mapping[str, Any] | str | None, today: date, max_age_days: int,
+) -> Check:
+    """Production policy determinations bundle is loaded and within ``max_age_days`` (MODEL-676)."""
+    if health is None:
+        return Check(errors=("determinations health was not fetched",))
+    if isinstance(health, str):
+        return Check(
+            errors=(f"determinations health could not be read: {health or 'not fetched'}",),
+        )
+    if not isinstance(health, Mapping):
+        return Check(errors=("determinations health payload is not a mapping",))
+
+    bound = health.get("bound")
+    loaded = health.get("loaded")
+    state = health.get("state")
+    if bound is not True or loaded is not True or state != "loaded":
+        return Check(
+            measured=1,
+            findings=(Finding(
+                "determinations",
+                f"determinations bundle is not loaded (state={_bounded(state)!r}, "
+                f"bound={_bounded(bound)!r}, loaded={_bounded(loaded)!r})",
+            ),),
+        )
+
+    raw_date = health.get("generated_on")
+    if not isinstance(raw_date, str) or not ISO_DATE.fullmatch(raw_date):
+        return Check(
+            measured=1,
+            findings=(Finding("determinations", "missing or invalid generated_on"),),
+        )
+    try:
+        generated_date = date.fromisoformat(raw_date)
+    except ValueError:
+        return Check(
+            measured=1,
+            findings=(Finding("determinations", "missing or invalid generated_on"),),
+        )
+
+    age_days = (today - generated_date).days
+    if age_days < -1:
+        return Check(
+            measured=1,
+            findings=(Finding(
+                "determinations",
+                f"generated_on {generated_date.isoformat()} is in the future "
+                f"({-age_days} days ahead of {today.isoformat()})",
+            ),),
+        )
+    if age_days > max_age_days:
+        return Check(
+            measured=1,
+            findings=(Finding(
+                "determinations",
+                f"generated_on {generated_date.isoformat()} is {age_days} days old "
+                f"(limit: {max_age_days} days)",
+            ),),
+        )
+    return Check(measured=1)
 
 
 # ── reading the inputs ─────────────────────────────────────────────────────
@@ -1041,6 +1257,7 @@ class Inputs:
     private_results: Mapping[str, str] = field(default_factory=dict)
     extra_findings: Mapping[str, Sequence[Finding]] = field(default_factory=dict)
     release_history: ReleaseHistory | None = None
+    determinations_health: Mapping[str, Any] | str | None = None
 
 
 def authored_facts(snapshot_inputs: Any) -> dict[str, list[str]]:
@@ -1075,7 +1292,8 @@ def read_workflow_health(root: Path, config: Config, *, gh: Gh = gh_cli,
 
 def read_repo(root: Path, as_of: date, *, gh: Gh = gh_cli,
               models_dev: tuple[dict | None, str | None] | None = None,
-              workflow_dirs: Mapping[str, Path] | None = None) -> Inputs:
+              workflow_dirs: Mapping[str, Path] | None = None,
+              determinations_health: Mapping[str, Any] | str | None = None) -> Inputs:
     """Build the premier audit from the checkout and read the network inputs."""
     from decision.excluded import excluded_sources
     from decision.snapshot import audit_build, collect_repo, default_registry, load_premier
@@ -1092,6 +1310,13 @@ def read_repo(root: Path, as_of: date, *, gh: Gh = gh_cli,
     direct = replace(config, workflow_repos=tuple(r for r in config.workflow_repos
                                                   if r.repo not in results))
     watched, watch_errors, runs = read_workflow_health(root, direct, gh=gh, dirs=workflow_dirs)
+    det_health = (
+        determinations_health
+        if determinations_health is not None
+        else fetch_determinations_health(
+            str(config.target("determinations-freshness").params["health_url"])
+        )
+    )
     return Inputs(
         audit=audit,
         premier=yaml.safe_load(premier_path.read_text(encoding="utf-8")),
@@ -1103,6 +1328,7 @@ def read_repo(root: Path, as_of: date, *, gh: Gh = gh_cli,
         watched=watched,
         watch_errors=watch_errors,
         private_results=results,
+        determinations_health=det_health,
     )
 
 
@@ -1161,6 +1387,9 @@ def measure(inputs: Inputs, config: Config, *, as_of: date, now: datetime,
         "refresh-pr-merged": check_refresh_prs(
             inputs.refresh_prs, t("refresh-pr-merged").params["branches"], now,
             float(t("refresh-pr-merged").params["max_open_days"])),
+        "determinations-freshness": check_determinations_freshness(
+            inputs.determinations_health, as_of,
+            int(t("determinations-freshness").params["max_age_days"])),
     }
     releases = release_report(
         inputs.release_history or ReleaseHistory(errors=("release history was not supplied",)),

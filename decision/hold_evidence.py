@@ -43,6 +43,8 @@ LEGACY_PREFIXES: Mapping[str, tuple[int, str]] = {
 }
 
 HOLD_KINDS = ("split", "silent")
+#: The hold a template @2 line shows, by its ``outcome``; its ``kind`` must name the same hold.
+_V2_HOLDS = {"conflict": "split", "silence": "silent"}
 REFUSALS_FILE = "verification/cited-refusals.jsonl"
 REFUSAL_RULE = "gate-refusal@1"
 REFUSAL_FIELDS = ("at", "epoch", "fact_id", "facet", "fetched", "kind", "reason", "rule",
@@ -97,14 +99,31 @@ def hold_kind(log: Any, raw: str, *, legacy: Collection[str] = ()) -> str | None
     ``AttemptLog``) shows that hold, else ``None``. A tagged line shows what its tag says. An
     untagged line shows it only when it is a line of the log's legacy prefix (``legacy``, from
     ``read_legacy``), by its own fields: a complete harness attempt whose readers disagreed, or
-    agreed the page states nothing."""
+    agreed the page states nothing.
+
+    A template @2 line (``decision.proof.is_v2``) shows a hold only when it counts toward a
+    conflict (``decision.proof._counted``: complete, with an outcome, written by the harness, by
+    two readers of two distinct known families) and no stale line of its subject, facet and epoch
+    names it (``decision.proof.stale_lines``): ``split`` for a conflict tagged ``split``,
+    ``silent`` for an agreed silence tagged ``silent``. A found-by-one or not-found line shows
+    none."""
     from decision.owner_ruling import loads
+    from decision.proof import _counted, is_v2, stale_lines
+    from decision.quarantine_clearing import line_hash
 
     if raw not in log.lines:
         return None
     entry = loads(raw)
     if not isinstance(entry, Mapping):
         return None
+    if is_v2(entry):
+        shown = _V2_HOLDS.get(entry.get("outcome"))
+        if shown is None or entry.get("kind") != shown or not _counted(entry):
+            return None
+        key = (entry.get("subject"), entry.get("facet"), entry.get("epoch"))
+        keyed = [e for e in log.entries
+                 if (e.get("subject"), e.get("facet"), e.get("epoch")) == key]
+        return None if line_hash(raw) in stale_lines(keyed) else shown
     if "kind" in entry:
         return entry["kind"] if entry["kind"] in HOLD_KINDS else None
     if raw not in set(legacy):

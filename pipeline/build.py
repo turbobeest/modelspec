@@ -462,36 +462,18 @@ def write_decision_vocabulary(
     ed25519_signer: object = _FROM_ENV,
 ) -> Path:
     """Write ``vocabulary.json`` beside the snapshot it describes (MODEL-153)."""
-    import json
+    from decision import vocabulary_writer
 
-    from decision import snapshot as decision_snapshot
-    from decision.vocabulary import build_vocabulary
-    from pipeline.load import load_benchmarks, load_models
-
-    loaded = decision_snapshot.load_snapshot(snapshot_path, key=key, include_archive=True)
-    pages = {b.benchmark_id: b.front for b in load_benchmarks(root)}
-    cards = {m.model_id: m.front for m in load_models(root)}
-    target = snapshot_path.parent / "vocabulary.json"
-    vocabulary = build_vocabulary(
-        loaded,
-        pages=pages,
-        cards=cards,
-        enforce_frontier_coverage=True,
+    return vocabulary_writer.write_decision_vocabulary(
+        root,
+        snapshot_path,
+        key=key,
+        ed25519_signer=(
+            vocabulary_writer._FROM_ENV
+            if ed25519_signer is _FROM_ENV
+            else ed25519_signer
+        ),
     )
-    signer = (decision_snapshot.env_ed25519_signer()
-              if ed25519_signer is _FROM_ENV else ed25519_signer)
-    if signer is not None:
-        vocabulary = decision_snapshot.sign_vocabulary(vocabulary, signer)
-    target.write_text(
-        json.dumps(
-            vocabulary,
-            indent=2,
-            ensure_ascii=False,
-            allow_nan=False,
-        ) + "\n",
-        encoding="utf-8",
-    )
-    return target
 
 
 def write_decision_snapshot_if_ready(
@@ -586,11 +568,35 @@ def use_case_image_date(public_root: Path) -> date:
     return date.fromisoformat(str(json.loads(source.read_text(encoding="utf-8"))["as_of"]))
 
 
+def evidence_as_of(snapshot, image_as_of: date) -> date:
+    """The newest evidence date in the image, never earlier than the image's own date.
+
+    MODEL-631: the frozen image is labelled with its eligibility date, but it can hold
+    evidence dated a few days later. A worked example must not be dated before the
+    evidence it cites, so its "as of" is the later of the two. The snapshot itself is
+    still built on the image date, so snapshot and decision IDs do not change.
+    """
+    newest = max((row.date for _, row in snapshot.corpus_evidence() if row.date), default=None)
+    return max(image_as_of, newest) if newest else image_as_of
+
+
+def _worked_example_label(as_of: date, evidence: date | None) -> str:
+    if evidence is None or evidence <= as_of:
+        return f'<p>Worked example as of {as_of.isoformat()}, from the public data image.</p>'
+    return (f'<p>Worked example as of {evidence.isoformat()}, the newest evidence date in the '
+            f'public data image dated {as_of.isoformat()}.</p>')
+
+
 @contextmanager
-def public_use_case_image(public_root: Path):
-    """Keep template decisions and comparisons on the same public registry and image."""
+def public_use_case_image(public_root: Path, withdrawn_on: date | None = None):
+    """Keep template decisions and comparisons on the same public registry and image.
+
+    ``withdrawn_on`` is the build day for provider lifecycle notices (MODEL-629); the site build
+    passes its own, and a standalone caller gets today's UTC date.
+    """
     from decision.contract import parse_spec
     from decision.engine import decide
+    from decision import lifecycle_notices
     from decision.snapshot import build_from_repo, load_built_snapshot
     from decision.templates import load_catalogue as template_catalogue
 
@@ -601,7 +607,9 @@ def public_use_case_image(public_root: Path):
         registry = decision_registry.load(public_root / "registry", repo_root=public_root)
         catalogue = template_catalogue(public_root / "registry/templates.yaml", registry=registry)
         snapshot = load_built_snapshot(
-            build_from_repo(public_root, premier=None, as_of=as_of, registry=registry, gate=False),
+            build_from_repo(public_root, premier=None, as_of=as_of, registry=registry, gate=False,
+                            prepare=lifecycle_notices.public_filter(
+                                public_root, withdrawn_on or lifecycle_notices.today())),
             include_archive=True, source="public use-case build",
         )
         decisions = [
@@ -667,7 +675,7 @@ def _use_case_spec(value: object) -> str:
 def _use_case_shell(title: str, description: str, path: str, body: str,
                     as_of: date, *, indexable: bool, article: bool,
                     collection: str = "use-cases", extra_nodes: list[dict] | None = None,
-                    worked_example: bool = True) -> str:
+                    worked_example: bool = True, evidence_as_of: date | None = None) -> str:
     from pipeline import entity, landing_chrome, structured_data
 
     nodes = structured_data.use_case_graph(
@@ -675,8 +683,7 @@ def _use_case_shell(title: str, description: str, path: str, body: str,
     )
     nodes.extend(extra_nodes or [])
     robots = "index, follow" if indexable else "noindex, follow"
-    image_label = (f'<p>Worked example as of {as_of.isoformat()}, from the public data image.</p>'
-                   if worked_example else "")
+    image_label = _worked_example_label(as_of, evidence_as_of) if worked_example else ""
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -720,7 +727,8 @@ def _use_case_template_intro(template: dict) -> str:
 
 
 def use_case_page(template: dict, decision: dict, as_of: date, *,
-                  exclusions: list[dict] | None = None) -> str:
+                  exclusions: list[dict] | None = None,
+                  evidence_as_of: date | None = None) -> str:
     """Render a dated engine response with registry copy and no page-specific claims."""
     body = (_use_case_template_intro(template)
             + f'<h2>Worked answer</h2><p>Decision status: {r.esc(decision["status"])}.</p>')
@@ -821,11 +829,13 @@ def use_case_page(template: dict, decision: dict, as_of: date, *,
              f'<p><a class="button primary" href="/decide/details/?template={r.esc(template["id"])}">'
              'Apply this template on Decide</a></p>')
     return _use_case_shell(template["name"], template["purpose"], _use_case_path(template),
-                           body, as_of, indexable=_use_case_indexable(decision), article=True)
+                           body, as_of, indexable=_use_case_indexable(decision), article=True,
+                           evidence_as_of=evidence_as_of)
 
 
 def write_use_case_pages(tree: Path, public_root: Path, *, examples=None,
-                         exclusions: dict[str, list[dict]] | None = None) -> dict:
+                         exclusions: dict[str, list[dict]] | None = None,
+                         evidence_as_of: date | None = None) -> dict:
     """Write every template; only examples with an answer enter the sitemap."""
     catalogue, decisions, as_of = examples if examples is not None else use_case_decisions(public_root)
     paths = ["/use-cases/"]
@@ -843,7 +853,8 @@ def write_use_case_pages(tree: Path, public_root: Path, *, examples=None,
                 page = tree / path.lstrip("/") / "index.html"
                 page.parent.mkdir(parents=True, exist_ok=True)
                 page.write_text(use_case_page(template, decision, as_of,
-                                               exclusions=(exclusions or {}).get(template["id"])),
+                                               exclusions=(exclusions or {}).get(template["id"]),
+                                               evidence_as_of=evidence_as_of),
                                 encoding="utf-8")
                 indexable = _use_case_indexable(decision)
                 if indexable:
@@ -858,6 +869,7 @@ def write_use_case_pages(tree: Path, public_root: Path, *, examples=None,
     index.write_text(_use_case_shell(
         "Use-case examples", "Dated worked examples from the public Decide templates.",
         "/use-cases/", "".join(groups), as_of, indexable=True, article=False,
+        evidence_as_of=evidence_as_of,
     ), encoding="utf-8")
     return {"sitemap_paths": paths, "sitemap_dates": {path: as_of.isoformat() for path in paths}}
 
@@ -915,6 +927,21 @@ def build_day(build: exporter.Build) -> date:
     return exporter.build_day(build)
 
 
+def _ship_social_cards(
+    ms: Path, public_root: Path, today: date, landing_data: Any,
+) -> tuple:
+    from pipeline import social_cards
+
+    template_previews = social_cards.build_template_previews(
+        public_root, use_case_image_date(public_root), withdrawn_on=today,
+    )
+    social_cards.write_template_previews(ms, template_previews)
+    if social_cards.render_enabled():
+        social_cards.render(ms, landing_data)
+        social_cards.render_template_cards(ms, template_previews)
+    return template_previews
+
+
 def build_site(args: argparse.Namespace, root: Path) -> int:
     out = Path(args.out).resolve()
     if out.exists():
@@ -931,6 +958,10 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
         print(f"error: eligibility report is dated {catalogue.as_of}, which is in the future; "
               "refusing to publish", file=sys.stderr)
         return 2
+    # Every dated data claim (prices, coverage, the decision snapshot shown on the
+    # site) carries the data image's date, never the build day (MODEL-615). The
+    # build time stays a separate, labelled provenance stamp (``build.built_at``).
+    data_as_of = use_case_image_date(root)
 
     ms = out / "modelspec"
     bg = out / "benchgraph"
@@ -961,7 +992,7 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
         )
 
     from pipeline import coverage as coverage_export
-    coverage_payload = coverage_export.write_export(ms / "api", root=root, models=models, as_of=today)
+    coverage_payload = coverage_export.write_export(ms / "api", root=root, models=models, as_of=data_as_of)
 
     # The graph is derived through the same code path as the FalkorDB ingest, so
     # relations, competition, hardware fit and ranking read what the cards say.
@@ -1042,14 +1073,6 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
                          evidence_coverage=coverage),
         )
         ms_paths.append(f"/m/{model.model_id}/")
-    wizard = root / "web3d/downselect.v2.html"
-    if wizard.is_file():
-        _inject(wizard, ms / "downselect/index.html",
-                "<!-- catalogue-freshness -->", freshness)
-        page = ms / "downselect/index.html"
-        page.write_text(with_site_nav(page.read_text(encoding="utf-8"), r.site_nav(r.MS_NAV),
-                                      "web3d/downselect.v2.html"), encoding="utf-8")
-        ms_paths.append("/downselect/")
 
     (ms / "models").mkdir(exist_ok=True)
     (ms / "models/index.html").write_text(r.models_index(models, build), encoding="utf-8")
@@ -1117,19 +1140,21 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
     # separately built decide app at /decide/ after holding derives from here.
     from pipeline import landing as landing_page
     from dataclasses import replace
-    landing_data = replace(landing_page.build_data(str(root), today), coverage=coverage_payload)
+    landing_data = replace(landing_page.build_data(str(root), data_as_of, withdrawn_on=today),
+                           coverage=coverage_payload, built_at=build.built_at)
     landing_page.write(ms, landing_data, variant="live")
     from pipeline import method
     method_counts = method.write(ms, root, landing_data)
     ms_paths.extend(method_counts["sitemap_paths"])
     from pipeline import comparison_pages, guides
     public_root = Path(args.root).resolve()
-    with public_use_case_image(public_root) as (templates, decisions, as_of, snapshot, registry):
+    with public_use_case_image(public_root, today) as (templates, decisions, as_of, snapshot, registry):
         guide_template = next(t for t in templates["templates"] if t["id"] == guides.TEMPLATE)
         guide_exclusions = use_case_exclusions(guide_template, snapshot, registry)
         use_case_counts = write_use_case_pages(
             ms, public_root, examples=(templates, decisions, as_of),
             exclusions={guides.TEMPLATE: guide_exclusions},
+            evidence_as_of=evidence_as_of(snapshot, as_of),
         )
         comparison_counts = comparison_pages.write_examples(
             ms, templates, decisions, as_of, snapshot, registry, public_root=public_root,
@@ -1149,12 +1174,7 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
     ms_paths.extend(orchestrators.write(ms)["sitemap_paths"])
     from pipeline import about
     ms_paths.extend(about.write(ms, root)["sitemap_paths"])
-    from pipeline import social_cards
-    template_previews = social_cards.build_template_previews(Path(args.root).resolve(), today)
-    social_cards.write_template_previews(ms, template_previews)
-    if social_cards.render_enabled():
-        social_cards.render(ms, landing_data)
-        social_cards.render_template_cards(ms, template_previews)
+    _ship_social_cards(ms, Path(args.root).resolve(), today, landing_data)
     from pipeline.live import decide_capsule, details_capsule
     for path, capsule in (("/decide/", decide_capsule()), ("/decide/details/", details_capsule())):
         page = ms / path.lstrip("/") / "index.html"
@@ -1245,6 +1265,27 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
     }
     print(json.dumps(summary, indent=1))
     return 0
+
+
+import types as _types  # noqa: E402
+
+
+class _BuildFacade(_types.ModuleType):
+    def __setattr__(self, name: str, value) -> None:
+        super().__setattr__(name, value)
+        if name == "write_decision_vocabulary":
+            from decision import vocabulary_writer
+            setattr(vocabulary_writer, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        super().__delattr__(name)
+        if name == "write_decision_vocabulary":
+            from decision import vocabulary_writer
+            if hasattr(vocabulary_writer, name):
+                delattr(vocabulary_writer, name)
+
+
+sys.modules[__name__].__class__ = _BuildFacade
 
 
 if __name__ == "__main__":

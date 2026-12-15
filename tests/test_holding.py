@@ -13,16 +13,18 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from cli.modelspec import snapshot  # noqa: E402
+from ops_cli import snapshot  # noqa: E402
 from pipeline import brand  # noqa: E402
 from pipeline import build as builder  # noqa: E402
 from pipeline import holding  # noqa: E402
@@ -40,10 +42,9 @@ _TAG = re.compile(r"<[^>]+>")
 
 
 @pytest.fixture(scope="module")
-def trees(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+def trees(built_public_site: Path, tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     out = tmp_path_factory.mktemp("sites")
-    assert builder.main(["--out", str(out / "dist"), "--root", str(ROOT)]) == 0
-    assert holding.main(["build", "--src", str(out / "dist"),
+    assert holding.main(["build", "--src", str(built_public_site),
                          "--out", str(out / "dist-holding")]) == 0
     # The decide app is a Vite build CI makes in web/; a stand-in is enough here.
     web = out / "web"
@@ -59,9 +60,9 @@ def trees(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     (web / "assets" / "decide-x.js").write_text("", encoding="utf-8")
     (web / "assets" / "decision-x.js").write_text("", encoding="utf-8")
     (web / "assets" / "main-x.js").write_text("", encoding="utf-8")
-    assert live.main(["build", "--src", str(out / "dist"), "--web", str(web),
+    assert live.main(["build", "--src", str(built_public_site), "--web", str(web),
                       "--out", str(out / "dist-live")]) == 0
-    return {"real": out / "dist", "holding": out / "dist-holding", "live": out / "dist-live"}
+    return {"real": built_public_site, "holding": out / "dist-holding", "live": out / "dist-live"}
 
 
 def _files(tree: Path) -> dict[str, bytes]:
@@ -145,6 +146,27 @@ def test_the_mode_command_reads_site_mode(env, expected, monkeypatch, capsys):
     assert capsys.readouterr().out == expected + "\n"
 
 
+def _assert_mode_check(script: str) -> None:
+    for mode, ok in [("live", True), ("holding", True), ("", False), ("LIVE", False),
+                     ("Holding", False), ("live ", False), ("dist", False), ("live\nholding", False)]:
+        result = subprocess.run(["bash", "-e", "-c", script + "\necho REACHED"],
+                                env={"PATH": "/usr/bin:/bin", "BUILD_MODE": mode},
+                                capture_output=True, text=True)
+        assert (result.returncode == 0 and "REACHED" in result.stdout) is ok, (mode, result.stdout)
+
+
+def test_the_smoke_steps_check_the_mode_before_reading_it():
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["smoke"]["steps"]
+    readers = [step for step in steps if "BUILD_MODE" in json.dumps(step)]
+    assert len(readers) == 2
+    for step in readers:
+        assert step["env"]["BUILD_MODE"] == "${{ needs.build.outputs.mode }}"
+        assert "shell" not in step
+        first = step["run"].splitlines()[0]
+        assert first.startswith('case "$BUILD_MODE" in'), step["name"]
+        _assert_mode_check(first)
+
+
 def test_the_workflow_sends_the_holding_trees_to_production_unless_live():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "\nenv:\n  SITE_MODE: ${{ vars.SITE_MODE }}\n" in text
@@ -153,13 +175,35 @@ def test_the_workflow_sends_the_holding_trees_to_production_unless_live():
     assert ('if [ "$mode" = "live" ]; then production=dist; '
             'else production=dist-holding; fi') in text
     deploys = re.findall(r"command: pages deploy (.+?) --project-name=(\w+) --branch=(\w+)", text)
-    production = "${{ needs.build.outputs.production || 'dist-holding' }}"
     assert sorted(deploys) == sorted([
-        (f"{production}/modelspec", "modelspec", "main"),
-        (f"{production}/benchgraph", "benchgraph", "main"),
+        ("dist/modelspec", "modelspec", "main"),
+        ("dist-holding/modelspec", "modelspec", "main"),
+        ("dist/benchgraph", "benchgraph", "main"),
+        ("dist-holding/benchgraph", "benchgraph", "main"),
         ("dist-internal/modelspec", "modelspec", "internal"),
         ("dist/benchgraph", "benchgraph", "internal"),
     ])
+    # Production gets dist only when the build's mode is exactly live, and a
+    # mode other than live or holding stops the job first (MODEL-592).
+    steps = yaml.safe_load(text)["jobs"]["deploy"]["steps"]
+    [check] = [i for i, step in enumerate(steps) if step.get("name") == "Check the build's site mode"]
+    assert steps[check]["if"] == "steps.creds.outputs.ready == 'true'"
+    assert steps[check]["env"] == {"BUILD_MODE": "${{ needs.build.outputs.mode }}"}
+    assert set(steps[check]) == {"name", "if", "env", "run"}
+    assert all("pages deploy" not in json.dumps(step) for step in steps[:check])
+    # Steps before it read the mode only as `if` gates, never as a value.
+    for step in steps[:check]:
+        assert "needs.build" not in json.dumps({k: v for k, v in step.items() if k != "if"})
+    job = yaml.safe_load(text)["jobs"]["deploy"]
+    assert "defaults" not in job and "shell" not in steps[check]
+    _assert_mode_check(steps[check]["run"])
+    ready = "steps.creds.outputs.ready == 'true'"
+    for step in steps:
+        command = step.get("with", {}).get("command", "")
+        if "--branch=main" in command:
+            tree = command.split()[2].split("/")[0]
+            gate = "== 'live'" if tree == "dist" else "!= 'live'"
+            assert step["if"] == f"{ready} && needs.build.outputs.mode {gate}", step["name"]
 
 
 # ── the holding trees ────────────────────────────────────────────────────────
@@ -308,9 +352,10 @@ def test_full_build_still_contains_every_source_page_before_composition(trees):
     assert len(list((ms / "m").glob("*/*/index.html"))) == len(load_models(ROOT))
     for rel in ("sitemap.xml", "llms.txt", "index.md", "_worker.js",
                 ".well-known/mcp.json", "openapi.yaml", "auth.md", "pricing/index.html",
-                "downselect/index.html", "models/index.html",
+                "models/index.html",
                 "decide/index.html", "landing-assets/landing.css", "landing-assets/landing.js"):
         assert (ms / rel).is_file(), rel
+    assert not (ms / "downselect").exists()
     files = sorted(path.relative_to(bg).as_posix() for path in bg.rglob("*") if path.is_file())
     assert files == ["_redirects"]
     assert (bg / "_redirects").read_text(encoding="utf-8") == builder.BENCHGRAPH_REDIRECTS
@@ -652,3 +697,13 @@ def test_legacy_v1_urls_redirect_to_decide_and_the_api_is_untouched(trees):
         assert f"{source}  /decide/  301\n" in rules, source
     assert "/landing/  /  301\n" in rules
     assert "/api" not in rules
+
+
+def test_built_public_site_is_read_only_on_disk(built_public_site: Path) -> None:
+    """MODEL-691: the shared session fixture strips write bits so mutations fail immediately."""
+    with pytest.raises(PermissionError):
+        (built_public_site / "modelspec" / "index.html").write_text("tamper", encoding="utf-8")
+    with pytest.raises(PermissionError):
+        (built_public_site / "modelspec" / "unexpected-file.txt").write_text(
+            "tamper", encoding="utf-8",
+        )

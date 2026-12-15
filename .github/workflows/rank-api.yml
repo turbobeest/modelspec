@@ -14,12 +14,24 @@ name: Rank API
 # isolated staging environment to workers.dev. PR runs reach neither job nor
 # their secrets.
 # This is not a required check; `Run pytest` and `Build both sites` are.
+#
+# MODEL-690: a merge to modelspec-data main sends `repository_dispatch`
+# `data-merged` (.github/private-writers/notify-engine-deploy.yml), so the
+# Worker redeploys with the fresh private data within minutes instead of at the
+# next six-hour cron. The event runs on the default branch, joins the same
+# concurrency group as push and schedule (a burst of merges coalesces into one
+# running and one pending deploy, never a cancelled one), and deploys only when
+# DATA_SPLIT_ENABLED is true, exactly like the cron. The cron stays as the
+# safety net. Nothing reads `github.event.client_payload`: the sender is
+# trusted to say "data changed" and nothing else.
 
 on:
   pull_request: {}
   push:
     branches: [main]
   workflow_dispatch: {}
+  repository_dispatch:
+    types: [data-merged]
   schedule:
     - cron: "17 */6 * * *"
 
@@ -108,7 +120,7 @@ jobs:
           fi
           NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs "$RUNNER_TEMP/memory-bundle" --successor --limit-mib 115 "${successor_baseline[@]}" --output "$RUNNER_TEMP/memory-pr-successor.json"
   bundle:
-    if: github.event_name != 'schedule' || vars.DATA_SPLIT_ENABLED == 'true'
+    if: (github.event_name != 'schedule' && github.event_name != 'repository_dispatch') || vars.DATA_SPLIT_ENABLED == 'true'
     name: Rank Worker bundle
     runs-on: ubuntu-latest
     steps:
@@ -225,6 +237,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   deploy-staging:
+    # privileged: deploys the staging Worker (MODEL-584, tests/test_runner_routing.py)
     name: Deploy the staging rank Worker
     needs: bundle
     if: github.event_name == 'workflow_dispatch' && (vars.DATA_SPLIT_ENABLED != 'true' || github.ref == 'refs/heads/main')
@@ -242,7 +255,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Require the private checkout credential
-        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'repository_dispatch')
         env:
           DATA_TOKEN: ${{ secrets.MODELSPEC_DATA_TOKEN }}
         run: test -n "$DATA_TOKEN"
@@ -252,7 +265,7 @@ jobs:
       # the output. No shared composite action exists; the deploy job repeats this.
       # A non-zero fetch fails the step (set -euo pipefail), before any deploy.
       - name: Read the private data
-        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'repository_dispatch')
         env:
           DATA_TOKEN: ${{ secrets.MODELSPEC_DATA_TOKEN }}
           GIT_TERMINAL_PROMPT: "0"
@@ -288,7 +301,7 @@ jobs:
           args=()
           if [ -d modelspec-data ]; then
             python -m pip install "pydantic==2.13.5" "PyYAML==6.0.3" "httpx==0.28.1" "cryptography>=43,<46"
-            args+=(--data-dir modelspec-data --private-data)
+            args+=(--data-dir modelspec-data --private-data --catalogue-out "$RUNNER_TEMP/r2-catalogue" --catalogue-version "$GITHUB_SHA" --skip-bundled-data)
           fi
           python api/worker/vendor.py "${args[@]}"
 
@@ -298,27 +311,34 @@ jobs:
           MODELSPEC_SNAPSHOT_KEY: ${{ secrets.MODELSPEC_SNAPSHOT_KEY }}
         run: |
           npm install --prefix "$RUNNER_TEMP/memory" --no-save pyodide@0.28.3
-          python - api/worker/src "$RUNNER_TEMP/private-period-mode" <<'PY'
-          import runpy
+          python - "$RUNNER_TEMP/r2-catalogue/catalogue/$GITHUB_SHA/manifest.json" "$RUNNER_TEMP/private-period-mode" <<'PY'
+          import json
           import sys
           from pathlib import Path
 
-          blobs = runpy.run_path(str(Path(sys.argv[1]) / "bundled_data.py"))["BLOBS"]
-          snapshot = "/api/decision/snapshot-successor.json.gz" in blobs
-          vocabulary = "/api/decision/vocabulary-successor.json" in blobs
+          with Path(sys.argv[1]).open(encoding="utf-8") as handle:
+              manifest = json.load(handle)
+          paths = {entry["path"] for entry in manifest["files"]}
+          snapshot = "/api/decision/snapshot-successor.json.gz" in paths
+          vocabulary = "/api/decision/vocabulary-successor.json" in paths
           if snapshot != vocabulary:
               raise SystemExit("Incomplete private successor pair")
           Path(sys.argv[2]).write_text("both\n" if snapshot else "current\n")
           PY
-          NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src
+          NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src --r2-dir "$RUNNER_TEMP/r2-catalogue"
           if [ "$(cat "$RUNNER_TEMP/private-period-mode")" = both ]; then
-            NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src --successor
+            NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src --r2-dir "$RUNNER_TEMP/r2-catalogue" --successor
           fi
 
       - name: Resolve the Worker's Python dependencies
         run: |
           uv sync --project api/worker --frozen
           npm install --prefix api/worker --no-save "wrangler@${WRANGLER_VERSION}"
+
+      - name: Upload versioned R2 catalogue to staging
+        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main'
+        working-directory: api/worker
+        run: PATH="$PWD/node_modules/.bin:$PATH" python3 "$GITHUB_WORKSPACE/scripts/upload_catalogue.py" --catalogue-dir "$RUNNER_TEMP/r2-catalogue" --bucket modelspec-catalogue-staging --version "$GITHUB_SHA" --remote
 
       - name: Deploy staging
         working-directory: api/worker
@@ -335,9 +355,10 @@ jobs:
           fi
 
   deploy:
+    # privileged: deploys the production Worker (MODEL-584, tests/test_runner_routing.py)
     name: Deploy the rank Worker
     needs: bundle
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || vars.DATA_SPLIT_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || vars.DATA_SPLIT_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'repository_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     permissions:
@@ -346,8 +367,9 @@ jobs:
       group: rank-api-deploy
       cancel-in-progress: false
     env:
-      # Scoped to Workers Scripts:Edit, Workers KV Storage:Edit and Workers
-      # Routes:Edit on the modelspec.dev zone. No DNS, no R2, no Containers.
+      # Scoped to Workers Scripts:Edit, Workers KV Storage:Edit, Workers R2
+      # Storage:Edit (MODEL-680 catalogue upload) and Workers Routes:Edit on
+      # the modelspec.dev zone. No DNS, no Containers.
       # CLOUDFLARE_API_TOKEN (Pages) is a different credential and is not used here.
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_MODELSPEC_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -356,7 +378,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Require the private checkout credential
-        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'repository_dispatch')
         env:
           DATA_TOKEN: ${{ secrets.MODELSPEC_DATA_TOKEN }}
         run: test -n "$DATA_TOKEN"
@@ -366,7 +388,7 @@ jobs:
       # the output. No shared composite action exists; deploy-staging repeats this.
       # A non-zero fetch fails the step (set -euo pipefail), before any deploy.
       - name: Read the private data
-        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'repository_dispatch')
         env:
           DATA_TOKEN: ${{ secrets.MODELSPEC_DATA_TOKEN }}
           GIT_TERMINAL_PROMPT: "0"
@@ -402,7 +424,7 @@ jobs:
           args=()
           if [ -d modelspec-data ]; then
             python -m pip install "pydantic==2.13.5" "PyYAML==6.0.3" "httpx==0.28.1" "cryptography>=43,<46"
-            args+=(--data-dir modelspec-data --private-data)
+            args+=(--data-dir modelspec-data --private-data --catalogue-out "$RUNNER_TEMP/r2-catalogue" --catalogue-version "$GITHUB_SHA" --skip-bundled-data)
           fi
           python api/worker/vendor.py "${args[@]}"
 
@@ -412,21 +434,23 @@ jobs:
           MODELSPEC_SNAPSHOT_KEY: ${{ secrets.MODELSPEC_SNAPSHOT_KEY }}
         run: |
           npm install --prefix "$RUNNER_TEMP/memory" --no-save pyodide@0.28.3
-          python - api/worker/src "$RUNNER_TEMP/private-period-mode" <<'PY'
-          import runpy
+          python - "$RUNNER_TEMP/r2-catalogue/catalogue/$GITHUB_SHA/manifest.json" "$RUNNER_TEMP/private-period-mode" <<'PY'
+          import json
           import sys
           from pathlib import Path
 
-          blobs = runpy.run_path(str(Path(sys.argv[1]) / "bundled_data.py"))["BLOBS"]
-          snapshot = "/api/decision/snapshot-successor.json.gz" in blobs
-          vocabulary = "/api/decision/vocabulary-successor.json" in blobs
+          with Path(sys.argv[1]).open(encoding="utf-8") as handle:
+              manifest = json.load(handle)
+          paths = {entry["path"] for entry in manifest["files"]}
+          snapshot = "/api/decision/snapshot-successor.json.gz" in paths
+          vocabulary = "/api/decision/vocabulary-successor.json" in paths
           if snapshot != vocabulary:
               raise SystemExit("Incomplete private successor pair")
           Path(sys.argv[2]).write_text("both\n" if snapshot else "current\n")
           PY
-          NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src
+          NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src --r2-dir "$RUNNER_TEMP/r2-catalogue"
           if [ "$(cat "$RUNNER_TEMP/private-period-mode")" = both ]; then
-            NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src --successor
+            NODE_PATH="$RUNNER_TEMP/memory/node_modules" node --expose-gc api/worker/measure_memory.cjs api/worker/src --r2-dir "$RUNNER_TEMP/r2-catalogue" --successor
           fi
 
       - name: Resolve the Worker's Python dependencies
@@ -439,6 +463,11 @@ jobs:
         # imports the decide service, whose contract types need pydantic (the
         # same pin as the bundle job).
         run: python -m pip install "PyYAML==6.0.3" "pydantic==2.13.5"
+
+      - name: Upload versioned R2 catalogue
+        if: vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main'
+        working-directory: api/worker
+        run: PATH="$PWD/node_modules/.bin:$PATH" python3 "$GITHUB_WORKSPACE/scripts/upload_catalogue.py" --catalogue-dir "$RUNNER_TEMP/r2-catalogue" --bucket modelspec-catalogue --version "$GITHUB_SHA" --remote
 
       - name: Deploy
         working-directory: api/worker
@@ -506,11 +535,37 @@ jobs:
           # runs under GitHub's default `bash -e`; `set -uo pipefail` above does
           # not turn that off, so any unguarded non-zero exit — including one
           # inside `x=$(...)` — ends the run on the spot with no annotation.
+          #
+          # MODEL-597: a request that got no HTTP response at all (curl failed
+          # and reported code 000: refused, reset, DNS, TLS or connect timeout)
+          # is tried again, up to `probe_tries` tries with a short backoff, and
+          # each retry is logged. Any HTTP response, right or wrong, is final:
+          # the checks below see it on the first try. The health poll sets
+          # probe_tries=1 because it is already a retry loop with a deadline.
+          # probe_retries_left caps retries for the whole step, so stalls on many
+          # requests cannot add more than a few minutes before a rollback.
+          probe_tries=3
+          probe_retries_left=3
           probe() {
             probe_path="$1"; shift
-            : > body.json
-            status=$(curl -sS -o body.json -w '%{http_code}' --max-time 60 \
-              "https://${host}${probe_path}" "${auth[@]}" "$@") || status=000
+            local try=1 code rc
+            while :; do
+              : > body.json
+              rc=0
+              code=$(curl -sS -o body.json -w '%{http_code}' --max-time 60 \
+                "https://${host}${probe_path}" "${auth[@]}" "$@") || rc=$?
+              if [ "$rc" = 0 ]; then status="$code"; return 0; fi
+              status=000
+              # Retry only curl's no-response exits: DNS (6), connect (7), timeout
+              # (28), TLS (35), empty reply (52), send or receive failure (55, 56).
+              case "$rc" in 6|7|28|35|52|55|56) ;; *) return 0 ;; esac
+              if [ "${code:-000}" != 000 ] || [ "$try" -ge "$probe_tries" ] \
+                || [ "$probe_retries_left" -le 0 ]; then return 0; fi
+              probe_retries_left=$((probe_retries_left - 1))
+              echo "::warning::transport retry ${try}/$((probe_tries - 1)): ${probe_path} got no HTTP response (curl exit ${rc}); trying again in $((try * 3))s"
+              sleep $((try * 3))
+              try=$((try + 1))
+            done
           }
 
           # What the last response actually was, on one line: status, the
@@ -553,6 +608,7 @@ jobs:
           #    not a reason to abort: parsing it as JSON is what failed the
           #    deploy of e0265a5 on a Worker that was already live and correct.
           deadline=$((SECONDS + 300)); commit=""
+          probe_tries=1
           while [ "$SECONDS" -lt "$deadline" ]; do
             probe /v1/health
             commit=$(field service_commit)
@@ -571,6 +627,7 @@ jobs:
             fail "the deployed Worker cannot read the published export (export_loaded=${loaded:-none}). Read last_error in the digest."
           fi
           echo "fresh deployment on ${GITHUB_SHA}, export loaded"
+          probe_tries=3
 
           # 2. The bare root answers honestly. It used to 522, which reads like an
           #    outage; the route now covers the whole host and the Worker 404s
@@ -678,6 +735,7 @@ jobs:
         run: python3 .github/scripts/check_decide_latency.py --host "$RANK_HOST"
 
   deploy-alert:
+    # privileged: issues: write (MODEL-596, tests/test_runner_routing.py)
     # MODEL-487. A deploy that ends red on main leaves production on the
     # previous commit, and nothing else reads this workflow. This job opens or
     # updates ONE public issue labelled alert, and closes it on the next green

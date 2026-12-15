@@ -6,8 +6,14 @@ speed test (``tests/test_decision_filter.py``) loads the 30-model one.
 
 from __future__ import annotations
 
+import shutil
+from collections.abc import Mapping
 from datetime import date
+from pathlib import Path
 
+import yaml
+
+from decision import registry as registry_module
 from decision.model import evidence_verification_value, value_hash
 from decision.snapshot import (
     EvidenceValue,
@@ -64,6 +70,70 @@ def model(mid, *, lifecycle="active", facts=None, context=128000):
     if not any(row["facet"] == "model.weights_openness" for row in records):
         records.append(fact("model", mid, "model.weights_openness", "open_weights"))
     return {"id": mid, "lifecycle": lifecycle, "facts": records}
+
+
+def embedding_model(mid, *rows, model_type="embedding-text", class_state="known"):
+    """A synthetic embedding card: a ``model.class`` fact naming ``vectoriser`` (unless
+    ``class_state`` says otherwise, or is ``None`` for no row), a ``model_type``, and ``rows``."""
+    klass = [] if class_state is None else [fact(
+        "model", mid, "model.class", "vectoriser" if class_state == "known" else None,
+        state=class_state)]
+    card = model(mid, facts=[*model(mid)["facts"], *klass, *rows])
+    return {**card, "model_type": model_type}
+
+
+def registry_with_not_applicable(root: Path, rules: Mapping[str, Mapping[str, str]]):
+    """A copy of the shipped registry, under ``root``, whose table is exactly ``rules`` (facet
+    id to class id to sentence): the shipped ``not_applicable_to`` entries are dropped first,
+    so ``{}`` names no pair. Loaded the way the build loads one."""
+    repo = Path(__file__).resolve().parents[1]
+    copy = root / "registry"
+    shutil.copytree(repo / "registry", copy)
+    path = copy / "facets.yaml"
+    data = yaml.safe_load(path.read_text())
+    for entry in data["facets"]:
+        entry.pop("not_applicable_to", None)
+        if entry["id"] in rules:
+            entry["not_applicable_to"] = dict(rules[entry["id"]])
+    path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
+    return registry_module.load(copy, repo_root=repo)
+
+
+#: The sentence the not-applicable fixtures give a vectoriser (MODEL-639).
+NA_SENTENCE = "this kind of model returns vectors or scores, not generated text"
+#: The facts ``not_applicable_registry`` says cannot exist for a vectoriser.
+NA_FACTS = ("feature.tool_calling", "model.max_output_tokens", "model.parameters_active")
+
+
+def not_applicable_registry(root: Path):
+    """The shipped registry with one rule for each of ``NA_FACTS``: none applies to a vectoriser."""
+    return registry_with_not_applicable(root, {facet: {"vectoriser": NA_SENTENCE}
+                                               for facet in NA_FACTS})
+
+
+def not_applicable_inputs() -> SnapshotInputs:
+    """Two text models and the embedding model ``lab/embed``, each sold through one offering
+    and scored on ``swe_bench_pro``. ``lab/embed`` is the cheapest and records none of
+    ``NA_FACTS``; built with ``not_applicable_registry`` it holds each as ``not_applicable``."""
+    def text(mid, tools, output, active):
+        return model(mid, facts=[
+            *model(mid)["facts"],
+            fact("model", mid, "feature.tool_calling", tools),
+            fact("model", mid, "model.max_output_tokens", output),
+            fact("model", mid, "model.parameters_active", active),
+        ])
+
+    return SnapshotInputs(
+        models=[text("lab/alpha", True, 8000, 20), text("lab/beta", False, 4000, 10),
+                embedding_model("lab/embed")],
+        offerings=[offering("lab/alpha", price=3.0), offering("lab/beta", price=2.0),
+                   offering("lab/embed", price=1.0)],
+        evidence=[evidence("lab/alpha", "swe_bench_pro", 70),
+                  evidence("lab/beta", "swe_bench_pro", 60),
+                  evidence("lab/embed", "swe_bench_pro", 50)],
+        sources=SOURCES,
+        benchmark_domains={"swe_bench_pro": [("software_engineering", "direct")]},
+    )
 
 
 def offering(mid, provider="sambanova", *, price=3.0, batch="not_offered", facts=None):
@@ -203,6 +273,13 @@ def loaded_index(
         benchmark_domains=benchmark_domains or {},
     )
     built = build_snapshot(inputs)
+    return LoadedSnapshot(built.envelope(None), include_archive=True, signature_verified=False)
+
+
+def loaded_inputs(inputs: SnapshotInputs, *, registry=None) -> LoadedSnapshot:
+    """``inputs`` built with ``registry`` and loaded, unsigned. With ``None`` the build has no
+    registry, so nothing is derived ``not_applicable``."""
+    built = build_snapshot(inputs, registry=registry)
     return LoadedSnapshot(built.envelope(None), include_archive=True, signature_verified=False)
 
 

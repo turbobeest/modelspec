@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from datetime import UTC, date, datetime, timedelta
@@ -23,6 +24,7 @@ from scripts.slo.report import (
     Target,
     WatchedWorkflow,
     WorkflowRepo,
+    check_determinations_freshness,
     check_fact_age,
     check_facts_verified,
     check_lab_feeds,
@@ -33,6 +35,7 @@ from scripts.slo.report import (
     check_unclassified_evidence,
     check_workflows,
     discover_workflows,
+    fetch_determinations_health,
     fetch_runs,
     load_config,
     measure,
@@ -298,10 +301,14 @@ def test_a_successful_run_and_a_run_in_progress_are_green() -> None:
     assert {"modelspec/accuracy-nightly.yml", "modelspec-data/private-daily.yml"} & red == set()
 
 
+_RUN_IDS = itertools.count(1)
+
+
 def _run(conclusion: str | None, hours_ago: float, status: str = "completed") -> dict:
     created = (NOW - timedelta(hours=hours_ago)).isoformat().replace("+00:00", "Z")
-    return {"status": status, "conclusion": conclusion, "created_at": created,
-            "html_url": f"https://example.test/{hours_ago}"}
+    n = next(_RUN_IDS)
+    return {"id": n, "run_number": n, "status": status, "conclusion": conclusion,
+            "created_at": created, "html_url": f"https://example.test/{hours_ago}"}
 
 
 DAILY = WatchedWorkflow(PUBLIC, "daily.yml", 24, 36)
@@ -331,6 +338,153 @@ def test_unreadable_runs_are_an_error_not_a_pass() -> None:
     check = check_workflows({DAILY.key: "could not read run status"}, [DAILY], NOW)
     assert settle(TARGET, check).status == "error"
     assert check.errors == ("modelspec/daily.yml: could not read run status",)
+
+
+def _without(run: dict, key: str) -> dict:
+    return {k: v for k, v in run.items() if k != key}
+
+
+MALFORMED_RUNS = {
+    "status missing": _without(_run("success", 1), "status"),
+    "status blank": _run("success", 1, status="  "),
+    "status null": _run("success", 1, status=None),  # type: ignore[arg-type]
+    "status padded": _run(None, 1, status="completed "),
+    "status unknown": _run(None, 1, status="finished"),
+    "status a list": _run(None, 1, status=["completed"]),  # type: ignore[arg-type]
+    "status an object": _run(None, 1, status={"completed": 1}),  # type: ignore[arg-type]
+    "in progress, with a conclusion": _run("failure", 1, status="in_progress"),
+    "completed, conclusion missing": _without(_run("success", 1), "conclusion"),
+    "completed, conclusion blank": _run("", 1),
+    "completed, conclusion null": _run(None, 1),
+    "completed, conclusion padded": _run("failure ", 1),
+    "completed, conclusion unknown": _run("broken", 1),
+    "created_at missing": _without(_run("success", 1), "created_at"),
+    "created_at not a time": {**_run("success", 1), "created_at": "yesterday"},
+    "created_at without a zone": {**_run("success", 1), "created_at": "2026-09-29T08:00:00"},
+    "created_at a date only": {**_run("success", 1), "created_at": "2026-09-29"},
+    "created_at offset minutes out of range":
+        {**_run("success", 1), "created_at": "2026-09-29T09:30:00+00:60"},
+    "created_at offset with seconds":
+        {**_run("success", 1), "created_at": "2026-09-29T09:30:00+23:59:59.999999"},
+    "created_at with a space": {**_run("success", 1), "created_at": "2026-09-29 09:30:00Z"},
+    "created_at in week form": {**_run("success", 1), "created_at": "2026-W40-2T09:30:00Z"},
+    "created_at padded": {**_run("success", 1), "created_at": " 2026-09-29T09:30:00Z"},
+    "created_at in the future": _run("success", -1),
+    "created_at far in the future": {**_run("success", 1), "created_at": "2099-01-01T00:00:00Z"},
+    "created_at past the skew allowance":
+        {**_run("success", 1), "created_at": "2026-09-29T09:42:01Z"},
+    "id missing": _without(_run("success", 1), "id"),
+    "id a string": {**_run("success", 1), "id": "7"},
+    "id a bool": {**_run("success", 1), "id": True},
+    "run_number missing": _without(_run("success", 1), "run_number"),
+    "run_number null": {**_run("success", 1), "run_number": None},
+    "run_number zero": {**_run("success", 1), "run_number": 0},
+    "run_number a float": {**_run("success", 1), "run_number": 3.0},
+    "not a mapping": "a run",
+}
+
+
+@pytest.mark.parametrize("bad", MALFORMED_RUNS.values(), ids=MALFORMED_RUNS.keys())
+def test_a_malformed_run_record_fails_closed(bad) -> None:
+    """MODEL-576: an active workflow with a malformed run never passes."""
+    # Newest first, then an older green run that alone would pass.
+    runs = [bad, _run("success", 2)]
+    check = check_workflows({DAILY.key: runs}, [DAILY], NOW)
+    assert settle(TARGET, check).status == "error"
+    assert check.errors == ("modelspec/daily.yml: could not read run status",)
+    assert (check.measured, check.findings) == (0, ())
+    # Behind a newer green run, it still fails closed.
+    check = check_workflows({DAILY.key: [_run("success", 0.5), bad]}, [DAILY], NOW)
+    assert settle(TARGET, check).status == "error"
+
+
+def test_a_malformed_run_record_in_a_private_repo_is_counted_unread() -> None:
+    private = WatchedWorkflow(PRIVATE, "private-daily.yml", 24, 36)
+    runs = {private.key: [_without(_run("success", 1), "status")]}
+    check = check_workflows(runs, [private], NOW, (), CONFIG.private_repos)
+    assert check.errors == ("modelspec-data: could not read run status of 1 of 1 "
+                            "scheduled workflow(s)",)
+    assert settle(TARGET, check).status == "error"
+
+
+def test_a_future_dated_success_hides_neither_a_newer_failure_nor_an_overdue() -> None:
+    """MODEL-594: a run dated in the future would sort first; it fails closed."""
+    future = {**_run("success", 1), "created_at": "2099-01-01T00:00:00Z"}
+    for runs in ([future, _run("failure", 1)], [_run("failure", 1), future],
+                 [future, _run("success", 40)]):
+        check = check_workflows({DAILY.key: runs}, [DAILY], NOW)
+        assert settle(TARGET, check).status == "error"
+        assert check.errors == ("modelspec/daily.yml: could not read run status",)
+        assert (check.measured, check.findings) == (0, ())
+
+
+def test_a_run_within_the_clock_skew_allowance_is_readable() -> None:
+    from scripts.slo.report import RUN_CLOCK_SKEW
+
+    at = (NOW + RUN_CLOCK_SKEW).isoformat().replace("+00:00", "Z")
+    check = check_workflows({DAILY.key: [{**_run("success", 1), "created_at": at}]},
+                            [DAILY], NOW)
+    assert (check.measured, check.findings, check.errors) == (1, (), ())
+
+
+def test_a_repeated_run_id_fails_closed() -> None:
+    first = _run("success", 1)
+    check = check_workflows({DAILY.key: [first, {**_run("failure", 2), "id": first["id"]}]},
+                            [DAILY], NOW)
+    assert settle(TARGET, check).status == "error"
+
+
+@pytest.mark.parametrize("tie", ["run_number", "id"])
+def test_runs_with_equal_times_are_ordered_by_run_number_then_id(tie) -> None:
+    """MODEL-594: input order never decides between runs that started together."""
+    at = "2026-09-29T08:37:00Z"
+    passed = {**_run("success", 1), "created_at": at}
+    failed = {**_run("failure", 1), "created_at": at}
+    if tie == "run_number":
+        passed["run_number"], failed["run_number"] = 41, 42
+    else:
+        passed["run_number"] = failed["run_number"] = 42
+        passed["id"], failed["id"] = 9001, 9002
+    for runs in ([passed, failed], [failed, passed]):
+        check = check_workflows({DAILY.key: runs}, [DAILY], NOW)
+        assert settle(TARGET, check).status == "breach"
+        assert [f.detail.split(" on ")[0] for f in check.findings] == [
+            "latest run concluded failure"]
+    # The other way round, the newer success is green in either order.
+    passed["run_number"], failed["run_number"] = failed["run_number"], passed["run_number"]
+    passed["id"], failed["id"] = failed["id"], passed["id"]
+    for runs in ([passed, failed], [failed, passed]):
+        check = check_workflows({DAILY.key: runs}, [DAILY], NOW)
+        assert (check.findings, check.errors) == ((), ())
+
+
+def test_runs_are_ordered_by_time_not_by_text() -> None:
+    # 08:30-01:00 is 09:30Z: the failure is newer than the 09:00Z success.
+    failed = {**_run("failure", 1), "created_at": "2026-09-29T08:30:00-01:00"}
+    passed = {**_run("success", 1), "created_at": "2026-09-29T09:00:00Z"}
+    check = check_workflows({DAILY.key: [passed, failed]}, [DAILY], NOW)
+    assert settle(TARGET, check).status == "breach"
+
+
+@pytest.mark.parametrize("listing", [{"workflow_runs": []}, None, 3],
+                         ids=["mapping", "null", "number"])
+def test_a_run_listing_that_is_not_a_list_fails_closed(listing) -> None:
+    check = check_workflows({DAILY.key: listing}, [DAILY], NOW)
+    assert settle(TARGET, check).status == "error"
+
+
+@pytest.mark.parametrize("status", ["requested", "queued", "pending", "waiting", "in_progress"])
+def test_a_run_not_yet_completed_with_no_conclusion_is_readable(status) -> None:
+    for conclusion in (None, "missing"):
+        run = _run(None, 1, status=status)
+        if conclusion == "missing":
+            run = _without(run, "conclusion")
+        check = check_workflows({DAILY.key: [run, _run("success", 25)]}, [DAILY], NOW)
+        assert (check.measured, check.findings, check.errors) == (1, (), ())
+        assert settle(TARGET, check).status == "met"
+        # Its conclusion is still pending, so an older red run still reads red.
+        check = check_workflows({DAILY.key: [run, _run("failure", 25)]}, [DAILY], NOW)
+        assert check.errors == () and len(check.findings) == 1
 
 
 def test_an_unset_private_token_is_an_error_for_its_workflows() -> None:
@@ -372,8 +526,10 @@ def test_public_report_waits_for_private_health_and_validated_counts_without_a_t
         "python -m scripts.slo workflows --repo turbobeest/modelspec-data --quiet")
     assert report["needs"] == ["private-health", "release-counts"]
     assert report["if"] == "${{ !cancelled() }}"
-    assert report["env"]["PRIVATE_WORKFLOW_HEALTH"] == "${{ needs.private-health.result }}"
-    assert report["env"]["PRIVATE_RELEASE_COUNTS"] == "${{ needs.release-counts.outputs.counts }}"
+    [measure] = [step for step in report["steps"] if step.get("name") == "Measure every target"]
+    assert measure["env"]["PRIVATE_WORKFLOW_HEALTH"] == "${{ needs.private-health.result }}"
+    assert measure["env"]["PRIVATE_RELEASE_COUNTS"] == "${{ needs.release-counts.outputs.counts }}"
+    assert "env" not in report  # MODEL-592: nothing reaches checkout or install
     assert counts["outputs"] == {"counts": "${{ steps.counts.outputs.counts }}"}
     assert counts["permissions"] == {"contents": "read"}
     assert counts["steps"][0]["with"]["persist-credentials"] is False
@@ -870,7 +1026,9 @@ def test_the_weekly_refresh_branch_is_watched() -> None:
 
 
 def _measured(tmp_path: Path, staged: dict | None = None,
-              refresh_prs: dict | None = None, **workflow_inputs) -> Report:
+              refresh_prs: dict | None = None,
+              determinations_health: dict | str | None = None,
+              **workflow_inputs) -> Report:
     audit = audit_build(
         SnapshotInputs(models=[{"id": "acme/m1", "lifecycle": "active", "facts": []}]),
         registry=default_registry(), premier=["acme/m1"], as_of=AS_OF, guard=None)
@@ -886,6 +1044,7 @@ def _measured(tmp_path: Path, staged: dict | None = None,
         extra_findings=staged or {},
         watched=workflow_inputs.get("watched", (DAILY,)),
         watch_errors=workflow_inputs.get("watch_errors", ()),
+        determinations_health=determinations_health,
     )
     return measure(inputs, CONFIG, as_of=AS_OF, now=NOW)
 
@@ -1107,3 +1266,219 @@ def test_release_stage_alerts_refuse_an_incomplete_issue_listing() -> None:
 
     with pytest.raises(ValueError, match="issue listing reached its 1000-issue limit"):
         alerts.open_issues(gh, CONFIG.issue_label)
+
+
+# ── MODEL-676: production determinations freshness ───────────────────────────
+
+
+def _det_health(
+    generated_on: str | None = "2026-09-29",
+    *,
+    bound: bool = True,
+    loaded: bool = True,
+    state: str = "loaded",
+) -> dict:
+    return {
+        "bound": bound,
+        "loaded": loaded,
+        "state": state,
+        "bundle_version": "v1",
+        "generated_on": generated_on,
+        "message": None,
+        "last_error": None,
+    }
+
+
+@pytest.mark.parametrize("age_days", [0, 15, 30, -1])
+def test_fresh_determinations_bundle_and_utc_boundary_are_met(age_days: int) -> None:
+    generated_on = (AS_OF - timedelta(days=age_days)).isoformat()
+    check = check_determinations_freshness(_det_health(generated_on), AS_OF, 30)
+    result = settle(CONFIG.target("determinations-freshness"), check)
+    assert (result.status, result.measured, result.findings, result.errors) == ("met", 1, (), ())
+
+
+@pytest.mark.parametrize("age_days", [31, 86])
+def test_stale_determinations_bundle_is_a_breach(age_days: int) -> None:
+    generated_on = (AS_OF - timedelta(days=age_days)).isoformat()
+    check = check_determinations_freshness(_det_health(generated_on), AS_OF, 30)
+    result = settle(CONFIG.target("determinations-freshness"), check)
+    assert result.status == "breach"
+    assert result.measured == 1
+    assert len(result.findings) == 1
+    detail = result.findings[0].detail
+    assert generated_on in detail
+    assert f"{age_days} days old" in detail
+    assert "30" in detail
+
+
+def test_future_dated_determinations_bundle_past_one_day_is_a_breach() -> None:
+    future = (AS_OF + timedelta(days=2)).isoformat()
+    check = check_determinations_freshness(_det_health(future), AS_OF, 30)
+    result = settle(CONFIG.target("determinations-freshness"), check)
+    assert result.status == "breach"
+    assert "in the future" in result.findings[0].detail
+    assert future in result.findings[0].detail
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"bound": False, "loaded": False, "state": "unbound"},
+    {"bound": True, "loaded": False, "state": "error"},
+    {"bound": True, "loaded": True, "state": "degraded"},
+])
+def test_unbound_or_unloaded_determinations_bundle_is_a_breach(kwargs: dict) -> None:
+    check = check_determinations_freshness(_det_health("2026-09-29", **kwargs), AS_OF, 30)
+    result = settle(CONFIG.target("determinations-freshness"), check)
+    assert result.status == "breach"
+    detail = result.findings[0].detail
+    assert f"state={kwargs['state']!r}" in detail
+    assert f"bound={kwargs['bound']!r}" in detail
+
+
+@pytest.mark.parametrize("bad_date", [
+    None, "", "not-a-date", "20260929", "2026-02-30", "2026-09-29T00:00:00Z", 20260929,
+])
+def test_missing_or_malformed_determinations_date_is_a_breach(bad_date) -> None:
+    check = check_determinations_freshness(_det_health(bad_date), AS_OF, 30)
+    result = settle(CONFIG.target("determinations-freshness"), check)
+    assert result.status == "breach"
+    assert "missing or invalid generated_on" in result.findings[0].detail
+
+
+@pytest.mark.parametrize("health", [None, "HTTP 503", "request timed out"])
+def test_unreachable_determinations_health_is_an_error(health) -> None:
+    check = check_determinations_freshness(health, AS_OF, 30)
+    result = settle(CONFIG.target("determinations-freshness"), check)
+    assert result.status == "error"
+    assert result.errors and not result.findings
+
+
+def test_fetch_determinations_health_parses_payload_and_handles_failures(monkeypatch) -> None:
+    import io
+    import urllib.error
+    import urllib.request
+
+    seen: list[tuple[str, str | None, float]] = []
+
+    class FakeResp:
+        def __init__(self, body: bytes, status: int = 200) -> None:
+            self._buf = io.BytesIO(body)
+            self.status = status
+
+        def read(self, n: int = -1) -> bytes:
+            return self._buf.read(n)
+
+        def __enter__(self) -> FakeResp:
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+    def ok_open(req, timeout=None):
+        seen.append((req.full_url, req.get_header("User-agent"), timeout))
+        return FakeResp(json.dumps({
+            "status": "ok",
+            "determinations": _det_health("2026-09-29"),
+        }).encode("utf-8"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", ok_open)
+    got = fetch_determinations_health("https://api.modelspec.dev/v1/health", timeout=7.5)
+    assert isinstance(got, dict) and got["generated_on"] == "2026-09-29"
+    assert seen == [("https://api.modelspec.dev/v1/health", "modelspec-coverage-slo", 7.5)]
+
+    def http_err(req, timeout=None):
+        raise urllib.error.HTTPError(
+            req.full_url, 503, "Service Unavailable", {}, io.BytesIO(b"huge secret body"),
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", http_err)
+    err = fetch_determinations_health("https://api.modelspec.dev/v1/health")
+    assert err == "HTTP 503" and "secret" not in err
+
+    def timeout_err(req, timeout=None):
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", timeout_err)
+    assert fetch_determinations_health("https://api.modelspec.dev/v1/health") == "request timed out"
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: FakeResp(b"not json"))
+    assert "invalid JSON" in fetch_determinations_health("https://api.modelspec.dev/v1/health")
+
+    monkeypatch.setattr(
+        urllib.request, "urlopen",
+        lambda req, timeout=None: FakeResp(json.dumps({"status": "ok"}).encode("utf-8")),
+    )
+    assert "missing determinations" in fetch_determinations_health(
+        "https://api.modelspec.dev/v1/health",
+    )
+
+    assert "unsupported" in fetch_determinations_health("file:///etc/passwd")
+
+
+def test_fetch_determinations_health_catches_http_client_exceptions(monkeypatch) -> None:
+    import http.client
+    import urllib.request
+
+    class TruncatedResp:
+        status = 200
+
+        def read(self, n: int = -1) -> bytes:
+            raise http.client.IncompleteRead(b"secret partial payload", expected=512)
+
+        def __enter__(self) -> TruncatedResp:
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: TruncatedResp())
+    err = fetch_determinations_health("https://api.modelspec.dev/v1/health")
+    assert err == "request failed (IncompleteRead)"
+    assert "secret" not in err
+    res = settle(
+        CONFIG.target("determinations-freshness"),
+        check_determinations_freshness(err, AS_OF, 30),
+    )
+    assert res.status == "error"
+
+    def bad_status(req, timeout=None):
+        raise http.client.BadStatusLine("SECRET_BAD_LINE")
+
+    monkeypatch.setattr(urllib.request, "urlopen", bad_status)
+    err = fetch_determinations_health("https://api.modelspec.dev/v1/health")
+    assert err == "request failed (BadStatusLine)"
+    assert "SECRET_BAD_LINE" not in err
+    res = settle(
+        CONFIG.target("determinations-freshness"),
+        check_determinations_freshness(err, AS_OF, 30),
+    )
+    assert res.status == "error"
+
+
+def test_determinations_freshness_alert_creates_on_breach_and_closes_when_met(
+        tmp_path: Path) -> None:
+    stale_report = _measured(
+        tmp_path, determinations_health=_det_health((AS_OF - timedelta(days=35)).isoformat()),
+    )
+    [stale_res] = [r for r in stale_report.results if r.target == "determinations-freshness"]
+    assert stale_res.status == "breach"
+
+    [created] = alerts.plan(stale_report, CONFIG, [], NOW, only=["determinations-freshness"])
+    assert (created.kind, created.target, created.title) == (
+        "create", "determinations-freshness", "Coverage SLO breach: determinations-freshness",
+    )
+    assert "35 days old" in created.body
+
+    open_issue = alerts.Issue(42, created.title, created.body)
+    fresh_report = _measured(
+        tmp_path, determinations_health=_det_health(AS_OF.isoformat()),
+    )
+    [fresh_res] = [r for r in fresh_report.results if r.target == "determinations-freshness"]
+    assert fresh_res.status == "met"
+
+    closed = alerts.plan(
+        fresh_report, CONFIG, [open_issue], NOW, only=["determinations-freshness"],
+    )
+    assert [(a.kind, a.issue, a.target) for a in closed] == [
+        ("comment", 42, "determinations-freshness"),
+        ("close", 42, "determinations-freshness"),
+    ]

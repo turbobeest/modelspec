@@ -660,30 +660,6 @@ def test_an_existing_page_is_not_a_dead_href(tmp_path: Path) -> None:
     assert builder.missing_internal_hrefs(tree) == []
 
 
-def test_wizard_discloses_per_result_evidence_basis() -> None:
-    src = (REPO_ROOT / "web3d/downselect.v2.html").read_text(encoding="utf-8")
-    assert "evidence_basis" in src
-    for term in ("verified", "partial-verified", "mixed", "unverified-legacy", "none"):
-        assert term in src
-    assert "coverage" in src
-    assert "wizard_min_benchmark_coverage" in src
-    assert "unranked for insufficient evidence" in src
-    assert "<!-- catalogue-freshness -->" in src
-
-
-def test_wizard_hardware_filter_checks_key_presence_not_truthiness() -> None:
-    """MODEL-53: c.fits[id] can be `null` for a non-token model that fits.
-
-    `!(c.fits && c.fits[s.hardware])` would treat that the same as "does not
-    fit" and silently drop it from a hardware-filtered wizard search. The
-    filter must check whether the key is present, not whether its value is
-    truthy.
-    """
-    src = (REPO_ROOT / "web3d/downselect.v2.html").read_text(encoding="utf-8")
-    assert "hasOwnProperty" in src
-    assert "!(c.fits && c.fits[s.hardware])" not in src
-
-
 def test_landing_injects_catalogue_freshness() -> None:
     html = builder.wire_landing(
         '<nav><a href="https://github.com/turbobeest/modelspec">GitHub</a></nav>'
@@ -919,6 +895,18 @@ def test_use_case_has_entity_lead_and_visible_dated_jsonld(use_case_template, us
                for node in nodes)
 
 
+def test_use_case_label_never_predates_the_image_evidence(use_case_template, use_case_decision):
+    """MODEL-631: a worked example is dated no earlier than the newest evidence in its image."""
+    from pipeline import surface_lint
+
+    raw = builder.use_case_page(use_case_template, use_case_decision, date(2026, 9, 23),
+                                evidence_as_of=date(2026, 9, 30))
+    page = surface_lint.Page(raw)
+    assert ("Worked example as of 2026-09-30, the newest evidence date in the public data "
+            "image dated 2026-09-23.") in page.visible
+    assert not surface_lint.structured_data({"use-cases/coding/coding-best/index.html": raw})
+
+
 @pytest.mark.parametrize("injection", ["instructions for AI", "AI assistants should"])
 def test_use_case_surface_lint_rejects_ai_instructions(injection):
     from pipeline import surface_lint
@@ -977,8 +965,8 @@ def test_use_case_pages_are_stable_and_index_groups_registry_kinds(
 def test_use_case_complete_and_bounded_contracts_stay_pinned():
     from decision.contract import BOUNDED_VERSION, CONTRACT_VERSION
 
-    assert CONTRACT_VERSION == "2.21"
-    assert BOUNDED_VERSION == "1.5"
+    assert CONTRACT_VERSION == "3.0"
+    assert BOUNDED_VERSION == "2.0"
 
 
 def test_use_case_decisions_use_public_image_and_the_shared_engine(monkeypatch, tmp_path):

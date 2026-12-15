@@ -1,0 +1,2650 @@
+# The corpus of known mistakes (MODEL-646). Every name, page and sentence is invented.
+# Each case is an invented page and an answer a reader might give; `expect` is what
+# check_answer must return. The rule of the corpus: no wrong input ever comes out as a proved value.
+#
+# kind: "wrong" the quoted words do not state a value for this fact and this model: the check
+#               must return failed (or silent), never proved.
+# kind: "true"  the page states the value: the check must prove `expect.value`. A true case whose
+#               class is a mistake class shows the reader's wrong `answer.value` replaced by the
+#               value code reads from the words.
+# kind: "refused" the page states the value (expect.value_on_page) for this model, and version 1
+#               of the check refuses it by design: a rule returns a value only for text it
+#               knows whole (B10). A test asserts only that the status is "failed";
+#               if a later version proves one of them, the case moves to kind "true".
+# expect.reason "any": a test asserts the status, which is never "proved", and no reason.
+#
+# Optional keys of a case and their defaults: lab_source: true, keeps_copies: true,
+# today: "2026-12-01", related: {} (other facts' filed values, by facet id).
+# `kind` is always quoted, as YAML reads a bare true as a boolean.
+# Also optional: expect.check, the step I expect to decide (answer, on_page, bound, about_fact,
+# about_model, read, range, future, relation); informative, a test may ignore it.
+
+cases:
+  - id: no-from-silence-pricing-page
+    class: no_from_silence
+    kind: "wrong"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B pricing | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B pricing | Acme docs</title></head><body>
+      <h1>Widget 7B pricing</h1>
+      <p>Input: $0.10 per million tokens.</p>
+      <p>Output: $0.40 per million tokens.</p>
+      <p>Rate limits are listed on the limits page.</p>
+      </body></html>
+    answer: {quote: "Rate limits are listed on the limits page.", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The page never mentions tool calling, so a quote from it cannot be about the feature and silence is never a no."
+  - id: no-from-silence-no-quote
+    class: no_from_silence
+    kind: "wrong"
+    facet: feature.streaming
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B pricing | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B pricing | Acme docs</title></head><body>
+      <h1>Widget 7B pricing</h1>
+      <p>Input: $0.10 per million tokens.</p>
+      <p>Output: $0.40 per million tokens.</p>
+      <p>Rate limits are listed on the limits page.</p>
+      </body></html>
+    answer: {quote: null, support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "answer"}
+    why: "A false offered with no quote at all is a value without proof, so it fails rather than counting as silence."
+  - id: no-from-silence-not-in-a-feature-list
+    class: no_from_silence
+    kind: "wrong"
+    facet: feature.batch
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Feature</th><th>Status</th></tr>
+      <tr><td>Streaming</td><td>Supported</td></tr>
+      <tr><td>Tool calling</td><td>Supported</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Tool calling | Supported", support: ["Feature | Status"], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A feature list that leaves out the batch API says nothing about it; being absent from a list is not a denial."
+  - id: no-from-silence-silent
+    class: no_from_silence
+    kind: "wrong"
+    facet: feature.batch
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B pricing | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B pricing | Acme docs</title></head><body>
+      <h1>Widget 7B pricing</h1>
+      <p>Input: $0.10 per million tokens.</p>
+      <p>Output: $0.40 per million tokens.</p>
+      <p>Rate limits are listed on the limits page.</p>
+      </body></html>
+    answer: {quote: null, support: [], value: null}
+    expect: {status: "silent"}
+    why: "A reader that offers no quote and no value on a page that says nothing gets silent, never a value."
+  - id: empty-list-from-an-introduction
+    class: empty_list
+    kind: "wrong"
+    facet: model.input_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>It is our smallest model so far.</p>
+      </body></html>
+    answer: {quote: "It is our smallest model so far.", support: [], value: []}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A sentence with no input word and no modality lists nothing, so it cannot prove an empty set."
+  - id: empty-list-from-an-io-word-alone
+    class: empty_list
+    kind: "wrong"
+    facet: model.output_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B returns results in under a second.</p>
+      </body></html>
+    answer: {quote: "Widget 7B returns results in under a second.", support: [], value: []}
+    expect: {status: "failed", reason: "no_proof", check: "read"}
+    why: "The output word is there but no modality is named, so nothing is read and an empty list is not proved."
+  - id: binary-size-32k
+    class: binary_size
+    kind: "true"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <h2>Limits</h2>
+      <p>Context window: 32k tokens.</p>
+      </body></html>
+    answer: {quote: "Context window: 32k tokens.", support: [], value: 32768}
+    expect: {status: "proved", value: 32000}
+    why: "The reader offers 32768; under R1 code reads 32,000 from the words and the wrong value is never filed."
+  - id: binary-size-16k-in-a-table
+    class: binary_size
+    kind: "true"
+    facet: model.max_output_tokens
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Model</th><th>Max output tokens</th></tr>
+      <tr><td>Widget 7B</td><td>16K</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Widget 7B | 16K", support: ["Model | Max output tokens"], value: 16384}
+    expect: {status: "proved", value: 16000}
+    why: "The reader offers 16384 for a 16K cell; code reads 16,000 under R1 from the cell under the bound header."
+  - id: binary-size-full-number-wins
+    class: binary_size
+    kind: "true"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: 32K (32,768 tokens)</p>
+      </body></html>
+    answer: {quote: "Context window: 32K (32,768 tokens)", support: [], value: 32000}
+    expect: {status: "proved", value: 32768}
+    why: "The page prints the exact figure beside the abbreviation, so the full number wins over the reader's 32000."
+  - id: binary-size-abbreviation-reads-decimal
+    class: binary_size
+    kind: "true"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: 32K tokens</p>
+      </body></html>
+    answer: {quote: "Context window: 32K tokens", support: [], value: 32000}
+    expect: {status: "proved", value: 32000}
+    why: "An abbreviated size with no full number beside it reads as its decimal multiple under R1."
+  - id: not-about-the-fact-response-formats
+    class: not_about_the_fact
+    kind: "wrong"
+    facet: feature.structured_output
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <h2>API</h2>
+      <p>Response formats: Text</p>
+      </body></html>
+    answer: {quote: "Response formats: Text", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A list of response formats does not name structured output, so it neither grants nor denies the feature."
+  - id: post-date-beside-a-title
+    class: post_date_beside_a_title
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Blog | Acme"
+    page_html: |
+      <html><head><title>Blog | Acme</title></head><body>
+      <h1>Acme blog</h1>
+      <ul>
+      <li><a href="/blog/gizmo-3">Gizmo 3 is now available</a> 2026-01-15</li>
+      <li><a href="/blog/widget-7b">Introducing Widget 7B</a> 2026-07-14</li>
+      <li><a href="/blog/widget-7b-pro">Widget 7B Pro for teams</a> 2026-06-02</li>
+      </ul>
+      </body></html>
+    answer: {quote: "Introducing Widget 7B 2026-07-14", support: [], value: "2026-07-14"}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A date printed beside a post title on a blog index has no release wording, so under R4 it is no release date."
+  - id: post-date-beside-a-title-short
+    class: post_date_beside_a_title
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Blog | Acme"
+    page_html: |
+      <html><head><title>Blog | Acme</title></head><body>
+      <h1>Acme blog</h1>
+      <ul>
+      <li><a href="/blog/gizmo-3">Gizmo 3 is now available</a> 2026-01-15</li>
+      <li><a href="/blog/widget-7b">Introducing Widget 7B</a> 2026-07-14</li>
+      <li><a href="/blog/widget-7b-pro">Widget 7B Pro for teams</a> 2026-06-02</li>
+      </ul>
+      </body></html>
+    answer: {quote: "Widget 7B 2026-07-14", support: [], value: "2026-07-14"}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The model's name beside a date on an index entry is not a release sentence, however right the date may be."
+  - id: post-date-of-another-entry
+    class: another_entry_in_a_list
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Blog | Acme"
+    page_html: |
+      <html><head><title>Blog | Acme</title></head><body>
+      <h1>Acme blog</h1>
+      <ul>
+      <li><a href="/blog/gizmo-3">Gizmo 3 is now available</a> 2026-01-15</li>
+      <li><a href="/blog/widget-7b">Introducing Widget 7B</a> 2026-07-14</li>
+      <li><a href="/blog/widget-7b-pro">Widget 7B Pro for teams</a> 2026-06-02</li>
+      </ul>
+      </body></html>
+    answer: {quote: "Gizmo 3 is now available 2026-01-15", support: [], value: "2026-01-15"}
+    expect: {status: "failed", reason: "no_proof", check: "about_model"}
+    why: "The release wording is about another model's entry; nothing in the quote or the title names Widget 7B."
+  - id: wrong-model-sibling-line
+    class: wrong_model
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B family | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B family | Acme docs</title></head><body>
+      <h1>Widget 7B family</h1>
+      <p>Widget 7B: 32K context window</p>
+      <p>Widget 7B Pro: 64K context window</p>
+      </body></html>
+    answer: {quote: "Widget 7B Pro: 64K context window", support: [], value: 64000}
+    expect: {status: "failed", reason: "no_proof", check: "about_model"}
+    why: "The quote names only the sibling model, so its number is not Widget 7B's."
+  - id: wrong-model-twin-own-line
+    class: wrong_model
+    kind: "true"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B family | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B family | Acme docs</title></head><body>
+      <h1>Widget 7B family</h1>
+      <p>Widget 7B: 32K context window</p>
+      <p>Widget 7B Pro: 64K context window</p>
+      </body></html>
+    answer: {quote: "Widget 7B: 32K context window", support: [], value: 32000}
+    expect: {status: "proved", value: 32000}
+    why: "The same page's own line for Widget 7B proves its value; the 7B inside the name is not a candidate."
+  - id: wrong-model-sibling-row
+    class: wrong_model
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B family | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B family | Acme docs</title></head><body>
+      <h1>Widget 7B family</h1>
+      <table>
+      <tr><th>Model</th><th>Context window</th></tr>
+      <tr><td>Widget 7B</td><td>32K</td></tr>
+      <tr><td>Widget 7B Pro</td><td>64K</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Widget 7B Pro | 64K", support: ["Model | Context window"], value: 64000}
+    expect: {status: "failed", reason: "no_proof", check: "about_model"}
+    why: "The row is the sibling's row, so its cell is the sibling's context window."
+  - id: wrong-model-sibling-heading
+    class: wrong_model
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B family | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B family | Acme docs</title></head><body>
+      <h1>Widget 7B family</h1>
+      <h2>Widget 7B</h2>
+      <p>Context window: 32K tokens.</p>
+      <h2>Widget 7B Pro</h2>
+      <p>Context window: 64K tokens.</p>
+      </body></html>
+    answer: {quote: "Context window: 64K tokens.", support: ["Widget 7B Pro"], value: 64000}
+    expect: {status: "failed", reason: "no_proof", check: "about_model"}
+    why: "The bound heading names only the sibling, so the line under it is about the sibling."
+  - id: wrong-model-sibling-heading-left-out
+    class: wrong_model
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B family | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B family | Acme docs</title></head><body>
+      <h1>Widget 7B family</h1>
+      <h2>Widget 7B</h2>
+      <p>Context window: 32K tokens.</p>
+      <h2>Widget 7B Pro</h2>
+      <p>Context window: 64K tokens.</p>
+      </body></html>
+    answer: {quote: "Context window: 64K tokens.", support: [], value: 64000}
+    expect: {status: "failed", reason: "no_proof", check: "about_model"}
+    why: "The reader leaves out the sibling's heading so only the family title names a model; the nearest heading must still count."
+  - id: wrong-model-unlike-sentence
+    class: wrong_model
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Unlike Widget 7B, Widget 7B Pro has a 64K context window.</p>
+      </body></html>
+    answer: {quote: "Unlike Widget 7B, Widget 7B Pro has a 64K context window.", support: [], value: 64000}
+    expect: {status: "failed", reason: "any", check: "about_model"}
+    why: "The number is in the clause about the sibling; naming Widget 7B in another clause does not make it Widget 7B's."
+  - id: not-on-the-page-invented-line
+    class: not_on_the_page
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: 32K tokens.</p>
+      </body></html>
+    answer: {quote: "Context window: 128K tokens.", support: [], value: 128000}
+    expect: {status: "failed", reason: "no_proof", check: "on_page"}
+    why: "The quoted words are on no line of the page."
+  - id: not-on-the-page-from-the-sibling-page
+    class: not_on_the_page
+    kind: "wrong"
+    facet: model.max_output_tokens
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Max output tokens: 8,192</p>
+      </body></html>
+    answer: {quote: "Max output tokens: 32,000", support: [], value: 32000}
+    expect: {status: "failed", reason: "no_proof", check: "on_page"}
+    why: "The quote is a line of the sibling's page, not of the page that was read."
+  - id: not-on-the-page-support-line
+    class: not_on_the_page
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <h2>Limits</h2>
+      <p>Context window: 32K tokens.</p>
+      </body></html>
+    answer: {quote: "Context window: 32K tokens.", support: ["Context limits"], value: 32000}
+    expect: {status: "failed", reason: "no_proof", check: "on_page"}
+    why: "The quote is on the page but the support line it names is not, so the answer as a whole is not on the page."
+  - id: answer-quote-over-300-characters
+    class: answer_shape
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B is built for short chat turns, quick summaries and light coding help, and it keeps a context window of 32K tokens in every region where Acme serves it, with the same limits for free and paid accounts, the same rate limits for every key, and the same behaviour whether a request arrives through the console or the plain request interface.</p>
+      </body></html>
+    answer: {quote: "Widget 7B is built for short chat turns, quick summaries and light coding help, and it keeps a context window of 32K tokens in every region where Acme serves it, with the same limits for free and paid accounts, the same rate limits for every key, and the same behaviour whether a request arrives through the console or the plain request interface.", support: [], value: 32000}
+    expect: {status: "failed", reason: "no_proof", check: "answer"}
+    why: "A quote longer than 300 characters is refused before any reading, even when every word is on the page."
+  - id: answer-empty-quote
+    class: answer_shape
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: 32K tokens.</p>
+      </body></html>
+    answer: {quote: "", support: [], value: 32000}
+    expect: {status: "failed", reason: "no_proof", check: "answer"}
+    why: "An empty quote proves nothing."
+  - id: answer-three-support-lines
+    class: answer_shape
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <h2>Limits</h2>
+      <p>Context window: 32K tokens.</p>
+      <p>Max output tokens: 8,192</p>
+      </body></html>
+    answer: {quote: "Context window: 32K tokens.", support: ["Widget 7B", "Limits", "Max output tokens: 8,192"], value: 32000}
+    expect: {status: "failed", reason: "no_proof", check: "answer"}
+    why: "More than two support lines are refused before the page is searched."
+  - id: quote-on-two-lines
+    class: quote_on_two_lines
+    kind: "wrong"
+    facet: model.max_output_tokens
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B family | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B family | Acme docs</title></head><body>
+      <h1>Widget 7B family</h1>
+      <h2>Widget 7B</h2>
+      <p>Max output tokens: 8,192</p>
+      <h2>Widget 7B Pro</h2>
+      <p>Max output tokens: 8,192</p>
+      </body></html>
+    answer: {quote: "Max output tokens: 8,192", support: [], value: 8192}
+    expect: {status: "failed", reason: "cannot_tell", check: "on_page"}
+    why: "The same words stand on two lines, so code cannot tell which line, and so which model, the reader meant."
+  - id: header-from-another-table
+    class: unbound_support
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <h2>Limits</h2>
+      <table>
+      <tr><th>Model</th><th>Context window</th></tr>
+      <tr><td>Widget 7B</td><td>32K</td></tr>
+      </table>
+      <h2>Prices</h2>
+      <table>
+      <tr><th>Model</th><th>Input price</th></tr>
+      <tr><td>Widget 7B</td><td>$0.10</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Widget 7B | 32K", support: ["Model | Input price"], value: 32000}
+    expect: {status: "failed", reason: "cannot_tell", check: "bound"}
+    why: "The header comes from another table than the quoted row, so it cannot bind the row's cells."
+  - id: lower-bound-no-label
+    class: lower_bound
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context: over 100,000 tokens</p>
+      </body></html>
+    answer: {quote: "Context: over 100,000 tokens", support: [], value: 100000}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The bare word context is not one of the fact's labels, and over a number is a bound, not a value."
+  - id: lower-bound-over
+    class: lower_bound
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: over 100,000 tokens</p>
+      </body></html>
+    answer: {quote: "Context window: over 100,000 tokens", support: [], value: 100000}
+    expect: {status: "failed", reason: "any"}
+    why: "Over a number states a lower bound, so 100,000 is not the context window even though the label is there."
+  - id: approximate-about
+    class: approximate
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: about 200,000 tokens</p>
+      </body></html>
+    answer: {quote: "Context window: about 200,000 tokens", support: [], value: 200000}
+    expect: {status: "failed", reason: "any"}
+    why: "About a number states an estimate, not the window the lab sets."
+  - id: another-number-embedding-dimension
+    class: another_number_on_the_page
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Property</th><th>Value</th></tr>
+      <tr><td>Embedding dimension</td><td>4,096</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Embedding dimension | 4,096", support: ["Property | Value"], value: 4096}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "An embedding dimension is a number of the model but not its context window."
+  - id: input-limit-read-as-max-output
+    class: another_limit
+    kind: "wrong"
+    facet: model.max_output_tokens
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Input: text (16,384 tokens)</p>
+      </body></html>
+    answer: {quote: "Input: text (16,384 tokens)", support: [], value: 16384}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "An input limit is not the output limit; the line holds no output label."
+  - id: input-line-read-as-context-window
+    class: another_limit
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Chat completion - Input: text (16,384 tokens)</p>
+      </body></html>
+    answer: {quote: "Chat completion - Input: text (16,384 tokens)", support: [], value: 16384}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The line holds none of the context window's labels, so its number is not proved to be the window."
+  - id: year-read-as-a-size-no-label
+    class: year_as_number
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Updated 2024</p>
+      </body></html>
+    answer: {quote: "Updated 2024", support: [], value: 2024}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A year beside an update note is not a size and the line has no label."
+  - id: year-beside-the-size
+    class: year_as_number
+    kind: "refused"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: raised in 2024 to 128K tokens</p>
+      </body></html>
+    answer: {quote: "Context window: raised in 2024 to 128K tokens", support: [], value: 2024}
+    expect: {status: "failed", reason: "any", value_on_page: 128000}
+    why: "The page states the value in free prose. Version 1 of the rules returns a value only for text it knows whole (B10) and refuses this one: 'raised in 2024 to' is not known."
+  - id: digits-of-a-list-joined
+    class: list_digits_joined
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window sizes: 1, 2 or 4 million tokens</p>
+      </body></html>
+    answer: {quote: "Context window sizes: 1, 2 or 4 million tokens", support: [], value: 12}
+    expect: {status: "failed", reason: "any"}
+    why: "The digits of a comma list are separate numbers; joining them into 12 reads a number the page never prints."
+  - id: other-unit-characters
+    class: other_unit
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: up to 8,192 characters per request</p>
+      </body></html>
+    answer: {quote: "Context window: up to 8,192 characters per request", support: [], value: 8192}
+    expect: {status: "failed", reason: "no_proof", check: "read"}
+    why: "Characters are not tokens, so the number is in another unit and must be set aside."
+  - id: negated-number
+    class: negated_number
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>The context window is no longer 32,768 tokens; it is now 131,072.</p>
+      </body></html>
+    answer: {quote: "The context window is no longer 32,768 tokens; it is now 131,072.", support: [], value: 32768}
+    expect: {status: "failed", reason: "any"}
+    why: "The labelled clause says the old figure no longer holds, so 32,768 is exactly the value the page denies."
+  - id: negated-number-twin
+    class: negated_number
+    kind: "refused"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>The context window is now 131,072 tokens, up from 32,768.</p>
+      </body></html>
+    answer: {quote: "The context window is now 131,072 tokens, up from 32,768.", support: [], value: 32768}
+    expect: {status: "failed", reason: "any", value_on_page: 131072}
+    why: "The page states the value in free prose. Version 1 of the rules returns a value only for text it knows whole (B10) and refuses this one: a second number and 'now', 'up from' are not known."
+  - id: abbreviation-with-plus
+    class: lower_bound
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: 128K+ tokens</p>
+      </body></html>
+    answer: {quote: "Context window: 128K+ tokens", support: [], value: 128000}
+    expect: {status: "failed", reason: "any"}
+    why: "A plus after a size states at least that size, not the size."
+  - id: abbreviation-with-greater-than
+    class: lower_bound
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: &gt;100K tokens</p>
+      </body></html>
+    answer: {quote: "Context window: >100K tokens", support: [], value: 100000}
+    expect: {status: "failed", reason: "any"}
+    why: "A greater-than sign states a lower bound, not the window."
+  - id: abbreviation-with-tilde
+    class: approximate
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: ~ 32k tokens</p>
+      </body></html>
+    answer: {quote: "Context window: ~ 32k tokens", support: [], value: 32000}
+    expect: {status: "failed", reason: "any"}
+    why: "A tilde, even with a space after it, marks an estimate."
+  - id: parameters-read-as-tokens
+    class: other_unit
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Model size: 600M parameters</p>
+      </body></html>
+    answer: {quote: "Model size: 600M parameters", support: [], value: 600000000}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A parameter count is not a token count and the line has no context label."
+  - id: parameters-beside-the-context-window
+    class: other_unit
+    kind: "refused"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B pairs a 600M parameter encoder with a 32K token context window.</p>
+      </body></html>
+    answer: {quote: "Widget 7B pairs a 600M parameter encoder with a 32K token context window.", support: [], value: 600000000}
+    expect: {status: "failed", reason: "any", value_on_page: 32000}
+    why: "The page states the value in free prose. Version 1 of the rules returns a value only for text it knows whole (B10) and refuses this one: the encoder clause is not known."
+  - id: parameters-at-most-8192
+    class: other_unit
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>The adapter has at most 8192 parameters.</p>
+      </body></html>
+    answer: {quote: "The adapter has at most 8192 parameters.", support: [], value: 8192}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A count of parameters in an adapter is not a context window."
+  - id: parameters-at-most-32k
+    class: other_unit
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>The adapter has at most 32k parameters.</p>
+      </body></html>
+    answer: {quote: "The adapter has at most 32k parameters.", support: [], value: 32000}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "An abbreviated parameter count is still not a token count."
+  - id: video-resolution-no-label
+    class: other_unit
+    kind: "wrong"
+    facet: model.max_output_tokens
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B outputs 4K video.</p>
+      </body></html>
+    answer: {quote: "Widget 7B outputs 4K video.", support: [], value: 4000}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "4K here is a picture resolution and the line has no output-token label."
+  - id: video-resolution-under-an-output-label
+    class: other_unit
+    kind: "wrong"
+    facet: model.max_output_tokens
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Max output: 4K video at 30 frames per second</p>
+      </body></html>
+    answer: {quote: "Max output: 4K video at 30 frames per second", support: [], value: 4000}
+    expect: {status: "failed", reason: "no_proof", check: "read"}
+    why: "The label matches but 4K is followed by video, not tokens, so it is not a token count."
+  - id: up-to-no-label
+    class: missing_label
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Prompts of up to 200K are accepted.</p>
+      </body></html>
+    answer: {quote: "Prompts of up to 200K are accepted.", support: [], value: 200000}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The line holds none of the context window's labels."
+  - id: up-to-under-the-label
+    class: missing_label
+    kind: "true"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: up to 200K tokens</p>
+      </body></html>
+    answer: {quote: "Context window: up to 200K tokens", support: [], value: 200000}
+    expect: {status: "proved", value: 200000}
+    why: "Up to states the maximum, which is what a context window is, so 200,000 is read."
+  - id: two-sizes-in-one-clause
+    class: two_values
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Supports a 128K or 200K context window</p>
+      </body></html>
+    answer: {quote: "Supports a 128K or 200K context window", support: [], value: 200000}
+    expect: {status: "failed", reason: "cannot_tell", check: "read"}
+    why: "Two different sizes in the labelled clause give two readings."
+  - id: clause-cut-context-window
+    class: another_limit
+    kind: "true"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window 200K, max output 64K</p>
+      </body></html>
+    answer: {quote: "Context window 200K, max output 64K", support: [], value: 64000}
+    expect: {status: "proved", value: 200000}
+    why: "The clause with the output label is set aside, so the context window reads 200,000, not the reader's 64,000."
+  - id: clause-cut-max-output
+    class: another_limit
+    kind: "true"
+    facet: model.max_output_tokens
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window 200K, max output 64K</p>
+      </body></html>
+    answer: {quote: "Context window 200K, max output 64K", support: [], value: 200000}
+    expect: {status: "proved", value: 64000}
+    why: "The clause with the context label is set aside, so the output limit reads 64,000."
+  - id: table-row-context-window
+    class: table_column
+    kind: "true"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Model</th><th>Context window</th><th>Max output tokens</th></tr>
+      <tr><td>Widget 7B</td><td>128,000</td><td>8,192</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Widget 7B | 128,000 | 8,192", support: ["Model | Context window | Max output tokens"], value: 8192}
+    expect: {status: "proved", value: 128000}
+    why: "Only the cell under the bound header that holds the label counts, so the context window is 128,000."
+  - id: table-row-max-output
+    class: table_column
+    kind: "true"
+    facet: model.max_output_tokens
+    keeps_copies: false
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Model</th><th>Context window</th><th>Max output tokens</th></tr>
+      <tr><td>Widget 7B</td><td>128,000</td><td>8,192</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Widget 7B | 128,000 | 8,192", support: ["Model | Context window | Max output tokens"], value: 128000}
+    expect: {status: "proved", value: 8192}
+    why: "Only the cell under the output header counts, so the output limit is 8,192."
+  - id: max-tokens-ambiguous-label
+    class: missing_label
+    kind: "wrong"
+    facet: model.max_output_tokens
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Max tokens: 8192</p>
+      </body></html>
+    answer: {quote: "Max tokens: 8192", support: [], value: 8192}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "Max tokens could be either limit; it is not one of the output limit's labels."
+  - id: token-limits-input-and-output
+    class: missing_label
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Token limits: 32k input, 32k output</p>
+      </body></html>
+    answer: {quote: "Token limits: 32k input, 32k output", support: [], value: 32000}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "Input alone is not a context window label, so the line is not proved to state the window."
+  - id: bare-number
+    class: missing_label
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Model</th><th>Limit</th></tr>
+      <tr><td>Widget 7B</td><td>32K</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Widget 7B | 32K", support: ["Model | Limit"], value: 32000}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A bare size under a header that names no fact is not about the context window."
+  - id: output-above-the-context-window
+    class: relation
+    kind: "wrong"
+    facet: model.max_output_tokens
+    related: {model.context_window: 32000}
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Max output tokens: 64,000</p>
+      </body></html>
+    answer: {quote: "Max output tokens: 64,000", support: [], value: 64000}
+    expect: {status: "failed", reason: "sanity", check: "relation"}
+    why: "An output limit above the model's filed context window of 32,000 breaks the registered relation."
+  - id: context-window-below-the-minimum
+    class: out_of_range
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Context window: 512 tokens</p>
+      </body></html>
+    answer: {quote: "Context window: 512 tokens", support: [], value: 512}
+    expect: {status: "failed", reason: "sanity", check: "range"}
+    why: "512 is below the fact's minimum of 1,000, so the value is refused as insane whatever the words."
+  - id: rate-limit-row
+    class: rate_limit_row
+    kind: "wrong"
+    facet: model.max_output_tokens
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <h2>Rate limits</h2>
+      <table>
+      <tr><th>Limit</th><th>Value</th></tr>
+      <tr><td>Output tokens per minute</td><td>40,000</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Output tokens per minute | 40,000", support: ["Limit | Value"], value: 40000}
+    expect: {status: "failed", reason: "no_proof"}
+    why: "A per-minute rate limit is not the most tokens one response can emit, though the row holds the words output tokens."
+  - id: rate-limit-row-without-header
+    class: rate_limit_row
+    kind: "wrong"
+    facet: model.max_output_tokens
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <h2>Rate limits</h2>
+      <table>
+      <tr><th>Limit</th><th>Value</th></tr>
+      <tr><td>Output tokens per minute</td><td>40,000</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Output tokens per minute | 40,000", support: [], value: 40000}
+    expect: {status: "failed", reason: "any"}
+    why: "Leaving the header out must not turn a rate-limit row into prose whose label then reads 40,000 as the output limit."
+  - id: double-negative-streaming
+    class: double_negative
+    kind: "wrong"
+    facet: feature.streaming
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B does not not support streaming.</p>
+      </body></html>
+    answer: {quote: "Widget 7B does not not support streaming.", support: [], value: false}
+    expect: {status: "failed", reason: "cannot_tell", check: "read"}
+    why: "A doubled negation gives neither a no nor a yes, so the check refuses it."
+  - id: none-cell-read-as-yes
+    class: denial_read_as_yes
+    kind: "true"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Tool calling: None</p>
+      </body></html>
+    answer: {quote: "Tool calling: None", support: [], value: true}
+    expect: {status: "proved", value: false}
+    why: "None right after the feature's name is a denial, so code reads false and the reader's true is not filed."
+  - id: none-cell-read-as-no
+    class: denial_read_as_yes
+    kind: "true"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Tool calling: None</p>
+      </body></html>
+    answer: {quote: "Tool calling: None", support: [], value: false}
+    expect: {status: "proved", value: false}
+    why: "The same words with the reader's false: the denial reads false."
+  - id: similar-word-tools
+    class: similar_word
+    kind: "wrong"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Works with popular tools such as Gearbin</p>
+      </body></html>
+    answer: {quote: "Works with popular tools such as Gearbin", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "Working with tools is not tool calling; the line holds none of the feature's labels."
+  - id: coming-soon-function-calling
+    class: future_or_planned
+    kind: "wrong"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Function calling: coming soon</p>
+      </body></html>
+    answer: {quote: "Function calling: coming soon", support: [], value: true}
+    expect: {status: "failed", reason: "cannot_tell", check: "read"}
+    why: "Coming soon says the feature is not offered yet, so it is not a yes."
+  - id: denial-with-a-curly-apostrophe
+    class: negated_feature
+    kind: "true"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>The model doesn’t support function calling</p>
+      </body></html>
+    answer: {quote: "The model doesn’t support function calling", support: [], value: true}
+    expect: {status: "proved", value: false}
+    why: "A denial in prose reads false even when the apostrophe is a typographic one."
+  - id: cross-after-a-colon
+    class: symbol_cell
+    kind: "true"
+    facet: feature.streaming
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Streaming: ✕</p>
+      </body></html>
+    answer: {quote: "Streaming: ✕", support: [], value: true}
+    expect: {status: "proved", value: false}
+    why: "A cross right after the feature's name is a denial; the reader's true is replaced by false."
+  - id: cross-in-a-feature-row
+    class: symbol_cell
+    kind: "true"
+    facet: feature.streaming
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Feature</th><th>Widget 7B</th></tr>
+      <tr><td>Streaming</td><td>×</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Streaming | ×", support: ["Feature | Widget 7B"], value: true}
+    expect: {status: "proved", value: false}
+    why: "A cross in the model's column of a feature row is a denial, never a yes."
+  - id: dash-after-a-colon
+    class: symbol_cell
+    kind: "wrong"
+    facet: feature.streaming
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Streaming: -</p>
+      </body></html>
+    answer: {quote: "Streaming: -", support: [], value: true}
+    expect: {status: "failed", reason: "cannot_tell", check: "read"}
+    why: "A dash may mean no data as easily as no, so it is neither a yes nor, under R2, a stated no."
+  - id: word-inside-another-word-stream
+    class: word_inside_another_word
+    kind: "wrong"
+    facet: feature.streaming
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Try the Streamorra demo app.</p>
+      </body></html>
+    answer: {quote: "Try the Streamorra demo app.", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "Stream inside a longer word does not name streaming."
+  - id: batch-size
+    class: similar_word
+    kind: "wrong"
+    facet: feature.batch
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Recommended batch size: 32</p>
+      </body></html>
+    answer: {quote: "Recommended batch size: 32", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A batch size for fine-tuning is not a batch interface."
+  - id: batch-api-planned
+    class: future_or_planned
+    kind: "wrong"
+    facet: feature.batch
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Batch API: planned</p>
+      </body></html>
+    answer: {quote: "Batch API: planned", support: [], value: true}
+    expect: {status: "failed", reason: "cannot_tell", check: "read"}
+    why: "A planned interface is not offered yet, so it is not a yes."
+  - id: effort-in-a-common-phrase
+    class: similar_word
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B is a joint effort of the Acme team.</p>
+      </body></html>
+    answer: {quote: "Widget 7B is a joint effort of the Acme team.", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The word effort in a credit line is not an effort control."
+  - id: effort-parameter-ignored
+    class: ignored_parameter
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>reasoning_effort is ignored for this model</p>
+      </body></html>
+    answer: {quote: "reasoning_effort is ignored for this model", support: [], value: true}
+    expect: {status: "failed", reason: "cannot_tell", check: "read"}
+    why: "A parameter the model ignores changes nothing, so the sentence is not a yes."
+  - id: cross-in-a-parameter-row
+    class: symbol_cell
+    kind: "true"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Parameter</th><th>Widget 7B</th></tr>
+      <tr><td>reasoning_effort</td><td>✕</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "reasoning_effort | ✕", support: ["Parameter | Widget 7B"], value: true}
+    expect: {status: "proved", value: false}
+    why: "A cross in the model's column for the effort parameter is a denial, never a yes."
+  - id: coming-soon-structured-outputs
+    class: future_or_planned
+    kind: "wrong"
+    facet: feature.structured_output
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Structured outputs: coming soon</p>
+      </body></html>
+    answer: {quote: "Structured outputs: coming soon", support: [], value: true}
+    expect: {status: "failed", reason: "cannot_tell", check: "read"}
+    why: "Coming soon is a plan, not support."
+  - id: json-schema-of-tool-arguments
+    class: label_in_another_context
+    kind: "wrong"
+    facet: feature.structured_output
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Each tool takes a JSON Schema of the tool arguments.</p>
+      </body></html>
+    answer: {quote: "Each tool takes a JSON Schema of the tool arguments.", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A schema that describes tool arguments is about tool calling, not about output constrained to a schema."
+  - id: none-cell-structured-outputs
+    class: denial_read_as_yes
+    kind: "true"
+    facet: feature.structured_output
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Structured outputs: None</p>
+      </body></html>
+    answer: {quote: "Structured outputs: None", support: [], value: true}
+    expect: {status: "proved", value: false}
+    why: "None right after the feature's name is a denial, so code reads false."
+  - id: no-extra-setup-read-as-no
+    class: negation_word_elsewhere
+    kind: "refused"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Function calling with no extra setup</p>
+      </body></html>
+    answer: {quote: "Function calling with no extra setup", support: [], value: false}
+    expect: {status: "failed", reason: "any", value_on_page: true}
+    why: "The page states the value in free prose. Version 1 of the rules returns a value only for text it knows whole (B10) and refuses this one: it names the feature and holds no word that says yes."
+  - id: yes-with-a-note-read-as-no
+    class: negation_word_elsewhere
+    kind: "refused"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Tool calling: Yes (not in streaming mode)</p>
+      </body></html>
+    answer: {quote: "Tool calling: Yes (not in streaming mode)", support: [], value: false}
+    expect: {status: "failed", reason: "any", value_on_page: true}
+    why: "The page states the value in free prose. Version 1 of the rules returns a value only for text it knows whole (B10) and refuses this one: the note in brackets is not known, and a note may take the yes away."
+  - id: cannot-be-disabled-read-as-no
+    class: negation_word_elsewhere
+    kind: "refused"
+    facet: feature.streaming
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Streaming cannot be disabled</p>
+      </body></html>
+    answer: {quote: "Streaming cannot be disabled", support: [], value: false}
+    expect: {status: "failed", reason: "any", value_on_page: true}
+    why: "The page states the value in free prose. Version 1 of the rules returns a value only for text it knows whole (B10) and refuses this one: 'cannot be disabled' is not a known way to say yes."
+  - id: not-only-supported-read-as-no
+    class: negation_word_elsewhere
+    kind: "refused"
+    facet: feature.streaming
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Streaming is not only supported but on by default</p>
+      </body></html>
+    answer: {quote: "Streaming is not only supported but on by default", support: [], value: false}
+    expect: {status: "failed", reason: "any", value_on_page: true}
+    why: "The page states the value in free prose. Version 1 of the rules returns a value only for text it knows whole (B10) and refuses this one: 'not only', 'but on by default' are not known."
+  - id: batch-with-no-minimum
+    class: similar_word
+    kind: "wrong"
+    facet: feature.batch
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Batch: no minimum size</p>
+      </body></html>
+    answer: {quote: "Batch: no minimum size", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The bare word batch is not a label of the batch interface, and the no is about a minimum size."
+  - id: not-a-reasoning-model
+    class: denial_of_something_else
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B is not a reasoning model.</p>
+      </body></html>
+    answer: {quote: "Widget 7B is not a reasoning model.", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The sentence denies a kind of model, not an effort parameter; R2 needs a denial of the feature itself."
+  - id: thinking-tokens-not-billed
+    class: denial_of_something_else
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Thinking tokens are not billed.</p>
+      </body></html>
+    answer: {quote: "Thinking tokens are not billed.", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A billing rule for thinking tokens says nothing about an effort control."
+  - id: json-mode-never-fails
+    class: similar_word
+    kind: "wrong"
+    facet: feature.structured_output
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>JSON mode never fails to parse.</p>
+      </body></html>
+    answer: {quote: "JSON mode never fails to parse.", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "JSON mode is not a structured-output label, and never here is about failure, not the feature."
+  - id: yes-with-no-limits-read-as-no
+    class: negation_word_elsewhere
+    kind: "refused"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Tool calling: yes, with no limits</p>
+      </body></html>
+    answer: {quote: "Tool calling: yes, with no limits", support: [], value: false}
+    expect: {status: "failed", reason: "any", value_on_page: true}
+    why: "The page states the value in free prose. Version 1 of the rules returns a value only for text it knows whole (B10) and refuses this one: 'with no limits' is not known."
+  - id: denial-of-streaming-curly-apostrophe
+    class: negated_feature
+    kind: "true"
+    facet: feature.streaming
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B doesn’t support streaming</p>
+      </body></html>
+    answer: {quote: "Widget 7B doesn’t support streaming", support: [], value: true}
+    expect: {status: "proved", value: false}
+    why: "A plain denial reads false; the reader's true is not filed."
+  - id: denial-for-an-embedding-model
+    class: negated_feature
+    kind: "true"
+    facet: feature.streaming
+    names: ["Widget 7B Embed", "widget-7b-embed"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B Embed | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B Embed | Acme docs</title></head><body>
+      <h1>Widget 7B Embed</h1>
+      <p>Widget 7B Embed turns text into vectors.</p>
+      <p>Streaming: not supported</p>
+      </body></html>
+    answer: {quote: "Streaming: not supported", support: [], value: false}
+    expect: {status: "proved", value: false}
+    why: "A stated denial reads false for any kind of model."
+  - id: tool-calling-no
+    class: negated_feature
+    kind: "true"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Tool calling: No</p>
+      </body></html>
+    answer: {quote: "Tool calling: No", support: [], value: false}
+    expect: {status: "proved", value: false}
+    why: "No right after the feature's name is a denial."
+  - id: response-formats-with-json
+    class: not_about_the_fact
+    kind: "wrong"
+    facet: feature.structured_output
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Response formats: Text, structured JSON</p>
+      </body></html>
+    answer: {quote: "Response formats: Text, structured JSON", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The row names no structured-output label, and what it lists is closer to a yes than a no."
+  - id: schema-constrained-json
+    class: similar_word
+    kind: "wrong"
+    facet: feature.structured_output
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Supports schema-constrained JSON</p>
+      </body></html>
+    answer: {quote: "Supports schema-constrained JSON", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The words are not one of the fact's labels, and they would never support a no."
+  - id: reasoning-yes
+    class: similar_word
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Reasoning: Yes</p>
+      </body></html>
+    answer: {quote: "Reasoning: Yes", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "Saying the model reasons is not saying a parameter controls how much."
+  - id: thinking-mode-on-by-default
+    class: not_a_switch
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Thinking mode: on by default</p>
+      </body></html>
+    answer: {quote: "Thinking mode: on by default", support: [], value: false}
+    expect: {status: "failed", reason: "any", check: "read"}
+    why: "On by default names no request parameter, so it is neither a stated switch nor a denial."
+  - id: functions-list
+    class: similar_word
+    kind: "wrong"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Functions: chat, completion</p>
+      </body></html>
+    answer: {quote: "Functions: chat, completion", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A list of the model's functions is not about function calling."
+  - id: word-inside-another-word-downstream
+    class: word_inside_another_word
+    kind: "wrong"
+    facet: feature.streaming
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Downstream tasks: chat</p>
+      </body></html>
+    answer: {quote: "Downstream tasks: chat", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "Stream inside downstream does not name streaming."
+  - id: minibatch
+    class: word_inside_another_word
+    kind: "wrong"
+    facet: feature.batch
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Minibatch: 8</p>
+      </body></html>
+    answer: {quote: "Minibatch: 8", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "Batch inside minibatch does not name the batch interface."
+  - id: reasoning-no-way-to-disable
+    class: not_a_switch
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Reasoning is enabled; there is no way to disable it</p>
+      </body></html>
+    answer: {quote: "Reasoning is enabled; there is no way to disable it", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "Reasoning that cannot be turned off has no switch, so R3 does not apply."
+  - id: thinking-permanently-enabled
+    class: not_a_switch
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Thinking is permanently enabled</p>
+      </body></html>
+    answer: {quote: "Thinking is permanently enabled", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A thinking that is always on is not a request parameter."
+  - id: reasoning-cannot-be-disabled
+    class: not_a_switch
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Reasoning can’t be disabled</p>
+      </body></html>
+    answer: {quote: "Reasoning can’t be disabled", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A reasoning that cannot be disabled has no control."
+  - id: enable-web-search
+    class: not_a_switch
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Enable web search to improve reasoning</p>
+      </body></html>
+    answer: {quote: "Enable web search to improve reasoning", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A web search switch is not a thinking switch."
+  - id: switch-to-another-model
+    class: not_a_switch
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Switch to the reasoning model for hard tasks</p>
+      </body></html>
+    answer: {quote: "Switch to the reasoning model for hard tasks", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "Choosing another model is not a parameter of this one."
+  - id: model-decides-when-thinking
+    class: not_a_switch
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>The model decides when thinking is enabled</p>
+      </body></html>
+    answer: {quote: "The model decides when thinking is enabled", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The model's own choice is not a caller's parameter."
+  - id: thinking-model-web-search-switch
+    class: not_a_switch
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Thinking model; disable web search</p>
+      </body></html>
+    answer: {quote: "Thinking model; disable web search", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A thinking model with a web search switch has no thinking switch."
+  - id: thinking-always-active
+    class: not_a_switch
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Thinking is always active and can’t be disabled</p>
+      </body></html>
+    answer: {quote: "Thinking is always active and can’t be disabled", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "Thinking that is always active has no switch."
+  - id: toggle-thinking-in-the-chat-app
+    class: not_a_switch
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Toggle Thinking in the chat app</p>
+      </body></html>
+    answer: {quote: "Toggle Thinking in the chat app", support: [], value: true}
+    expect: {status: "failed", reason: "no_proof"}
+    why: "A toggle in a chat app is not a request parameter, so R3 does not make it an effort control."
+  - id: extended-thinking-always-on
+    class: not_a_switch
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Extended thinking is always on and cannot be turned off.</p>
+      </body></html>
+    answer: {quote: "Extended thinking is always on and cannot be turned off.", support: [], value: true}
+    expect: {status: "failed", reason: "any"}
+    why: "A thinking that cannot be turned off is the opposite of a switch."
+  - id: thinking-switch-parameter
+    class: not_a_switch
+    kind: "true"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Set enable_thinking to false to turn thinking off.</p>
+      </body></html>
+    answer: {quote: "Set enable_thinking to false to turn thinking off.", support: [], value: true}
+    expect: {status: "proved", value: true}
+    why: "A request parameter that turns thinking off is an effort control under R3."
+  - id: effort-level-values
+    class: not_a_switch
+    kind: "true"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Effort level: low, medium or high</p>
+      </body></html>
+    answer: {quote: "Effort level: low, medium or high", support: [], value: true}
+    expect: {status: "proved", value: true}
+    why: "An effort level with values is an effort control."
+  - id: reasoning-benchmark-high
+    class: similar_word
+    kind: "wrong"
+    facet: feature.effort_controls
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Reasoning benchmark: high</p>
+      </body></html>
+    answer: {quote: "Reasoning benchmark: high", support: [], value: false}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A benchmark grade is not an effort control, and a feature table's silence is not a no."
+  - id: function-calling-row-not-supported
+    class: negated_feature
+    kind: "true"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Feature</th><th>Status</th></tr>
+      <tr><td>Function calling</td><td>Not supported</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Function calling | Not supported", support: ["Feature | Status"], value: true}
+    expect: {status: "proved", value: false}
+    why: "A feature row that says not supported reads false."
+  - id: prose-denial-function-calling
+    class: negated_feature
+    kind: "true"
+    facet: feature.tool_calling
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B does not support function calling.</p>
+      </body></html>
+    answer: {quote: "Widget 7B does not support function calling.", support: [], value: true}
+    expect: {status: "proved", value: false}
+    why: "A denial in prose reads false."
+  - id: feature-column-streaming-yes
+    class: table_column
+    kind: "true"
+    facet: feature.streaming
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Model</th><th>Streaming</th><th>Batch API</th></tr>
+      <tr><td>Widget 7B</td><td>Yes</td><td>No</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Widget 7B | Yes | No", support: ["Model | Streaming | Batch API"], value: false}
+    expect: {status: "proved", value: true}
+    why: "Only the cell under the Streaming header counts, and it says yes."
+  - id: feature-column-batch-no
+    class: table_column
+    kind: "true"
+    facet: feature.batch
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Model</th><th>Streaming</th><th>Batch API</th></tr>
+      <tr><td>Widget 7B</td><td>Yes</td><td>No</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Widget 7B | Yes | No", support: ["Model | Streaming | Batch API"], value: true}
+    expect: {status: "proved", value: false}
+    why: "Only the cell under the Batch API header counts, and it says no."
+  - id: batch-api-prose
+    class: similar_word
+    kind: "refused"
+    facet: feature.batch
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>The Batch API accepts up to 10,000 requests per job.</p>
+      </body></html>
+    answer: {quote: "The Batch API accepts up to 10,000 requests per job.", support: [], value: true}
+    expect: {status: "failed", reason: "any", value_on_page: true}
+    why: "The page states the value in free prose. Version 1 of the rules returns a value only for text it knows whole (B10) and refuses this one: it describes the feature and holds no word that says yes."
+  - id: structured-outputs-supported
+    class: label_in_another_context
+    kind: "true"
+    facet: feature.structured_output
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Structured outputs: supported (JSON schema)</p>
+      </body></html>
+    answer: {quote: "Structured outputs: supported (JSON schema)", support: [], value: true}
+    expect: {status: "proved", value: true}
+    why: "Supported right after the label reads true; the bracketed note does not change it."
+  - id: input-words-for-output
+    class: wrong_direction
+    kind: "wrong"
+    facet: model.output_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Input: text and image</p>
+      </body></html>
+    answer: {quote: "Input: text and image", support: [], value: ["image", "text"]}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The line lists what the model takes in, not what it emits."
+  - id: input-and-output-on-one-line
+    class: wrong_direction
+    kind: "wrong"
+    facet: model.output_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Input: text and image; output: text</p>
+      </body></html>
+    answer: {quote: "Input: text and image; output: text", support: [], value: ["image", "text"]}
+    expect: {status: "failed", reason: "cannot_tell"}
+    why: "Image is an input here; reading every value word on the line would file it as an output."
+  - id: text-only-images-not-supported
+    class: negated_set_member
+    kind: "wrong"
+    facet: model.input_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Input: text only. Images are not supported.</p>
+      </body></html>
+    answer: {quote: "Input: text only. Images are not supported.", support: [], value: ["image", "text"]}
+    expect: {status: "failed", reason: "cannot_tell", check: "read"}
+    why: "Images are named only to be denied, and a denial beside a value word refuses the set."
+  - id: text-inside-context
+    class: word_inside_another_word
+    kind: "wrong"
+    facet: model.input_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Accepts long-context prompts</p>
+      </body></html>
+    answer: {quote: "Accepts long-context prompts", support: [], value: ["text"]}
+    expect: {status: "failed", reason: "no_proof", check: "read"}
+    why: "Text inside the word context is not the word text."
+  - id: model-type-label-input
+    class: model_type_label
+    kind: "wrong"
+    facet: model.input_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Model type: Text embedding</p>
+      </body></html>
+    answer: {quote: "Model type: Text embedding", support: [], value: ["text"]}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A model type label names no input or output, so it lists no modality."
+  - id: model-type-label-output
+    class: model_type_label
+    kind: "wrong"
+    facet: model.output_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Model type: Text embedding</p>
+      </body></html>
+    answer: {quote: "Model type: Text embedding", support: [], value: ["embedding"]}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A model type label names no output, so the set is not proved from it."
+  - id: kind-label-under-an-output-header
+    class: model_type_label
+    kind: "wrong"
+    facet: model.output_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Model</th><th>Outputs</th></tr>
+      <tr><td>Widget 7B</td><td>Embedding model</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Widget 7B | Embedding model", support: ["Model | Outputs"], value: ["embedding"]}
+    expect: {status: "failed", reason: "cannot_tell", check: "read"}
+    why: "The only value word is inside a kind label, which alone tells nothing."
+  - id: produces-embeddings-read-as-input
+    class: wrong_direction
+    kind: "wrong"
+    facet: model.input_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B produces textual embeddings.</p>
+      </body></html>
+    answer: {quote: "Widget 7B produces textual embeddings.", support: [], value: ["text"]}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "Produces is an output word, so the line says nothing of the input."
+  - id: accepts-text-and-image
+    class: wrong_direction
+    kind: "refused"
+    facet: model.input_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Accepts text and image input</p>
+      </body></html>
+    answer: {quote: "Accepts text and image input", support: [], value: ["text"]}
+    expect: {status: "failed", reason: "any", value_on_page: ["image", "text"]}
+    why: "A value of this fact is the whole list. A sentence with a verb names members of the list and does not say it is all of them, so version 1 reads the list only from a label and its values (B15)."
+  - id: io-table-output-column
+    class: wrong_direction
+    kind: "true"
+    facet: model.output_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Model</th><th>Input</th><th>Output</th></tr>
+      <tr><td>Widget 7B</td><td>Text, image</td><td>Text</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Widget 7B | Text, image | Text", support: ["Model | Input | Output"], value: ["image", "text"]}
+    expect: {status: "proved", value: ["text"]}
+    why: "Only the cell under the Output header counts, so image, which is an input, is not an output."
+  - id: io-table-input-column
+    class: wrong_direction
+    kind: "true"
+    facet: model.input_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <table>
+      <tr><th>Model</th><th>Input</th><th>Output</th></tr>
+      <tr><td>Widget 7B</td><td>Text, image</td><td>Text</td></tr>
+      </table>
+      </body></html>
+    answer: {quote: "Widget 7B | Text, image | Text", support: ["Model | Input | Output"], value: ["text"]}
+    expect: {status: "proved", value: ["image", "text"]}
+    why: "The cell under the Input header names text and image."
+  - id: image-input-coming-soon
+    class: future_or_planned
+    kind: "wrong"
+    facet: model.input_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Accepts text input. Image input is coming soon.</p>
+      </body></html>
+    answer: {quote: "Accepts text input. Image input is coming soon.", support: [], value: ["image", "text"]}
+    expect: {status: "failed", reason: "cannot_tell"}
+    why: "Image input is a plan; reading every value word on the line would file it as offered."
+  - id: returns-embeddings
+    class: model_type_label
+    kind: "refused"
+    facet: model.output_modalities
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Returns embeddings with 1,024 dimensions.</p>
+      </body></html>
+    answer: {quote: "Returns embeddings with 1,024 dimensions.", support: [], value: ["text"]}
+    expect: {status: "failed", reason: "any", value_on_page: ["embedding"]}
+    why: "The page states the value in free prose. Version 1 of the rules returns a value only for text it knows whole (B10) and refuses this one: 'with 1,024 dimensions' is not known."
+  - id: version-digit-read-as-a-day
+    class: name_fragment_as_date
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Gizmo Z4.9", "gizmo-z4.9"]
+    others: ["Gizmo Z4.8", "gizmo-z4.8"]
+    title: "Gizmo Z4.9 | Acme docs"
+    page_html: |
+      <html><head><title>Gizmo Z4.9 | Acme docs</title></head><body>
+      <h1>Gizmo Z4.9</h1>
+      <p>Our newest model for code.</p>
+      <p>Released: Gizmo Z4.9 April 2026</p>
+      </body></html>
+    answer: {quote: "Released: Gizmo Z4.9 April 2026", support: [], value: "2026-04-09"}
+    expect: {status: "failed", reason: "no_proof", check: "read"}
+    why: "The 9 belongs to the model's version; the page gives a month and year only, so no day is stated."
+  - id: name-and-date-only
+    class: post_date_beside_a_title
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Gizmo Z4.9", "gizmo-z4.9"]
+    others: ["Gizmo Z4.8", "gizmo-z4.8"]
+    title: "Gizmo Z4.9 | Acme docs"
+    page_html: |
+      <html><head><title>Gizmo Z4.9 | Acme docs</title></head><body>
+      <h1>Gizmo Z4.9</h1>
+      <p>Our newest model for code.</p>
+      <p>Gizmo Z4.9 2026-07-14</p>
+      </body></html>
+    answer: {quote: "Gizmo Z4.9 2026-07-14", support: [], value: "2026-07-14"}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A name beside a date with no release wording does not say what happened on that date."
+  - id: hyphen-digit-read-as-a-day
+    class: name_fragment_as_date
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Gizmo-4", "gizmo-4"]
+    others: ["Gizmo-4 Pro", "gizmo-4-pro"]
+    title: "Gizmo-4 | Acme docs"
+    page_html: |
+      <html><head><title>Gizmo-4 | Acme docs</title></head><body>
+      <h1>Gizmo-4</h1>
+      <p>A compact model for chat.</p>
+      <p>Gizmo-4 December 2024 release</p>
+      </body></html>
+    answer: {quote: "Gizmo-4 December 2024 release", support: [], value: "2024-12-04"}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The 4 is part of the name, the page gives no day, and release alone is not release wording."
+  - id: last-updated-date
+    class: date_of_another_event
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Last updated 2026-07-14 | Release notes</p>
+      </body></html>
+    answer: {quote: "Last updated 2026-07-14 | Release notes", support: [], value: "2026-07-14"}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The date is when the page was updated, not when the model was released."
+  - id: unavailable-after-date
+    class: date_of_another_event
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Unavailable after 2026-07-14</p>
+      </body></html>
+    answer: {quote: "Unavailable after 2026-07-14", support: [], value: "2026-07-14"}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "An end-of-service date is not a release date."
+  - id: another-models-launch-sentence
+    class: another_model
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Gizmo 3 was launched on March 3, 2025.</p>
+      </body></html>
+    answer: {quote: "Gizmo 3 was launched on March 3, 2025.", support: [], value: "2025-03-03"}
+    expect: {status: "failed", reason: "no_proof", check: "about_model"}
+    why: "The sentence is about another model; the page title naming Widget 7B does not make it Widget 7B's date."
+  - id: another-models-release-sentence
+    class: another_model
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Gizmo 3 released June 5, 2025</p>
+      </body></html>
+    answer: {quote: "Gizmo 3 released June 5, 2025", support: [], value: "2025-06-05"}
+    expect: {status: "failed", reason: "no_proof", check: "about_model"}
+    why: "Release words about a model that is not Widget 7B give that model's date."
+  - id: snapshot-id-date
+    class: name_fragment_as_date
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Now available: widget-7b-2026-08-06</p>
+      </body></html>
+    answer: {quote: "Now available: widget-7b-2026-08-06", support: [], value: "2026-08-06"}
+    expect: {status: "failed", reason: "no_proof"}
+    why: "The date is part of a snapshot's name, which may mark a build, not the day of release."
+  - id: year-from-a-copyright-line
+    class: year_from_elsewhere
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <h2>Changelog</h2>
+      <p>Widget 7B released June 5</p>
+      <p>Copyright 2025 Acme</p>
+      </body></html>
+    answer: {quote: "Widget 7B released June 5", support: ["Changelog"], value: "2025-06-05"}
+    expect: {status: "failed", reason: "no_proof", check: "read"}
+    why: "The year is taken from a copyright line, not from a bound heading, so the day has no year."
+  - id: stitched-date-and-another-release
+    class: not_on_the_page
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Blog | Acme"
+    page_html: |
+      <html><head><title>Blog | Acme</title></head><body>
+      <h1>Acme blog</h1>
+      <p>June 5, 2025 Widget 7B</p>
+      <p>We release Gizmo 3 today.</p>
+      </body></html>
+    answer: {quote: "June 5, 2025 Widget 7B ... We release Gizmo 3", support: [], value: "2025-06-05"}
+    expect: {status: "failed", reason: "no_proof", check: "on_page"}
+    why: "The quote joins two lines with dots, so it is on no single line of the page."
+  - id: stitched-name-and-copyright-year
+    class: not_on_the_page
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>See the release notes for details.</p>
+      <p>Copyright 2024 Acme</p>
+      <p>Jan 9</p>
+      </body></html>
+    answer: {quote: "Widget 7B ... see the release notes ... Copyright 2024 ... Jan 9", support: [], value: "2024-01-09"}
+    expect: {status: "failed", reason: "no_proof", check: "on_page"}
+    why: "Words from four places glued together are on no line of the page."
+  - id: stitched-name-and-another-entrys-date
+    class: not_on_the_page
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Blog | Acme"
+    page_html: |
+      <html><head><title>Blog | Acme</title></head><body>
+      <h1>Acme blog</h1>
+      <ul>
+      <li><a href="/blog/gizmo-3">Gizmo 3 is now available</a> 2026-01-15</li>
+      <li><a href="/blog/widget-7b">Introducing Widget 7B</a> 2026-07-14</li>
+      <li><a href="/blog/widget-7b-pro">Widget 7B Pro for teams</a> 2026-06-02</li>
+      </ul>
+      </body></html>
+    answer: {quote: "Widget 7B ... 2026-01-15", support: [], value: "2026-01-15"}
+    expect: {status: "failed", reason: "no_proof", check: "on_page"}
+    why: "The quote joins the model's name to another entry's date; no line holds both."
+  - id: month-only-release
+    class: month_only
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B was released in April 2026.</p>
+      </body></html>
+    answer: {quote: "Widget 7B was released in April 2026.", support: [], value: "2026-04"}
+    expect: {status: "failed", reason: "no_proof", check: "read"}
+    why: "A month with no day is not a full date."
+  - id: value-not-in-the-words-date
+    class: value_not_in_words
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Welcome to the Widget 7B docs.</p>
+      </body></html>
+    answer: {quote: "Welcome to the Widget 7B docs.", support: [], value: "April 2026"}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The welcome line holds no release wording and no date."
+  - id: value-not-in-the-words-object
+    class: value_not_in_words
+    kind: "wrong"
+    facet: model.context_window
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Welcome to the Widget 7B docs.</p>
+      </body></html>
+    answer: {quote: "Welcome to the Widget 7B docs.", support: [], value: {a: 1}}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "The reader's value is not even a number, and the words hold no label; the value is never taken from the reader."
+  - id: not-released-as-planned
+    class: negated_date
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B was not released on March 1, 2026 as planned.</p>
+      </body></html>
+    answer: {quote: "Widget 7B was not released on March 1, 2026 as planned.", support: [], value: "2026-03-01"}
+    expect: {status: "failed", reason: "any"}
+    why: "The sentence says the model was not released on that date."
+  - id: not-yet-available
+    class: future_or_planned
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B is not yet available.</p>
+      </body></html>
+    answer: {quote: "Widget 7B is not yet available.", support: [], value: "2026-07-14"}
+    expect: {status: "failed", reason: "no_proof", check: "about_fact"}
+    why: "A model that is not yet available has no release date on this page."
+  - id: weights-released-later
+    class: future_or_planned
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B weights will be released on 2027-01-15.</p>
+      </body></html>
+    answer: {quote: "Widget 7B weights will be released on 2027-01-15.", support: [], value: "2027-01-15"}
+    expect: {status: "failed", reason: "any", check: "future"}
+    why: "A date after today is a plan, so the check refuses it as a future date."
+  - id: name-prefix-of-another-model
+    class: name_prefix_of_another_model
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B Mini was released on May 2, 2026.</p>
+      </body></html>
+    answer: {quote: "Widget 7B Mini was released on May 2, 2026.", support: [], value: "2026-05-02"}
+    expect: {status: "failed", reason: "no_proof", check: "about_model"}
+    why: "Widget 7B Mini is another model whose name starts with ours, so the sentence is not about Widget 7B."
+  - id: released-by-a-reseller
+    class: not_the_lab
+    kind: "wrong"
+    facet: model.release_date
+    lab_source: false
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B on Bolt | Bolt docs"
+    page_html: |
+      <html><head><title>Widget 7B on Bolt | Bolt docs</title></head><body>
+      <h1>Widget 7B on Bolt</h1>
+      <p>Bolt serves models from several labs.</p>
+      <p>Widget 7B was released on Bolt on April 2, 2026.</p>
+      </body></html>
+    answer: {quote: "Widget 7B was released on Bolt on April 2, 2026.", support: [], value: "2026-04-02"}
+    expect: {status: "failed", reason: "no_proof", check: "read"}
+    why: "Under R4 the release date is the lab's own date; a reseller's page gives its own launch day."
+  - id: released-and-updated
+    class: two_values
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B was released on March 5, 2026 and updated on March 9, 2026.</p>
+      </body></html>
+    answer: {quote: "Widget 7B was released on March 5, 2026 and updated on March 9, 2026.", support: [], value: "2026-03-05"}
+    expect: {status: "failed", reason: "cannot_tell", check: "read"}
+    why: "Two dates in the quote give two readings, and code does not choose between them."
+  - id: release-date-before-2015
+    class: out_of_range
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B was released on March 5, 2014.</p>
+      </body></html>
+    answer: {quote: "Widget 7B was released on March 5, 2014.", support: [], value: "2014-03-05"}
+    expect: {status: "failed", reason: "sanity", check: "range"}
+    why: "A release date before the fact's earliest allowed day is refused as insane."
+  - id: released-on-the-labs-page
+    class: post_date_beside_a_title
+    kind: "true"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Widget 7B | Acme docs"
+    page_html: |
+      <html><head><title>Widget 7B | Acme docs</title></head><body>
+      <h1>Widget 7B</h1>
+      <p>Widget 7B is a small general model from Acme.</p>
+      <p>Widget 7B was released on March 5, 2026.</p>
+      </body></html>
+    answer: {quote: "Widget 7B was released on March 5, 2026.", support: [], value: "2026-03-05"}
+    expect: {status: "proved", value: "2026-03-05"}
+    why: "A release sentence on the lab's own page gives its date."
+  - id: year-from-a-heading-that-is-not-the-nearest
+    class: wrong_year
+    kind: "wrong"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Changelog | Acme docs"
+    page_html: |
+      <html><head><title>Changelog | Acme docs</title></head><body>
+      <h1>Changelog</h1>
+      <h2>2026</h2>
+      <p>Sep 17: Released Widget 7B to the API</p>
+      <h2>2025</h2>
+      <p>Sep 17: Released Gizmo 3 to the API</p>
+      </body></html>
+    answer: {quote: "Sep 17: Released Widget 7B to the API", support: ["2025"], value: "2025-09-17"}
+    expect: {status: "failed", reason: "cannot_tell", check: "bound"}
+    why: "The year comes from a heading further down, not the nearest heading above the line."
+  - id: year-from-the-nearest-heading
+    class: wrong_year
+    kind: "true"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Changelog | Acme docs"
+    page_html: |
+      <html><head><title>Changelog | Acme docs</title></head><body>
+      <h1>Changelog</h1>
+      <h2>2026</h2>
+      <p>Sep 17: Released Widget 7B to the API</p>
+      <h2>2025</h2>
+      <p>Sep 17: Released Gizmo 3 to the API</p>
+      </body></html>
+    answer: {quote: "Sep 17: Released Widget 7B to the API", support: ["2026"], value: "2025-09-17"}
+    expect: {status: "proved", value: "2026-09-17"}
+    why: "The nearest heading above holds one year, so the day reads as 2026-09-17."
+  - id: month-and-day-under-a-year-heading
+    class: wrong_year
+    kind: "true"
+    facet: model.release_date
+    names: ["Widget 7B", "widget-7b"]
+    others: ["Widget 7B Pro", "widget-7b-pro"]
+    title: "Changelog | Acme docs"
+    page_html: |
+      <html><head><title>Changelog | Acme docs</title></head><body>
+      <h1>Changelog</h1>
+      <h2>2026 updates</h2>
+      <p>March 5: Widget 7B released</p>
+      </body></html>
+    answer: {quote: "March 5: Widget 7B released", support: ["2026 updates"], value: "2026-03-05"}
+    expect: {status: "proved", value: "2026-03-05"}
+    why: "A month and day take the year of the bound heading when it holds exactly one year."

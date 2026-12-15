@@ -43,13 +43,16 @@ def _values(decision: Decision) -> dict[str, dict[tuple[Any, ...], dict[str, Any
             facet = contribution.dimension.removeprefix("-")
             if facet != "offering.cost_per_task":
                 continue
-            values[model][("cost_per_task", offering)] = {
-                "kind": "cost_per_task",
-                "offering": row.offering.model_dump(mode="json"),
-                "value": contribution.raw_value,
-                "unit": contribution.unit,
-                "records": contribution.records,
-            }
+            values[model][("cost_per_task", offering)] = (
+                _not_applicable("cost_per_task", row.offering, None,
+                                contribution.not_applicable_reason)
+                if contribution.not_applicable_reason else {
+                    "kind": "cost_per_task",
+                    "offering": row.offering.model_dump(mode="json"),
+                    "value": contribution.raw_value,
+                    "unit": contribution.unit,
+                    "records": contribution.records,
+                })
         for estimate in row.estimates or []:
             records = sorted({
                 item.record_id
@@ -102,6 +105,15 @@ def _values(decision: Decision) -> dict[str, dict[tuple[Any, ...], dict[str, Any
             "unit": row.unit,
             "records": row.records,
         }
+    # A fact that does not apply has no value, so it never replaces one.
+    shown = [(row.offering, row.not_applicable_facets) for row in decision.top]
+    shown += [(item.offering, item.not_applicable_facets)
+              for group in decision.by_model for item in group.offerings]
+    for ref, inapplicable in shown:
+        for fact in inapplicable:
+            values[ref.model].setdefault(
+                ("facet", _offering_key(ref), fact.facet),
+                _not_applicable("facet", ref, fact.facet, fact.reason))
     for row in decision.may_qualify:
         if row.offering is None:
             continue
@@ -116,6 +128,16 @@ def _values(decision: Decision) -> dict[str, dict[tuple[Any, ...], dict[str, Any
                 "records": [],
             })
     return values
+
+
+def _not_applicable(kind: str, offering: Any, facet: str | None, reason: str) -> dict[str, Any]:
+    """A compared fact that does not apply: its reason in place of a value, unit and records."""
+    return {
+        "kind": kind,
+        **({"facet": facet} if facet is not None else {}),
+        "offering": offering.model_dump(mode="json"),
+        "not_applicable_reason": reason,
+    }
 
 
 def _condition_facet(condition: str) -> str | None:

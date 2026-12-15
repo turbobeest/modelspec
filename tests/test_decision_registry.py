@@ -488,7 +488,7 @@ def _facet(**over):
 
 def test_registry_schema_versions_are_independent_compatibility_gates():
     expected = {
-        "facets": 3,
+        "facets": 5,
         "providers": 1,
         "harnesses": 1,
         "domains": 1,
@@ -503,7 +503,9 @@ def test_registry_schema_versions_are_independent_compatibility_gates():
 
 
 @pytest.mark.parametrize(("name", "version", "expected"), [
-    ("facets", 2, 3),
+    ("facets", 4, 5),
+    ("facets", 3, 5),
+    ("facets", 2, 5),
     ("providers", 2, 1),
 ])
 def test_registry_loader_rejects_an_incompatible_file_version(
@@ -549,6 +551,72 @@ def test_invalid_facets_are_rejected(tmp_path, entry, needle):
     root = _copy(tmp_path)
     _edit(root, "facets", lambda d: d["facets"].append(entry))
     with pytest.raises(RegistryError, match=re.escape(needle)):
+        _load(root)
+
+
+_NA_SENTENCE = "this kind of model returns vectors or scores, not generated text"
+
+
+def _na_registry(tmp_path, entry):
+    """The shipped registry with ``entry`` added and no other ``not_applicable_to``."""
+    def add(d):
+        for facet in d["facets"]:
+            facet.pop("not_applicable_to", None)
+        d["facets"].append(entry)
+
+    root = _copy(tmp_path)
+    _edit(root, "facets", add)
+    return _load(root)
+
+
+def test_a_not_applicable_pair_round_trips_through_both_accessors(tmp_path):
+    loaded = _na_registry(tmp_path, _facet(not_applicable_to={"vectoriser": _NA_SENTENCE}))
+
+    assert dict(loaded.facet("model.example").not_applicable_to) == {"vectoriser": _NA_SENTENCE}
+    assert dict(loaded.not_applicable_facts("vectoriser")) == {"model.example": _NA_SENTENCE}
+    assert dict(loaded.not_applicable_facts("scorer")) == {}
+    assert dict(loaded.not_applicable_facts(None)) == {}
+    assert dict(loaded.not_applicable_facts("no-such-class")) == {}
+
+
+def test_not_applicable_to_cannot_be_changed_from_outside(tmp_path):
+    loaded = _na_registry(tmp_path, _facet(not_applicable_to={"vectoriser": _NA_SENTENCE}))
+
+    with pytest.raises(TypeError):
+        loaded.facet("model.example").not_applicable_to["scorer"] = "x"
+    with pytest.raises(TypeError):
+        loaded.not_applicable_facts("vectoriser")["model.other"] = "x"
+
+
+@pytest.mark.parametrize("entry,needle", [
+    (_facet(subject="offering", not_applicable_to={"vectoriser": _NA_SENTENCE}), "subject"),
+    (_facet(computed_by="MODEL-348", not_applicable_to={"vectoriser": _NA_SENTENCE}),
+     "computed_by"),
+    (_facet(not_applicable_to={"no-such-class": _NA_SENTENCE}), "no-such-class"),
+    (_facet(not_applicable_to={"vectoriser": ""}), "not_applicable_to"),
+    (_facet(not_applicable_to={"vectoriser": "x" * 121}), "120"),
+    (_facet(not_applicable_to={"vectoriser": "first line\nsecond line"}), "line break"),
+    (_facet(not_applicable_to={"vectoriser": "first line\rsecond line"}), "line break"),
+    (_facet(not_applicable_to={"vectoriser": " this kind of model has no text"}), "whitespace"),
+    (_facet(not_applicable_to={"vectoriser": "this kind of model has no text "}), "whitespace"),
+    (_facet(not_applicable_to={"vectoriser": "This kind of model has no text"}), "capital"),
+    (_facet(not_applicable_to={"vectoriser": "this kind of model has no text."}), "full stop"),
+    (_facet(not_applicable_to=["vectoriser"]), "not_applicable_to"),
+])
+def test_invalid_not_applicable_pairs_are_rejected(tmp_path, entry, needle):
+    with pytest.raises(RegistryError, match=re.escape(needle)) as caught:
+        _na_registry(tmp_path, entry)
+    assert "model.example" in str(caught.value)
+
+
+def test_not_applicable_to_is_refused_on_the_class_facet(tmp_path):
+    root = _copy(tmp_path)
+
+    def add(d):
+        next(f for f in d["facets"] if f["id"] == "model.class")["not_applicable_to"] = {
+            "vectoriser": _NA_SENTENCE}
+    _edit(root, "facets", add)
+    with pytest.raises(RegistryError, match="model.class"):
         _load(root)
 
 
@@ -859,12 +927,9 @@ def test_a_future_trust_centre_checked_date_is_refused(tmp_path):
         _load(_provider_with(tmp_path, **over))
 
 
-class _EpochDate(date):
-    """`date` as the Worker sees it outside a request: the clock reads 1970-01-01."""
-
-    @classmethod
-    def today(cls):
-        return cls(1970, 1, 1)
+def _epoch_day() -> date:
+    """The UTC day as the Worker sees it outside a request: the clock reads 1970-01-01."""
+    return date(1970, 1, 1)
 
 
 def test_the_workers_frozen_clock_does_not_reject_a_trust_centre_date(tmp_path, monkeypatch):
@@ -872,13 +937,13 @@ def test_the_workers_frozen_clock_does_not_reject_a_trust_centre_date(tmp_path, 
     # not today's date. Before the fix this raised "must not be in the future"
     # and the deploy was rejected (code 10021, "invalid registry").
     root = _provider_with(tmp_path, **_NONE)
-    monkeypatch.setattr(reg, "date", _EpochDate)
+    monkeypatch.setattr(reg, "_utc_today", _epoch_day)
     monkeypatch.setattr(sys, "platform", "emscripten")
     assert _load(root).provider("zai").trust_centre_checked == "2026-11-20"
 
 
 def test_a_frozen_clock_off_the_worker_still_refuses_the_date(tmp_path, monkeypatch):
     # The exemption is the Worker runtime only, not any odd clock.
-    monkeypatch.setattr(reg, "date", _EpochDate)
+    monkeypatch.setattr(reg, "_utc_today", _epoch_day)
     with pytest.raises(RegistryError, match="must not be in the future"):
         _load(_provider_with(tmp_path, **_NONE))

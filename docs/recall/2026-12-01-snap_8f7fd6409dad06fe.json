@@ -1,0 +1,4388 @@
+{
+  "non_gating": true,
+  "premier_completeness_gaps": [],
+  "questions": [
+    {
+      "decision": {
+        "decision_id": "dec_4adfe72d43ce858f8705abc8",
+        "may_qualify": [
+          {
+            "model": "qwen/qwen3-8-max-0902",
+            "offering": {
+              "model": "qwen/qwen3-8-max-0902",
+              "provider": "alibaba-model-studio",
+              "region": "singapore",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-6",
+            "offering": {
+              "model": "anthropic/claude-opus-4-6",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-7",
+            "offering": {
+              "model": "anthropic/claude-opus-4-7",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-5-4",
+            "offering": {
+              "model": "openai/gpt-5-4",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-sol",
+            "offering": {
+              "model": "openai/gpt-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v4-pro",
+            "offering": {
+              "model": "deepseek/deepseek-v4-pro",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemini-2-5-flash",
+            "offering": {
+              "model": "google/gemini-2-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemini-3-1-pro-preview",
+            "offering": {
+              "model": "google/gemini-3-1-pro-preview",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemini-3-5-flash",
+            "offering": {
+              "model": "google/gemini-3-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-1",
+            "offering": {
+              "model": "meta/muse-spark-1-1",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-3",
+            "offering": {
+              "model": "meta/muse-spark-1-3",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "microsoft/phi-4",
+            "offering": {
+              "model": "microsoft/phi-4",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          }
+        ],
+        "may_qualify_count": 24,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:df6fefcbd17f9ed0a15f9d11d76eef1769ec921d4041264420d02f44fb2cace3",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "openai/gpt-6-astra",
+            "rank": 1,
+            "sources": [
+              "https://www.tbench.ai/",
+              "https://www.tbench.ai/leaderboard/terminal-bench/4.0"
+            ],
+            "value": "terminal_bench_v4_0: 58.18 percent"
+          },
+          {
+            "model": "anthropic/claude-fable-5-1",
+            "rank": 2,
+            "sources": [
+              "https://www.tbench.ai/",
+              "https://www.tbench.ai/leaderboard/terminal-bench/4.0"
+            ],
+            "value": "terminal_bench_v4_0: 57.88 percent"
+          },
+          {
+            "model": "anthropic/claude-opus-5",
+            "rank": 3,
+            "sources": [
+              "https://www.tbench.ai/",
+              "https://www.tbench.ai/leaderboard/terminal-bench/4.0"
+            ],
+            "value": "terminal_bench_v4_0: 51.82 percent"
+          }
+        ],
+        "warnings": [
+          "cite_only_not_machine_verified"
+        ]
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q01",
+      "question": "Choose the strongest model for a multi-day coding agent that edits a large repository.",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_cb7e3fb9fb3c5f4f31ed1f81",
+        "may_qualify": [
+          {
+            "model": "qwen/qwen3-8-max-0902",
+            "offering": {
+              "model": "qwen/qwen3-8-max-0902",
+              "provider": "alibaba-model-studio",
+              "region": "singapore",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-6",
+            "offering": {
+              "model": "anthropic/claude-opus-4-6",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-7",
+            "offering": {
+              "model": "anthropic/claude-opus-4-7",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-5-4",
+            "offering": {
+              "model": "openai/gpt-5-4",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-sol",
+            "offering": {
+              "model": "openai/gpt-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v4-pro",
+            "offering": {
+              "model": "deepseek/deepseek-v4-pro",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemini-2-5-flash",
+            "offering": {
+              "model": "google/gemini-2-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemini-3-1-pro-preview",
+            "offering": {
+              "model": "google/gemini-3-1-pro-preview",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemini-3-5-flash",
+            "offering": {
+              "model": "google/gemini-3-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-1",
+            "offering": {
+              "model": "meta/muse-spark-1-1",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-3",
+            "offering": {
+              "model": "meta/muse-spark-1-3",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "microsoft/phi-4",
+            "offering": {
+              "model": "microsoft/phi-4",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "feature.tool_calling"
+            ]
+          }
+        ],
+        "may_qualify_count": 24,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:45150366cc78ecd3c2ee8c10d074551a7f4a36eaeeb2f14e7015187ed698ada1",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "openai/gpt-6-astra",
+            "rank": 1,
+            "sources": [
+              "https://www.tbench.ai/",
+              "https://www.tbench.ai/leaderboard/terminal-bench/4.0"
+            ],
+            "value": "terminal_bench_v4_0: 58.18 percent"
+          },
+          {
+            "model": "anthropic/claude-fable-5-1",
+            "rank": 2,
+            "sources": [
+              "https://www.tbench.ai/",
+              "https://www.tbench.ai/leaderboard/terminal-bench/4.0"
+            ],
+            "value": "terminal_bench_v4_0: 57.88 percent"
+          },
+          {
+            "model": "anthropic/claude-opus-5",
+            "rank": 3,
+            "sources": [
+              "https://www.tbench.ai/",
+              "https://www.tbench.ai/leaderboard/terminal-bench/4.0"
+            ],
+            "value": "terminal_bench_v4_0: 51.82 percent"
+          }
+        ],
+        "warnings": [
+          "cite_only_not_machine_verified"
+        ]
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q02",
+      "question": "Choose a reliable autonomous agent for shell tools and multi-step engineering work.",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_6ed109837752f26e90445f22",
+        "may_qualify": [
+          {
+            "model": "qwen/qwen3-8-max-0902",
+            "offering": {
+              "model": "qwen/qwen3-8-max-0902",
+              "provider": "alibaba-model-studio",
+              "region": "singapore",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ]
+          },
+          {
+            "model": "anthropic/claude-fable-5",
+            "offering": {
+              "model": "anthropic/claude-fable-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-7",
+            "offering": {
+              "model": "anthropic/claude-opus-4-7",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-5-6-sol",
+            "offering": {
+              "model": "openai/gpt-5-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-sol",
+            "offering": {
+              "model": "openai/gpt-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v4-pro",
+            "offering": {
+              "model": "deepseek/deepseek-v4-pro",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ]
+          },
+          {
+            "model": "google/gemini-3-1-pro-preview",
+            "offering": {
+              "model": "google/gemini-3-1-pro-preview",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ]
+          },
+          {
+            "model": "google/gemini-3-5-flash",
+            "offering": {
+              "model": "google/gemini-3-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ]
+          },
+          {
+            "model": "google/gemini-3-7-flash",
+            "offering": {
+              "model": "google/gemini-3-7-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-1",
+            "offering": {
+              "model": "meta/muse-spark-1-1",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-3",
+            "offering": {
+              "model": "meta/muse-spark-1-3",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_coding"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          }
+        ],
+        "may_qualify_count": 27,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:bab0bdcd60ca4ee7771b8b6c9974e79cd01240c66ae76c62ec152dfd5161e78f",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "anthropic/claude-opus-4-6",
+            "rank": 1,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_elo_coding: 1535.27 Arena score (Elo scale)"
+          },
+          {
+            "model": "google/gemini-3-8-flash",
+            "rank": 2,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_elo_coding: 1513.97 Arena score (Elo scale)"
+          },
+          {
+            "model": "anthropic/claude-fable-5-1",
+            "rank": 3,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_elo_coding: 1511.36 Arena score (Elo scale)"
+          }
+        ],
+        "warnings": [
+          "cite_only_not_machine_verified"
+        ]
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q03",
+      "question": "Which model should review a complex pull request for defects?",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_8ccfd7a82e49b963c59c5b22",
+        "may_qualify": [
+          {
+            "model": "qwen/qwen3-8-max-0902",
+            "offering": {
+              "model": "qwen/qwen3-8-max-0902",
+              "provider": "alibaba-model-studio",
+              "region": "singapore",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "anthropic/claude-fable-5",
+            "offering": {
+              "model": "anthropic/claude-fable-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-7",
+            "offering": {
+              "model": "anthropic/claude-opus-4-7",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-5-6-sol",
+            "offering": {
+              "model": "openai/gpt-5-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-sol",
+            "offering": {
+              "model": "openai/gpt-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v4-pro",
+            "offering": {
+              "model": "deepseek/deepseek-v4-pro",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemini-3-1-pro-preview",
+            "offering": {
+              "model": "google/gemini-3-1-pro-preview",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemini-3-5-flash",
+            "offering": {
+              "model": "google/gemini-3-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemini-3-7-flash",
+            "offering": {
+              "model": "google/gemini-3-7-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "microsoft/phi-4",
+            "offering": {
+              "model": "microsoft/phi-4",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "moonshot/kimi-k2-6",
+            "offering": {
+              "model": "moonshot/kimi-k2-6",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          }
+        ],
+        "may_qualify_count": 25,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:e7a7d929e2b2baefdfee5056c25575aacb9dd9d982c5c761616e395a1b9a4759",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "anthropic/claude-fable-5-1",
+            "rank": 1,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_elo_overall: 1507.58 Arena score (Elo scale)"
+          },
+          {
+            "model": "anthropic/claude-opus-4-6",
+            "rank": 2,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_elo_overall: 1502.96 Arena score (Elo scale)"
+          },
+          {
+            "model": "google/gemini-3-8-flash",
+            "rank": 3,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_elo_overall: 1494.67 Arena score (Elo scale)"
+          }
+        ],
+        "warnings": [
+          "cite_only_not_machine_verified"
+        ]
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q04",
+      "question": "Which model should power a high-quality general assistant?",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_8ccfd7a82e49b963c59c5b22",
+        "may_qualify": [
+          {
+            "model": "qwen/qwen3-8-max-0902",
+            "offering": {
+              "model": "qwen/qwen3-8-max-0902",
+              "provider": "alibaba-model-studio",
+              "region": "singapore",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "anthropic/claude-fable-5",
+            "offering": {
+              "model": "anthropic/claude-fable-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-7",
+            "offering": {
+              "model": "anthropic/claude-opus-4-7",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-5-6-sol",
+            "offering": {
+              "model": "openai/gpt-5-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-sol",
+            "offering": {
+              "model": "openai/gpt-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v4-pro",
+            "offering": {
+              "model": "deepseek/deepseek-v4-pro",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemini-3-1-pro-preview",
+            "offering": {
+              "model": "google/gemini-3-1-pro-preview",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemini-3-5-flash",
+            "offering": {
+              "model": "google/gemini-3-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemini-3-7-flash",
+            "offering": {
+              "model": "google/gemini-3-7-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "microsoft/phi-4",
+            "offering": {
+              "model": "microsoft/phi-4",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "moonshot/kimi-k2-6",
+            "offering": {
+              "model": "moonshot/kimi-k2-6",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          }
+        ],
+        "may_qualify_count": 25,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:e7a7d929e2b2baefdfee5056c25575aacb9dd9d982c5c761616e395a1b9a4759",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "anthropic/claude-fable-5-1",
+            "rank": 1,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_elo_overall: 1507.58 Arena score (Elo scale)"
+          },
+          {
+            "model": "anthropic/claude-opus-4-6",
+            "rank": 2,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_elo_overall: 1502.96 Arena score (Elo scale)"
+          },
+          {
+            "model": "google/gemini-3-8-flash",
+            "rank": 3,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_elo_overall: 1494.67 Arena score (Elo scale)"
+          }
+        ],
+        "warnings": [
+          "cite_only_not_machine_verified"
+        ]
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q05",
+      "question": "Which model should power natural, helpful chat?",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_363a07e81241a5ea628927ef",
+        "may_qualify": [
+          {
+            "model": "qwen/qwen3-8-max-0902",
+            "offering": {
+              "model": "qwen/qwen3-8-max-0902",
+              "provider": "alibaba-model-studio",
+              "region": "singapore",
+              "tier": "standard"
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          },
+          {
+            "model": "anthropic/claude-fable-5-1",
+            "offering": {
+              "model": "anthropic/claude-fable-5-1",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-sol",
+            "offering": {
+              "model": "openai/gpt-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          },
+          {
+            "model": "google/gemini-2-5-flash",
+            "offering": {
+              "model": "google/gemini-2-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-1",
+            "offering": {
+              "model": "meta/muse-spark-1-1",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-3",
+            "offering": {
+              "model": "meta/muse-spark-1-3",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "qwen/qwen3-8-flash-next",
+            "offering": {
+              "model": "qwen/qwen3-8-flash-next",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          },
+          {
+            "model": "xai/grok-4-7",
+            "offering": {
+              "model": "xai/grok-4-7",
+              "provider": "xai",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          }
+        ],
+        "may_qualify_count": 14,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:9b39c8921893857df5cbe42835e7943f69dfaa36500b5d3973eb837f6f96ab0a",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "openai/gpt-6-astra",
+            "rank": 1,
+            "sources": [
+              "https://epoch.ai/benchmarks/gpqa-diamond"
+            ],
+            "value": "gpqa_diamond: 95.77 percent"
+          },
+          {
+            "model": "google/gemini-3-8-flash",
+            "rank": 2,
+            "sources": [
+              "https://epoch.ai/benchmarks/gpqa-diamond"
+            ],
+            "value": "gpqa_diamond: 95.39 percent"
+          },
+          {
+            "model": "google/gemini-3-7-flash",
+            "rank": 3,
+            "sources": [
+              "https://epoch.ai/benchmarks/gpqa-diamond"
+            ],
+            "value": "gpqa_diamond: 94.82 percent"
+          }
+        ],
+        "warnings": [
+          "cite_only_not_machine_verified"
+        ]
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q06",
+      "question": "Which model should solve difficult reasoning problems?",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_3c72311cbd464406b1f1efac",
+        "may_qualify": [
+          {
+            "model": "qwen/qwen3-8-max-0902",
+            "offering": {
+              "model": "qwen/qwen3-8-max-0902",
+              "provider": "alibaba-model-studio",
+              "region": "singapore",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ]
+          },
+          {
+            "model": "anthropic/claude-fable-5-1",
+            "offering": {
+              "model": "anthropic/claude-fable-5-1",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-fable-5",
+            "offering": {
+              "model": "anthropic/claude-fable-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-6",
+            "offering": {
+              "model": "anthropic/claude-opus-4-6",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-7",
+            "offering": {
+              "model": "anthropic/claude-opus-4-7",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-5-4",
+            "offering": {
+              "model": "openai/gpt-5-4",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-5-6-sol",
+            "offering": {
+              "model": "openai/gpt-5-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-astra",
+            "offering": {
+              "model": "openai/gpt-6-astra",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-sol",
+            "offering": {
+              "model": "openai/gpt-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "aime_2026"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v4-pro",
+            "offering": {
+              "model": "deepseek/deepseek-v4-pro",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ]
+          },
+          {
+            "model": "google/gemini-2-5-flash",
+            "offering": {
+              "model": "google/gemini-2-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ]
+          },
+          {
+            "model": "google/gemini-3-1-pro-preview",
+            "offering": {
+              "model": "google/gemini-3-1-pro-preview",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ]
+          },
+          {
+            "model": "google/gemini-3-5-flash",
+            "offering": {
+              "model": "google/gemini-3-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ]
+          },
+          {
+            "model": "google/gemini-3-7-flash",
+            "offering": {
+              "model": "google/gemini-3-7-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ]
+          },
+          {
+            "model": "google/gemini-3-8-flash",
+            "offering": {
+              "model": "google/gemini-3-8-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "aime_2026"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          }
+        ],
+        "may_qualify_count": 33,
+        "out_of_lineup": 1328,
+        "relax": [
+          "no model that meets the requirements has a value for aime_2026"
+        ],
+        "spec_hash": "sha256:780e968bb7f1e15fff28b84f05c213785c4b11401d48234d34f921209fbc3de7",
+        "status": "no_feasible",
+        "top_3": [],
+        "warnings": []
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "missing_data",
+          "message": "no result has a complete verified objective value; admitted evidence may be absent, ambiguous, or quarantined",
+          "severity": "partial"
+        }
+      ],
+      "id": "Q07",
+      "question": "Which model should solve competition mathematics?",
+      "verdict": "partial"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_cab535ac7e00de0f2e5ccba5",
+        "may_qualify": [
+          {
+            "model": "qwen/qwen3-8-max-0902",
+            "offering": {
+              "model": "qwen/qwen3-8-max-0902",
+              "provider": "alibaba-model-studio",
+              "region": "singapore",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-sol",
+            "offering": {
+              "model": "openai/gpt-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "model.context_window"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "model.context_window"
+            ]
+          },
+          {
+            "model": "google/gemini-2-5-flash",
+            "offering": {
+              "model": "google/gemini-2-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "model.context_window"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "model.context_window"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "model.context_window"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "model.context_window"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "model.context_window"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-1",
+            "offering": {
+              "model": "meta/muse-spark-1-1",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-3",
+            "offering": {
+              "model": "meta/muse-spark-1-3",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "microsoft/phi-4",
+            "offering": {
+              "model": "microsoft/phi-4",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "model.context_window"
+            ]
+          },
+          {
+            "model": "qwen/qwen3-8-flash-next",
+            "offering": {
+              "model": "qwen/qwen3-8-flash-next",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ]
+          },
+          {
+            "model": "xai/grok-4-7",
+            "offering": {
+              "model": "xai/grok-4-7",
+              "provider": "xai",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          }
+        ],
+        "may_qualify_count": 16,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:105edcf52069d4833a84e5f40c8f5135d3ede0afb8d2176f9db356e182bde341",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "anthropic/claude-opus-4-6",
+            "rank": 1,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text_style_control/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_sc_longer_query: 1524.11 Arena score (Elo scale)"
+          },
+          {
+            "model": "anthropic/claude-fable-5",
+            "rank": 2,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text_style_control/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_sc_longer_query: 1521.41 Arena score (Elo scale)"
+          },
+          {
+            "model": "anthropic/claude-opus-4-7",
+            "rank": 3,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text_style_control/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_sc_longer_query: 1514.43 Arena score (Elo scale)"
+          }
+        ],
+        "warnings": [
+          "cite_only_not_machine_verified"
+        ]
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q08",
+      "question": "Choose the generator for retrieval-augmented generation over a collection of documents that runs to 200,000 tokens.",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_c381293a6f34e719c2761a8e",
+        "may_qualify": [
+          {
+            "model": "qwen/qwen3-8-max-0902",
+            "offering": {
+              "model": "qwen/qwen3-8-max-0902",
+              "provider": "alibaba-model-studio",
+              "region": "singapore",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-sol",
+            "offering": {
+              "model": "openai/gpt-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-1",
+            "offering": {
+              "model": "meta/muse-spark-1-1",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-3",
+            "offering": {
+              "model": "meta/muse-spark-1-3",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "qwen/qwen3-8-flash-next",
+            "offering": {
+              "model": "qwen/qwen3-8-flash-next",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ]
+          },
+          {
+            "model": "xai/grok-4-7",
+            "offering": {
+              "model": "xai/grok-4-7",
+              "provider": "xai",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_sc_longer_query"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          }
+        ],
+        "may_qualify_count": 13,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:bc59008937d8a13a6d0a7404501208ed1f1d121237a2b4d799ab8bab9e98b1b4",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "anthropic/claude-opus-4-6",
+            "rank": 1,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text_style_control/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_sc_longer_query: 1524.11 Arena score (Elo scale)"
+          },
+          {
+            "model": "anthropic/claude-fable-5",
+            "rank": 2,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text_style_control/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_sc_longer_query: 1521.41 Arena score (Elo scale)"
+          },
+          {
+            "model": "anthropic/claude-opus-4-7",
+            "rank": 3,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text_style_control/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_sc_longer_query: 1514.43 Arena score (Elo scale)"
+          }
+        ],
+        "warnings": [
+          "cite_only_not_machine_verified"
+        ]
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q09",
+      "question": "Choose a model to summarize a long technical document faithfully.",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_fabde7c1ba13a623fd06d147",
+        "may_qualify": [
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "microsoft/phi-4",
+            "offering": {
+              "model": "microsoft/phi-4",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "moonshot/kimi-k2-6",
+            "offering": {
+              "model": "moonshot/kimi-k2-6",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "moonshot/kimi-k3",
+            "offering": {
+              "model": "moonshot/kimi-k3",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "qwen/qwen3-8-flash-next",
+            "offering": {
+              "model": "qwen/qwen3-8-flash-next",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          }
+        ],
+        "may_qualify_count": 9,
+        "out_of_lineup": 1328,
+        "relax": [
+          "offering.price.input <= 0.2"
+        ],
+        "spec_hash": "sha256:3864ad5c8eaab3261e20efdf2a10a28828a000067d9adbdc1bd40574e2fd1bec",
+        "status": "no_feasible",
+        "top_3": [],
+        "warnings": []
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "missing_data",
+          "message": "no result has a complete verified objective value; admitted evidence may be absent, ambiguous, or quarantined",
+          "severity": "partial"
+        },
+        {
+          "cause": "missing_data",
+          "message": "required may-qualify model is outside the premier lineup: google/gemini-2-0-flash",
+          "severity": "partial"
+        }
+      ],
+      "id": "Q10",
+      "question": "Choose a high-volume assistant whose input price is at most $0.20 per million tokens.",
+      "verdict": "partial"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_cfe0f1f110f5e7568146285e",
+        "may_qualify": [
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "microsoft/phi-4",
+            "offering": {
+              "model": "microsoft/phi-4",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "moonshot/kimi-k2-6",
+            "offering": {
+              "model": "moonshot/kimi-k2-6",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "moonshot/kimi-k3",
+            "offering": {
+              "model": "moonshot/kimi-k3",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          },
+          {
+            "model": "qwen/qwen3-8-flash-next",
+            "offering": {
+              "model": "qwen/qwen3-8-flash-next",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "offering.price.input"
+            ]
+          }
+        ],
+        "may_qualify_count": 10,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:53201ecaba2e24f45192b3bdccca9642c842e30f7b4c45aa7bcc40a4d0d0d93b",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "google/gemini-2-5-flash",
+            "rank": 1,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/text/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_elo_overall: 1417.27 Arena score (Elo scale)"
+          }
+        ],
+        "warnings": []
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "missing_data",
+          "message": "required may-qualify model is outside the premier lineup: google/gemini-2-0-flash",
+          "severity": "partial"
+        }
+      ],
+      "id": "Q11",
+      "question": "Choose a low-cost support chatbot whose input price is at most $0.50 per million tokens.",
+      "verdict": "partial"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_9e6e02d02245291c69fb707d",
+        "may_qualify": [
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "model.weights_openness"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v4-pro",
+            "offering": {
+              "model": "deepseek/deepseek-v4-pro",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "google/gemini-2-5-flash",
+            "offering": {
+              "model": "google/gemini-2-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "model.weights_openness"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "microsoft/phi-4",
+            "offering": {
+              "model": "microsoft/phi-4",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "moonshot/kimi-k2-6",
+            "offering": {
+              "model": "moonshot/kimi-k2-6",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "moonshot/kimi-k3",
+            "offering": {
+              "model": "moonshot/kimi-k3",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "qwen/qwen3-8-flash-next",
+            "offering": {
+              "model": "qwen/qwen3-8-flash-next",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "zhipu/glm-5-2",
+            "offering": {
+              "model": "zhipu/glm-5-2",
+              "provider": "zai",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "zhipu/glm-5-3",
+            "offering": {
+              "model": "zhipu/glm-5-3",
+              "provider": "zai",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          }
+        ],
+        "may_qualify_count": 15,
+        "out_of_lineup": 1328,
+        "relax": [
+          "no model that meets the requirements has a value for swe_bench_pro"
+        ],
+        "spec_hash": "sha256:ef64795f06ef885e5bc6b45415701ec5e329e02de771e529128309fceacd7f1e",
+        "status": "no_feasible",
+        "top_3": [],
+        "warnings": []
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q12",
+      "question": "Choose the best open-weights coding model to self-host, assuming the hardware is adequate.",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_8dc03e2bfb0d4aa92c6729da",
+        "may_qualify": [
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "model.weights_openness"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          },
+          {
+            "model": "google/gemini-2-5-flash",
+            "offering": {
+              "model": "google/gemini-2-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "model.weights_openness"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          },
+          {
+            "model": "qwen/qwen3-8-flash-next",
+            "offering": {
+              "model": "qwen/qwen3-8-flash-next",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "gpqa_diamond"
+            ]
+          }
+        ],
+        "may_qualify_count": 7,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:e65937238e450e7d51d7e2fe8a056b2ad24f63014f66f9abb7bf2c6324ded98d",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "moonshot/kimi-k3",
+            "rank": 1,
+            "sources": [
+              "https://epoch.ai/benchmarks/gpqa-diamond"
+            ],
+            "value": "gpqa_diamond: 93.12 percent"
+          },
+          {
+            "model": "zhipu/glm-5-2",
+            "rank": 2,
+            "sources": [
+              "https://epoch.ai/benchmarks/gpqa-diamond"
+            ],
+            "value": "gpqa_diamond: 91.86 percent"
+          },
+          {
+            "model": "zhipu/glm-5-3",
+            "rank": 3,
+            "sources": [
+              "https://epoch.ai/benchmarks/gpqa-diamond"
+            ],
+            "value": "gpqa_diamond: 90.91 percent"
+          }
+        ],
+        "warnings": []
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q13",
+      "question": "Choose an open-weights reasoning model to self-host, assuming the hardware is adequate.",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_0f2b8321b3a68910c0e1ef44",
+        "may_qualify": [
+          {
+            "model": "qwen/qwen3-8-max-0902",
+            "offering": {
+              "model": "qwen/qwen3-8-max-0902",
+              "provider": "alibaba-model-studio",
+              "region": "singapore",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ]
+          },
+          {
+            "model": "anthropic/claude-fable-5-1",
+            "offering": {
+              "model": "anthropic/claude-fable-5-1",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-fable-5",
+            "offering": {
+              "model": "anthropic/claude-fable-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-6",
+            "offering": {
+              "model": "anthropic/claude-opus-4-6",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-7",
+            "offering": {
+              "model": "anthropic/claude-opus-4-7",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-5-4",
+            "offering": {
+              "model": "openai/gpt-5-4",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-5-6-sol",
+            "offering": {
+              "model": "openai/gpt-5-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-astra",
+            "offering": {
+              "model": "openai/gpt-6-astra",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-sol",
+            "offering": {
+              "model": "openai/gpt-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "model.input_modalities"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "model.input_modalities"
+            ]
+          },
+          {
+            "model": "google/gemini-2-5-flash",
+            "offering": {
+              "model": "google/gemini-2-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "model.input_modalities"
+            ]
+          },
+          {
+            "model": "google/gemini-3-1-pro-preview",
+            "offering": {
+              "model": "google/gemini-3-1-pro-preview",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ]
+          },
+          {
+            "model": "google/gemini-3-5-flash",
+            "offering": {
+              "model": "google/gemini-3-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ]
+          },
+          {
+            "model": "google/gemini-3-7-flash",
+            "offering": {
+              "model": "google/gemini-3-7-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ]
+          },
+          {
+            "model": "google/gemini-3-8-flash",
+            "offering": {
+              "model": "google/gemini-3-8-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_vision"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "model.input_modalities"
+            ]
+          }
+        ],
+        "may_qualify_count": 28,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:29cb59f82dea4c28903a660a16559e4e38793c6debf5a3d21bc00f0d286dfcc4",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "meta/muse-spark-1-3",
+            "rank": 1,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/vision/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_elo_vision: 1314.56 Arena score (Elo scale)"
+          },
+          {
+            "model": "meta/muse-spark-1-1",
+            "rank": 2,
+            "sources": [
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+              "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/1880dbebff5ba3e2dd3865ecf6fc43539c2099db/vision/latest-00000-of-00001.parquet"
+            ],
+            "value": "arena_elo_vision: 1294.16 Arena score (Elo scale)"
+          }
+        ],
+        "warnings": []
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q14",
+      "question": "Which model should interpret charts and technical screenshots?",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_7bc9cec6e771757c6fafcad1",
+        "may_qualify": [
+          {
+            "model": "microsoft/harrier-oss-v1-27b",
+            "offering": {
+              "model": "microsoft/harrier-oss-v1-27b",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "mteb_v2_retrieval"
+            ]
+          },
+          {
+            "model": "qwen/qwen3-embedding-8b",
+            "offering": {
+              "model": "qwen/qwen3-embedding-8b",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "model.languages"
+            ]
+          },
+          {
+            "model": "tencent/kalm-embedding-gemma3-12b-2511",
+            "offering": {
+              "model": "tencent/kalm-embedding-gemma3-12b-2511",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "model.languages"
+            ]
+          }
+        ],
+        "may_qualify_count": 3,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:d264140a99f304f447b8fea3d84b33d0d3edd4cbb730bd2838f4471738ea09ce",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "kingsoft/qzhou-embedding",
+            "rank": 1,
+            "sources": [
+              "https://mteb-leaderboard-backend.hf.space/v1/benchmarks/MTEB(eng,%20v2)/scores"
+            ],
+            "value": "mteb_v2_retrieval: 67.12 percent"
+          }
+        ],
+        "warnings": []
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q15",
+      "question": "Choose an embedding model for semantic search over English documents.",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_c994fa6e182ae41938d77009",
+        "may_qualify": [
+          {
+            "model": "kingsoft/qzhou-embedding",
+            "offering": {
+              "model": "kingsoft/qzhou-embedding",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "mteb_multilingual_v2"
+            ]
+          }
+        ],
+        "may_qualify_count": 1,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:12a1b7924d1f11e659f1823bc3c153508edf7f274ddb44793e911d133be48203",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "microsoft/harrier-oss-v1-27b",
+            "rank": 1,
+            "sources": [
+              "https://mteb-leaderboard-backend.hf.space/v1/benchmarks/MTEB(Multilingual,%20v2)/scores"
+            ],
+            "value": "mteb_multilingual_v2: 74.27 percent"
+          },
+          {
+            "model": "tencent/kalm-embedding-gemma3-12b-2511",
+            "rank": 2,
+            "sources": [
+              "https://mteb-leaderboard-backend.hf.space/v1/benchmarks/MTEB(Multilingual,%20v2)/scores"
+            ],
+            "value": "mteb_multilingual_v2: 72.32 percent"
+          },
+          {
+            "model": "qwen/qwen3-embedding-8b",
+            "rank": 3,
+            "sources": [
+              "https://mteb-leaderboard-backend.hf.space/v1/benchmarks/MTEB(Multilingual,%20v2)/scores"
+            ],
+            "value": "mteb_multilingual_v2: 70.58 percent"
+          }
+        ],
+        "warnings": []
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q16",
+      "question": "Choose open-weights embeddings for multilingual semantic search.",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_65cf5a6d07227a32a0be99be",
+        "may_qualify": [
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "model.weights_openness",
+              "model.fits_hardware"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "google/gemini-2-5-flash",
+            "offering": {
+              "model": "google/gemini-2-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "model.weights_openness",
+              "model.fits_hardware"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          },
+          {
+            "model": "microsoft/phi-4",
+            "offering": {
+              "model": "microsoft/phi-4",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "swe_bench_pro"
+            ]
+          }
+        ],
+        "may_qualify_count": 7,
+        "out_of_lineup": 1328,
+        "relax": [
+          "no model that meets the requirements has a value for swe_bench_pro"
+        ],
+        "spec_hash": "sha256:53e333dd5e8757504da44c444515fdf75b6971a3cd96e100c9a5664d156838b4",
+        "status": "no_feasible",
+        "top_3": [],
+        "warnings": []
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "missing_data",
+          "message": "no result has a complete verified objective value; admitted evidence may be absent, ambiguous, or quarantined",
+          "severity": "partial"
+        }
+      ],
+      "id": "Q17",
+      "question": "Choose a local coding model that runs on one RTX 4090 with 24 GB of VRAM.",
+      "verdict": "partial"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_85aeecc63e2de9f049366026",
+        "may_qualify": [
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "model.weights_openness"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v4-pro",
+            "offering": {
+              "model": "deepseek/deepseek-v4-pro",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemini-2-5-flash",
+            "offering": {
+              "model": "google/gemini-2-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "model.weights_openness"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "microsoft/phi-4",
+            "offering": {
+              "model": "microsoft/phi-4",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "moonshot/kimi-k2-6",
+            "offering": {
+              "model": "moonshot/kimi-k2-6",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "moonshot/kimi-k3",
+            "offering": {
+              "model": "moonshot/kimi-k3",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "qwen/qwen3-8-flash-next",
+            "offering": {
+              "model": "qwen/qwen3-8-flash-next",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "zhipu/glm-5-2",
+            "offering": {
+              "model": "zhipu/glm-5-2",
+              "provider": "zai",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          },
+          {
+            "model": "zhipu/glm-5-3",
+            "offering": {
+              "model": "zhipu/glm-5-3",
+              "provider": "zai",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "arena_elo_overall"
+            ]
+          }
+        ],
+        "may_qualify_count": 15,
+        "out_of_lineup": 1328,
+        "relax": [
+          "no model that meets the requirements has a value for arena_elo_overall"
+        ],
+        "spec_hash": "sha256:f8a8a8f8b92b756c369e980a051a0b598a566a3d2710b53c5125aa7ec5f11da9",
+        "status": "no_feasible",
+        "top_3": [],
+        "warnings": []
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q18",
+      "question": "Choose a local chat model for a base Apple M4 device.",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_72657957f829656006144ba2",
+        "may_qualify": [
+          {
+            "model": "qwen/qwen3-8-max-0902",
+            "offering": {
+              "model": "qwen/qwen3-8-max-0902",
+              "provider": "alibaba-model-studio",
+              "region": "singapore",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-6",
+            "offering": {
+              "model": "anthropic/claude-opus-4-6",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-4-7",
+            "offering": {
+              "model": "anthropic/claude-opus-4-7",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-opus-5-5",
+            "offering": {
+              "model": "anthropic/claude-opus-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "anthropic/claude-sonnet-5-5",
+            "offering": {
+              "model": "anthropic/claude-sonnet-5-5",
+              "provider": "anthropic",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-5-4",
+            "offering": {
+              "model": "openai/gpt-5-4",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "openai/gpt-6-sol",
+            "offering": {
+              "model": "openai/gpt-6-sol",
+              "provider": "azure-ai-foundry",
+              "region": "global-short-context",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v3-1",
+            "offering": {
+              "model": "deepseek/deepseek-v3-1",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-flash",
+            "offering": {
+              "model": "deepseek/deepseek-flash",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "deepseek/deepseek-v4-pro",
+            "offering": {
+              "model": "deepseek/deepseek-v4-pro",
+              "provider": "deepseek",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemini-2-5-flash",
+            "offering": {
+              "model": "google/gemini-2-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemini-3-1-pro-preview",
+            "offering": {
+              "model": "google/gemini-3-1-pro-preview",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemini-3-5-flash",
+            "offering": {
+              "model": "google/gemini-3-5-flash",
+              "provider": "google-gemini-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemma-4-26b-a4b-it",
+            "offering": {
+              "model": "google/gemma-4-26b-a4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemma-4-31b-it",
+            "offering": {
+              "model": "google/gemma-4-31b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e2b-it",
+            "offering": {
+              "model": "google/gemma-4-e2b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "google/gemma-4-e4b-it",
+            "offering": {
+              "model": "google/gemma-4-e4b-it",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-1",
+            "offering": {
+              "model": "meta/muse-spark-1-1",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ]
+          },
+          {
+            "model": "meta/muse-spark-1-3",
+            "offering": {
+              "model": "meta/muse-spark-1-3",
+              "provider": "meta-model-api",
+              "region": "global",
+              "tier": "standard"
+            },
+            "unknown": [
+              "terminal_bench_v4_0"
+            ],
+            "warnings": [
+              "cite_only_not_machine_verified"
+            ]
+          },
+          {
+            "model": "microsoft/phi-4",
+            "offering": {
+              "model": "microsoft/phi-4",
+              "provider": null,
+              "region": null,
+              "tier": null
+            },
+            "unknown": [
+              "feature.tool_calling"
+            ]
+          }
+        ],
+        "may_qualify_count": 24,
+        "out_of_lineup": 1328,
+        "relax": [],
+        "spec_hash": "sha256:6f1c015c710db70f50d1030a2f58b44644e2cf04f66a90a6ee04ff3632895271",
+        "status": "partial",
+        "top_3": [
+          {
+            "model": "openai/gpt-6-astra",
+            "rank": 1,
+            "sources": [
+              "https://www.tbench.ai/",
+              "https://www.tbench.ai/leaderboard/terminal-bench/4.0"
+            ],
+            "value": "terminal_bench_v4_0: 58.18 percent"
+          },
+          {
+            "model": "anthropic/claude-fable-5-1",
+            "rank": 2,
+            "sources": [
+              "https://www.tbench.ai/",
+              "https://www.tbench.ai/leaderboard/terminal-bench/4.0"
+            ],
+            "value": "terminal_bench_v4_0: 57.88 percent"
+          },
+          {
+            "model": "anthropic/claude-opus-5",
+            "rank": 3,
+            "sources": [
+              "https://www.tbench.ai/",
+              "https://www.tbench.ai/leaderboard/terminal-bench/4.0"
+            ],
+            "value": "terminal_bench_v4_0: 51.82 percent"
+          }
+        ],
+        "warnings": [
+          "cite_only_not_machine_verified"
+        ]
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q19",
+      "question": "Choose a scientific research assistant that can search and use tools.",
+      "verdict": "pass"
+    },
+    {
+      "decision": {
+        "decision_id": "dec_5ab906c526b059da2256df0c",
+        "may_qualify": [],
+        "may_qualify_count": 0,
+        "out_of_lineup": 1328,
+        "relax": [
+          "no complete objective values"
+        ],
+        "spec_hash": "sha256:207aea22add90f05172c1ab43480c7cd98c670370cea866c5b3ebb2498ee2ab8",
+        "status": "no_feasible",
+        "top_3": [],
+        "warnings": []
+      },
+      "error": null,
+      "findings": [
+        {
+          "cause": "engine_behavior",
+          "message": "all machine-checkable expectations were met",
+          "severity": "pass"
+        }
+      ],
+      "id": "Q20",
+      "question": "Choose a speech recognition model for transcription.",
+      "verdict": "pass"
+    }
+  ],
+  "report_date": "2026-12-01",
+  "snapshot": "snap_8f7fd6409dad06fe",
+  "snapshot_as_of": "2026-12-01",
+  "snapshot_excluded": {
+    "invalid_benchmark_value": 4,
+    "quarantined": 48
+  },
+  "snapshot_out_of_lineup": 1328
+}

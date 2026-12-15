@@ -21,48 +21,9 @@ _spec.loader.exec_module(vendor)
 PACKAGES = {"api", "decision", "pipeline", "release_signals", "schema"}
 
 #: Imports that only build-time code reaches, so the Worker never runs them.
-BUILD_TIME = {
-    # collect_repo() reads the repository to build a snapshot; the Worker
-    # only loads the published one.
-    ("decision/snapshot.py", "pipeline.load"),
-    ("decision/snapshot.py", "decision.sources"),
-    # Lab jurisdiction is applied while the snapshot is built. The Worker
-    # loads the published snapshot and never reads registry/labs.yaml.
-    ("decision/snapshot.py", "decision.labs"),
-    # Owner rulings (MODEL-551) are checked while the snapshot is compiled from the data
-    # repository; the Worker loads the published snapshot and never reads the rulings or
-    # the rule-15 attempt log.
-    ("decision/snapshot.py", "decision.owner_ruling"),
-    ("decision/snapshot.py", "decision.cited_reader"),
-    # Quarantine clearings (MODEL-552) are checked while the snapshot is compiled, against the
-    # same attempt log; the Worker never compiles a snapshot.
-    ("decision/snapshot.py", "decision.quarantine_clearing"),
-    ("decision/snapshot.py", "decision.cited_change"),
-    # Retained-page corrections (MODEL-573) are checked while the snapshot is compiled, against
-    # the same attempt log; the Worker never compiles a snapshot.
-    ("decision/snapshot.py", "decision.retained_correction"),
-    # Reconfirmations (MODEL-572) are checked while the snapshot is compiled; the Worker never
-    # compiles a snapshot.
-    ("decision/snapshot.py", "decision.reconfirmation"),
-    # Listed held facts (MODEL-491) are checked while the snapshot is compiled; the Worker never
-    # compiles a snapshot.
-    ("decision/snapshot.py", "decision.held_list"),
-    # Its evidence (the legacy prefix and refusal lines, MODEL-491) is read for the held list
-    # while the snapshot is compiled.
-    ("decision/snapshot.py", "decision.hold_evidence"),
-    # Board-reading rulings (MODEL-569) are checked while the snapshot is compiled, as facts' are.
-    ("decision/snapshot.py", "decision.board_ruling"),
-    # The v1 graph export and a type annotation; see the comment at the import.
-    ("pipeline/ranking.py", "schema.graph"),
-    ("pipeline/ranking.py", "schema.card"),
-    # The standalone report CLI reads cards; Worker requests use bundled candidates.
-    ("pipeline/ranking.py", "pipeline.load"),
-    # Hardware arithmetic is used at runtime; graph is only a type annotation.
-    ("pipeline/hardware.py", "schema.graph"),
-    # Retained PDF normalization runs only in operator verification. Source
-    # schemas stay available in the Worker without importing the PDF parser.
-    ("decision/normalise.py", "decision.pdf_sources"),
-}
+#: MODEL-684 split the offline compiler, ranking exporter, hardware graph compute,
+#: and PDF normaliser out of the Worker's vendored modules, leaving zero exemptions.
+BUILD_TIME: set[tuple[str, str]] = set()
 
 
 def _module_file(name: str) -> Path | None:

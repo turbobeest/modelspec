@@ -27,13 +27,14 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from pipeline.data_source import DATA_PATHS  # noqa: E402
+# MODEL-677: `LAGGED_PATHS` is `DATA_PATHS` without the private-only records.
+from pipeline.data_source import LAGGED_PATHS  # noqa: E402
 
 LAG_MONTHS = 9
 MANIFEST = "data-image.json"
@@ -89,7 +90,7 @@ def commit_at_or_before(private: Path, cutoff: date) -> tuple[str, date] | None:
 
 def _existing_paths(private: Path, commit: str) -> list[str]:
     return [
-        p for p in DATA_PATHS
+        p for p in LAGGED_PATHS
         if _git(private, "ls-tree", "--name-only", commit, "--", p).stdout.strip()
     ]
 
@@ -106,7 +107,7 @@ def sync(private: Path, commit: str, committed: date, public: Path, cutoff: date
     with tempfile.TemporaryDirectory() as tmp:
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(tmp, filter="data")
-        for name in DATA_PATHS:
+        for name in LAGGED_PATHS:
             target = public / name
             if target.is_dir():
                 shutil.rmtree(target)
@@ -157,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--today", default=None, help="ISO date; default: today (UTC)")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
-    today = date.fromisoformat(args.today) if args.today else date.today()
+    today = date.fromisoformat(args.today) if args.today else datetime.now(UTC).date()
     result = run(Path(args.private), Path(args.public), today, dry_run=args.dry_run)
     print(json.dumps(result))
     return 0

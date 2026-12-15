@@ -1,19 +1,19 @@
 {
   "source_hashes": {
     "api/worker/openapi.yaml":
-      "1f362a2cd1fb53536ac525bdf1d1b8f88d5142a6998a8ff0397aca93cc618256",
+      "5968b4039172ae472f0be7eaf8d79e25a1972ea686838f9f24b370bebd20c634",
     "docs/agents.md":
-      "dbdbad3f62fae2e1aa4c501765cde583c80e01d4f8fdd33c2d8e5e7b2776e146",
+      "c04761518dd8779d4d59a164e7cee4ca14af302b13f658c517fc9e63b7e2f486",
     "docs/decision-contract.schema.json":
-      "cefe13b159fe345fa470b96c374b7d4d15a120edeef7051bf347d1edb9c9923a",
+      "7864e7a24d15f5ffee0b71fae36690fc5e092edf84a03bb07dfbffc2709ba49f",
     "mcp/src/agent-copy.json":
-      "650e4fbd502cc97191e1cec9118ed94e55721dcb2262cd07e18bb323e63bd00e",
+      "6dc17a9f3bc28cf784215994ad5cffd1c064ede8dcec7502f12405071e38cd0e",
     "mcp/src/server.ts":
-      "efda6dbb3343f13e55e8b1a0c74a9561d5279cff9f2c0654375fc6c6e3c9d9fe",
+      "2e76028bedbbabceb6e0319d5683b90f20751e1c349119fe16d195f3a56cab0f",
     "mcp/src/vocabulary.ts":
-      "b500f45f6ea016386ec0a02efa095c5ff1a79674c2823ad48e2fd06b63298c04",
+      "a782ef31fcf9d34eaa61894bfec5c5472eff8a1c4a273956a21767c4d613e4c6",
     "mcp/test/fixtures/decide-budget.json":
-      "a474fc461656732cf3cf39adc8db4a1b4a260731fba30f07b1da9f8152a0bb47"
+      "25151671b7fe9904383c84f44152e447f110af08177044dae528a12e5b7014fc"
   },
   "tools": [
     {
@@ -1641,7 +1641,7 @@
     },
     {
       "name": "compare_models",
-      "description": "What facts do 2 to 4 named models have? Returns sourced snapshot facts, offerings and evidence in caller order; unknowns stay null. Needs an API key (Authorization: Bearer). Costs 2 credits a call; $0.0053–$0.02 per credit by plan or pack (https://modelspec.dev/pricing/). It doesn't choose a model and does not rank. Proxies POST https://api.modelspec.dev/v1/compare-models with {models: [...]} at most 16 KB.",
+      "description": "What facts do 2 to 4 named models have? Returns sourced snapshot facts, offerings and evidence in caller order; unknowns stay null. A fact that does not apply to a model's class has state not_applicable and a reason, never a value. Needs an API key (Authorization: Bearer). Costs 2 credits a call; $0.0053–$0.02 per credit by plan or pack (https://modelspec.dev/pricing/). It doesn't choose a model and does not rank. Proxies POST https://api.modelspec.dev/v1/compare-models with {models: [...]} at most 16 KB.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {

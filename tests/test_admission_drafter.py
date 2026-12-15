@@ -8,6 +8,7 @@ import httpx
 import pytest
 import yaml
 
+from decision.log_segments import log_exists
 from decision.registry import Registry, default
 from decision.sources import CopyStore
 
@@ -109,7 +110,7 @@ def test_partial_packet_lists_gate_gaps_and_keeps_offering_out_of_catalogue(tmp_
     assert not list((root / "offerings").rglob("*.yaml"))
     assert MODEL not in (root / "premier/slice-1.yaml").read_text()
     assert "feature.streaming" in packet.markdown()
-    assert (root / "verification/log.jsonl").exists()
+    assert log_exists(root / "verification/log.jsonl")  # legacy file or segment (MODEL-599)
 
 
 def test_complete_packet_writes_lineup_and_offering_together_and_repeats_safely(tmp_path):

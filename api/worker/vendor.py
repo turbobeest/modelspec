@@ -55,10 +55,8 @@ SOURCES = {
     Path("api/__init__.py"): Path("api/__init__.py"),
     Path("api/ranking/__init__.py"): Path("api/ranking/__init__.py"),
     Path("api/ranking/engine.py"): Path("api/ranking/engine.py"),
+    Path("api/ranking/report.py"): Path("api/ranking/report.py"),
     Path("api/classes.py"): Path("api/classes.py"),
-    Path("pipeline/__init__.py"): Path("pipeline/__init__.py"),
-    Path("pipeline/ranking.py"): Path("pipeline/ranking.py"),
-    Path("pipeline/hardware.py"): Path("pipeline/hardware.py"),
     Path("pipeline/vocab_synonyms.json"): Path("pipeline/vocab_synonyms.json"),
     Path("decision/__init__.py"): Path("decision/__init__.py"),
     Path("decision/bands.py"): Path("decision/bands.py"),
@@ -74,14 +72,17 @@ SOURCES = {
     Path("decision/estate.py"): Path("decision/estate.py"),
     Path("decision/excluded.py"): Path("decision/excluded.py"),
     Path("decision/explain.py"): Path("decision/explain.py"),
+    Path("decision/fact_state.py"): Path("decision/fact_state.py"),
     Path("decision/filter.py"): Path("decision/filter.py"),
     Path("decision/hardware.py"): Path("decision/hardware.py"),
     Path("decision/hardware_fit.py"): Path("decision/hardware_fit.py"),
+    Path("decision/hardware_math.py"): Path("decision/hardware_math.py"),
     Path("decision/json_stream.py"): Path("decision/json_stream.py"),
     Path("decision/model.py"): Path("decision/model.py"),
     Path("decision/model_comparison.py"): Path("decision/model_comparison.py"),
     Path("decision/next_move.py"): Path("decision/next_move.py"),
-    Path("decision/normalise.py"): Path("decision/normalise.py"),
+    Path("decision/normalise_spec.py"): Path("decision/normalise_spec.py"),
+    Path("decision/not_applicable.py"): Path("decision/not_applicable.py"),
     Path("decision/optimise.py"): Path("decision/optimise.py"),
     Path("decision/plans.py"): Path("decision/plans.py"),
     Path("decision/relax.py"): Path("decision/relax.py"),
@@ -95,7 +96,7 @@ SOURCES = {
     Path("decision/recovery.py"): Path("decision/recovery.py"),
     Path("decision/router_config.py"): Path("decision/router_config.py"),
     Path("decision/resolve.py"): Path("decision/resolve.py"),
-    Path("decision/snapshot.py"): Path("decision/snapshot.py"),
+    Path("decision/snapshot_loader.py"): Path("decision/snapshot_loader.py"),
     Path("decision/supersession.py"): Path("decision/supersession.py"),
     Path("decision/templates.py"): Path("decision/templates.py"),
     Path("decision/units.py"): Path("decision/units.py"),
@@ -104,12 +105,14 @@ SOURCES = {
     Path("schema/__init__.py"): Path("schema/__init__.py"),
     Path("schema/applicability.py"): Path("schema/applicability.py"),
     # The decision path needs these shared definitions, not every card section.
-    # pipeline.ranking imports ModelCard only under TYPE_CHECKING.
     Path("schema/availability.py"): Path("schema/availability.py"),
-    Path("schema/evidence.py"): Path("schema/evidence.py"),
     Path("schema/benchmark_values.py"): Path("schema/benchmark_values.py"),
+    Path("schema/classes.py"): Path("schema/classes.py"),
     Path("schema/enums.py"): Path("schema/enums.py"),
-    # decision.snapshot reads offering files with the shared refusing loader (MODEL-554).
+    Path("schema/evidence.py"): Path("schema/evidence.py"),
+    Path("schema/excluded.py"): Path("schema/excluded.py"),
+    Path("schema/fact_state.py"): Path("schema/fact_state.py"),
+    Path("schema/units.py"): Path("schema/units.py"),
     Path("schema/yaml_loader.py"): Path("schema/yaml_loader.py"),
     Path("release_signals/__init__.py"): Path("release_signals/__init__.py"),
     Path("release_signals/contract.py"): Path("release_signals/contract.py"),
@@ -152,8 +155,15 @@ ALLOWED_TOP_LEVEL = {
 }
 
 
-def build(destination: Path | None = None, *, data_dir: Path | None = None,
-          private: bool = False) -> Path:
+def build(
+    destination: Path | None = None,
+    *,
+    data_dir: Path | None = None,
+    private: bool = False,
+    catalogue_out: Path | None = None,
+    catalogue_version: str | None = None,
+    skip_bundled_data: bool = False,
+) -> Path:
     """Write the bundle and return its root. Idempotent. ``private`` (``--private-data``) says
     ``data_dir`` is the private data, so its exports apply MODEL-491's counting rule; a public
     ``--data-dir`` build (a synthetic bundle, ``--data-dir .``) leaves it off."""
@@ -184,10 +194,21 @@ def build(destination: Path | None = None, *, data_dir: Path | None = None,
                        else REPO_ROOT)
         shutil.copyfile(source_root / source, dest)
     write_tier_policy(out)
+    write_sandbox_data(out)
     embedded = out / "bundled_data.py"
     embedded.unlink(missing_ok=True)
-    if data_dir is not None:
-        bundle_data(out, data_dir, private=private)
+    if data_dir is not None and (not skip_bundled_data or catalogue_out is not None):
+        if catalogue_out is None and catalogue_version is None and not skip_bundled_data:
+            bundle_data(out, data_dir, private=private)
+        else:
+            bundle_data(
+                out,
+                data_dir,
+                private=private,
+                catalogue_out=catalogue_out,
+                catalogue_version=catalogue_version,
+                skip_bundled_data=skip_bundled_data,
+            )
     return out
 
 
@@ -208,6 +229,21 @@ def write_tier_policy(out: Path) -> None:
     )
 
 
+def write_sandbox_data(out: Path) -> None:
+    """Embed the decision sandbox's synthetic snapshot and vocabulary (MODEL-675).
+
+    The snapshot compiler never runs in the isolate, so `sandbox_build` runs
+    here, on the public checkout alone, and writes the `sandbox_data` module
+    that answers `test_` keys on decide and vocabulary. Every bundle gets it,
+    with or without `--data-dir`: it holds no catalogue data.
+    """
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from api.worker import sandbox_build
+
+    sandbox_build.write(out)
+
+
 def snapshot_metadata(raw: bytes) -> dict:
     """Keep detached authentication fields without a resident successor index."""
     envelope = json.loads(gzip.decompress(raw))
@@ -221,8 +257,99 @@ def snapshot_metadata(raw: bytes) -> dict:
     }
 
 
-def bundle_data(out: Path, data_dir: Path, *, private: bool = False) -> None:
-    """Generate private data as an imported module, never a public asset."""
+_CATALOGUE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_EXPORT_PATHS = (
+    "rank/candidates.json",
+    "rank/hardware.json",
+    "policy/catalogue.json",
+    "decision/snapshot.json.gz",
+    "decision/vocabulary.json",
+)
+_SUCCESSOR_SNAPSHOT_REL = "decision/snapshot-successor.json.gz"
+_SUCCESSOR_VOCABULARY_REL = "decision/vocabulary-successor.json"
+
+
+def resolve_catalogue_version(explicit: str | None = None, *, data_dir: Path | None = None) -> str:
+    """Resolve and validate the version segment used under ``catalogue/<version>/``."""
+    candidate = (explicit or "").strip()
+    if not candidate:
+        for var in ("CATALOGUE_VERSION", "BUILD_COMMIT", "GITHUB_SHA"):
+            value = (os.environ.get(var) or "").strip()
+            if value:
+                candidate = value
+                break
+    if not candidate:
+        for root in (data_dir, REPO_ROOT):
+            if root is None:
+                continue
+            probe = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "--short=12", "HEAD"],
+                capture_output=True, text=True, check=False,
+            )
+            if probe.returncode == 0 and probe.stdout.strip():
+                candidate = probe.stdout.strip()
+                break
+    candidate = candidate or "dev"
+    if candidate in (".", "..") or not _CATALOGUE_VERSION_RE.fullmatch(candidate):
+        raise ValueError(f"invalid catalogue version: {candidate!r}")
+    return candidate
+
+
+def write_catalogue_export(api: Path, catalogue_out: Path, version: str) -> dict:
+    """Emit deterministic ``.gz`` exports and ``manifest.json`` under ``<out>/catalogue/<version>/``."""
+    validated = resolve_catalogue_version(version)
+    paths = list(_EXPORT_PATHS)
+    if (api / _SUCCESSOR_SNAPSHOT_REL).is_file():
+        paths.extend((_SUCCESSOR_SNAPSHOT_REL, _SUCCESSOR_VOCABULARY_REL))
+    version_dir = catalogue_out / "catalogue" / validated
+    if version_dir.exists():
+        shutil.rmtree(version_dir)
+    version_dir.mkdir(parents=True, exist_ok=True)
+    files: list[dict] = []
+    snapshots: dict[str, dict] = {}
+    for rel in paths:
+        raw = (api / rel).read_bytes()
+        compressed = gzip.compress(raw, mtime=0)
+        rel_gz = f"{rel}.gz"
+        key = f"catalogue/{validated}/{rel_gz}"
+        target = version_dir / rel_gz
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(compressed)
+        files.append({
+            "path": "/api/" + rel,
+            "rel_path": rel_gz,
+            "key": key,
+            "sha256": hashlib.sha256(compressed).hexdigest(),
+            "uncompressed_sha256": hashlib.sha256(raw).hexdigest(),
+            "compressed_bytes": len(compressed),
+            "uncompressed_bytes": len(raw),
+        })
+        if rel == _SUCCESSOR_SNAPSHOT_REL:
+            snapshots["/api/" + rel] = snapshot_metadata(raw)
+    manifest = {
+        "schema_version": 1,
+        "version": validated,
+        "key_prefix": f"catalogue/{validated}",
+        "files": files,
+        "snapshots": snapshots,
+    }
+    (version_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def bundle_data(
+    out: Path,
+    data_dir: Path,
+    *,
+    private: bool = False,
+    catalogue_out: Path | None = None,
+    catalogue_version: str | None = None,
+    skip_bundled_data: bool = False,
+) -> None:
+    """Generate private data as an imported module and/or versioned R2 catalogue directory."""
     with tempfile.TemporaryDirectory(prefix="modelspec-worker-") as tmp:
         site = Path(tmp) / "site"
         env = dict(os.environ, DATA_SPLIT_ENABLED="false", MODELSPEC_REQUIRE_DATA_DIR="1",
@@ -244,11 +371,15 @@ def bundle_data(out: Path, data_dir: Path, *, private: bool = False) -> None:
                     print(_public_log_line(line, data_dir=data_dir), file=sys.stderr)
             raise RuntimeError("private Worker data build failed")
         api = site
-        paths = ("rank/candidates.json", "rank/hardware.json", "policy/catalogue.json",
-                 "decision/snapshot.json.gz", "decision/vocabulary.json")
-        successor = "decision/snapshot-successor.json.gz"
+        if catalogue_out is not None:
+            version = resolve_catalogue_version(catalogue_version, data_dir=data_dir)
+            write_catalogue_export(api, catalogue_out, version)
+        if skip_bundled_data:
+            return
+        paths = _EXPORT_PATHS
+        successor = _SUCCESSOR_SNAPSHOT_REL
         if (api / successor).is_file():
-            paths += (successor, "decision/vocabulary-successor.json")
+            paths += (successor, _SUCCESSOR_VOCABULARY_REL)
         blobs = {}
         snapshots = {}
         for rel in paths:
@@ -381,20 +512,24 @@ def export_data(out: Path, data_dir: Path, *, private: bool = False) -> None:
     sys.path.insert(0, str(REPO_ROOT))
     _show_coverage_log()
     from datetime import UTC, date, datetime
+    from api import policy_catalogue as policy_export
+    from api.ranking import export as ranking
+    from decision import build_info as export
+    from decision import hardware_devices as hardware
     from decision import registry, snapshot
-    from pipeline import data_source, export, hardware, policy_export, ranking
-    from pipeline.build import write_decision_vocabulary
-    from pipeline.load import load_models, load_catalogue
+    from decision import repo_load
+    from decision import vocabulary_writer
+    from schema import data_source
     from schema.card import ModelCard
     from schema.graph import derive_graph
 
     with tempfile.TemporaryDirectory(prefix="modelspec-worker-root-") as tmp:
         root = data_source.overlay(REPO_ROOT, data_dir, Path(tmp) / "root")
         registry.use_root(root)
-        models = load_models(root, private=private)
+        models = repo_load.load_models(root, private=private)
         cards = [ModelCard.from_yaml_file(str(model.path)) for model in models]
         require_consistent_modalities(cards, [model.front.get("facts") for model in models])
-        build = export.make_build(load_catalogue(root), root).to_json()
+        build = export.make_build(repo_load.load_catalogue(root), root).to_json()
         devices = hardware.load_devices(root)
         graph = derive_graph(cards, hardware.device_classes(devices))
         hardware.compute(graph, cards, devices)
@@ -422,15 +557,12 @@ def export_data(out: Path, data_dir: Path, *, private: bool = False) -> None:
                 private=private,
             ).write(successor)
             vocabularies.insert(0, (successor, successor_vocabulary))
-        from api.worker.src.display_vocabulary import trim
+        from api.worker.src.display_vocabulary import facet_values, trim
         display_models = {model.model_id for model in models
                           if model.front.get("lifecycle") != "retired"}
-        values = {}
-        for facet in registry.default().facets():
-            if facet.value_type.kind in {"enum", "boolean"}:
-                values[facet.id] = [True, False] if facet.value_type.kind == "boolean" else sorted(registry.default().allowed_values(facet) or ())
+        values = facet_values(registry.default())
         for snapshot_path, target in vocabularies:
-            write_decision_vocabulary(root, snapshot_path, key=snapshot.env_key())
+            vocabulary_writer.write_decision_vocabulary(root, snapshot_path, key=snapshot.env_key())
             vocabulary = trim(json.loads(vocabulary_path.read_text()), model_ids=display_models, facet_values=values)
             target.write_text(json.dumps(vocabulary), encoding="utf-8")
 
@@ -458,8 +590,9 @@ def check_imports_are_stdlib_only(bundle: Path) -> list[str]:
     before = set(sys.modules)
     sys.path.insert(0, str(bundle))
     try:
+        import api.ranking.report  # noqa: F401 - imported for its side effects
         import decision.registry
-        import pipeline.ranking  # noqa: F401 - imported for its side effects
+        import decision.snapshot_loader  # noqa: F401 - imported for its side effects
 
         registry = decision.registry.default()
         if not registry.allowed_values(registry.facet("model.fits_hardware")):
@@ -498,12 +631,21 @@ def _main() -> int:
     parser.add_argument("--export-data", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--private-data", action="store_true",
                         help="--data-dir is the private data: apply MODEL-491's counting rule.")
+    parser.add_argument("--catalogue-out", type=Path, default=None,
+                        help="Emit versioned .gz catalogue files + manifest.json for R2 upload.")
+    parser.add_argument("--catalogue-version", default=None,
+                        help="Version segment under catalogue/<version>/ (default: CATALOGUE_VERSION/BUILD_COMMIT/GITHUB_SHA/HEAD).")
+    parser.add_argument("--skip-bundled-data", action="store_true",
+                        help="Omit bundled_data.py from the Worker bundle (for R2-backed deploys).")
     parser.add_argument("--check", action="store_true",
                         help="Also import the bundle and fail on a non-stdlib dependency.")
     args = parser.parse_args()
 
     if args.private_data and args.data_dir is None:
         print("--private-data requires --data-dir", file=sys.stderr)
+        return 2
+    if args.catalogue_out is not None and args.data_dir is None:
+        print("--catalogue-out requires --data-dir", file=sys.stderr)
         return 2
     if os.environ.get("MODELSPEC_REQUIRE_DATA_DIR") == "1" and args.data_dir is None:
         print("private Worker build requires --data-dir", file=sys.stderr)
@@ -520,8 +662,14 @@ def _main() -> int:
         if args.export_data is not None:
             export_data(args.export_data, args.data_dir, private=args.private_data)
             return 0
-        bundle = build(Path(args.out) if args.out else None, data_dir=args.data_dir,
-                       private=args.private_data)
+        bundle = build(
+            Path(args.out) if args.out else None,
+            data_dir=args.data_dir,
+            private=args.private_data,
+            catalogue_out=args.catalogue_out,
+            catalogue_version=args.catalogue_version,
+            skip_bundled_data=args.skip_bundled_data,
+        )
         print(f"vendored {len(SOURCES)} files into {bundle}")
         if args.check:
             stray = check_imports_are_stdlib_only(bundle)

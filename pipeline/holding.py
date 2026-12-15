@@ -156,6 +156,18 @@ def require_benchgraph_redirect(real: Path) -> None:
         raise ValueError(f"{redirect} is not the two benchgraph redirect rules")
 
 
+def _make_writable(root: Path) -> None:
+    if root.is_dir():
+        for current, _, files in os.walk(root):
+            cur = Path(current)
+            cur.chmod(cur.stat().st_mode | 0o200)
+            for name in files:
+                path = cur / name
+                path.chmod(path.stat().st_mode | 0o200)
+    elif root.is_file():
+        root.chmod(root.stat().st_mode | 0o200)
+
+
 def build(src: Path, out: Path) -> dict[str, list[str]]:
     """Write the modelspec holding tree under `out`, and copy the benchgraph redirect."""
     require_benchgraph_redirect(src / "benchgraph")
@@ -172,10 +184,12 @@ def build(src: Path, out: Path) -> dict[str, list[str]]:
             if not (real / rel).is_dir():
                 raise FileNotFoundError(f"{real / rel} is missing; it must stay published")
             shutil.copytree(real / rel, tree / rel)
+            _make_writable(tree / rel)
             kept[name].append(rel + "/")
         for rel in KEEP_FILES:
             if (real / rel).is_file():
                 shutil.copy2(real / rel, tree / rel)
+                _make_writable(tree / rel)
                 kept[name].append(rel)
         live_landing = real / "index.html"
         if not live_landing.is_file():
@@ -190,6 +204,7 @@ def build(src: Path, out: Path) -> dict[str, list[str]]:
         (tree / "_headers").write_text(security_headers.add_to(headers, tree), encoding="utf-8")
         (tree / "robots.txt").write_text(ROBOTS, encoding="utf-8")
     shutil.copytree(src / "benchgraph", out / "benchgraph")
+    _make_writable(out / "benchgraph")
     return kept
 
 

@@ -27,8 +27,9 @@ from decision.contract import (
     parse_spec,
     render_condition,
 )
+from decision.optimise import NO_APPLICABLE_OBJECTIVE, gap_facts
 from decision.reading import HARDWARE_FIT
-from decision.resolve import resolve
+from decision.resolve import profile_conditions, resolve
 from decision.wording import join_names
 
 CANDIDATE_CAP = 8
@@ -204,7 +205,7 @@ def _missing_values(dimensions: Iterable[str], candidates: str, *, all_missing: 
 def applied_conditions(
     spec: Spec | None, profiles: Mapping[str, InventoryProfile] | None = None,
 ) -> tuple[Condition, ...]:
-    """Profile rules, then the user's where list, in the engine's order."""
+    """Profile rules and budget, then the user's where list, in the engine's order."""
     if spec is None:
         return ()
     try:
@@ -213,7 +214,7 @@ def applied_conditions(
         profile = spec.profile
         if isinstance(profile, str):
             profile = None if profiles is None else profiles.get(profile)
-        rules = tuple(profile.rules) if isinstance(profile, InventoryProfile) else ()
+        rules = profile_conditions(profile) if isinstance(profile, InventoryProfile) else ()
         return rules + tuple(spec.where)
 
 
@@ -253,7 +254,7 @@ def next_move_input_from_decision(
 ) -> NextMoveInput:
     return _input_from_fields(
         spec, status=decision.status, answer=decision.answer, may_qualify=decision.may_qualify,
-        reading=decision.reading, relax_single=decision.relax_single,
+        reading=decision.reading, relax_single=decision.relax_single, relax=decision.relax,
         feasible_models=(decision._feasible_models if decision._feasible_models is not None else
                          (row.model or row.offering.model for row in decision.results)),
         not_applied=not_applied, conditions=conditions, profiles=profiles,
@@ -266,7 +267,13 @@ def _input_from_fields(
     feasible_models: Iterable[str], not_applied: Iterable[str] = (),
     conditions: Iterable[Condition] | None = None,
     profiles: Mapping[str, InventoryProfile] | None = None,
+    relax: Iterable[str] = (),
 ) -> NextMoveInput:
+    relax = tuple(relax)
+    # An objective that applies to none of the models leaves no condition whose change
+    # admits a row it can rank, so there is no condition to ask about.
+    if NO_APPLICABLE_OBJECTIVE in relax:
+        relax_single = None
     conditions = tuple(conditions) if conditions is not None else applied_conditions(spec, profiles)
     gates = tuple(render_condition(condition) for condition in conditions if condition.soft is None)
     single = {gate.condition: gate.admits for gate in relax_single.gates} if relax_single else {}
@@ -302,7 +309,10 @@ def _input_from_fields(
         relax_single=None if relax_single is None else ordered_single,
         gates=gates,
         feasible_models=tuple(sorted(set(feasible_models))),
-        objective_dimensions=() if spec is None else _unknown_dimension_names(objective_names(spec), spec),
+        # An objective that applies to none of the models lacks no value: name none as missing.
+        # One fact of it that applies to none of them is left out of relax's entry, and here.
+        objective_dimensions=() if spec is None or NO_APPLICABLE_OBJECTIVE in relax
+        else _unknown_dimension_names(gap_facts(relax, objective_names(spec)), spec),
         cost_only=objective_is_cost_only(spec) if spec is not None else bool(
             reading and "Do not claim a quality rank from this objective." in reading.do_not_claim
         ),
@@ -327,6 +337,7 @@ def next_move_input_from_bounded(spec_dict: dict, body_dict: dict) -> NextMoveIn
         may_qualify=(MayQualify.model_validate(row) for row in body_dict.get("may_qualify", ())),
         reading=None if reading is None else Reading.model_validate(reading),
         relax_single=None if single is None else RelaxSingle.model_validate(single),
+        relax=body_dict.get("relax", ()),
         feasible_models=(row.get("model") or row["offering"]["model"] for row in body_dict.get("results", ())),
         not_applied=body_dict.get("explanation", {}).get("not_applied", ()),
     )

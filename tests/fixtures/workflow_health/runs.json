@@ -4,6 +4,7 @@
     "workflow_runs": [
       {
         "id": 1001,
+        "run_number": 999,
         "name": "Private audit",
         "event": "schedule",
         "head_branch": "main",
@@ -14,6 +15,7 @@
       },
       {
         "id": 1002,
+        "run_number": 998,
         "name": "Private audit",
         "event": "schedule",
         "head_branch": "main",
@@ -24,6 +26,7 @@
       },
       {
         "id": 1003,
+        "run_number": 997,
         "name": "Private audit",
         "event": "schedule",
         "head_branch": "main",
@@ -39,6 +42,7 @@
     "workflow_runs": [
       {
         "id": 1004,
+        "run_number": 996,
         "name": "Private re-read",
         "event": "schedule",
         "head_branch": "main",
@@ -49,6 +53,7 @@
       },
       {
         "id": 1005,
+        "run_number": 995,
         "name": "Private re-read",
         "event": "schedule",
         "head_branch": "main",
@@ -64,6 +69,7 @@
     "workflow_runs": [
       {
         "id": 1006,
+        "run_number": 994,
         "name": "Watch primary sources for releases",
         "event": "schedule",
         "head_branch": "main",
@@ -74,6 +80,7 @@
       },
       {
         "id": 1007,
+        "run_number": 993,
         "name": "Watch primary sources for releases",
         "event": "schedule",
         "head_branch": "main",
@@ -89,6 +96,7 @@
     "workflow_runs": [
       {
         "id": 1008,
+        "run_number": 992,
         "name": "Accuracy nightly",
         "event": "workflow_dispatch",
         "head_branch": "main",
@@ -99,6 +107,7 @@
       },
       {
         "id": 1009,
+        "run_number": 991,
         "name": "Accuracy nightly",
         "event": "schedule",
         "head_branch": "main",
@@ -114,6 +123,7 @@
     "workflow_runs": [
       {
         "id": 1010,
+        "run_number": 990,
         "name": "Private daily",
         "event": "schedule",
         "head_branch": "main",
@@ -124,6 +134,7 @@
       },
       {
         "id": 1011,
+        "run_number": 989,
         "name": "Private daily",
         "event": "schedule",
         "head_branch": "main",

@@ -18,6 +18,11 @@ these hold:
 3. No disagreement is logged in that epoch: every complete attempt there agreed, on this value,
    and every answer recorded there, complete or not, is this value
    (``quarantine_clearing.epoch_problem``).
+   MODEL-607 (orchestrator 2026-12-04, J11): the agreement may be an agreed absence (both
+   readers answered, and both found the page does not state the value), which corrects the
+   filed value to ``not_disclosed``. It is the same line, tagged ``correction`` by the gate,
+   and every other condition holds unchanged; an absence never stands in for an answer a
+   reader did not give (an incomplete attempt is no agreement).
 4. Not a licence fact and not a facet the registry classes as identity (``identity: true``; S15
    keeps both the owner's), not a fact that
    carries an owner's ruling or a quarantine clearing, and not a held fact: no value of the
@@ -41,9 +46,10 @@ verdict still holds it: an ``unreachable`` on any value, and any verdict on a th
 the corrected value itself (``replaced_value_mismatch``).
 
 A confirmation (rule 16, MODEL-558: ``two-readers-retained-agreement@1``, an agreement on the
-filed value that no engine reader can read) is served as cited, never as verified, under the
-same limits (MODEL-491 E1, orchestrator 2026-11-27, J11; ``confirmation_problem``): its logged
-agreement is complete, through the harness, by two distinct known families, on the filed value,
+filed value that no engine reader can read; since MODEL-603 also two readers' agreed absence on
+a fact filed ``not_disclosed``, which the gate tags ``confirmation`` only then) is served as
+cited, never as verified, under the same limits (MODEL-491 E1, orchestrator 2026-11-27, J11;
+``confirmation_problem``): its logged agreement is complete, through the harness, by two distinct known families, on the filed value,
 on a page whose host retains copies, is the block's (``quarantine_clearing._block_is``), is on or
 before the cutoff, sits in an epoch with no disagreement, and no attempt at the subject and facet
 in another epoch but the record's own re-read epoch is logged after it; the fact is no licence
@@ -61,6 +67,8 @@ import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date
 from typing import Any
+
+from decision.fact_state import has_value, is_state
 
 RULE = "two-readers-retained-correction@1"
 DECIDED_BY = "orchestrator 2026-11-26 (MODEL-573, J11)"
@@ -143,8 +151,15 @@ def correction_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
         return "a licence fact or an identity field is the owner's"
     if has_ruling(fact) or "clearing_epoch" in block:
         return "a ruled or cleared fact is not corrected"
-    if fact.get("state") != "known" or fact.get("value") is None:
-        return "a correction files a known value"
+    # MODEL-607: a correction files a known value, or ``not_disclosed`` (no value) on two
+    # readers' agreed absence; the agreement below must be on exactly that.
+    absent = is_state(fact.get("state"), "not_disclosed") and fact.get("value") is None
+    if not absent and (not has_value(fact.get("state")) or fact.get("value") is None):
+        return "a correction files a known value or an agreed absence"
+    if absent and any(not isinstance(r, Mapping) or r.get("value") is not None
+                      or r.get("finding") != "not_stated"
+                      for r in (block.get("readers") or [None])):
+        return "an absence correction's readers each state the page does not state it"
     try:
         held = unresolved_holds(fact, subject, verdicts=verdicts, log=log, ids=ids)
     except (KeyError, TypeError, AttributeError, ValueError):
@@ -345,8 +360,13 @@ def confirmation_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
     if has_ruling(fact):
         return "a ruled fact is not a confirmation"
     cleared = "clearing_epoch" in block
-    if fact.get("state") != "known" or fact.get("value") is None:
-        return "a confirmation is of a known value"
+    # MODEL-603: a confirmation is of a known value, or of a filed not_disclosed that two
+    # readers of distinct families agree the page does not state (never a cleared one).
+    absent = is_state(fact.get("state"), "not_disclosed") and fact.get("value") is None
+    if not absent and (not has_value(fact.get("state")) or fact.get("value") is None):
+        return "a confirmation is of a known value or a filed not_disclosed"
+    if absent and cleared:
+        return "an absence is not confirmed through a clearing"
     if cleared and not _own_clearing(fact, subject, block, log=log, verdicts=verdicts,
                                      sources=sources, cutoff=cutoff, clearings=clearings,
                                      history=history or {}):
@@ -416,6 +436,10 @@ def _own_clearing(fact: Mapping[str, Any], subject: str, block: Mapping[str, Any
     want = _canonical(fact.get("value"), facet)
     rows = [entry[2] for (kind, rid, _h), entry in verdicts.items()
             if kind == "fact" and rid == location and entry[2].get("outcome") == "mismatch"]
+    # MODEL-603: a clearing of a key-value "name not found" mismatch, which no longer counts,
+    # still names the verdict it cleared: the confirmation it made stands through that line.
+    rows += [row for (kind, rid, _h), row in (getattr(verdicts, "abstained", None) or {}).items()
+             if kind == "fact" and rid == location]
     for line in clearings:
         if not isinstance(line, Mapping) or (line.get("subject"), line.get("facet"),
                                               line.get("epoch")) \

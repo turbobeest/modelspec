@@ -18,7 +18,8 @@ every condition holds:
 * the fact's stored id is its location id, and no ruling is filed for that key yet.
 
 On success it appends the ruling line to ``verification/owner-rulings.jsonl``, files the
-matching claim in ``verification/queue/events.jsonl`` (``collected``, then ``checked`` with
+matching claim in the queue (``verification/queue/events.jsonl`` and its monthly segments,
+MODEL-599; ``collected``, then ``checked`` with
 outcome ``cited``, ordered after every earlier event for the fact) and rewrites the one
 fact: the ruling's value and state, its sources at the copy each resolved attempt read
 (``snapshot_ref``, ``retrieved_at``), and ``derivation.owner_ruling``. A source no resolved
@@ -33,6 +34,22 @@ file that still has the planned size and sha256, and the fact file is replaced w
 if it is unchanged. A rerun after a write that stopped part way finishes it. Nothing is
 written to the verification log or the attempt log. The output is the outcome, the reason
 and counts; never page text.
+
+A ruling on a page whose host retains copies (MODEL-607) names the retained copy the latest
+resolved split read (``--copy``, a file whose sha256 must be that attempt's page hash) and the
+byte range of the section the ruled value is read from (``--section START:END``). The section
+is cut from those bytes (``decision.owner_ruling.cut_section``) and kept in the ruling, which
+``decision.owner_ruling.section_problem`` checks: a split the gate tagged, a reader of it that
+stated the ruled value, and the value verbatim in the section. After a write, the fact's held
+listing, if it has one, ends through ``decision.held_list.end_after_refile`` (MODEL-605).
+
+An epoch of template @2 lines (MODEL-646) is ruled on its conflict: by default the ruling
+resolves the line hashes ``decision.owner_ruling.conflict_lines`` names, in the ruling's epoch
+and the epoch of the proved read that names it, and ``ruling_problem`` refuses any other set. The
+ruled value is one a reader proved. On a page whose host retains copies the section is cut from
+the gate's own fresh fetch of the proving read's page (``fresh_section``), whose visible text
+must be the text that read read; no copy is handed in. The fact's proof block is dropped, and the
+ruling line names its epoch.
 
 A benchmark board reading (MODEL-569) is ruled with ``--facet benchmark:<id>``, ``--reading``
 (its settings as JSON) and ``--epoch`` (the row's epoch, a board epoch included). The same
@@ -68,10 +85,12 @@ from decision.owner_ruling import (
     attempt_id,
     blocks_rule_15,
     cited_change_logged,
+    conflict_lines,
     disagreed,
     fact_epoch,
     is_split,
     loads,
+    resolve_id,
     ruled_epoch,
     ruling_problem,
     source_copies,
@@ -84,7 +103,7 @@ REFUSALS = (
     "registry_lookup_failed", "unknown_facet", "malformed", "not_owner", "no_ticket",
     "basis_invalid", "bad_ruling_date", "value_invalid", "no_disagreement", "source_mismatch",
     "quarantined", "epoch_not_current", "fact_id_mismatch", "not_cited", "duplicate_ruling",
-    "queue_ahead", "changed_since_planning",
+    "queue_ahead", "changed_since_planning", "section_invalid",
 )
 
 
@@ -97,19 +116,44 @@ class Refused(Exception):  # noqa: N818  (a named refusal, as the gate's)
 
 @dataclass
 class Snapshot:
-    """A file's bytes as planning read them (``None``: absent)."""
+    """A file's bytes as planning read them (``None``: absent). For a rotated log
+    (``rotated``, MODEL-599) ``path`` is the frozen legacy file and ``data`` the whole log:
+    the legacy file, then its monthly segments (``decision.log_segments.snapshot``)."""
 
     path: Path
     data: bytes | None
+    rotated: bool = False
 
     @classmethod
     def read(cls, path: Path) -> Snapshot:
         return cls(path, path.read_bytes() if path.is_file() else None)
 
+    @classmethod
+    def read_log(cls, legacy: Path) -> Snapshot:
+        """A rotated log as one: the legacy file, then its segments in name order."""
+        from decision.log_segments import snapshot
+
+        return cls(legacy, snapshot(legacy), rotated=True)
+
+    def same(self) -> bool:
+        """Whether the file (or the whole rotated log) still holds what planning read."""
+        if self.rotated:
+            from decision.log_segments import unchanged
+
+            return unchanged(self.path, self.data)  # each file's exact bytes
+        return _same(self.path, self.data)
+
     def lines(self) -> list[dict[str, Any]]:
         """Each line as JSON; a repeated key, in any spelling, is a ``ValueError``."""
         text = (self.data or b"").decode("utf-8")
         return [loads(line) for line in text.splitlines() if line.strip()]
+
+    def logged(self) -> list[Any]:
+        """``lines``, each JSON object keeping its exact text (``owner_ruling.logged_lines``),
+        for the attempt log: a template @2 line is named by the hash of that text."""
+        from decision.owner_ruling import logged_lines
+
+        return logged_lines((self.data or b"").decode("utf-8"))
 
 
 @dataclass
@@ -262,7 +306,8 @@ def reopened(root: Path, found: Any, subject: str, facet: str, epoch: str,
 def plan(*, data_dir: Path, subject: str, facet: str, value: Any, state: str, ruled_by: str,
          ruled_at: str, ticket: str, source_ids: list[str], basis: str, epoch: str = "initial",
          resolves: list[str] | None = None, now: datetime | None = None,
-         reading: Any = None, private: bool = False) -> Plan:
+         reading: Any = None, private: bool = False, copy: bytes | None = None,
+         section: tuple[int, int] | None = None) -> Plan:
     """``private`` (``--private-data``) says ``data_dir`` is the private data, so verdicts and
     rulings count by MODEL-491's rule; off, the plan is main's."""
     now = now or datetime.now(UTC)
@@ -293,12 +338,12 @@ def plan(*, data_dir: Path, subject: str, facet: str, value: Any, state: str, ru
         raise Refused("fact_id_mismatch", "the fact's stored id or subject is not its location's")
     # One snapshot of every file the plan rests on; the write checks each is unchanged.
     attempts_snapshot = Snapshot.read(root / ATTEMPTS_FILE)
-    verifications = Snapshot.read(root / VERIFICATION_LOG)
+    verifications = Snapshot.read_log(root / VERIFICATION_LOG)
     rulings = Snapshot.read(root / RULINGS_FILE)
-    queue = Snapshot.read(root / QUEUE)
+    queue = Snapshot.read_log(root / QUEUE)
     fact_file = Snapshot.read(found.path)
     try:
-        attempts, filed, events = (attempts_snapshot.lines(), rulings.lines(), queue.lines())
+        attempts, filed, events = (attempts_snapshot.logged(), rulings.lines(), queue.lines())
         logged = verifications.lines()
     except ValueError:
         raise Refused("malformed", "an append-only log does not parse or repeats a key") from None
@@ -319,26 +364,76 @@ def plan(*, data_dir: Path, subject: str, facet: str, value: Any, state: str, ru
                       "mismatch or unreachable verdict; lifting a quarantine is the owner's "
                       "open question, not a ruling")
     key = (subject, facet, epoch)
-    splits = [a for a in attempts
-              if (a.get("subject"), a.get("facet"), a.get("epoch")) == key and blocks_rule_15(a)]
-    if not splits:
-        raise Refused("no_disagreement", "no attempt the gate counts as a disagreement is "
-                      "logged for this subject, facet and epoch")
-    # By default the ruling resolves each well-formed split (``split_status``); a malformed
-    # look-alike still blocks the gate, which fails closed, but no ruling resolves it.
     from decision.owner_ruling import legacy_split_ids
+    from decision.proof import is_v2
 
     legacy = legacy_split_ids(root)
-    disagreeing = [attempt_id(a) for a in splits if is_split(a, facet, legacy=legacy)]
-    if not disagreeing and not resolves:
-        raise Refused("no_disagreement", f"{len(splits)} logged split(s) for this subject, facet "
-                      "and epoch, none well formed (split_status)")
+    # MODEL-646: an epoch of template @2 lines is ruled on its conflict, by the line hashes
+    # ``proof.conflict`` names in its scope (``owner_ruling.conflict_lines``).
+    proved = any((a.get("subject"), a.get("facet"), a.get("epoch")) == key and is_v2(a)
+                 for a in attempts)
+    if proved:
+        try:
+            disagreeing = list(conflict_lines(subject, facet, epoch, attempts) or ())
+        except ValueError as error:
+            raise Refused("registry_lookup_failed", f"the attempt log: {error}") from None
+        if not disagreeing:
+            raise Refused("no_disagreement", "no two values proved on the template @2 lines of "
+                          "this subject, facet and epoch differ")
+    else:
+        splits = [a for a in attempts if (a.get("subject"), a.get("facet"), a.get("epoch")) == key
+                  and blocks_rule_15(a)]
+        if not splits:
+            raise Refused("no_disagreement", "no attempt the gate counts as a disagreement is "
+                          "logged for this subject, facet and epoch")
+        # By default the ruling resolves each well-formed split (``split_status``); a malformed
+        # look-alike still blocks the gate, which fails closed, but no ruling resolves it.
+        disagreeing = [attempt_id(a) for a in splits if is_split(a, facet, legacy=legacy)]
+        if not disagreeing and not resolves:
+            raise Refused("no_disagreement", f"{len(splits)} logged split(s) for this subject, "
+                          "facet and epoch, none well formed (split_status)")
     ruling = {"subject": subject, "facet": facet, "epoch": epoch, "value": value, "state": state,
               "ruled_by": ruled_by, "ruled_at": ruled_at, "ticket": ticket,
               "source_ids": list(source_ids), "resolves": list(resolves or disagreeing),
               "basis": basis}
     assert set(ruling) == set(FIELDS)
     urls = {sid: str(row.get("url")) for sid, row in registry.items()}
+    from decision.retention import cite_only_status
+
+    wanted = set(ruling["resolves"])
+    read = [a for a in attempts if resolve_id(a) in wanted]
+    # MODEL-646: the section of a ruling on a template @2 conflict on retaining pages is cut from
+    # a fresh fetch, after the refusals that need no fetch; a rerun takes the filed line's.
+    fresh = proved and bool(source_ids) \
+        and all(cite_only_status(urls.get(sid, "")) is False for sid in source_ids) \
+        and bool(read) and all(cite_only_status(str(a.get("url"))) is False for a in read)
+    if not fresh and source_ids \
+            and all(cite_only_status(urls.get(sid, "")) is False for sid in source_ids) \
+            and read and all(cite_only_status(str(a.get("url"))) is False for a in read):
+        # MODEL-607: a ruling on a retaining page rests on a section of the retained copy the
+        # latest resolved split read, cut here from the copy's own bytes. Any other mix of
+        # hosts is left to ``ruling_problem``, which refuses it (``source_mismatch``).
+        from decision.owner_ruling import cut_section
+
+        if copy is None or section is None:
+            raise Refused("section_invalid", "a ruling on a retaining page names the retained "
+                          "copy and the section the value is read from")
+        from decision.owner_ruling import _at as zoned
+
+        # The latest by instant, as ``section_problem`` picks it (never by the time's spelling).
+        latest = max(read, key=lambda a: zoned(a) or datetime.min.replace(tzinfo=UTC),
+                     default=None)
+        tied = {a.get("page_sha256") for a in read if latest is not None
+                and zoned(a) == zoned(latest)}
+        if latest is None or len(tied) != 1 \
+                or hashlib.sha256(copy).hexdigest() != latest.get("page_sha256"):
+            raise Refused("section_invalid", "the copy is not the one the latest resolved split "
+                          "read")
+        try:
+            ruling["section"] = cut_section(copy, *section)
+        except (ValueError, UnicodeDecodeError):
+            raise Refused("section_invalid", "the section is outside the copy or cuts a "
+                          "character") from None
     # Sources beyond the pages the resolved attempts read: only ones the fact's claim before the
     # ruling cites, at a sha256 copy with a zoned read time, which is the copy the ruled fact
     # keeps. The build checks the same claim (``decision.owner_ruling.prior_claim``).
@@ -354,39 +449,73 @@ def plan(*, data_dir: Path, subject: str, facet: str, value: Any, state: str, ru
     cited_refs = {str(r.get("source_id")): r for r in (before or {}).get("sources") or []
                   if isinstance(r, dict) and str(r.get("snapshot_ref") or "").startswith("sha256:")
                   and _zoned(r.get("retrieved_at"))}
-    problem = ruling_problem(ruling, attempts=attempts, sources=urls, today=now.date(),
-                             cited=list(cited_refs), legacy=legacy)
-    if problem is not None:
-        raise Refused(*problem)
+
+    def checked() -> None:
+        problem = ruling_problem(ruling, attempts=attempts, sources=urls, today=now.date(),
+                                 cited=list(cited_refs), legacy=legacy)
+        if problem is not None:
+            raise Refused(*problem)
+
+    if not fresh:
+        checked()
     # One ruling per subject, facet and epoch. The same line filed already is a write that
     # stopped part way: the rerun finishes it and appends no second line.
     same_key = [r for r in filed if (r.get("subject"), r.get("facet"), r.get("epoch")) == key]
     resuming = bool(same_key)
+    if fresh and len(same_key) == 1 and isinstance(same_key[0].get("section"), dict) \
+            and canonical({k: v for k, v in same_key[0].items() if k != "section"}) \
+            == canonical(ruling):
+        ruling["section"] = same_key[0]["section"]
     if same_key and (len(same_key) > 1 or canonical(same_key[0]) != canonical(ruling)):
         raise Refused("duplicate_ruling", f"{len(same_key)} ruling(s) are filed for this "
                       "subject, facet and epoch already")
     if not cited_change_logged(found.fact, subject, attempts):
         raise Refused("epoch_not_current", "the fact's cited-change block is not one the "
                       "attempt log shows the gate made, so it names no epoch")
-    if epoch not in {fact_epoch(found.fact), ruled_epoch(found.fact)} \
+    if epoch not in {fact_epoch(found.fact), ruled_epoch(found.fact),
+                     ruled_epoch(found.fact, subject=subject, rulings=filed,
+                                 attempts=attempts)} \
             and not reopened(root, found, subject, facet, epoch, urls, now.date(),
                              private=private):
         raise Refused("epoch_not_current", "the fact is in another epoch than the ruling's")
     from decision.cited_change import cited_change_block
     from decision.cited_reader import epoch_root
-    from decision.owner_ruling import REOPEN_MARK
+    from decision.owner_ruling import REOPEN_MARK, _ruled_base, proof_scope
+    from decision.proof_gate import _scope
+    from decision.proof_record import claims_proof
 
+    # A proved fact's conflict is counted in its re-read epoch and its proof block's epoch
+    # (``proof_gate._scope``); the ruling reads its conflict in exactly those.
+    if proved and claims_proof(found.fact) \
+            and set(_scope(found.fact, epoch)) != set(proof_scope(subject, facet, epoch, attempts)):
+        raise Refused("epoch_not_current", "the epochs the ruling's conflict is counted in are "
+                      "not the fact's and its proof block's")
     # A plain fact's ruling is read in the first epoch in force on its ruling day (MODEL-491 E6,
     # ``cited_change.fact_epoch``): a day in another one would file a ruling the build never reads.
+    # A rerun of a ruling on a proved fact finds the fact in the re-read epoch the log names.
     if cited_change_block(found.fact) is None \
+            and _ruled_base(found.fact, subject, filed, attempts) == fact_epoch(found.fact) \
             and epoch.split(REOPEN_MARK, 1)[0] != epoch_root(facet, ruled_at):
         raise Refused("epoch_not_current", "the ruling's day is in another first epoch than "
                       "the split's")
-    from decision.retention import cite_only_status
-
-    if any(cite_only_status(urls.get(str(r.get("source_id")), "")) is not True
+    # A ruling on cite-only pages: the fact cites only cite-only hosts; on retaining pages
+    # (MODEL-607, with its section): only hosts that retain copies. Never a mix.
+    want = not fresh and "section" not in ruling
+    if any(cite_only_status(urls.get(str(r.get("source_id")), "")) is not want
            for r in found.fact.get("sources") or [] if isinstance(r, dict)):
-        raise Refused("not_cited", "the fact cites a source that is not on a cite-only host")
+        raise Refused("not_cited", "the fact cites a source on another kind of host than the "
+                      "ruling's")
+    if fresh:
+        # Every check that reads no page comes before the fetch (MODEL-646).
+        from decision.owner_ruling import ruling_fields_problem
+
+        problem = ruling_fields_problem(ruling, today=now.date())
+        if problem is not None:
+            raise Refused(*problem)
+        if "section" not in ruling:
+            ruling["section"] = fresh_section(read, facet=facet, value=value, copy=copy,
+                                              section=section)
+        checked()
     copies = source_copies(ruling, attempts, urls)
     for sid in source_ids:
         if sid not in copies:
@@ -450,6 +579,45 @@ def plan(*, data_dir: Path, subject: str, facet: str, value: Any, state: str, ru
                                                       if result.queue_lines else [])]}):
         raise Refused("malformed", "the fact as planned would not stand on its ruling")
     return result
+
+
+def fresh_section(read: list[dict[str, Any]], *, facet: str, value: Any, copy: bytes | None,
+                  section: tuple[int, int] | None) -> dict[str, Any]:
+    """The section of a ruling on a template @2 conflict on retaining pages (MODEL-646), cut
+    from the gate's own fresh fetch (``cited_change._fetch`` with its own transport) of the page
+    of the latest resolved line that proved the ruled value, whose visible text
+    (``cited_reader.text_sha256``) must be the text that line read. A copy handed in is refused:
+    the section never rests on bytes the caller supplied."""
+    from decision import cited_change as gate
+    from decision.cited_reader import text_sha256
+    from decision.owner_ruling import _at as zoned
+    from decision.owner_ruling import cut_section
+    from decision.proof import value_key
+
+    if copy is not None:
+        raise Refused("section_invalid", "a ruling on a template @2 conflict cuts its section "
+                      "from the gate's own fetch, never from a copy handed in")
+    if section is None:
+        raise Refused("section_invalid", "a ruling on a retaining page names the section the "
+                      "value is read from")
+    want = value_key(value, facet)
+    proving = [a for a in read if any(isinstance(r, dict) and r.get("proof") == "proved"
+                                      and value_key(r.get("value"), facet) == want
+                                      for r in a.get("readers") or ())]
+    if not proving:
+        raise Refused("value_invalid", "the ruled value is not a value a reader proved")
+    latest = max(proving, key=lambda a: zoned(a) or datetime.min.replace(tzinfo=UTC))
+    fetched = gate._fetch(str(latest.get("url")), gate._http_once, retaining=True)
+    if isinstance(fetched, gate.CitedChange):
+        raise Refused("section_invalid", f"the page is not fetched: {fetched.reason}")
+    if text_sha256(fetched[0]) != latest.get("text_sha256"):
+        raise Refused("section_invalid", "the page's visible text is not the text the proving "
+                      "read read")
+    try:
+        return cut_section(fetched[0], *section)
+    except (ValueError, UnicodeDecodeError):
+        raise Refused("section_invalid", "the section is outside the page or cuts a "
+                      "character") from None
 
 
 # --- a board reading (MODEL-569) ----------------------------------------------------------------
@@ -531,9 +699,9 @@ def plan_board(*, data_dir: Path, subject: str, facet: str, reading: Any, value:
         raise Refused("registry_lookup_failed", str(found.reason))
     card = root / "models" / f"{subject}.md"
     attempts_snapshot = Snapshot.read(root / ATTEMPTS_FILE)
-    verifications = Snapshot.read(root / VERIFICATION_LOG)
+    verifications = Snapshot.read_log(root / VERIFICATION_LOG)
     rulings = Snapshot.read(root / RULINGS_FILE)
-    queue = Snapshot.read(root / QUEUE)
+    queue = Snapshot.read_log(root / QUEUE)
     card_file = Snapshot.read(card)
     try:
         attempts, filed = attempts_snapshot.lines(), rulings.lines()
@@ -625,7 +793,10 @@ def new_fact(old: dict[str, Any], ruling: dict[str, Any], refs: list[SourceRef])
     other key kept in its order. A source it cited before and no longer cites moves to
     ``checked_sources``, so the rule-15 gate still counts it as registered. ``derivation``
     keeps what it held (a cited-change block names the re-read epoch the ruling is in) and
-    gains ``owner_ruling``."""
+    gains ``owner_ruling``; a proof block (``proof_record.claims_proof``) is dropped, and the
+    ruling line names its epoch (``owner_ruling.ruled_epoch``, MODEL-646)."""
+    from decision.proof_record import claims_proof
+
     new = {"value": ruling["value"], "state": ruling["state"],
            "sources": [r.model_dump(mode="json") for r in refs]}
     dropped = [r.get("source_id") for r in old.get("sources") or []
@@ -638,7 +809,9 @@ def new_fact(old: dict[str, Any], ruling: dict[str, Any], refs: list[SourceRef])
         fact["checked_sources"] = checked
     # A plain copy: shared objects would dump as YAML anchors and aliases.
     # No earlier state is stored: a build as of an earlier day reads it from the claim log.
-    kept = {k: v for k, v in (old.get("derivation") or {}).items() if k != "owner_ruling"}
+    proof = claims_proof(old)
+    kept = {k: v for k, v in (old.get("derivation") or {}).items()
+            if k != "owner_ruling" and not (proof and k == "cited_change")}
     fact["derivation"] = json.loads(json.dumps({**kept, "owner_ruling": ruling}, default=str))
     return fact
 
@@ -657,8 +830,17 @@ def _same(path: Path, expected: bytes | None) -> bool:
 
 
 def append_exact(snapshot: Snapshot, data: bytes) -> None:
-    """Append ``data`` only to the exact bytes planning read."""
+    """Append ``data`` only to the exact bytes planning read. A rotated log's lines go to the
+    segment of the month, while the whole log still reads as planned (MODEL-599)."""
     if not data:
+        return
+    if snapshot.rotated:
+        from decision.log_segments import LogChangedError, append_planned
+
+        try:
+            append_planned(snapshot.path, snapshot.data, data)
+        except LogChangedError as error:
+            raise Refused("changed_since_planning", str(error)) from None
         return
     expected = snapshot.data or b""
     if expected and not expected.endswith(b"\n"):
@@ -676,13 +858,22 @@ def append_exact(snapshot: Snapshot, data: bytes) -> None:
 
 
 def apply(result: Plan) -> None:
-    """Check every file still holds what planning read, then append the ruling, append the
-    claim and replace the fact file."""
+    """Under the locks of the queue and of the verification log (``decision.log_segments``,
+    MODEL-599), check every file still holds what planning read, then append the ruling,
+    append the claim and replace the fact file."""
+    from decision.log_segments import log_locks
+
+    logs = [s.path for s in (result.queue, result.verifications) if s is not None and s.rotated]
+    with log_locks(*logs):
+        _apply(result)
+
+
+def _apply(result: Plan) -> None:
     for snapshot in (result.rulings, result.queue, result.fact_file, result.attempts,
                      result.verifications):
         if snapshot is None:
             continue
-        if not _same(snapshot.path, snapshot.data):
+        if not snapshot.same():
             raise Refused("changed_since_planning", f"{snapshot.path.name} changed since planning")
     append_exact(result.rulings, result.ruling_line)
     append_exact(result.queue, result.queue_lines)
@@ -710,6 +901,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reading", default=None,
                     help="for a board reading (facet benchmark:<id>): its settings as JSON, "
                          "model_id_as_evaluated, effort and harness")
+    ap.add_argument("--copy", type=Path, default=None,
+                    help="a retaining page: the retained copy the latest resolved split read")
+    ap.add_argument("--section", default=None,
+                    help="a retaining page: the byte range START:END of the copy's section")
     ap.add_argument("--write", action="store_true", help="file the ruling (default: dry run)")
     ap.add_argument("--private-data", action="store_true",
                     help="--data-dir is the private data: apply MODEL-491's counting rule")
@@ -724,14 +919,30 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError:
         reading = None
     out: dict[str, Any] = {"subject": args.subject, "facet": args.facet, "epoch": args.epoch}
+    copy = args.copy.read_bytes() if args.copy is not None else None
+    section = None
+    if args.section is not None:
+        try:
+            first, _, last = args.section.partition(":")
+            section = (int(first), int(last))
+        except ValueError:
+            out.update(outcome="refused", reason="section_invalid",
+                       detail="the section is START:END, in bytes")
+            print(json.dumps(out, sort_keys=True))
+            return 1
     try:
         result = plan(data_dir=args.data_dir, subject=args.subject, facet=args.facet, value=value,
                       state=args.state, ruled_by=args.ruled_by, ruled_at=args.ruled_at,
                       ticket=args.ticket, source_ids=args.sources, basis=args.basis,
                       epoch=args.epoch, resolves=args.resolves, reading=reading,
-                      private=args.private_data)
+                      private=args.private_data, copy=copy, section=section)
         if args.write:
             apply(result)
+            if reading is None:
+                from decision.held_list import end_listing_after_write
+
+                out["listing"] = end_listing_after_write(args.data_dir, args.subject,
+                                                         args.facet)
     except Refused as refusal:
         out.update(outcome="refused", reason=refusal.reason, detail=refusal.detail)
         print(json.dumps(out, sort_keys=True))

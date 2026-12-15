@@ -726,10 +726,12 @@ def auth_markdown(root: Path) -> str:
         "### Sandbox (`test_` keys)",
         "",
         "Any key beginning `test_` is unlimited and is answered from the "
-        "sandbox. No signup, no key store, no published export. Legacy v1 "
-        "rank only; "
-        "`POST /v1/policy-check` with a `test_` key is `400 sandbox_not_available`. "
-        "Rows are synthetic, from the real scorer, not live catalogue data.",
+        "sandbox. No signup, no key store, no published export. It answers "
+        "`POST /v1/decide`, `GET /v1/vocabulary`, `POST /v1/policy-check` and "
+        "legacy `POST /v1/rank`, and the MCP tools that call them, with five "
+        "synthetic `sandbox/fixture-…` models run through the real engines, not "
+        "live catalogue data. Answers carry `x-modelspec-tier: sandbox`. Other "
+        "keyed endpoints return `400 sandbox_not_available`.",
         "",
         "## Billing and payments",
         "",
@@ -767,12 +769,7 @@ def _copy_functions(root: Path, tree: Path) -> None:
     src = root / "site" / "functions"
     if not src.is_dir():
         return
-    dest = tree / "functions"
-    dest.mkdir(parents=True, exist_ok=True)
-    middleware = src / "_middleware.js"
     worker = src / "_worker.js"
-    if middleware.is_file():
-        shutil.copy2(middleware, dest / "_middleware.js")
     if worker.is_file():
         shutil.copy2(worker, tree / "_worker.js")
     (tree / "_routes.json").write_text(

@@ -21,6 +21,7 @@ from pipeline import brand, entity  # noqa: E402
 from pipeline import build as builder  # noqa: E402
 from pipeline.export import Build  # noqa: E402
 from pipeline.load import Benchmark, Model  # noqa: E402
+from tests.build_day import pinned_build_day  # noqa: E402
 
 BUILD = Build(commit="abc123def456", built_at="2026-09-18T00:00:00Z", as_of=date(2026, 9, 18))
 CANONICAL = re.compile(r"""rel=["']canonical["']""", re.I)
@@ -224,24 +225,21 @@ def test_auth_copy_uses_production_flags_instead_of_staging(tmp_path: Path, bill
 
 
 
-def test_middleware_and_worker_share_the_accept_rule() -> None:
+def test_worker_implements_the_accept_rule() -> None:
     functions = ROOT / "site" / "functions"
-    mid = (functions / "_middleware.js").read_text(encoding="utf-8")
+    assert not (functions / "_middleware.js").exists()
     worker = (functions / "_worker.js").read_text(encoding="utf-8")
-    for src in (mid, worker):
-        assert "text/markdown" in src
-        assert "index.md" in src
-        assert "ASSETS.fetch" in src
-        assert "env.ASSETS" in src
+    assert "text/markdown" in worker
+    assert "index.md" in worker
+    assert "ASSETS.fetch" in worker
+    assert "env.ASSETS" in worker
 
 
 # ── built trees ──────────────────────────────────────────────────────────────
 
 @pytest.fixture(scope="module")
-def dist(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    out = tmp_path_factory.mktemp("dist")
-    assert builder.main(["--out", str(out), "--root", str(ROOT)]) == 0
-    return out
+def dist(built_public_site: Path) -> Path:
+    return built_public_site
 
 
 def test_built_robots_on_modelspec(dist: Path) -> None:
@@ -386,7 +384,7 @@ def test_built_openapi_and_functions_uploaded_alongside(dist: Path) -> None:
     assert (dist / "modelspec" / "openapi.yaml").is_file()
     spec = (dist / "modelspec" / "openapi.yaml").read_text(encoding="utf-8")
     assert "\nopenapi:" in spec or spec.startswith("openapi:")
-    assert (dist / "modelspec" / "functions" / "_middleware.js").is_file()
+    assert not (dist / "modelspec" / "functions").exists()
     assert (dist / "modelspec" / "_worker.js").is_file()
     worker = (dist / "modelspec" / "_worker.js").read_text(encoding="utf-8")
     assert "text/markdown" in worker
@@ -511,7 +509,8 @@ def test_built_product_pages_have_complete_social_metadata(dist: Path) -> None:
     for family in ("about", "brand", "feedback", "method", "orchestrators", "pricing",
                    "decide/templates", "compare", "use-cases", "guides"):
         paths.extend((tree / family).rglob("*.html"))
-    assert len(paths) >= 132
+    # MODEL-658: 3 fewer comparison pages after the normalisation-range change (131 to 128).
+    assert len(paths) >= 128
     for path in paths:
         text = path.read_text()
         page = Page(text)

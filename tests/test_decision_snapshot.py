@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import gc
 import gzip
 import json
 import random
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -36,10 +37,12 @@ from decision.snapshot import (
 )
 from tests.snapshot_records import (
     SOURCES,
+    embedding_model,
     evidence,
     fact,
     model,
     offering,
+    registry_with_not_applicable,
     subscription,
     thirty_models,
     verification,
@@ -48,6 +51,9 @@ from tests.snapshot_records import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 AS_OF = date(2026, 9, 24)
 KEY = b"test-key-not-a-secret"
+
+
+pytestmark = pytest.mark.usefixtures("private_mode_register")
 
 
 def ed25519_keys(key_id: str = "test-2026-09"):
@@ -675,6 +681,52 @@ def test_an_unregistered_facet_fails_loudly():
     with pytest.raises(SnapshotBuildError, match="model.colour"):
         build_snapshot(inputs(models=[model("lab/alpha", facts=facts)], offerings=[],
                               evidence=[]), registry=REGISTRY, as_of=AS_OF)
+
+
+def test_a_card_cannot_author_not_applicable():
+    facts = [fact("model", "lab/alpha", "model.context_window", None, state="not_applicable")]
+    with pytest.raises(SnapshotBuildError, match="unknown state"):
+        build_snapshot(inputs(models=[model("lab/alpha", facts=facts)], offerings=[],
+                              evidence=[]), registry=REGISTRY, as_of=AS_OF)
+
+
+def _refused_listing(row, at):
+    """A held listing of ``row`` as filed, resting on the gate's refusal line for it: the listing
+    and the raw refusal line (``SnapshotInputs.held``, ``cited_refusal_lines``)."""
+    from datetime import UTC, datetime
+
+    from decision.cited_change import fact_epoch
+    from decision.held_list import line
+    from decision.hold_evidence import refusal_line
+    from decision.model import fact_verification_value
+
+    subject, facet = row["subject"]["id"], row["facet"]
+    when = datetime.fromisoformat(at).replace(tzinfo=UTC)
+    bound = value_hash(fact_verification_value(row))
+    refusal = json.dumps(refusal_line(subject=subject, facet=facet, value_hash=bound,
+                                      reason="quarantined", epoch=fact_epoch(row),
+                                      source_id="src-lab-docs", fetched=False, at=when),
+                         sort_keys=True, ensure_ascii=False)
+    return line(subject=subject, facet=facet, value_hash=bound, reason="refused",
+                attempt_line=refusal, at=when), refusal
+
+
+def test_a_held_at_cutoff_row_cannot_author_not_applicable():
+    """A fact ruled after the build's cutoff, whose listing stands at it, is held without its
+    sources being read (MODEL-610); its state is still checked."""
+    row = fact("model", "lab/alpha", "model.context_window", None, state="not_applicable")
+    row["derivation"] = {"owner_ruling": {"ruled_at": (AS_OF + timedelta(days=1)).isoformat()}}
+    listing, refusal = _refused_listing(row, "2026-09-20T09:00:00")
+
+    def built(held):
+        return build_snapshot(inputs(models=[model("lab/alpha", facts=[row])], offerings=[],
+                                     evidence=[], held=held, cited_refusal_lines=[refusal]),
+                              registry=REGISTRY, as_of=AS_OF)
+
+    with pytest.raises(SnapshotBuildError, match="unknown state"):
+        built([listing])
+    # Unlisted, the later ruling withholds the row before its state is read.
+    assert built([]).content
 
 
 def test_an_offering_of_an_unknown_model_fails_loudly():
@@ -1315,7 +1367,7 @@ def test_repo_verification_log_quarantine_never_enters_the_snapshot(tmp_path):
 def test_cli_snapshot_build(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
 
     root = _mini_repo(tmp_path)
     monkeypatch.setattr(snap, "default_registry", lambda: COMPLETENESS_REGISTRY)
@@ -1498,3 +1550,240 @@ def test_a_reading_derivation_never_enters_a_snapshot_or_its_record_table(tmp_pa
     path = build(tmp_path, evidence=[row])
     assert "SECRET-READER" not in gzip.decompress(path.read_bytes()).decode()
     assert "derivation" not in load(path).record(row["id"])
+
+
+# ── not applicable, derived at build (MODEL-638) ───────────────────────────
+
+NA_SENTENCE = "this kind of model returns vectors or scores, not generated text"
+EMBED = "lab/embed"
+EMBED_OFFERING = f"sambanova/{EMBED}/global/standard"
+TOOLS = "feature.tool_calling"
+NOT_APPLICABLE = FactValue("not_applicable")
+
+
+@pytest.fixture(scope="module")
+def na_registry(tmp_path_factory):
+    """The shipped registry with one rule: tool calling does not apply to a vectoriser."""
+    return registry_with_not_applicable(tmp_path_factory.mktemp("na"),
+                                        {TOOLS: {"vectoriser": NA_SENTENCE}})
+
+
+def _tools(state="not_disclosed", outcome="verified"):
+    return fact("model", EMBED, TOOLS, True if state == "known" else None, state=state,
+                outcome=outcome)
+
+
+def _na_inputs(*rows, **card):
+    return inputs(models=[model("lab/alpha", facts=[*model("lab/alpha")["facts"],
+                                                   fact("model", "lab/alpha", TOOLS, True)]),
+                          embedding_model(EMBED, *rows, **card)],
+                  offerings=[offering("lab/alpha"), offering(EMBED)], evidence=[])
+
+
+def _na_audit(registry, *rows, **card):
+    return snap.audit_build(_na_inputs(*rows, **card), registry=registry,
+                            premier=["lab/alpha", EMBED], as_of=AS_OF, guard=None)
+
+
+def _index(built):
+    return snap.load_snapshot_bytes(built.to_bytes(None), key=None, public_keys={})
+
+
+def test_a_not_disclosed_row_on_a_rule_is_served_not_applicable_and_counted(na_registry, caplog):
+    with caplog.at_level("INFO", logger="decision.snapshot"):
+        audit = _na_audit(na_registry, _tools("not_disclosed"))
+    served = _index(audit.snapshot).fact(EMBED, TOOLS)
+    assert served == NOT_APPLICABLE
+    assert served.value is None and served.sources == () and served.record_id is None
+    assert audit.not_applicable_overrode == {TOOLS: 1}
+    assert audit.class_signals_disagree == 0
+    assert f"1 card rows replaced by not_applicable ({TOOLS} 1)" in caplog.text
+    assert EMBED not in caplog.text
+    # The counts never enter the hashed content.
+    assert "not_applicable_overrode" not in snap.canonical_json(audit.snapshot.content).decode()
+
+
+def test_a_rule_with_no_row_on_the_card_is_served_and_is_no_gap(na_registry):
+    audit = _na_audit(na_registry)
+    assert _index(audit.snapshot).fact(EMBED, TOOLS) == NOT_APPLICABLE
+    assert audit.not_applicable_overrode == {}
+    assert not [gap for gap in audit.gaps if gap.subject == EMBED and gap.facet == TOOLS]
+    # The other model, which the rule does not name, keeps its own fact.
+    assert _index(audit.snapshot).fact("lab/alpha", TOOLS).value is True
+
+
+@pytest.mark.parametrize(("row", "reason"), [
+    (_tools("known", outcome="mismatch"), "quarantined (mismatch)"),
+    (_tools("unknown"), "unknown"),
+])
+def test_a_rejected_row_is_served_not_applicable_and_its_rejection_kept(na_registry, row, reason):
+    audit = _na_audit(na_registry, row)
+    assert _index(audit.snapshot).fact(EMBED, TOOLS) == NOT_APPLICABLE
+    assert audit.rejected[(EMBED, TOOLS)] == reason
+    assert audit.not_applicable_overrode == {TOOLS: 1}
+    assert not [gap for gap in audit.gaps if gap.subject == EMBED and gap.facet == TOOLS]
+
+
+def test_a_held_listed_row_on_a_pair_is_served_not_applicable_and_counted(na_registry):
+    row = _tools("not_disclosed")
+    listing, refusal = _refused_listing(row, "2026-09-20T09:00:00")
+    listed = dataclasses.replace(_na_inputs(row), held=[listing], cited_refusal_lines=[refusal])
+    audit = snap.audit_build(listed, registry=na_registry, premier=["lab/alpha", EMBED],
+                             as_of=AS_OF, guard=None)
+    assert _index(audit.snapshot).fact(EMBED, TOOLS) == NOT_APPLICABLE
+    assert audit.rejected[(EMBED, TOOLS)] == snap.HELD_LISTED
+    assert audit.not_applicable_overrode == {TOOLS: 1}
+
+
+@pytest.mark.parametrize("class_state", ["known", None])
+def test_a_replaced_row_leaves_no_measurement_for_its_fact(na_registry, class_state):
+    row = _tools("not_disclosed")
+    row["measurement"] = {
+        "measured_by": "ModelSpec", "method": "m", "method_url": "https://lab.example.com/m",
+        "workload": "w", "effort": "high", "reasoning_tokens": 0, "provenance": "live",
+        "run_id": "r", "vantage": "v", "n": 1, "time_slots": 1, "days": 1, "failure_rate": 0,
+        "median": 1.0, "iqr": [1.0, 1.0], "interval": [1.0, 1.0],
+        "window": {"start": "2026-09-20T00:00:00+00:00", "end": "2026-09-21T00:00:00+00:00"}}
+    audit = _na_audit(na_registry, row, class_state=class_state)
+    column = audit.snapshot.content["lineup"]["facets"][TOOLS]
+    measured = dict(zip(column["row"], column.get("measurement") or [None] * len(column["row"])))
+    at = [c["id"] for c in audit.snapshot.content["lineup"]["candidates"]].index(EMBED)
+    # Without a class the row is served as authored, measurement and all.
+    assert (measured[at] is None) is (class_state == "known")
+
+
+def test_a_verified_value_on_a_rule_fails_the_build(na_registry):
+    with pytest.raises(SnapshotBuildError, match="holds a verified value"):
+        build_snapshot(_na_inputs(_tools("known")), registry=na_registry, as_of=AS_OF)
+
+
+@pytest.mark.parametrize("class_state", ["not_disclosed", None])
+def test_a_class_fact_that_is_not_known_leaves_the_row_as_authored(na_registry, class_state):
+    audit = _na_audit(na_registry, _tools("not_disclosed"), class_state=class_state)
+    served = _index(audit.snapshot).fact(EMBED, TOOLS)
+    assert served.state == "not_disclosed" and served.sources == ("src-lab-docs",)
+    assert audit.not_applicable_overrode == {}
+    assert audit.class_signals_disagree == 0
+
+
+@pytest.mark.parametrize(("model_type", "disagree"), [("llm-chat", 1), (None, 0)])
+def test_a_model_type_of_another_class_leaves_the_row_and_is_counted(
+        na_registry, model_type, disagree, caplog):
+    with caplog.at_level("INFO", logger="decision.snapshot"):
+        audit = _na_audit(na_registry, _tools("not_disclosed"), model_type=model_type)
+    assert ("1 models whose model.class fact and model_type name different classes"
+            in caplog.text) == bool(disagree)
+    assert _index(audit.snapshot).fact(EMBED, TOOLS).state == "not_disclosed"
+    assert audit.not_applicable_overrode == {}
+    assert audit.class_signals_disagree == disagree
+
+
+def test_a_registry_that_names_no_pair_counts_and_logs_nothing(caplog, tmp_path):
+    empty = registry_with_not_applicable(tmp_path, {})
+    with caplog.at_level("INFO", logger="decision.snapshot"):
+        audit = _na_audit(empty, _tools("not_disclosed"), model_type="llm-chat")
+    assert audit.class_signals_disagree == 0
+    assert audit.not_applicable_overrode == {}
+    assert not [r for r in caplog.records if "model_type" in r.getMessage()
+                or "not_applicable" in r.getMessage()]
+
+
+def test_the_models_offering_answers_not_applicable(na_registry):
+    index = _index(build_snapshot(_na_inputs(), registry=na_registry, as_of=AS_OF))
+    assert index.fact(EMBED_OFFERING, TOOLS) == NOT_APPLICABLE
+    assert index.fact("sambanova/lab/alpha/global/standard", TOOLS).value is True
+
+
+@pytest.mark.parametrize(("op", "arg"), [
+    ("=", True), ("==", True), ("!=", True), ("<", True), ("<=", True), (">", False),
+    (">=", True), ("between", (False, True)), ("in", [True]), ("not_in", [True]),
+    ("contains", True), ("contains_all", [True]), ("contains_any", [True]), ("known", None),
+])
+def test_ids_where_puts_a_not_applicable_row_in_its_own_set_for_every_operator(
+        na_registry, op, arg):
+    index = _index(build_snapshot(_na_inputs(_tools("not_disclosed")), registry=na_registry,
+                                  as_of=AS_OF))
+    ids = index.candidates()
+    bits = index.ids_where(TOOLS, op, arg)
+
+    def named(mask):
+        return {cid for i, cid in enumerate(ids) if mask >> i & 1}
+
+    assert named(bits.not_applicable) == {EMBED, EMBED_OFFERING}
+    assert not named(bits.passing | bits.failing | bits.unknown) & {EMBED, EMBED_OFFERING}
+    assert bits.passing | bits.failing | bits.unknown | bits.not_applicable == (1 << len(ids)) - 1
+
+
+def test_a_not_applicable_row_is_its_own_set_on_a_residency_test(tmp_path):
+    """The region membership path reads the stored state too. No rule names an offering
+    fact today, so the row is written into the content by hand."""
+    oid = "sambanova/lab/beta/global/standard"
+    env = json.loads(gzip.decompress(build(tmp_path).read_bytes()))
+    section = env["content"]["lineup"]
+    row = [c["id"] for c in section["candidates"]].index(oid)
+    col = section["facets"]["offering.region"]
+    at = col["row"].index(row)
+    col["state"][at], col["value"][at], col["sources"][at] = "not_applicable", None, []
+    env["content"]["fact_records"][oid].pop("offering.region", None)
+    env["content_hash"] = snap.content_hash(env["content"])
+    env["snapshot_id"] = snap.snapshot_id_for(env["content_hash"])
+    path = tmp_path / "edited.json.gz"
+    path.write_bytes(gzip.compress(json.dumps(env).encode()))
+    index = load(path)
+    bit = 1 << index.candidates().index(oid)
+    for op, arg in (("in", ["US"]), ("not_in", ["US"]), ("=", "global"), ("known", None)):
+        bits = index.ids_where("offering.region", op, arg)
+        assert bits.not_applicable == bit
+        assert not (bits.passing | bits.failing | bits.unknown) & bit
+
+
+def test_bitset3_keeps_its_four_sets_disjoint():
+    assert Bitset3(1, 2, 4).not_applicable == 0
+    assert Bitset3(1, 2, 4, 8).not_applicable == 8
+    for clash in ((1, 0, 0, 1), (0, 1, 0, 1), (0, 0, 1, 1)):
+        with pytest.raises(ValueError, match="disjoint"):
+            Bitset3(*clash)
+
+
+def test_a_snapshot_written_before_the_state_loads_and_answers_as_before():
+    """A retained snapshot file main wrote before MODEL-638 (the blog fixture's)."""
+    path = REPO_ROOT / "tests" / "fixtures" / "blog" / "snapshots" / "snap_29e3163e10b30cc6.json.gz"
+    content = json.loads(gzip.decompress(path.read_bytes()))["content"]
+    index = load(path)
+    section = content["lineup"]
+    ids = [c["id"] for c in section["candidates"]]
+    answered = 0
+    for facet_id, col in section["facets"].items():
+        for r, state, value, sources in zip(col["row"], col["state"], col["value"],
+                                            col["sources"]):
+            assert index.fact(ids[r], facet_id) == FactValue(state, value, tuple(sources))
+            answered += 1
+        assert index.ids_where(facet_id, "known", None).not_applicable == 0
+    assert answered > 0
+    assert index.fact(ids[0], TOOLS) == UNKNOWN
+
+
+def test_with_a_table_that_names_no_pair_nothing_is_derived_and_ids_hold(tmp_path):
+    empty = registry_with_not_applicable(tmp_path, {})
+    # Pinned before MODEL-638 taught the build the state.
+    assert build_snapshot(inputs(), registry=empty, as_of=AS_OF).snapshot_id == (
+        "snap_65bf2ff05b4278a6")
+    typed = _na_inputs(_tools("not_disclosed"))
+    untyped = snap.SnapshotInputs(**{
+        **{f: getattr(typed, f) for f in typed.__dataclass_fields__},
+        "models": [{k: v for k, v in m.items() if k != "model_type"} for m in typed.models],
+    })
+    built = build_snapshot(typed, registry=empty, as_of=AS_OF)
+    assert built.snapshot_id == build_snapshot(untyped, registry=empty, as_of=AS_OF).snapshot_id
+    assert _index(built).fact(EMBED, TOOLS).state == "not_disclosed"
+
+
+def test_collect_repo_carries_the_cards_model_type(tmp_path):
+    import yaml
+
+    root = _mini_repo(tmp_path)
+    path = root / "models" / "lab" / "alpha.md"
+    front = yaml.safe_load(path.read_text().split("---")[1])
+    front["model_type"] = "embedding-text"
+    path.write_text("---\n" + yaml.safe_dump(front) + "---\n")
+    assert [m.get("model_type") for m in snap.collect_repo(root).models] == ["embedding-text"]

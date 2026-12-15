@@ -36,6 +36,8 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Any
 
+from decision.fact_state import is_state
+
 #: The block key that marks a reconfirmation.
 MARK = "reconfirmed"
 DECIDED_BY = "orchestrator 2026-11-26 (MODEL-572, J11)"
@@ -116,7 +118,7 @@ def reconfirmation_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
         return "a reconfirmation carries no owner's ruling, clearing or other derivation"
     facet, state, value = fact.get("facet"), fact.get("state"), fact.get("value")
     if not isinstance(facet, str) or state not in STATES \
-            or (state == "not_disclosed") != (value is None):
+            or (is_state(state, "not_disclosed")) != (value is None):
         return "a reconfirmation is of a known fact with a value or a not_disclosed one"
     from decision.retained_correction import unresolved_holds
 
@@ -154,7 +156,7 @@ def reconfirmation_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
         return "the agreement did not read a cite-only page"
     if not _block_is(fact, block, attempt, sources=sources):
         return "the record is not the block that agreement made"
-    if state == "not_disclosed" and any(r.get("finding") != "not_stated"
+    if is_state(state, "not_disclosed") and any(r.get("finding") != "not_stated"
                                         for r in block.get("readers") or ()):
         return "a not_disclosed reconfirmation records each reader's finding"
     at = _at(attempt.get("at"))

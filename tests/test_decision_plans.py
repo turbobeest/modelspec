@@ -388,7 +388,7 @@ def test_the_vocabulary_publishes_each_plan_record(sourced) -> None:
 
 
 def test_the_contract_took_the_next_minor_and_publishes_the_plan_types() -> None:
-    assert c.CONTRACT_VERSION == "2.21"
+    assert c.CONTRACT_VERSION == "3.0"
     defs = c.json_schema()["$defs"]
     for name in ("Access", "PlanRoute", "PlanCoverage", "PlanPrice", "PlanAllowance"):
         assert name in defs, name
@@ -414,7 +414,7 @@ def _service():
     ("own_hardware", {"devices": ["apple_m3_max"]}),
 ])
 def test_cli_and_worker_return_the_same_bytes_with_an_access(tmp_path, access, estate) -> None:
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
 
     data, snapshot = _load(True)
     service = _service()
@@ -457,7 +457,8 @@ def test_the_contract_drops_what_exclude_if_drops_on_any_pydantic(undisclosed) -
     ``_Strict`` falls back to there; CI also runs this file under that version."""
     decision = decide(parse_spec(NO_ACCESS_SPECS[3], facets=None), undisclosed)
     result = decision.results[0]
-    held = decision.with_estate
+    # MODEL-633: this answer now carries data_not_collected; the rule is about an empty list.
+    held = decision.with_estate.model_copy(update={"warnings": []})
 
     native = result.model_dump(mode="json")
     assert "plans" not in native

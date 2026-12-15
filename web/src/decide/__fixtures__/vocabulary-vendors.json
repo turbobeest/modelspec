@@ -1,6 +1,6 @@
 {
   "vocabulary_version": 1,
-  "contract_version": "2.21",
+  "contract_version": "3.0",
   "snapshot": "snap_6fcc91b2cf112cf8",
   "default_task_tokens": {
     "input": 40000,
@@ -193,7 +193,19 @@
       "known": 0,
       "of": 6,
       "range": null,
-      "better": "higher"
+      "better": "higher",
+      "not_applicable_to": [
+        {
+          "class": "orderer",
+          "label": "Reranker",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        },
+        {
+          "class": "vectoriser",
+          "label": "Embedding model",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        }
+      ]
     },
     {
       "id": "model.weights_openness",
@@ -778,6 +790,18 @@
       "allowed_values": [
         true,
         false
+      ],
+      "not_applicable_to": [
+        {
+          "class": "orderer",
+          "label": "Reranker",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        },
+        {
+          "class": "vectoriser",
+          "label": "Embedding model",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        }
       ]
     },
     {
@@ -809,6 +833,18 @@
       "allowed_values": [
         true,
         false
+      ],
+      "not_applicable_to": [
+        {
+          "class": "orderer",
+          "label": "Reranker",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        },
+        {
+          "class": "vectoriser",
+          "label": "Embedding model",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        }
       ]
     },
     {
@@ -840,6 +876,18 @@
       "allowed_values": [
         true,
         false
+      ],
+      "not_applicable_to": [
+        {
+          "class": "orderer",
+          "label": "Reranker",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        },
+        {
+          "class": "vectoriser",
+          "label": "Embedding model",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        }
       ]
     },
     {
@@ -902,6 +950,18 @@
       "allowed_values": [
         true,
         false
+      ],
+      "not_applicable_to": [
+        {
+          "class": "orderer",
+          "label": "Reranker",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        },
+        {
+          "class": "vectoriser",
+          "label": "Embedding model",
+          "reason": "this kind of model returns vectors or scores, not generated text"
+        }
       ]
     },
     {
@@ -1765,6 +1825,37 @@
       "id": "offering.data.zero_retention",
       "label": "Zero retention available",
       "definition": "True when the provider documents that a customer can have prompts and outputs for this offering not stored at all, including for abuse monitoring, whether by default or on request.",
+      "subject": "offering",
+      "value_type": "boolean",
+      "unit": null,
+      "unit_definition": null,
+      "operators": [
+        "=",
+        "!=",
+        "known"
+      ],
+      "objective": false,
+      "preference": {
+        "kind": "value",
+        "term": {
+          "prefer": "boolean value",
+          "weight": "positive number"
+        }
+      },
+      "risk": "governance",
+      "computed_by": null,
+      "known": 0,
+      "of": 4,
+      "values": [],
+      "allowed_values": [
+        true,
+        false
+      ]
+    },
+    {
+      "id": "offering.eu_resident",
+      "label": "EU data residency",
+      "definition": "True only when the provider contractually documents that inference processing and in-scope customer data for this offering remain exclusively within the European Union residency boundary by default or under the offering's configuration (never inferred from a global endpoint or from a cross-region profile that includes non-EU countries like CH or GB). False when the offering routes globally or outside the EU. Unknown when not verified.",
       "subject": "offering",
       "value_type": "boolean",
       "unit": null,

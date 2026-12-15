@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
 
 from decision.excluded import excluded_sources
 from decision.registry import default
@@ -24,7 +24,7 @@ from tests.corpus.corpus import KEY, REPO, load, worker_service
 
 
 def main() -> None:
-    as_of = date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else date.today()
+    as_of = date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else datetime.now(UTC).date()
     built = build_snapshot(
         collect_repo(REPO), registry=default(),
         premier=load_premier(REPO / "premier" / "slice-1.yaml"),

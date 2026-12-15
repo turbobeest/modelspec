@@ -745,7 +745,7 @@ _PRIVATE_JOB_TAILS = {
     ('rank-api.yml', 'deploy-staging'): (
         (
             ('env_sha256', '8976983088cce184bbb41ffd3cadb8edcf7da41809ac8ac6eb9f1368558779a0'),
-            ('if_sha256', 'a36c564c97d8e5767258ee1d2d62c2d1870cf789e3b747a8fdc21c211c1548da'),
+            ('if_sha256', '2c93df9fac698281a1bfa9519a7d469d81d982d290722fc831a5e617a087355d'),
             ('name', 'Read the private data'),
             ('run_sha256', 'eeb9d387bdf89a7bcaedb2ea273dc18dba85579b9f6628d17a66fba3ba5f6140'),
         ),
@@ -764,17 +764,23 @@ _PRIVATE_JOB_TAILS = {
         (
             ('env_sha256', 'cfdfaeb14593c650faf5aa2420a3dc6e532224f16d091318f46fe46d2d3796e7'),
             ('name', 'Vendor the scorer into the Worker bundle'),
-            ('run_sha256', 'd0ed5b33707297c73cc8f0e33d77c2225a60c218d7bfb42e27eb3625c5de64d0'),
+            ('run_sha256', 'e7891fc6ff4d7bb40695ece94329a52eb40d54efae6a6e5b3c5527c166e584fe'),
         ),
         (
             ('env_sha256', '4cc70b1dfc3fcff19a2c015882793e684f1b2c3e1165fcd90c61e22ff574a77e'),
             ('if_sha256', 'c520997cd2844ab801f22bc05e1b1e3f90cc0fd2f314c0798bcd465f0572dc6c'),
             ('name', 'Check private steady bundle memory against 120 MiB'),
-            ('run_sha256', '7b0431e32a788c7ff15df75ec931020af30ca14c6c492c5e6430cab497f377d1'),
+            ('run_sha256', 'e906898bc8901c29abc4d7e52104ea8ca3b26e85bb1ece0c89f4c591c5c09a9d'),
         ),
         (
             ('name', "Resolve the Worker's Python dependencies"),
             ('run_sha256', 'c01a3e8693bed4bcc29050ac5d7ef1512f99a510850360144d18f1b496b1ae40'),
+        ),
+        (
+            ('if_sha256', 'c520997cd2844ab801f22bc05e1b1e3f90cc0fd2f314c0798bcd465f0572dc6c'),
+            ('name', 'Upload versioned R2 catalogue to staging'),
+            ('run_sha256', '5a01df0d016629c21c03041a86ac1d9189165a76db05ca049eda21bbd1c1a11e'),
+            ('working-directory', 'api/worker'),
         ),
         (
             ('name', 'Deploy staging'),
@@ -790,7 +796,7 @@ _PRIVATE_JOB_TAILS = {
     ('rank-api.yml', 'deploy'): (
         (
             ('env_sha256', '8976983088cce184bbb41ffd3cadb8edcf7da41809ac8ac6eb9f1368558779a0'),
-            ('if_sha256', 'a36c564c97d8e5767258ee1d2d62c2d1870cf789e3b747a8fdc21c211c1548da'),
+            ('if_sha256', '2c93df9fac698281a1bfa9519a7d469d81d982d290722fc831a5e617a087355d'),
             ('name', 'Read the private data'),
             ('run_sha256', 'eeb9d387bdf89a7bcaedb2ea273dc18dba85579b9f6628d17a66fba3ba5f6140'),
         ),
@@ -809,13 +815,13 @@ _PRIVATE_JOB_TAILS = {
         (
             ('env_sha256', 'cfdfaeb14593c650faf5aa2420a3dc6e532224f16d091318f46fe46d2d3796e7'),
             ('name', 'Vendor the scorer into the Worker bundle'),
-            ('run_sha256', 'd0ed5b33707297c73cc8f0e33d77c2225a60c218d7bfb42e27eb3625c5de64d0'),
+            ('run_sha256', 'e7891fc6ff4d7bb40695ece94329a52eb40d54efae6a6e5b3c5527c166e584fe'),
         ),
         (
             ('env_sha256', '4cc70b1dfc3fcff19a2c015882793e684f1b2c3e1165fcd90c61e22ff574a77e'),
             ('if_sha256', 'c520997cd2844ab801f22bc05e1b1e3f90cc0fd2f314c0798bcd465f0572dc6c'),
             ('name', 'Check private steady bundle memory against 120 MiB'),
-            ('run_sha256', '7b0431e32a788c7ff15df75ec931020af30ca14c6c492c5e6430cab497f377d1'),
+            ('run_sha256', 'e906898bc8901c29abc4d7e52104ea8ca3b26e85bb1ece0c89f4c591c5c09a9d'),
         ),
         (
             ('name', "Resolve the Worker's Python dependencies"),
@@ -824,6 +830,12 @@ _PRIVATE_JOB_TAILS = {
         (
             ('name', 'Dependencies for the post-deploy spec probe'),
             ('run_sha256', '6d2ebf8eb8552c869dec8b1fb2b8bca3a4f427f1d5ed3cf40714465a484fcf99'),
+        ),
+        (
+            ('if_sha256', 'c520997cd2844ab801f22bc05e1b1e3f90cc0fd2f314c0798bcd465f0572dc6c'),
+            ('name', 'Upload versioned R2 catalogue'),
+            ('run_sha256', '8b316a4fc902622ccfd1af54c65076fbe182f1dd41a17d2c103433a92fe9b9ea'),
+            ('working-directory', 'api/worker'),
         ),
         (
             ('name', 'Deploy'),
@@ -838,7 +850,7 @@ _PRIVATE_JOB_TAILS = {
         (
             ('env_sha256', '973f661e5b10b052db946ba89c40d9e1601a9a08b85c7bf03339d8b5efc4e76b'),
             ('name', 'Smoke-test api.modelspec.dev'),
-            ('run_sha256', 'c5c855a7647f13a4a8ee408b01567c1b1cb4c16bbb520a6aa117d33a8ac16da7'),
+            ('run_sha256', '4cb924dfc329dbb2e556f20caf6a9becbdcd6564eb44401a93727fcbbc4dbe75'),
         ),
         (
             ('name', 'Decision latency smoke (warning only)'),
@@ -1261,9 +1273,9 @@ _SURROUNDING_PINS = {
     ("data-lag.yml", "lag"):
         "7db49425242445ef12b118583fcc8a6be0a448eadcf1e8ef1088dc42ff6f9fff",
     ("rank-api.yml", "deploy-staging"):
-        "afb3c4c094984241beeda52317316c33b5a98be1ad76e66ff604c7e16b0cee78",
+        "8c1fcfbb8cf28c932f8cfedbadccaa2ed701b24e91ec7d9bfb48f1fe347ecbb7",
     ("rank-api.yml", "deploy"):
-        "f809ef878d45b08f8a0960a8faafe24f4565d3cbd94773221e796eba5501339b",
+        "ef98e6c9ca10adb2f1c41d1bfade6131fcdf13b79f169c4e9f50b8fe574a8875",
 }
 _STEP_PINS = {
     ("accuracy-nightly.yml", "accuracy"):
@@ -1271,9 +1283,9 @@ _STEP_PINS = {
     ("data-lag.yml", "lag"):
         "4073d896920e594663d02fadb66fe4e029259f3436f32ab9f2d95602e1c9f835",
     ("rank-api.yml", "deploy-staging"):
-        "de6510f8f6a8324cfd67bfbed3aa0945d49580ce79229dd9438e0ec55f62e733",
+        "fa146dc846695637a2b0c6de4e2ec7c2d541b130a917237662ab6438e8ec7148",
     ("rank-api.yml", "deploy"):
-        "0b6fde568e278210ce7fdafdf991d2e32c78356ac866cbbfc0524d6a2ae91bbc",
+        "3c3c0250fa990f4932f6c0c32f3f7c2f66766f7725684f9ce6af9ac1a23600ff",
 }
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 _DOCKER_PIN = re.compile(r"^docker://[^@\s]+@sha256:[0-9a-f]{64}$")
@@ -1671,12 +1683,6 @@ def _private_reference_exceptions() -> dict:
     fails `private_reference_problems`.
     """
     exceptions = {}
-    for stub in ("curation-benchmarks", "daily-research", "leaderboard-refresh",
-                 "price-reread", "release-signals", "speed-probe"):
-        exceptions[(f"{stub}.yml", "moved")] = frozenset({
-            ("/steps[0]/name", "Run this writer in https://github.com/turbobeest/"
-                               f"modelspec-data/actions/workflows/{stub}.yml"),
-        })
     for filename, job, path, writer in (
         ("curation-gate.yml", "dispatch", "/steps[0]", "curation-benchmarks.yml"),
         ("release-signals-gate.yml", "pending", "/steps[1]", "release-signals.yml"),

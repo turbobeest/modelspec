@@ -1,9 +1,9 @@
 # The ModelSpec decision contract
 
-Contract version: **2.21**
+Contract version: **3.0**
 
 The opt-in bounded HTTP response is a separate representation with its own
-version, **bounded 1.5**. It does not carry a 2.x `contract_version`. See
+version, **bounded 2.0**. It does not carry a 3.x `contract_version`. See
 [Bounded HTTP responses for agents](#bounded-http-responses-for-agents-model-293).
 
 A **spec** asks for a decision. A **decision** is the engine's answer to one
@@ -121,8 +121,14 @@ model ID is `lab/model`. A harness ID is `name@major.minor`
 
 **Values.** Every value a condition or preference names must fit its facet
 (MODEL-318). An enum or set value must be one of the facet's registered values,
-unless the list is open, such as ISO 3166 codes; `offering.provider` also
-takes a registered vendor, the owner of a subscription plan. A boolean takes `true` or
+unless the list is open, such as model IDs; `offering.provider` also
+takes a registered vendor, the owner of a subscription plan. `offering.region`
+takes a region name the vocabulary lists, such as `global` or `singapore`, or
+an ISO 3166-1 alpha-2 code, such as `SG`, spelled in that case (MODEL-659).
+`origin.lab_jurisdiction`, `origin.base_lineage` and `origin.weights_hosting`
+take the 249 officially assigned ISO 3166-1 alpha-2 codes in upper case, such
+as `US` or `GB`; reserved and user-assigned codes such as `EU`, `UK` and `ZZ`
+are not countries (MODEL-663). A boolean takes `true` or
 `false`, a number facet takes a number (or `unbounded` or `not_offered` where
 the facet admits it), and a date facet takes an ISO date. Anything else is
 refused with `invalid_spec`. The issue names the `field`, the `value` sent, the
@@ -130,6 +136,20 @@ facet's `value_type`, its `allowed_values` when the list is finite, and `next`,
 the vocabulary lookup for that facet in the section that lists it: `facets`,
 `benchmarks` or `domains`
 (`https://api.modelspec.dev/v1/vocabulary?section=facets&id=<facet>`).
+
+**Size limits** (MODEL-661). So that every spec is answered in bounded time,
+a spec is refused with `invalid_spec`, naming the path, when:
+
+- `where` and an inline profile's `rules` together hold more than 64
+  conditions, each condition inside `any`, `all` and `not` counted once;
+- conditions nest more than 8 levels deep (a top-level condition is level 1);
+- its `in` and `not in` sets hold more than 256 values together;
+- a lexicographic objective has more than 64 steps;
+- a `task_tokens` count is larger than a float can hold.
+
+Should a spec inside these limits still be too large to evaluate, it is
+refused with `invalid_spec` too, never a server error. A cost per task too
+large to compute is unknown, like a cost with no listed price.
 
 ### Cost per task
 
@@ -189,6 +209,39 @@ profile:
 - `rules`: conditions applied to every decision, before `where`.
 - `budget`: optional `max_cost_per_task_usd`.
 
+How a profile constrains a decision (MODEL-657). An inline profile and a
+referenced one apply the same way.
+
+- **The inventory.** A profile that lists `offerings` or `local` is the
+  inventory: only those rows are candidates. An offering row is in it when its
+  model and provider match an `offerings` entry, and its region and tier too
+  where the entry names them. A self-hosted model row is in it when `local`
+  names its model. Rows outside the inventory are not candidates, as rows
+  outside an estate are not in `with_estate`: they are not eliminations and no
+  `relax` names them. A profile that lists neither keeps the whole catalogue.
+  With an `estate`, `with_estate` answers over the rows the estate reaches
+  inside the inventory. When no row of the inventory is a candidate (it names
+  rows the snapshot does not list, or only closed-weights models under
+  `local`), the decision is `no_feasible` and `relax` is the one entry
+  `the inventory profile holds no candidate: no row its offerings or local name is in the lineup`
+  (MODEL-662). With an `access` reach also in force, that entry is used only
+  when the inventory holds no row at all.
+- **The budget.** `max_cost_per_task_usd` applies the condition
+  `offering.cost_per_task <= <budget>`, exactly as that condition in `where`
+  would: after `rules` and before `where`, in the funnel, the eliminations
+  and `relax`, and with the unknown rules of `offering.cost_per_task`. A
+  budget and a `where` condition on `offering.cost_per_task` both apply,
+  because conditions are ANDed: the lower bound decides. An infinite budget
+  bounds nothing and adds no condition.
+- `rules` apply as before.
+- **Recorded, not applied.** `local[].runtime`, `local[].hardware` and
+  `harnesses` are recorded with the profile and do not constrain a decision:
+  a profile with them gives the same answer as one without them (MODEL-662).
+  Runtime is not a compatibility gate
+  ([`docs/design/hardware-fit.md`](design/hardware-fit.md)). Reading
+  `hardware` as a device or `harnesses` as evidence qualifiers would be a
+  later change.
+
 ## Conditions
 
 Every condition has two spellings that parse to the same thing: a compact
@@ -227,6 +280,22 @@ not(licence.commercial_use = prohibited)
   not `in {US}` alone: `{US, CN}` overlaps `{US}` and passes. That policy
   also needs `not in` for every other country it refuses. This note does not
   change how `in` and `not in` are evaluated.
+- **Regions:** on `offering.region`, a region name in `in {…}` or
+  `not in {…}` compares the offering's region name, exactly as `=` and `!=`
+  do: `in {singapore}` passes what `= singapore` passes. A country code asks
+  which countries the offering's region name guarantees: `in {SG}` passes a
+  `singapore` offering. A name that guarantees no country, such as `global`,
+  is unknown against a code, never a pass or a fail. Where the stored region
+  is a name, as it normally is, `=` and `!=` compare the name (MODEL-659).
+  Where a country set is stored instead, a list of ISO 3166-1 alpha-2 codes,
+  a requested name or code matches only when the set is non-empty and inside
+  the countries the name guarantees: `= singapore` passes `{SG}`. A set that
+  misses those countries, the empty set included, does not match. A set that
+  only partly overlaps them, such as `{SG, DE}` against `singapore`, is
+  unknown and never admitted, under `=`, `!=`, `in` and `not in` alike.
+  `global` and the other names that guarantee no country never match a set.
+  A country code in `in {…}` passes a set that overlaps the listed codes, and
+  in `not in {…}` passes a set with no overlap (MODEL-671).
 - **Existence:** `known(facet)` passes when the value is known. It is never
   unknown itself, so it takes no unknown policy.
 - **Relative:** `facet op model(<model ID>)` compares against another model's
@@ -333,13 +402,21 @@ Without `unknown`, the facet's risk direction decides: capability facets
 `list`, governance facets `fail`. A capability filter never silently drops a
 model, and a governance filter never passes one it cannot confirm.
 
+A fact that does not apply to a model's class is not unknown, and no `unknown`
+policy touches it. A hard condition that comes out not applicable for a model
+removes the model; see
+[Facts that do not apply](#facts-that-do-not-apply-model-639) for when a
+condition comes out that way.
+
 ### Soft conditions
 
 `soft(penalty)`, with `0 < penalty <= 1`, makes a condition a preference.
 Violating it does not eliminate the model; it costs the result `penalty` on its
 normalised objective. How the penalty enters each objective form is specified
 with the engine (MODEL-142). A result's total is always reported in
-`soft_penalty`.
+`soft_penalty`. A soft condition that comes out not applicable for a model
+costs the full penalty, as a failed one does; see
+[Facts that do not apply](#facts-that-do-not-apply-model-639).
 
 ## The objective
 
@@ -352,6 +429,10 @@ with the engine (MODEL-142). A result's total is always reported in
 | `lexicographic` | see below | Order by the first step, then break near-ties with the next. |
 | `weights` | `weights: { software_engineering: 0.6, -offering.price.output: 0.3 }` | A weighted sum over normalised facets. The normalisation is reported in each contribution. |
 | `pareto` | `pareto: [ software_engineering, -offering.price.output, offering.speed.throughput ]` | The non-dominated set. |
+
+A `max`, `min` or first `lexicographic` step on a fact that does not apply to
+a model's class removes that model; a `weights` term on one contributes 0 (3.0,
+see [Facts that do not apply](#facts-that-do-not-apply-model-639)).
 
 In `weights` and `pareto`, a leading `-` on a facet means lower is better.
 Weights are positive; a facet may appear once. `pareto` needs at least two
@@ -371,7 +452,9 @@ A value preference contributes 1 when the fact equals `prefer`, and 0 when it
 does not. An unknown fact also contributes 0, remains in `results`, and adds
 `unknown_preference_value` to the result's `warnings`. Its contribution sets
 `preference_status` to `unknown`; known facts use `satisfied` or
-`not_satisfied`. The contribution's `preferred_value` repeats the requested
+`not_satisfied`. A fact that does not apply to the model's class also
+contributes 0, sets `preference_status` to `not_applicable` and adds no
+warning (3.0). The contribution's `preferred_value` repeats the requested
 value. A value preference cannot use a leading minus sign. A plain numeric
 weight on a boolean or enum facet is refused because it does not name the
 preferred value.
@@ -493,6 +576,7 @@ are byte-identical to the decision for the same spec without one.
 | `may_qualify` | As for the decision, over the estate. |
 | `truncated` | As for the decision. |
 | `gap` | Why the two answers differ. `same_answer` is true when the estate reaches the unrestricted answer, `unreachable_models` lists the models the unrestricted ranking puts above the estate's leader that it cannot reach, and, when the unrestricted answer is a tie, every tied member it cannot reach, and `summary` says so in a sentence. |
+| `warnings` | Codes about the estate answer: `plan_excludes_own_software`, `cite_only_not_machine_verified`, and `data_not_collected` when this answer is `no_feasible` only because a required value is unrecorded for every candidate the estate reaches (then `gap.summary` ends with the decision's sentence on it). |
 | `gain` | Holds the caller lacks whose addition would change the `with_estate` answer, each as `add` (`{kind, id}`), the `status` and `leader` it would give, and the `answer`. A hold that reaches nothing new, an exhausted one and one already held are not offered. |
 
 ### Contract note
@@ -683,7 +767,7 @@ best-band tie (`answer.members`). A `do_not_claim` line also names a tied
 
 ```json decision
 {
-  "contract_version": "2.21",
+  "contract_version": "3.0",
   "decision_id": "dec_01J8ZK3Q7Y",
   "snapshot": "snap_2026-09-24T06:00Z",
   "signature_verified": true,
@@ -826,7 +910,7 @@ best-band tie (`answer.members`). A `do_not_claim` line also names a tied
 
 | Field | Meaning |
 |---|---|
-| `contract_version` | `"2.21"`. |
+| `contract_version` | `"3.0"`. |
 | `decision_id` | `dec_<id>`. Cite it in outcome records. |
 | `snapshot` | The snapshot ID the decision was computed from. Never `latest`. |
 | `signature_verified` | `true` when this process verified either the pinned Ed25519 signature or the private Worker HMAC. |
@@ -839,16 +923,16 @@ best-band tie (`answer.members`). A `do_not_claim` line also names a tied
 | `blend` | What a scalar objective mixes: each weighted dimension, heaviest first, its `share` of the weights and who leads on it alone. Absent with `bands`. See below. Added in 2.7. |
 | `results` | Ranked results, `rank` 1 to n in order. Empty only when `no_feasible`. |
 | `by_model` | The decision grouped by model, best first. See below. |
-| `may_qualify` | Models not ranked because a condition could not be evaluated, or because they pass every condition but have no value for the objective. Each lists the facets it is `unknown` on (for a missing objective value, the objective's facet or benchmark), and an `offering` when the unknown is offering-level. A model is never ranked on an unknown objective value. A model that passed every hard condition and has no estimate for a domain objective is listed here on that objective. It is not dropped. |
-| `eliminated` | Candidates that failed a condition or were Pareto-dominated. The `funnel` reports each condition in order, the candidate count `before` and `after` it, and how many it moved to `may_qualify`. Each step also reports `models_before`, `models_after`, `offerings_before` and `offerings_after`. The `models_may_qualify` and `offerings_may_qualify` counts report what that step moved aside because a capability fact was unknown. The candidate-grained `models` list remains for compatibility. The `model_groups` list groups eliminations by model, with a nullable `model_elimination` for a bare model row and the model's `offerings` beneath it. Each offering keeps its `condition`, `value`, `values`, `unit`, `records` and `formula`. A qualifying candidate omitted by `limit` is never an elimination. |
+| `may_qualify` | Models not ranked because a condition could not be evaluated, or because they pass every condition but have no value for the objective. Each lists the facets it is `unknown` on (for a missing objective value, the objective's facet or benchmark), and an `offering` when the unknown is offering-level. A model is never ranked on an unknown objective value. A model that passed every hard condition and has no estimate for a domain objective is listed here on that objective. It is not dropped. A fact that does not apply to a model's class never puts it here (3.0). A model the objective removes is never listed here (MODEL-649). |
+| `eliminated` | Candidates that failed a condition or were Pareto-dominated. The `funnel` reports each condition in order, the candidate count `before` and `after` it, and how many it moved to `may_qualify`. Each step also reports `models_before`, `models_after`, `offerings_before` and `offerings_after`. The `models_may_qualify` and `offerings_may_qualify` counts report what that step moved aside because a capability fact was unknown. The candidate-grained `models` list remains for compatibility. The `model_groups` list groups eliminations by model, with a nullable `model_elimination` for a bare model row and the model's `offerings` beneath it. Each offering keeps its `condition`, `value`, `values`, `unit`, `records` and `formula`. A qualifying candidate omitted by `limit` is never an elimination. An elimination for a fact that does not apply, with its `not_applicable` list, and the objective's own funnel step are described in [Facts that do not apply](#facts-that-do-not-apply-model-639) (3.0). |
 | `truncated` | Qualifying candidates omitted only because of `limit`. `offerings` counts omitted offering rows. `models` counts models with no row in `results`; a model with one returned offering and another omitted offering is not counted as an omitted model. Both counts are always present and are zero when the complete qualifying result set was returned. |
 | `constraint_costs` | For each condition: the `condition`, how many models relaxing it `admits`, and the `gain` on each objective dimension. Gains on refinement dimensions are in `refinement_gains`, each a `dimension`, `refinement` and `gain`; absent when there are none (2.4). |
 | `tipping_points` | The objective changes that would change the top result: a `description`, and where they apply, the `dimension`, the `threshold` and the `new_top` model. A refinement weight's point also names its `refinement` (2.4). |
-| `relax` | For `no_feasible` only: the fewest conditions whose removal gives a feasible answer. Never the model class or a condition on a requested capability domain, which would change the question; among equally few, numeric caps and floors first. When a reach is already in force (`access`, or an estate), this is the condition that emptied that lineup, not a relaxation computed as if the reach were absent. When models passed every hard condition and none has an objective value, it names that objective. The text does not name an internal ticket. |
+| `relax` | For `no_feasible` only: the fewest conditions whose removal gives a feasible answer. Never the model class or a condition on a requested capability domain, which would change the question; among equally few, numeric caps and floors first. When a reach is already in force (`access`, or an estate), this is the condition that emptied that lineup, not a relaxation computed as if the reach were absent. When models passed every hard condition and none has an objective value, it names that objective, leaving out a fact of it that applies to none of those models. The text does not name an internal ticket. |
 | `relax_to` | For `no_feasible` only (1.5): for each numeric cap or floor, the smallest change that admits a model. Each names the spec's `condition`, the `relaxed` condition (same facet and direction, at the nearest value an excluded candidate has), the `facet`, that `value`, its `unit`, and how many models it `admits`. |
 | `relax_task_tokens` | For `no_feasible` only, and absent otherwise (2.14): the spec gave no `task_tokens`, `relax` is a single `offering.cost_per_task` cap, and that cap fails only at the default task size. Names the cap as `condition`, the `default` task size cost was priced at (40,000 input, 4,000 output tokens), `admits_at` (the largest task at the default's input-to-output ratio that a model meets the cap at, strictly under a strict cap) and a `message`. Set `task_tokens` to the real task's size rather than copying `admits_at`. Kept in bounded answers. |
 | `relax_single` | For `no_feasible` only, and absent otherwise (2.15). Present when no candidate passed the hard conditions. Absent when models passed every hard condition and the objective has no values, and absent from an answered decision, including the example above. `status` is `found` when `gates` is non-empty and `none` when no relaxable hard condition, removed alone, admits a model. `none` lists only relaxable gates. Each gate names the rendered `condition` and `admits`, the number of distinct models that then qualify (at least 1). Every other condition and the same reach stay in force. Gates are ordered by `admits` descending, then spec order. The model class and a condition on a requested capability domain are never gates. `together_admits` counts the distinct models that qualify when every relaxable gate is removed at once, with the same reach kept. It is `0` when there is no relaxable gate. `none` with `together_admits` `0` means the stated gates are not the blocker: the model class, a requested capability domain, or the access reach is. `question_admits` reports whether the class or a requested-domain condition alone would admit a model. Kept in bounded answers. |
-| `warnings` | Codes about the decision as a whole. |
+| `warnings` | Codes about the decision as a whole. `data_not_collected` (MODEL-628) marks a `no_feasible` decision that ranks nothing because no recorded value settles a required facet for any candidate that could still qualify: an objective dimension named in `relax` when the gates left candidates, otherwise a facet the `may_qualify` rows list as `unknown`. The requirement was not evaluated for them; it neither passed nor failed. |
 | `out_of_lineup` | How many active catalogue models the snapshot leaves outside its lineup, and so outside this decision. `0` when the snapshot was built without a premier list. |
 | `feedback` | Where to say whether this answer held up: send the `method` (`POST`) to the `endpoint`, with a body that follows `request_schema` and a rating from `ratings` (`reliable`, `unreliable`, `trustworthy`, `untrustworthy`, `confusing`) and this `decision_id`, or run the `cli` line. No key. The same on every decision. See [`feedback-api.md`](feedback-api.md). Added in 2.10. |
 | `reading` | Optional reporting limits: `tied` names the engine's best-band tie (`answer.members`), `not_applied` names requirements not applied, `estimates` names estimated fields, and `do_not_claim` lists claims to avoid, including a tied `with_estate.answer`. `omitted` counts identifiers removed to meet the 600-byte compact UTF-8 limit. Added in 2.12. |
@@ -954,7 +1038,9 @@ without their sampling error.
   that probability is at least 0.25: the leader is then ahead with at most
   75% probability. The reported `p_beats_leader` is that probability rounded
   to 4 places, so a reported 0.25 can sit in `rest`. Ordered by `p_best`,
-  then score.
+  then score. The order uses the unrounded `p_best`, so two entries that
+  report the same 4-place `p_best` keep their unrounded order; only exactly
+  equal values fall to score.
 - **`rest`.** The other models with enough evidence, in score order, each with
   its `p_beats_leader`.
 - **`thin`, not enough evidence yet.** A model is thin when any weighted
@@ -1039,7 +1125,9 @@ strongest `status` the decision gives it, its `rank` in `results` (ranked only),
 its `cost_per_task`, the facets it is `unknown` on (may-qualify only) and
 `reason`. `reason` is the Must an eliminated offering failed, and also the
 sentence for a may-qualify offering that is unknown on `offering.region`
-because its region name guarantees no country. Otherwise it is null.
+because its region name guarantees no country. Otherwise it is null. From 3.0
+an offering may add `not_applicable_facets`, the facts that do not apply to
+its class (see [Facts that do not apply](#facts-that-do-not-apply-model-639)).
 
 Eliminated models are listed only when the explanation carries them, at `full`.
 At `none` and `summary`, `by_model` holds ranked and may-qualify models only.
@@ -1110,7 +1198,7 @@ requires a ModelSpec key and makes no router or vendor call.
 | `p_best` | The probability this model is best among the feasible models. Each model's score is normal: each capability posterior goes through the objective's affine transform and weight, and exact facets stay fixed. Models are independent. The engine integrates P(every other model scores below this one) over this model's score at 80 fixed quantile nodes (64 equal-probability cells, the two end cells split finer), to four decimals. It uses no random draws, so the same estimates give the same value under any snapshot. Null when the objective has no capability posterior. |
 | `top3_stability` | The probability, computed the same way, that at most two other models score above this one. Null when `p_best` is null. |
 | `soft_penalty` | The total penalty from violated soft conditions. |
-| `contributions` | Per objective `dimension`: its `weight`, normalised `value`, the `normalisation` used, and the `evidence` behind it. A boolean or enum term also carries `preferred_value` and `preference_status`. A refinement term's `dimension` is its signed parent domain, and `refinement` names the refinement (2.4). |
+| `contributions` | Per objective `dimension`: its `weight`, normalised `value`, the `normalisation` used, and the `evidence` behind it. A boolean or enum term also carries `preferred_value` and `preference_status`. A refinement term's `dimension` is its signed parent domain, and `refinement` names the refinement (2.4). A term whose fact does not apply carries `not_applicable_reason` (3.0). |
 | `warnings` | Codes about this result. |
 
 **An evidence item** carries `benchmark`, `version`, `sub_category`, `value`,
@@ -1155,6 +1243,187 @@ the estimate as proxy-only.
 The fields are always present. At a lower level, the lists it does not populate
 are empty.
 
+### Facts that do not apply (MODEL-639)
+
+Some facts cannot exist for a kind of model: an embedding model returns
+vectors, so it has no tool calling and no maximum output length. The registry
+may name, for a fact, the model classes it does not apply to, each with one
+sentence. The snapshot build then stores that fact in the `not_applicable`
+state, with no value and no sources, for each model whose class it can
+establish: the model's known `model.class` fact and the class of its model
+type must agree. In doubt, the fact applies. The
+[design note](design/not-applicable-state.md) gives the reasons and the rules
+for the table. With no class rule in the registry, no response carries any
+field or text this section describes.
+
+A fact that does not apply is never unknown. It is never listed in
+`unknown_facets`, a `ModelOffering`'s `unknown`, `model_evidence.unknown` or a
+`may_qualify` row, it never counts toward `data_not_collected`, and no
+`unknown(...)` policy touches it, `unknown(pass)` included.
+
+**How a condition comes out.** Every test on such a fact comes out not
+applicable for that model: comparisons (`!=` included), windows, `in` and
+`not in`, tests relative to another model or to the best, and `known()`. A
+test relative to a model whose own fact does not apply is unknown for the
+other models, as when that model's value is unknown. Groups combine their
+parts in a fixed order. A soft part takes no part in its group's result; it
+costs its own penalty when it fails, is unknown or comes out not applicable.
+A group with no hard part passes.
+
+- `not(...)` of not applicable is not applicable.
+- `all(...)` fails if any part fails; otherwise it is not applicable if any
+  part is; otherwise it is unknown if any part is unknown; otherwise it
+  passes.
+- `any(...)` passes if any part passes; otherwise it is unknown if any part
+  is unknown; otherwise it is not applicable if any part is; otherwise it
+  fails.
+
+So naming such a fact is not enough to remove a model. A branch of an
+`any(...)` that passes keeps the model. A branch that is unknown makes the
+whole `any(...)` unknown, and the condition's `unknown` policy then decides as
+for any unknown condition: `unknown(pass)` keeps the model, `unknown(list)`
+lists it under `may_qualify`, and `unknown(fail)` eliminates it as
+unverified, never as not applicable. For example,
+`any(model.class = vectoriser; feature.tool_calling = true)` keeps an
+embedding model: its first branch passes. An `unknown(...)` policy, on a test
+or on a group, never changes not applicable. The two negated forms can differ: with fact A not
+applicable to a model and fact B unknown for it, `not(all(A; B))` eliminates
+the model, while `any(not(A); not(B))` lists it under `may_qualify` with
+`unknown(list)` (the design note, section 8.3, gives the reason).
+
+**Hard conditions.** A hard condition that comes out not applicable for a
+model removes that model at every explanation level: it is never ranked and
+never in `may_qualify` for that reason. At `full` the elimination, on the
+model row and on each offering row alike, has a `condition` that ends with
+the elimination ending below, after any unverified or governance note, and
+`not_applicable` lists the condition's facts that do not apply to it, the
+decisive fact first. A condition that failed on another fact carries neither,
+even when one of its facts does not apply. Such a model is never listed in
+`near_misses`.
+
+**The objective.** `max`, `min` and the first step of `lexicographic` remove a
+model whose ranking fact does not apply to it, whether the hard conditions
+kept its row or set it aside as unknown (MODEL-649). At `full` the removal is an
+elimination whose `condition` is the objective, `max <facet>` or
+`min <facet>` (for `lexicographic`, the first step's direction and facet),
+with the same ending and `not_applicable`. From `summary`, the funnel gains
+one last step for the objective, present only when it removed a row. Its
+`condition` is that objective text, `before` is the count the hard conditions
+kept, `after` is that count less the kept rows it removed, and `may_qualify` is 0.
+A set-aside row that a later step removes, a later hard condition or the
+objective, changes no count: it stays in the `may_qualify` count of the step
+that set it aside, and the objective's step can read `before` equal to
+`after`. Rows
+with no value for the objective stay counted in `after`. A removed row is
+never in `results` or `may_qualify`, never makes the decision `partial` and
+is never a reason for `data_not_collected`; at `full` it is listed in
+`eliminated` and `by_model`. When the hard conditions kept rows and the
+objective removes every one of them, the decision
+is `no_feasible`, `relax` is the one entry
+`the objective applies to none of the remaining models`, no
+`data_not_collected` warning is added, and the bounded `next_move` calls for
+testing without naming a missing dimension. The same holds when the hard
+conditions keep no row and the objective removes every row they had set
+aside, unless removing hard conditions admits a row the objective can rank:
+`relax` then names those conditions. With a reach in force (`access`, or an
+estate), `relax` is the condition that emptied the lineup instead, and it
+gives way to the one entry only when all of these hold: removing that
+condition admits rows and the objective can rank none of them; no row the
+objective can rank is left in `may_qualify`; and no other removal admits one,
+of one condition alone or of all of them together.
+
+Later `lexicographic` steps place such a model last on that step, and `pareto`
+places it worst on that dimension. A `weights` term on such a fact contributes
+0 for either direction: the row keeps a real score, with no
+`missing_objective_value` warning. A row that has no value stays out of the
+term's min–max range. The range of every term is taken over the ranked rows
+only: a row in `may_qualify` for a missing objective value, or one the
+objective removed, sets no term's range, even where it has a value for that
+term. So a condition that every ranked row meets and that removes no ranked
+row changes no score and no order (MODEL-658). When no ranked row has a value
+for a term, its range is every feasible row's value, as before. When no feasible row has a value, `normalisation` reads
+`feasible min-max; {direction}; no feasible candidate has a value, so there is no range`.
+
+**Contributions and preferences.** A contribution on a fact that does not
+apply has a null `raw_value` and carries `not_applicable_reason`, the rule's
+sentence. In `weights` its `value` is 0. A value preference on such a fact
+has `preference_status` `not_applicable`: it earns no credit, as for a model
+that lacks the feature, and adds no `unknown_preference_value` warning.
+
+**Soft conditions.** A soft condition that comes out not applicable for a
+model keeps the model in the ranking and costs the condition's full penalty
+in `soft_penalty`, as a failed one does. Its row is labelled through
+`not_applicable_facets` (below).
+
+**Rows.** `not_applicable_facets` lists `NotApplicableFacet` entries, each a
+`facet` and the rule's `reason`, and is absent when empty.
+
+- On `top[]` rows (`full`) it lists every shown fact in the state: the facts
+  the spec names (a weighted term's fact included), the fixed display set,
+  and the architecture facts when `top[]` shows them. A rule on a displayed
+  fact therefore changes `top[]` for every `full` request, whether the spec
+  names that fact or not.
+- On a `by_model` offering, at every level, it lists the facts the spec names
+  that do not apply, and on an eliminated offering also the facts its
+  elimination names.
+- On the bounded `model_evidence` it lists the facts the spec names and the
+  facts its eliminations name.
+
+**Advice.** No advice for such a fact says to verify it. For a model it does
+not apply to, `relax` offers only dropping the condition, and `relax_to` never
+moves a cap or floor for it. A relaxation's count never includes a row that
+the objective would then remove because its ranking fact does not apply:
+`relax` names only drops that leave the objective a row to rank, and
+`admits` in `constraint_costs`, `relax_to` and `relax_single` (with
+`together_admits` and `question_admits`) leaves such rows out.
+
+The library's `decision.why_not.why_not(decision, model, *, snapshot=None)`
+words such an elimination with the first `why_not` text below. `{class}` is
+the class the build used and `{condition}` the condition as rendered, without
+its notes. Without `snapshot`, or without a class, it uses the second text.
+For a model the objective removed it uses the third. The library CLI's
+`modelspec decide SPEC.yaml --why-not MODEL` prints such an entry as
+`removed by <condition>`, not `failed <condition>`.
+
+**Comparisons.** The named comparison carries the state itself (see
+[Comparing named models](#comparing-named-models-model-364)). In the decision
+comparison (`POST /v1/compare` and `--compare-to`), a compared value for a fact
+that does not apply, `models[].values[].old` or `.new`, is
+`{"not_applicable_reason": <sentence>}` with no `value`, `unit` or `records`.
+It never replaces a value for the same fact. The `--html` report shows such a
+contribution or shown fact as the comparison text below. The published
+vocabulary names, per fact, the classes it does not apply to
+(`not_applicable_to`).
+
+**The words.** `{label}` is the fact's registry label, `{sentence}` the rule's
+sentence and `{model}` the model ID.
+
+- Elimination ending:
+  `; {label} does not apply to this model: {sentence}.`
+  The decide page cuts the condition at the last `; ` before
+  `does not apply to this model:` and shows the sentence after it.
+- Preference on the decide page:
+  `{label} does not apply to this model, so it earned no credit for that preference.`
+- Comparison cell and HTML report: `Not applicable: {sentence}.`
+- Comparison page heading: `Facts that do not apply to {model}`
+- `why_not`, with a class:
+  `{label} does not apply to {model}: {sentence}. Drop the condition, or scope it with any(model.class = {class}; {condition}).`
+- `why_not`, without a class:
+  `{label} does not apply to {model}: {sentence}. Drop the condition.`
+- `why_not`, for a model the objective removed:
+  `{label} does not apply to {model}: {sentence}. The objective {objective} cannot rank it.`
+- `relax` when the objective applies to no remaining row, or removes every row
+  the hard conditions set aside when they kept none and no condition's removal
+  admits a row it can rank:
+  `the objective applies to none of the remaining models`
+- The bounded `summary_for_user` in that case:
+  `The objective applies to none of the remaining models ({objective}), so ModelSpec cannot order them.`
+  Without a spec the parenthesis is left out.
+- `{sentence}` when the registry loaded at decision time names no rule for the
+  model's class, or the class is not known:
+  `no reason is recorded for this kind of model`
+- `normalisation` for a term no feasible row has a value for: see above.
+
 ### Bounded HTTP responses for agents (MODEL-293)
 
 `POST /v1/decide` also accepts three optional response controls alongside the
@@ -1167,15 +1436,21 @@ offering rows, not unique models, and never changes the full `answer.members`.
   `estimates`, `refinement_estimates`, `p_best`, `top3_stability`, `soft_penalty`,
   `contributions`, `warnings` and `plans`. Unknown names and invalid shapes
   return HTTP 400 `invalid_spec`. `rank`, `model`, `offering` and row `warnings`
-  are always included. Unselected fields are absent only in the separate
-  `ProjectedResult` type. The complete `Result` type keeps its required fields.
+  are always included; a bounded row can leave `cite_only_not_machine_verified`
+  out of its `warnings` when the answer
+  [states it once](#a-separate-representation-versioned-on-its-own).
+  Unselected fields are absent only in the separate `ProjectedResult` type.
+  The complete `Result` type keeps its required fields.
 - `evidence_for`: one `lab/model` ID in the snapshot's active lineup. Resend
   the same structured spec to inspect that model, even outside `limit`, or
   when it was eliminated. A missing model returns HTTP 400 `invalid_spec`.
   `model_evidence` contains its `model`, `status`, best ranked `offering` or a
   representative offering for an unranked model, overall offering `rank` or
   null, domain `evidence`, objective `contributions`, `unknown` facets and
-  elimination `reasons` and model-row `warnings`. It contains evidence for this model only. The ranking
+  elimination `reasons` and model-row `warnings`. From bounded 2.0 it may add
+  `not_applicable_facets`, the named facts and the facts of its eliminations
+  that [do not apply](#facts-that-do-not-apply-model-639) to its class; absent
+  when empty. It contains evidence for this model only. The ranking
   and answer still use the full feasible set; this is not a model filter.
 - `router_config`: `{format: litellm|openrouter|json, include_rest: false,
   include_thin: false}`. `format` is required. Both band switches are optional
@@ -1196,25 +1471,25 @@ offering rows, not unique models, and never changes the full `answer.members`.
 #### A separate representation, versioned on its own
 
 Any non-null control opts into `BoundedDecision`, the **bounded
-representation, version 1.5**. It is not a 2.x minor version. A bounded body
-omits lists that every 2.x Decision always carries (`by_model`, `eliminated`,
+representation, version 2.0**. It is not a 3.x minor version. A bounded body
+omits lists that every 3.x Decision always carries (`by_model`, `eliminated`,
 `number_origins` and the other explanation sections), and its rows omit fields
-a 2.x `Result` requires. Under the [versioning rule](#versioning-model-59) a
-field that may be absent is a widening, so labelling such a body as a 2.x
+a 3.x `Result` requires. Under the [versioning rule](#versioning-model-59) a
+field that may be absent is a widening, so labelling such a body as a 3.x
 contract would need a major bump. It is a different representation instead:
 
 - `representation` is always `"bounded"`. Branch on it first.
-- `bounded_version` is the bounded representation's own version, `"1.5"`. It
+- `bounded_version` is the bounded representation's own version, `"2.0"`. It
   follows the same MODEL-59 rule on its own: widening any bounded field bumps
   its major.
 - `projects_contract` names the complete contract the body is projected from,
-  currently `"2.21"`. Every field the bounded body does carry has that
+  currently `"3.0"`. Every field the bounded body does carry has that
   contract's type and meaning.
-- A bounded body has **no** `contract_version`. A 2.x decoder that requires
-  `contract_version` refuses it rather than misreading it as a complete
-  Decision.
+- A bounded body has **no** `contract_version`. A decoder of the complete
+  contract that requires `contract_version` refuses it rather than misreading
+  it as a complete Decision.
 
-Requests with only `limit`, or only `fields: null`, receive complete contract 2.21
+Requests with only `limit`, or only `fields: null`, receive complete contract 3.0
 responses. The decide page never sends `fields` or `evidence_for`, so its
 decoder never sees a bounded body and
 needs no change.
@@ -1241,14 +1516,31 @@ records, counted in `explanation.omitted.excluded_plans`, before the reporting
 guidance is removed. Estate exclusion records can be removed with the other
 estate lists. A drill-down can remove exclusion records to fit its own budget.
 
+**Cited facts in a bounded answer (MODEL-647).** A bounded answer states
+`cite_only_not_machine_verified` once rather than on every row. When a block's
+`warnings` carry the code (the top level for `results` and `may_qualify`,
+`with_estate.warnings` for `with_estate.results` and
+`with_estate.may_qualify`) and two or more rows of one of those lists each
+carry it too, those rows leave it out of their `warnings`, and
+`explanation.omitted` counts the rows under
+`<list>.warnings.cite_only_not_machine_verified`, for example
+`results.warnings.cite_only_not_machine_verified`. That count is the number of
+rows the list shows, and each of them relies on a cited input. A list in which
+any row does not carry the code keeps the code on each row that does, with no
+such count, so a row without it relies on no cited input. A result row keeps
+its `warnings` list, possibly empty; a may-qualify row omits an empty list.
+The complete Decision, the drill-down's `model_evidence` and the top-level
+`warnings` are unchanged, and `summary_for_user` and `must_mention` state the
+notice once, as before.
+
 `decision_url` is an optional HTTPS link to a read-only human summary page
 (MODEL-353, experimental). The Worker issues it only when
 `DECISION_LINK_ENABLED` is on, human-view configuration is ready, the inputs
 are shareable, and the link fits the existing byte budget. It is absent with
 the flag off and from complete decisions. Visibility and storage await Jamie's
 approval; see [the draft design](design/decision-link.md). Adding this optional
-field widens no existing field. Complete decisions are 2.21; the bounded
-representation is 1.5 after MODEL-384.
+field widens no existing field. Complete decisions are 3.0; the bounded
+representation is 2.0 after MODEL-639.
 
 `next_move` is optional and additive in bounded 1.2. It is present on
 `no_feasible`, `partial`, and an `answered` tie or null answer, and absent on
@@ -1388,7 +1680,7 @@ against it returns HTTP 503 `explanation_unavailable`; retry without
 `evidence_for`. Only a request that sends `evidence_for` can receive this code,
 so it belongs to the bounded representation: its body carries `representation`,
 `bounded_version` and `projects_contract` instead of a `contract_version`, and
-the 2.x decision error enum is unchanged.
+the complete contract's decision error enum is unchanged.
 
 No decision store is added. `decision_id` remains a citation, not a lookup
 handle. Pin `snapshot` before the first call for reproducibility and resend the
@@ -1440,6 +1732,23 @@ three current explanation levels. Regenerate the MCP public fixture with
 `python -m qa.decide_budget`; pytest also checks fresh public Worker responses against these budgets.
 
 #### Bounded representation change log
+
+- **bounded 2.0, MODEL-647:** rows of a list that each carry
+  `cite_only_not_machine_verified`, when their block's `warnings` carry it,
+  leave it out, counted under `<list>.warnings.cite_only_not_machine_verified`
+  in `explanation.omitted`. No field, enum value or range is widened, so
+  `bounded_version` stays 2.0. The public MCP default answer measures 2,932
+  estimated tokens, under its 3,000 ceiling.
+
+- **bounded 2.0, MODEL-639:** A major. The `preference_status` of a
+  contribution gains the value `not_applicable`, and `model_evidence` adds
+  optional `not_applicable_facets` (`NotApplicableFacet`: `facet` and
+  `reason`), absent when empty. Contributions add the optional
+  `not_applicable_reason`. `projects_contract` is `"3.0"`. When an objective
+  applies to none of the remaining models, `summary_for_user` says so and
+  `next_move` calls for testing without naming a missing dimension. Since
+  MODEL-649 they say the same when `relax` holds that entry because the hard
+  conditions kept no row and the objective removed the rows they had set aside.
 
 - **bounded 1.5, MODEL-384:** Adds optional `excluded_plans` records to the
   bounded answer and its `with_estate` block, and optional holding
@@ -1667,6 +1976,9 @@ Other cited rows, including rest, eliminated and may-qualify rows, carry the
 row warning only. Result and estate rows retain their warnings. Band entries,
 eliminations, may-qualify rows and grouped offerings may add `warnings`; this
 field is omitted when empty. Plan routes state the limitation in `basis`.
+A bounded answer states the row warning once when every row of a list
+carries it; see
+[cited facts in a bounded answer](#a-separate-representation-versioned-on-its-own).
 
 A shown fact may add `citation` (`FactCitation`). Its `status` is `cited`,
 and its nonempty `sources` list contains `CitationSource` objects with
@@ -1691,8 +2003,8 @@ restrict admission but cannot establish citation assurance.
 
 Evidence items and named-comparison evidence add the same optional citation
 field. No existing public response field becomes nullable or optional, and no
-closed value set widens. Complete decisions use 2.21 and named comparisons use
-1.3. The bounded representation remains 1.5 and projects complete contract 2.21.
+closed value set widens. Complete decisions use 3.0 and named comparisons use
+2.0. The bounded representation is 2.0 and projects complete contract 3.0.
 The snapshot format moves to 2 so older readers cannot label cited evidence as
 verified. The citation change left the rank envelope at 1.0; the current rank
 envelope is 2.0. The public export remains 3.0. Both already carry cited
@@ -1736,7 +2048,8 @@ example, `model.architecture = MoE`, `model.architecture != MoE`, a mapping with
 unknown hard condition remains `may_qualify` by default. If every candidate
 has an unknown required value, the existing engine returns `no_feasible`,
 lists those candidates and missing facets in `may_qualify`, and names the
-unevaluable condition in `relax`. It adds no warning code. A `soft` condition or
+unevaluable condition in `relax`, and adds the decision warning
+`data_not_collected` (MODEL-628). A `soft` condition or
 an explicit value preference can change the order. Architecture and hardware
 estimates have no default ranking weight, including in `rank_score`.
 The existing preference policies apply: a soft condition records unknown
@@ -1846,18 +2159,18 @@ off. A browser visit token does not admit this endpoint. Existing access
 quotas and billing apply at the `decide.full` credit weight. The CLI's named
 comparison and MCP `compare_models` tool call this endpoint.
 
-The named comparison has its own contract, version **1.3**, identified by
+The named comparison has its own contract, version **2.0**, identified by
 `comparison_version` on success and refusal bodies. It has no
 `contract_version`. Its fields follow the same MODEL-59 versioning rule:
 widening a comparison field bumps the comparison's major version.
-No Decision field changes range. The shared Decision contract is 2.21.
-The bounded projection is 1.5 with `projects_contract: "2.21"`.
+The shared Decision contract is 3.0.
+The bounded projection is 2.0 with `projects_contract: "3.0"`.
 
 The success response is a `ModelComparison` with these fields:
 
 | Field | Meaning |
 |---|---|
-| `comparison_version` | `"1.3"`, the named comparison's own contract version. |
+| `comparison_version` | `"2.0"`, the named comparison's own contract version. |
 | `endpoint` | `"compare-models"`. |
 | `snapshot` | The verified snapshot ID. |
 | `models` | One row per requested model, in caller order. |
@@ -1867,11 +2180,20 @@ The success response is a `ModelComparison` with these fields:
 A model row has `model`, `lifecycle`, `facts`, `offerings`, and `evidence`.
 `lifecycle` is the snapshot's `active`, `deprecated`, or `retired` state. A fact has
 `facet`, `state`, `value`, and `unit`, plus `record_id` and `source_ids` when
-known provenance exists. `state` is `known`, `unknown`, `not_disclosed`, or
-`requires_contract`.
+known provenance exists. `state` is `known`, `unknown`, `not_disclosed`,
+`requires_contract`, or `not_applicable`.
 Unknown values remain null. A known value can be a boolean, number, string,
 date, or list of strings. `source_ids` resolve through the response's
 `sources` list.
+
+From comparison 2.0, a fact in the `not_applicable` state cannot exist for the
+model's class (see [Facts that do not apply](#facts-that-do-not-apply-model-639)).
+Its `value` and `record_id` are null, its `source_ids` is empty, it never
+carries `citation` or `verified_at`, and it adds `not_applicable_reason`, the
+registry rule's sentence. No other state carries `not_applicable_reason`. The
+comparison pages list such facts under the heading
+`Facts that do not apply to {model}`, each as
+`Not applicable: {sentence}.`, never among the missing facts.
 
 A `ComparisonFact` may add the same `citation` (`FactCitation`) metadata as a
 shown decision fact. `state` still describes whether the value is known;
@@ -1918,7 +2240,10 @@ it instead of carrying its own list of facets or benchmarks. Built by
   `between` for `facet in [low, high]`, `in` and `not in` for `facet in {…}`,
   `known`), whether it can be an `objective`, its `risk` and `computed_by`, and
   how much of the lineup knows it: `known` of `of` models or offerings, with
-  the `values` (and counts) or the `range` it takes there. Each value of an
+  the `values` (and counts) or the `range` it takes there. `of` counts the
+  models or offerings the fact applies to: a model whose class the fact does
+  not apply to is left out (MODEL-649), so `of` is 0 when the fact applies to
+  no model in the lineup. Each value of an
   enum or set facet carries the registry's plain `label` where
   `registry/facets.yaml` gives one (`value_labels`), so a client shows
   "Permitted with conditions", not `permitted_with_conditions`. A client offers
@@ -1931,6 +2256,13 @@ it instead of carrying its own list of facets or benchmarks. Built by
   names who measured it, the method and the sample. A facet with no measured
   value has no `measurement` key. Each measured value's median, IQR and 95%
   interval are in the fact's record, which a decision's `top` facts reference.
+  A facet the registry says does not apply to some model classes adds
+  `not_applicable_to` (MODEL-639): one entry per such class, in class ID
+  order, each with the class ID as `class`, its `label` and the rule's
+  `reason`. Any other facet has no `not_applicable_to` key. The Worker's
+  display vocabulary and its compact and full lookups keep the key. The MCP
+  `vocab` result keeps it too. Adding it is compatible, so
+  `vocabulary_version` remains `1`.
 - `benchmarks`: every benchmark with admitted evidence in the snapshot, with
   `id`, `name`, `unit`, `higher_is_better`, `models` (lineup models with a
   admitted row), `independent_models` (those with a row that `@independent`
@@ -2055,9 +2387,13 @@ Decided now, so that later slices do not widen anything:
 - `warnings` (on the decision and on each result) are **an open set of
   lowercase codes**. Clients must accept codes they do not know. A new code is
   not a widening.
-- `status`, `measured_by`, `date_type`, `directness`, `explain` and the
-  `by_model` row `status` (`ranked`, `may_qualify`, `eliminated`) are **closed**.
-  A new value in any of them bumps the major.
+- `status`, `measured_by`, `date_type`, `directness`, `explain`, a
+  contribution's `preference_status` (`satisfied`, `not_satisfied`, `unknown`,
+  `not_applicable`) and the `by_model` row `status` (`ranked`, `may_qualify`,
+  `eliminated`) are **closed**. A new value in any of them bumps the major. A
+  `ComparisonFact` `state` (`known`, `unknown`, `not_disclosed`,
+  `requires_contract`, `not_applicable`) is closed in the same way, and a new
+  value bumps the named comparison's own major.
 - The spec hash algorithm above is part of the contract. Changing it changes
   every published hash, so it bumps the major.
 
@@ -2065,6 +2401,172 @@ Changes to a spec's inputs follow the same rule in reverse: refusing a spec
 that used to be accepted is a major change; accepting more is not.
 
 ## Change log
+
+- **MODEL-671, under 3.0 without a version change:** On `offering.region`, a
+  stored country set (a list of ISO 3166-1 alpha-2 codes, the empty list
+  included) used to crash the region filters. It is now read as the Regions
+  note in [The compact form](#the-compact-form) states: a name or code
+  matches only a non-empty set inside what the name guarantees, partial
+  overlap is unknown and never admitted, `global` never matches a set, and
+  codes in `in {…}` and `not in {…}` test overlap. A decision still
+  reports the offering's region name. A stored region value that is neither
+  a name nor such a list, such as null, a number or a list holding anything
+  else, is refused when the snapshot is built or loaded, naming the offering
+  and the facet. No field, enum value or range changes.
+- **MODEL-663, under 3.0 without a version change:** `origin.lab_jurisdiction`,
+  `origin.base_lineage` and `origin.weights_hosting` take ISO 3166-1 alpha-2
+  codes, the 249 officially assigned. A condition value that is not one, such
+  as `us`, `USA`, `china`, or a reserved or user-assigned code such as `EU`,
+  `UK`, `ZZ` or `AA`,
+  is refused with `invalid_spec` and the MODEL-318 issue keys (`value`,
+  `value_type` and `next`; no `allowed_values`, because the code list is not
+  enumerated). Before, it matched no model, so `in {us}` answered
+  `no_feasible` and `not in {us}` constrained nothing. Its `reason` names the
+  code that differs only in case, or `GB` for `UK`, when there is one. The
+  snapshot build now keeps out a stored origin value that is not an assigned
+  code, on every path, so a refused value could never have matched. This is the MODEL-318 exception; the error-code
+  enum, the issue keys and successful responses keep their ranges.
+- **MODEL-647, under 3.0 without a version change:** a bounded answer states
+  `cite_only_not_machine_verified` once rather than on every row: when the
+  top-level (or `with_estate`) `warnings` carry it and every row of a list of
+  two or more carries it, the rows leave it out and `explanation.omitted`
+  counts them under `<list>.warnings.cite_only_not_machine_verified`. See
+  [cited facts in a bounded answer](#a-separate-representation-versioned-on-its-own).
+  A code is removed from a row's `warnings` list, and `explanation.omitted`,
+  a map of counts, gains a key: no field, enum value or range is widened. The complete
+  Decision is unchanged. Bounded stays 2.0.
+- **MODEL-661, under 3.0 without a version change:** a spec past the size
+  limits in [Size limits](#the-spec) is refused with `invalid_spec`, naming the
+  path: conditions nested more than 8 levels deep, more than 64 conditions,
+  more than 256 set values, more than 64 lexicographic steps, or a
+  `task_tokens` count larger than a float can hold. Before, such a spec
+  answered. Jamie accepted this as an exception to the MODEL-59 rule on
+  2026-12-12, as he accepted MODEL-318's; it is recorded in
+  `docs/cli-contract.md`. No field, enum value, error code or range changes.
+- **MODEL-662, under 3.0 without a version change:** an inventory profile
+  that leaves no candidate gives `no_feasible` with the one `relax` entry
+  `the inventory profile holds no candidate: no row its offerings or local name is in the lineup`;
+  before, `relax` named an unrelated optimiser reason. `relax` is a list of
+  strings, so no field, enum value or range changes. The contract now states
+  that `local[].runtime`, `local[].hardware` and `harnesses` are recorded
+  with the profile and do not constrain a decision. See
+  [The inventory profile](#the-inventory-profile).
+- **MODEL-659, under 3.0 without a version change:** On `offering.region`, a
+  region name in `in {…}` or `not in {…}` compares the offering's region
+  name, as `=` and `!=` do. Before, it was read as a country code and matched
+  no offering, so `in {singapore}` answered `no_feasible` while
+  `= singapore` ranked the Singapore offering. A country code still asks which
+  countries the name guarantees, and `=` and `!=` are unchanged. A region
+  value that is neither a name the vocabulary lists nor an ISO 3166-1
+  alpha-2 code, such as `us`, `USA` or `Singapore`, is refused with
+  `invalid_spec` and the MODEL-318 issue keys (`value`, `value_type` and
+  `next`; no `allowed_values`, because the code list is open). Its `reason`
+  names the spelling that differs only in case, when there is one. This closes
+  the offering identity gap that the MODEL-318 exception named for a
+  follow-up; the error-code enum, the issue keys and successful responses keep
+  their ranges.
+- **MODEL-657, under 3.0 without a version change:** an inventory profile's
+  `budget` and `offerings` (with `local`) now constrain the decision; they
+  were accepted and not read. The budget is the condition
+  `offering.cost_per_task <= <budget>` after the profile's `rules`; a profile
+  that lists `offerings` or `local` is the inventory. See
+  [The inventory profile](#the-inventory-profile). No field, enum value or
+  range changes, and no spec that was accepted is refused. Bounded stays 2.0.
+- **MODEL-640, under 3.0 without a version change:** the registry names its
+  first ten pairs: `model.max_output_tokens`, `feature.streaming`,
+  `feature.structured_output`, `feature.tool_calling` and
+  `feature.effort_controls` do not apply to the classes `vectoriser` and
+  `orderer`, each with one sentence. No field, enum value or range changes;
+  answers about the models of those two classes now carry what 3.0 defined
+  for a fact that does not apply. In the vocabulary, those five facets carry
+  `not_applicable_to`, and their `of` leaves those models out;
+  `vocabulary_version` stays 1. Bounded stays 2.0 and the named comparison 2.0.
+  On the reach path, `relax` is the one entry
+  `the objective applies to none of the remaining models`, in place of the
+  condition that emptied the lineup, only when all of these hold: removing that
+  condition admits rows and the objective can rank none of them; no row the
+  objective can rank is left in `may_qualify`; and no other removal admits one,
+  of one condition alone or of all of them together. In every other case the
+  condition is named as before, one whose removal admits no row included.
+  When models passed every hard condition and none has an objective value,
+  the `relax` entry that names the objective, the bounded `next_move` and
+  `summary_for_user` leave out a fact of the objective that applies to none
+  of those models; every other fact of it is named as before.
+- **MODEL-649, under 3.0 without a version change:** `max`, `min` and a first
+  `lexicographic` step now remove a row their fact does not apply to wherever
+  the hard conditions left it: a row a hard condition or the reach had set
+  aside as unknown is an elimination whose condition is the objective, not a
+  `may_qualify` row. Such a row no longer makes a decision `partial` and is no
+  longer a reason for `data_not_collected`. It changes no funnel count: the
+  step that set it aside still counts it under `may_qualify`, and the
+  objective's step, present whenever the objective removed a row, can read
+  `before` equal to `after`. When the hard conditions keep no row and the
+  objective removes every row they had set aside, `relax` is
+  `the objective applies to none of the remaining models`, not
+  `no complete objective values`, unless removing hard conditions admits a row
+  the objective can rank; `summary_for_user` and `next_move` then say what
+  they say when the objective removes every row the hard conditions kept.
+  No field, enum value or range changes, and with
+  no class rule in the registry no response changes. In the vocabulary, a
+  facet's `of` leaves out the models the fact does not apply to;
+  `vocabulary_version` stays 1. Bounded stays 2.0 and the named comparison 2.0.
+- **3.0, MODEL-639:** A major for the `not_applicable` fact state: a fact that
+  cannot exist for a model's class. `preference_status` gains the value
+  `not_applicable`. Optional fields, each absent when empty: `not_applicable_facets`
+  (a list of `NotApplicableFacet`, each a `facet` and the rule's `reason`) on
+  `top[]` rows and on `by_model` offerings; `not_applicable` (the facet IDs) on
+  model and offering eliminations; `not_applicable_reason` on a contribution.
+  With no class rule in the registry, no response carries any of them.
+  Bounded moves 1.5 to 2.0 and projects 3.0: its contributions'
+  `preference_status` gains the same value, and `model_evidence` adds
+  `not_applicable_facets`. Named comparison moves 1.3 to 2.0.
+  What a decision does with such a fact, and every text it uses, is in
+  [Facts that do not apply](#facts-that-do-not-apply-model-639). In short: an
+  elimination's `condition` ends with the rule's sentence; `max`, `min` and a
+  first `lexicographic` step remove a row their fact does not apply to, from
+  the rows the hard conditions kept, as an elimination whose condition is the
+  objective, with a last funnel step of its own only when they removed a row;
+  advice (`relax`, `relax_to`, `relax_single`, `constraint_costs`,
+  `next_move`) never offers to verify such a fact and never counts a row the
+  objective would then remove; a value in the decision comparison
+  (`POST /v1/compare`) may be `{"not_applicable_reason": ...}`; and the
+  library's `why_not` takes an optional `snapshot`. When the objective removes
+  every remaining row, the decision is `no_feasible` and `relax` is the single
+  entry `the objective applies to none of the remaining models`, a new cause
+  of `no_feasible`. When no feasible row has a value for a `weights` term, its
+  `normalisation` reads
+  `feasible min-max; {direction}; no feasible candidate has a value, so there is no range`.
+  The vocabulary adds `not_applicable_to` to a facet and keeps
+  `vocabulary_version` 1.
+
+- **Comparison 2.0, MODEL-639:** A major. A `ComparisonFact` `state` gains
+  `not_applicable`. Such a fact carries the optional `not_applicable_reason`
+  (the rule's sentence) and never a value, `record_id`, `source_ids`,
+  `citation` or `verified_at`; no other state carries the reason.
+
+- **MODEL-633, under 3.0 without a version change:** `with_estate` carries
+  `data_not_collected` in `with_estate.warnings` when its own answer is
+  `no_feasible` only because a required value is unrecorded for every
+  candidate the estate reaches that could still qualify, and `gap.summary` then
+  ends with the same sentence the decision's `summary_for_user` carries. The
+  facets are those that answer lacks, which can differ from the unrestricted
+  decision's. `warnings` is an open set of codes, so this is not a widening.
+  `status`, `gap`, `gain`, ranking and floors are unchanged, and the
+  unrestricted answer is byte-identical.
+
+- **MODEL-628, under 2.21 without a version change:** A `no_feasible`
+  decision that ranks nothing only because a required value is unrecorded adds
+  the decision warning `data_not_collected`. The facets are those
+  every such candidate lacks (any of them when none is shared): the objective
+  dimensions named in `relax` when the gates left candidates, otherwise the
+  `unknown` facets of the `may_qualify` rows. A decision read back from JSON
+  leaves out rows a funnel gate set aside. `reading.do_not_claim` names up to
+  three, and the bounded `summary_for_user` says no data yet settles them. A
+  known value that guarantees nothing, such as the region name `global`, counts
+  as unsettled, as it already did for `may_qualify`. `warnings` is an open set
+  of codes, so this is not a widening. `relax`, `status`, ranking and
+  floors are unchanged, and no value is inferred for an unknown. Bounded stays
+  1.5 and projects 2.21.
 
 - **2.21, MODEL-521:** `top[].facts[]` (`ShownFact`) and, in comparison 1.3, each
   `ComparisonFact` add an optional `verified_at`: the ISO day of the latest

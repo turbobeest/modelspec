@@ -23,10 +23,8 @@ NEEDLE = b"https://benchgraph.dev"
 
 
 @pytest.fixture(scope="module")
-def dist(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    out = tmp_path_factory.mktemp("dist")
-    assert builder.main(["--out", str(out), "--root", str(ROOT)]) == 0
-    return out
+def dist(built_public_site: Path) -> Path:
+    return built_public_site
 
 
 def _catalogue_ids(dist: Path) -> list[str]:

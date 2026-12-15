@@ -1263,9 +1263,9 @@ class CopyStore:
                         text = normalise_document(body, rules).text
                     except UnsupportedContentError:
                         text = None
-                if text is not None and len(text.strip()) < MIN_PAGE_TEXT_CHARS:
-                    raise ShellPageError(
-                        f"{SHELL_PAGE}:text_below_{MIN_PAGE_TEXT_CHARS}_chars")
+                minimum = rules.shell_min_chars or MIN_PAGE_TEXT_CHARS
+                if text is not None and len(text.strip()) < minimum:
+                    raise ShellPageError(f"{SHELL_PAGE}:text_below_{minimum}_chars")
         if rules.content == "html":
             try:
                 host = canonical_host(url)

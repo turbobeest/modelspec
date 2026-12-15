@@ -306,16 +306,9 @@ def test_guard_follows_environment_path_variables():
         "curation-benchmarks",
     ],
 )
-def test_public_writers_are_dispatch_notices_only(name):
-    doc = yaml.safe_load((WORKFLOWS[0].parent / (name + ".yml")).read_text())
-    trigger_doc = yaml.load(
-        (WORKFLOWS[0].parent / (name + ".yml")).read_text(), Loader=yaml.BaseLoader
-    )
-    assert set(trigger_doc["on"]) == {"workflow_dispatch"}
-    assert "true" not in trigger_doc
-    assert set(doc["jobs"]) == {"moved"}
-    assert doc["permissions"] == {"contents": "read"}
-    assert "modelspec-data/actions/workflows/" + name in yaml.safe_dump(doc)
+def test_public_writer_workflows_do_not_exist_in_public_workflows(name):
+    assert not (WORKFLOWS[0].parent / (name + ".yml")).exists()
+    assert (ROOT / ".github" / "private-writers" / (name + ".yml")).is_file()
 
 
 def test_public_watchers_dispatch_private_workflows_with_only_dispatch_credentials():

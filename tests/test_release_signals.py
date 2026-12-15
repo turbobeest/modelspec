@@ -802,6 +802,12 @@ def test_closed_unmerged_new_card_pr_stops_before_redrafting(tmp_path: Path) -> 
         "recheck_due": "2026-09-27",
         "pr_url": pr_url,
         "reason": "the original new-model PR was closed without merge",
+        # MODEL-697: @acme is not on the official lab watchlist.
+        "dispatch": {
+            "channel": "grok-bot", "lane": "standard", "lab": None, "account": None,
+            "reason": "the post is not from an account on the official lab watchlist",
+            "trigger_only": True,
+        },
     }
     assert not (tmp_path / "models" / "acme" / "orbit-2.md").exists()
 
@@ -937,6 +943,14 @@ def test_score_only_evidence_refresh_is_auto_mergeable(tmp_path: Path) -> None:
     assert decision.merge == "auto"
 
 
+def _worker_module(name: str):
+    spec = importlib.util.spec_from_file_location(
+        f"modelspec_regression_{name}", ROOT / "api" / "worker" / "src" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture
 def signals_service():
     spec = importlib.util.spec_from_file_location(
@@ -1041,6 +1055,27 @@ def test_invalid_input_returns_client_error(signals_service, raw, signature, sta
     assert kv.calls == []
 
 
+def test_an_unreadable_body_is_a_413_after_the_earlier_checks(signals_service) -> None:
+    kv = SignalKV()
+    when = datetime(2026, 9, 26, 13, 15, tzinfo=UTC)
+    intake = asyncio.run(signals_service.intake(
+        raw=None, signature="sha256=" + "0" * 64, secret=b"write-secret", enabled=True,
+        kv=kv, now=when))
+    found = asyncio.run(signals_service.discovered(
+        raw=None, authorization="Bearer read-secret", read_key="read-secret", kv=kv, now=when))
+    unbound = asyncio.run(signals_service.intake(
+        raw=None, signature="sha256=" + "0" * 64, secret=b"write-secret", enabled=True,
+        kv=None, now=when))
+    stranger = asyncio.run(signals_service.discovered(
+        raw=None, authorization="Bearer other", read_key="read-secret", kv=kv, now=when))
+
+    assert (intake.status, intake.body["error"]["code"]) == (413, "payload_too_large")
+    assert (found.status, found.body["error"]["code"]) == (413, "payload_too_large")
+    assert unbound.status == 503
+    assert stranger.status == 401
+    assert kv.calls == []
+
+
 @pytest.mark.parametrize("endpoint", ["pending", "discovered", "acknowledge"])
 def test_non_ascii_read_key_returns_401(signals_service, endpoint) -> None:
     kv = SignalKV()
@@ -1096,28 +1131,7 @@ def test_nested_discovery_json_returns_client_error(signals_service) -> None:
 
 
 def test_nested_acknowledgement_json_returns_client_error(signals_service) -> None:
-    import ast
-
-    tree = ast.parse((ROOT / "api/worker/src/entry.py").read_text())
-    function = next(
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_signals"
-    )
     kv = SignalKV()
-    namespace = {
-        "json": json,
-        "datetime": datetime,
-        "UTC": UTC,
-        "signals_service": signals_service,
-        "SIGNALS_ENABLED_VAR": "SIGNALS_ENABLED",
-        "SIGNALS_READ_KEY_VAR": "SIGNALS_READ_KEY",
-        "_access_store": lambda _env: kv,
-        "_json_response": lambda status, body: (status, body),
-    }
-    compiled = compile(
-        ast.Module(body=[function], type_ignores=[]), "entry.py::_signals", "exec",
-    )
-    exec(compiled, namespace)
 
     class Env:
         SIGNALS_ENABLED = "true"
@@ -1132,7 +1146,7 @@ def test_nested_acknowledgement_json_returns_client_error(signals_service) -> No
     class Worker:
         env = Env()
 
-    status, body = asyncio.run(namespace["_signals"](
+    status, body = asyncio.run(_signals_route(signals_service, kv)(
         Worker(), Request(), "/v1/signals/ack", "POST", "audit",
     ))
 
@@ -1142,29 +1156,28 @@ def test_nested_acknowledgement_json_returns_client_error(signals_service) -> No
 
 
 def _signals_route(signals_service, kv):
-    import ast
+    from types import SimpleNamespace
 
-    tree = ast.parse((ROOT / "api/worker/src/entry.py").read_text())
-    function = next(
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_signals"
+    src = str(ROOT / "api/worker/src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    routes_signals = _worker_module("routes_signals")
+    entry_mod = SimpleNamespace(
+        SIGNALS_ENABLED_VAR="SIGNALS_ENABLED",
+        SIGNALS_HMAC_SECRET_VAR="SIGNALS_HMAC_SECRET",
+        SIGNALS_READ_KEY_VAR="SIGNALS_READ_KEY",
+        _access_store=lambda _env: kv,
+        _signals_store=lambda _env: kv,
+        _json_response=lambda status, body: (status, body),
     )
-    namespace = {
-        "json": json,
-        "datetime": datetime,
-        "UTC": UTC,
-        "signals_service": signals_service,
-        "SIGNALS_ENABLED_VAR": "SIGNALS_ENABLED",
-        "SIGNALS_HMAC_SECRET_VAR": "SIGNALS_HMAC_SECRET",
-        "SIGNALS_READ_KEY_VAR": "SIGNALS_READ_KEY",
-        "_access_store": lambda _env: kv,
-        "_json_response": lambda status, body: (status, body),
-    }
-    compiled = compile(
-        ast.Module(body=[function], type_ignores=[]), "entry.py::_signals", "exec",
-    )
-    exec(compiled, namespace)
-    return namespace["_signals"]
+
+    async def call(worker, request, path: str, method: str, service_commit: str):
+        routes_signals.signals_service = signals_service
+        return await routes_signals.handle_signals(
+            worker, entry_mod, request, path, method, service_commit,
+        )
+
+    return call
 
 
 class _BodyRequest:
@@ -1514,7 +1527,10 @@ def test_worker_pending_follows_every_kv_page_after_an_empty_page() -> None:
 
 def _run_pending_matrix(
     tmp_path: Path, pending: dict, limit: str, run: str = "0",
+    lanes: dict[str, str] | None = None,
 ) -> dict[str, str]:
+    """Run the real matrix step. `lanes` stands in for the lane step's file (MODEL-697);
+    none means every signal is standard, the selection before lanes existed."""
     import os
     import subprocess
 
@@ -1523,6 +1539,7 @@ def _run_pending_matrix(
     )
     step = next(item for item in workflow["jobs"]["pending"]["steps"] if item.get("id") == "matrix")
     (tmp_path / "pending.json").write_text(json.dumps(pending), encoding="utf-8")
+    (tmp_path / "lanes.json").write_text(json.dumps(lanes or {}), encoding="utf-8")
     output = tmp_path / "github-output"
     result = subprocess.run(
         ["bash", "-e", "-c", step["run"]],
@@ -1970,11 +1987,13 @@ def test_the_process_job_gates_on_approved_private_answers_before_push() -> None
 def test_the_approved_answer_outputs_wire_the_pull_request_step() -> None:
     gate = _process_step("Compare approved answers on private data")
     opened = _process_step("Open or update the pull request")
-    writer = (ROOT / "scripts" / "accuracy.py").read_text(encoding="utf-8")
+    cli_facade = (ROOT / "scripts" / "accuracy.py").read_text(encoding="utf-8")
+    writer = (ROOT / "pipeline" / "accuracy.py").read_text(encoding="utf-8")
     step_id = gate["id"]
 
     assert step_id == "approved"
     assert '--step-output "$GITHUB_OUTPUT"' in gate["run"]
+    assert "from pipeline import accuracy" in cli_facade
     assert 'handle.write(f"regressed=' in writer
     assert 'handle.write(f"regression_ids=' in writer
     assert opened["env"]["REGRESSED"] == f"${{{{ steps.{step_id}.outputs.regressed }}}}"
@@ -2306,7 +2325,7 @@ def test_hourly_workflow_keeps_github_credentials_out_of_the_signal_sender() -> 
     assert "schedule:" not in workflow
     assert "MODELSPEC_SIGNALS_READ_KEY" in workflow
     assert "secrets.GITHUB_TOKEN" in workflow
-    assert "python -I -m cli.modelspec.legacy verify --skip-absent-copies --json" in workflow
+    assert "python -I -m ops_cli.legacy verify --skip-absent-copies --json" in workflow
     assert "python -I -m scripts.accuracy --profile data-pr" in workflow
     assert "python -I -m scripts.recall_run" in workflow
     assert "new-model" in workflow

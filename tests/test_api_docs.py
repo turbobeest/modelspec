@@ -221,7 +221,7 @@ def test_decide_response_description_uses_the_bounded_version(monkeypatch) -> No
     description = generator.build_spec()["paths"]["/v1/decide"]["post"]["responses"]["200"]["description"]
     assert description == (
         "A decision pinned to the snapshot that produced it: a complete "
-        "Decision (contract_version 2.21), with optional "
+        "Decision (contract_version 3.0), with optional "
         "top[].hardware_estimates and unknown_facets; or, when the request sends "
         "fields, evidence_for or router_config, the separate bounded representation "
         "(representation: bounded, bounded_version 7.9, no contract_version)."
@@ -541,38 +541,54 @@ def test_named_model_comparison_documents_bounded_keyed_facts(
         assert "comparison_version" in schema["properties"]
         assert "contract_version" not in schema["properties"]
         version = generator._resolve(schema["properties"]["comparison_version"], spec)
-        assert version.get("const", version.get("enum")) in ("1.3", ["1.3"])
+        assert version.get("const", version.get("enum")) in ("2.0", ["2.0"])
 
 
 def test_comparison_schema_accepts_every_facet_value_and_sparse_offering(
         spec: dict[str, Any]) -> None:
     """The schema describes contract values, not only the generator's examples."""
     contract = generator.decide_service.contract
-    old_values = [False, 1, 1.5, date(2026, 9, 26), "old", ["old"], None]
-    new_values = [True, 2, 2.5, date(2026, 9, 27), "new", ["new"], "known"]
+    #: A compared fact that does not apply: its sentence in place of the value (3.0).
+    not_applicable = object()
+    reason = "this kind of model returns vectors or scores, not generated text"
+    old_values = [False, 1, 1.5, date(2026, 9, 26), "old", ["old"], None, "old", not_applicable]
+    new_values = [True, 2, 2.5, date(2026, 9, 27), "new", ["new"], "known", not_applicable, "new"]
 
-    def decision(snapshot: str, value: Any):
+    def decision(snapshot: str, value: Any, cost: Any = None):
         offering = contract.OfferingRef(model="lab/value")
+        shown = (contract.CandidateValues(offering=offering, not_applicable_facets=[
+            contract.NotApplicableFacet(facet="model.test", reason=reason),
+        ]) if value is not_applicable else contract.CandidateValues(offering=offering, facts=[
+            contract.ShownFact(facet="model.test", value=value),
+        ]))
+        contributions = [] if cost is None else [
+            contract.Contribution(dimension="-offering.cost_per_task", value=0.0,
+                                  not_applicable_reason=reason)
+            if cost is not_applicable else
+            contract.Contribution(dimension="-offering.cost_per_task", value=1.0,
+                                  raw_value=cost, unit="usd_per_task",
+                                  records=["lab/value#price"])
+        ]
         return contract.Decision(
             decision_id="dec_" + snapshot.removeprefix("snap_")[:24],
             snapshot=snapshot,
             spec_hash="sha256:" + "1" * 64,
             explain="full",
             status="answered",
-            results=[contract.Result(rank=1, offering=offering)],
-            top=[contract.CandidateValues(offering=offering, facts=[
-                contract.ShownFact(facet="model.test", value=value),
-            ])],
+            results=[contract.Result(rank=1, offering=offering, contributions=contributions)],
+            top=[shown],
         )
 
     old_snapshot = "snap_" + "a" * 64
     new_snapshot = "snap_" + "b" * 64
     schema = spec["components"]["schemas"]["ComparisonResponse"]
-    for old_value, new_value in zip(old_values, new_values, strict=True):
-        result = generator.decide_service.compare_decisions(
-            decision(old_snapshot, old_value),
-            decision(new_snapshot, new_value),
-        )
+    cases = [(decision(old_snapshot, old_value), decision(new_snapshot, new_value))
+             for old_value, new_value in zip(old_values, new_values, strict=True)]
+    cases += [(decision(old_snapshot, "same", old_cost), decision(new_snapshot, "same", new_cost))
+              for old_cost, new_cost in ((0.1, not_applicable), (not_applicable, 0.2))]
+    sides = []
+    for old_decision, new_decision in cases:
+        result = generator.decide_service.compare_decisions(old_decision, new_decision)
         result["spec_snapshot_ignored"] = False
         response = {
             "contract_version": contract.CONTRACT_VERSION,
@@ -587,6 +603,10 @@ def test_comparison_schema_accepts_every_facet_value_and_sparse_offering(
             "model": "lab/value", "provider": None, "region": None, "tier": None,
         }
         assert generator._validate(serialized, schema, spec) == []
+        sides += [(change["kind"], side) for change in serialized["result"]["models"][0]["values"]
+                  for side in (change["old"], change["new"]) if "not_applicable_reason" in side]
+    assert sides == [(kind, {"not_applicable_reason": reason})
+                     for kind in ("facet", "facet", "cost_per_task", "cost_per_task")]
 
 
 def test_decision_and_comparison_refusals_keep_endpoint_contracts_separate(
@@ -718,7 +738,7 @@ def _codes_of(*modules: str) -> set[str]:
 def test_every_error_code_the_worker_emits_has_a_documented_fix(
         reference: str, policy_reference: str) -> None:
     assert _codes_of(
-        "rank_service", "decide_service", "policy_service", "entry"
+        "rank_service", "decide_service", "policy_service", *generator.WORKER_ENTRY_MODULES
     ) | set(generator.human_error_codes()) == generator.source_error_codes()
     decide_transport = {
         "no_snapshot", "origin_not_allowed", "snapshot_refused", "snapshot_unavailable"
@@ -833,10 +853,10 @@ def test_every_access_refusal_is_documented_in_both_references(
                        (policy_reference, "docs/api-policy-check.md")):
         fixes = _error_table(text)
         missing = sorted(set(generator.access.REFUSALS) - set(fixes))
-        if name == "docs/api.md":
-            # The sandbox answers /v1/rank, so rank never refuses a test_ key.
-            missing = sorted(set(missing) - {"sandbox_not_available"})
-        else:
+        # The sandbox answers rank and policy-check (MODEL-675), so neither
+        # refuses a test_ key; api.md's prose names the endpoints that do.
+        missing = sorted(set(missing) - {"sandbox_not_available"})
+        if name != "docs/api.md":
             # Its reference points at api.md's table for the shared ones.
             missing = sorted(set(missing) - {"missing_api_key", "invalid_api_key",
                                              "key_revoked", "rate_limited",
@@ -947,7 +967,7 @@ def test_the_spec_records_the_access_layer_as_wired_and_enforced(
         responses = spec["paths"][path]["post"]["responses"]
         for status in {str(s) for s in generator.access.REFUSALS.values()}:
             if path == "/v1/rank" and status == "400":
-                continue  # sandbox_not_available is policy-check's only
+                continue  # rank answers a test_ key; policy-check's 400 is its request refusal
             assert status in responses, f"{path} does not describe {status}"
 
 
@@ -1068,9 +1088,9 @@ def test_widened_output_ranges_took_a_contract_major() -> None:
     """Nullable fields, open maps and a new decide refusal code are majors."""
     assert service.SCHEMA_VERSION == "2.0"
     assert policy.SCHEMA_VERSION == "2.0"
-    assert decide.contract.CONTRACT_VERSION == "2.21"
-    assert decide.contract.BOUNDED_VERSION == "1.5"
-    assert decide.contract.MODEL_COMPARISON_VERSION == "1.3"
+    assert decide.contract.CONTRACT_VERSION == "3.0"
+    assert decide.contract.BOUNDED_VERSION == "2.0"
+    assert decide.contract.MODEL_COMPARISON_VERSION == "2.0"
 
 
 def test_coding_rank_success_matches_rank_response(spec: dict[str, Any]) -> None:

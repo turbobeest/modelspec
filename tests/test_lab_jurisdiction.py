@@ -15,6 +15,7 @@ from decision.contract import parse_spec
 from decision.engine import decide
 from decision.filter import strip_unverified_condition
 from decision.labs import FACET, Lab, LabRegistryError, check_lab_copies, load_labs
+from decision.log_segments import read_log
 from decision.model import SourceRef, TargetRef, VerificationActor
 from decision.registry import facet as facets
 from decision.model import value_hash
@@ -773,7 +774,7 @@ def test_only_prefix_leaves_other_claims_pending(tmp_path) -> None:
     )
     assert [result.target.id for result in report.results] == ["lab:google#origin.lab_jurisdiction"]
     assert report.results[0].outcome == "verified"
-    log = (tmp_path / "verification" / "log.jsonl").read_text(encoding="utf-8")
+    log = read_log(tmp_path / "verification" / "log.jsonl")
     assert "lab:google#origin.lab_jurisdiction" in log
     assert "offering.attestation.soc2" not in log
     pending, _unknown = queue.pending()
@@ -787,7 +788,7 @@ def test_cli_only_checks_lab_claims(tmp_path, monkeypatch) -> None:
 
     from typer.testing import CliRunner
 
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
     from decision.sources import CopyStore
     from decision.verify import Queue
 
@@ -832,7 +833,7 @@ def test_cli_only_checks_lab_claims(tmp_path, monkeypatch) -> None:
     payload = __import__("json").loads(result.output)
     assert payload["counts"]["verified"] == 1
     assert payload["results"][0]["target"] == "fact:lab:anthropic#origin.lab_jurisdiction"
-    log = (tmp_path / "verification" / "log.jsonl").read_text(encoding="utf-8")
+    log = read_log(tmp_path / "verification" / "log.jsonl")
     assert "deepmind_mrcr_v2" not in log
 
 

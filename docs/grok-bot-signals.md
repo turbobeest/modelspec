@@ -70,6 +70,32 @@ lab. Create a stable signal_id from the X post ID. Send only the six fields in
 the ModelSpec release-signal v1 schema.
 ```
 
+The configured account list is `registry/grok-bot-accounts.yaml` (MODEL-697).
+It names each catalogue lab's own X accounts and, for each, the page the lab
+publishes that links it. That page must be on one of the lab's own domains, or
+under its own GitHub or Hugging Face organisation, as `LAB_SITES` in
+`release_signals/watchlist.py` lists them. `release_signals/watchlist.py` refuses a list that
+names a reporter, leaker, aggregator, leaderboard, platform, product bot,
+person or excluded publisher, or a lab the release watcher does not name, and
+`tests/test_grok_bot_watchlist.py` runs that check on every pull request.
+`python -m release_signals.watchlist verify` reads every lab page again and
+reports an account a page no longer links. Copy the handles into Grok Bot's
+account list when the registry's `revision` changes.
+
+Each queued signal gets a lane. A post from a listed account that names that
+account's own lab is the `fast` lane; any other post, and every release watcher
+discovery, is the `standard` lane. The watcher report and the processor result
+carry the lane under `dispatch`, with the registry's handle and lab and never
+the post URL, and so does the result of a signal attached to an open card pull
+request. The release-signal workflow names each pending signal's lane with the
+same `dispatch`, on the verified engine, before it builds the work matrix
+(`scripts/release_signal_lanes.py`). Fast-lane signals take their matrix slots
+before standard ones: a post from an unlisted account, a listed account naming
+another lab, and a release watcher discovery all wait in the standard lane,
+which keeps one slot while it has work. The lane routes work only: it decides
+no fact, and the post is still a trigger, not evidence (A6). The Worker also refuses an acknowledgement
+whose `pr_url` is an X URL.
+
 Run the watch every 10 minutes. Keep Grok Bot's existing budget. Give the bot
 only these two secrets:
 
@@ -95,8 +121,8 @@ The pipeline performs these steps:
    provider source URLs. It does not copy facts or prices from models.dev. It
    fetches provider pages, API documentation, and a Hugging Face repository
    when the listing names one. Prices stay empty on new cards and unchanged on
-   existing cards until a provider source supplies them. Plain HTTP runs first.
-   A run can spend at most 20 Firecrawl credits.
+   existing cards until a provider source supplies them. Plain HTTP runs first;
+   Firecrawl is a capped fallback (below).
 3. It rejects every excluded source named by `decision.excluded` and
    `tests/test_removed_sources.py` before fetching it. X and Twitter URLs are
    signal-only and are also rejected. The pipeline checks both the requested
@@ -116,10 +142,48 @@ The pipeline performs these steps:
    every due re-check gets its own branch and job, so neither can starve the
    other.
 
-The HTTP gatherer does not use Firecrawl today. `FirecrawlBudget` enforces the
-20-credit ceiling before a rendered fetch can be added. If a source cannot be
-read by plain HTTP, the pipeline leaves the signal unresolved instead of
-guessing.
+### Finder and gate (MODEL-698)
+
+The pipeline reads every page through a `Finder` and writes only through the
+gate. The Finder reads plain HTTP first. It falls back to Firecrawl only when a
+plain read fails, or returns a JavaScript shell (an HTML page with less visible
+text than `decision.cited_change.MIN_SILENT_TEXT`), and only when all of these
+hold, checked in code in this order:
+
+- the run gave a cap: `FirecrawlBudget` defaults to 0, and
+  `scripts/process_release_signals.py --firecrawl-cap` defaults to 0;
+- the page is an allowed source on https, and a JSON or API URL is never sent;
+- the private terms register (`MODELSPEC_DATA_DIR`) classes the host (S8); with
+  no register, or one that cannot be read, nothing is rendered;
+- the cap leaves a credit, `FIRECRAWL_API_KEY` is set, and the shared team
+  balance is at or above `decision.firecrawl`'s floor just before the scrape.
+
+The first failed check after the host check stops the budget for the rest of
+the run, and the plain outcome stands: the page as read, or its error, which
+leaves the signal unresolved instead of guessing. One run can spend at most 20
+credits here, and `decision.firecrawl` holds a run to 12. A page rendered once
+is not paid for again in the same run. The release-signal workflow passes no
+cap today, so it spends nothing; turning it on is a separate decision.
+
+Excluded publishers and X are refused before any read, and a rendered page that
+passes through one is refused too. Every hop of a rendered page's redirect chain
+must be a host the terms register classes, or the rendered page is not used.
+When the Finder keeps a copy it passes the whole redirect chain to `CopyStore`,
+which keeps only a citation when any hop is a cite-only host (S7). The draft
+keeps no page text.
+
+The gate admits a lab's day-0 benchmark claim only through
+`admit_day0_scores`. The claim's source must be an allowed page on the lab's
+own host that the Finder read in this run, and the benchmark must not be
+excluded. The page must give the benchmark that score and no other. A score
+counts for a benchmark only when it is the nearest number before or after the
+benchmark's name, in the same sentence of the same line (a table row's cells
+share a line) and within 80 characters. Shot counts, `pass@k` and the model's
+own name are not scores. An admitted claim
+becomes a `benchmarks.evidence` row with `source_kind: provider_self_report`,
+`date_type: published`, and a `limitations` note that marks it provisional
+until the +1, +7 and +30 day re-checks. The card is validated through
+`schema.card.ModelCard`. Each refused claim is reported with its reason.
 
 ## Turn on the endpoint
 

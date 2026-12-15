@@ -23,8 +23,10 @@ from decimal import Decimal
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
 
+import body_json
 import credits
 import sale_alerts
+import telemetry
 from cdp_auth import auth_from_env
 from x402_facilitator import (
     DEFAULT_ORIGIN,
@@ -210,7 +212,7 @@ def _maybe_b64_json(value: str) -> dict[str, Any]:
             text = base64.b64decode(text, validate=False).decode("utf-8")
         except Exception as exc:
             raise ValueError("payment header is not JSON or base64 JSON") from exc
-    data = json.loads(text)
+    data = body_json.loads(text)
     if not isinstance(data, dict):
         raise ValueError("payment payload is not an object")
     return data
@@ -504,9 +506,7 @@ async def charge(
         moment = moment.replace(tzinfo=UTC)
     clock = moment.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
-    async def _settle(reserved_holder: str, reservation_id: int) -> None:
-        if not await ledger.commit(reserved_holder, reservation_id):
-            raise RuntimeError("credit reservation could not be committed")
+    async def _after_commit() -> None:
         if on_overage is not None:
             # The debit already saved its meter record. A prepaid request
             # also drains records left by earlier lost RPC replies.
@@ -544,7 +544,7 @@ async def charge(
                 await on_overage(0, "")
             return await produce()
         return await _produce_reserved(
-            ledger, holder, reserved.reservation_id, produce, log, _settle)
+            ledger, holder, reserved.reservation_id, produce, log, _after_commit)
 
     if not config.configured:
         log.note("misconfigured")
@@ -591,14 +591,10 @@ async def charge(
         log.note("produce")
         status, body = await produce()
         if reservation_id is not None and reserved_holder is not None:
-            if is_billable_success(status, body):
-                await _settle(reserved_holder, reservation_id)
-                log.note("commit")
-                reservation_id = None
-            else:
-                await ledger.release(reserved_holder, reservation_id)
-                log.note("release")
-                reservation_id = None
+            # _finish_reserved owns the reservation from here, failures included.
+            token, reservation_id = reservation_id, None
+            return await _finish_reserved(
+                ledger, reserved_holder, token, status, body, log, _after_commit)
         return status, body
     finally:
         if reservation_id is not None and reserved_holder is not None:
@@ -615,25 +611,16 @@ async def _produce_reserved(
     reservation_id: int | None,
     produce: Callable[[], Awaitable[tuple[int, dict[str, Any]]]],
     log: ChargeTrace,
-    settle: Callable[[str, int], Awaitable[None]] | None = None,
+    after_commit: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     log.note("reserved")
     try:
         log.note("produce")
         status, body = await produce()
         if reservation_id is not None:
-            if is_billable_success(status, body):
-                if settle is not None:
-                    await settle(holder, reservation_id)
-                else:
-                    if not await ledger.commit(holder, reservation_id):
-                        raise RuntimeError("credit reservation could not be committed")
-                log.note("commit")
-                reservation_id = None
-            else:
-                await ledger.release(holder, reservation_id)
-                log.note("release")
-                reservation_id = None
+            token, reservation_id = reservation_id, None
+            return await _finish_reserved(
+                ledger, holder, token, status, body, log, after_commit)
         return status, body
     finally:
         if reservation_id is not None:
@@ -642,6 +629,132 @@ async def _produce_reserved(
                 log.note("release")
             except credits.StoreNotConfigured:
                 pass
+
+
+# MODEL-617: how many times a Worker asks the ledger about a commit whose
+# reply was lost, before it stops asking.
+COMMIT_CONFIRM_ATTEMPTS = 3
+
+
+async def _confirm_commit(ledger: credits.Ledger, holder: str,
+                          reservation_id: int) -> bool | None:
+    """Settle a commit whose reply was lost. Every call here is idempotent.
+
+    True: the debit is saved. False: nothing was drawn for this reservation.
+    None: the ledger could not be asked.
+    """
+    for _ in range(COMMIT_CONFIRM_ATTEMPTS):
+        try:
+            state = await ledger.settlement(holder, reservation_id)
+        except Exception as exc:
+            telemetry.log_error(
+                event="x402_settlement_confirm_failed",
+                where="x402._confirm_commit.settlement",
+                exc=exc,
+                error_code="x402_settlement_confirm_failed",
+            )
+            continue
+        if state == "committed":
+            return True
+        if state == "open":
+            # The commit has not arrived. Commit again, then ask again: a
+            # late first commit can win the race and make this one find
+            # nothing, and the next pass then reads `committed`.
+            try:
+                if await ledger.commit(holder, reservation_id):
+                    return True
+            except Exception as exc:
+                telemetry.log_error(
+                    event="x402_settlement_retry_commit_failed",
+                    where="x402._confirm_commit.retry_commit",
+                    exc=exc,
+                    error_code="x402_settlement_retry_commit_failed",
+                )
+            continue
+        return False
+    return None
+
+
+async def _finish_reserved(
+    ledger: credits.Ledger,
+    holder: str,
+    reservation_id: int,
+    status: int,
+    body: dict[str, Any],
+    log: ChargeTrace,
+    after_commit: Callable[[], Awaitable[None]] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Draw the reservation for a delivered answer, or give it back.
+
+    ToS 6.3: nothing is charged for a response the client never gets. Once
+    a commit has been sent, this returns the answer, whatever its reply; it
+    raises only when the ledger answers that the reservation is not there,
+    so no debit stands (MODEL-617).
+    """
+    settled = False
+    try:
+        if not is_billable_success(status, body):
+            await ledger.release(holder, reservation_id)
+            settled = True
+            log.note("release")
+            return status, body
+        try:
+            committed: bool | None = bool(await ledger.commit(holder, reservation_id))
+        except credits.StoreNotConfigured:
+            raise
+        except Exception as exc:
+            log.note("commit_reply_lost")
+            telemetry.log_error(
+                event="x402_commit_reply_lost",
+                where="x402._finish_reserved.commit",
+                exc=exc,
+                error_code="commit_reply_lost",
+            )
+            committed = await _confirm_commit(ledger, holder, reservation_id)
+            if committed is not True:
+                # Not confirmed: the ledger could not be asked, or it holds no
+                # record (none, or one already pruned). Deliver the answer
+                # anyway, so any debit is for a delivered result. The release
+                # below gives back a reservation that was never drawn; after a
+                # commit it finds nothing and changes nothing.
+                outcome_tag = "commit_unconfirmed" if committed is None else "commit_not_drawn"
+                log.note(outcome_tag)
+                telemetry.log_dead_letter(
+                    event=f"x402_{outcome_tag}",
+                    where="x402._finish_reserved.confirm",
+                    error_code=outcome_tag,
+                )
+                return status, body
+        if not committed:
+            raise RuntimeError("credit reservation could not be committed")
+        settled = True
+        log.note("commit")
+        if after_commit is not None:
+            try:
+                await after_commit()
+            except Exception as exc:
+                # Usage reporting never takes back a paid answer: the debit
+                # saved its meter record, and a later request reports it.
+                telemetry.log_dead_letter(
+                    event="x402_usage_report_failed",
+                    where="x402._finish_reserved.after_commit",
+                    exc=exc,
+                    error_code="usage_report_failed",
+                    detail="usage report after commit failed",
+                )
+        return status, body
+    finally:
+        if not settled:
+            try:
+                await ledger.release(holder, reservation_id)
+                log.note("release")
+            except Exception as exc:
+                telemetry.log_dead_letter(
+                    event="x402_reservation_release_failed",
+                    where="x402._finish_reserved.release",
+                    exc=exc,
+                    error_code="reservation_release_failed",
+                )
 
 
 async def _settle_and_credit(

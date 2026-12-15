@@ -1,0 +1,59 @@
+# MODEL-247: install in modelspec-data. This directory is not an Actions workflow directory.
+name: Notify the engine of a data merge
+
+# MODEL-690. A merge to this repository's main used to reach api.modelspec.dev
+# only at the public `rank-api.yml` six-hour cron. This sends that workflow a
+# `repository_dispatch` of type `data-merged`, so it redeploys the Worker with
+# the fresh data within minutes. The cron stays as the safety net: if this run
+# fails, or its token is missing, the data still ships within six hours.
+#
+# What crosses to the public repository is the event type and nothing else. The
+# payload is empty on purpose: no commit SHA, path or message of this
+# repository may appear in a public run (A5, P4). The public workflow reads no
+# payload field. The job checks out nothing and runs no engine or data code, so
+# there is no engine pin to verify (tests/test_engine_pin.py names it).
+#
+# The token is a fine-grained token scoped to turbobeest/modelspec alone, with
+# only the permission the dispatches API requires. Jamie creates it (J6) and
+# stores it here as MODELSPEC_ENGINE_DISPATCH_TOKEN.
+
+'on':
+  push:
+    branches:
+      - main
+    # Engine-pin bumps and workflow edits change no data the Worker embeds.
+    paths-ignore:
+      - .engine-pin
+      - .github/**
+      - README.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # The public side coalesces too; this only keeps a burst of merges from
+  # queueing one dispatch each.
+  group: notify-engine-deploy
+  cancel-in-progress: true
+
+jobs:
+  dispatch:
+    name: Ask the engine to redeploy the Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Send repository_dispatch data-merged to the public engine
+        env:
+          GH_TOKEN: ${{ secrets.MODELSPEC_ENGINE_DISPATCH_TOKEN }}
+          ENGINE_REPO: turbobeest/modelspec
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::MODELSPEC_ENGINE_DISPATCH_TOKEN is not set; the Worker waits for the six-hour cron."
+            exit 1
+          fi
+          gh api --method POST "repos/$ENGINE_REPO/dispatches" \
+            -f event_type=data-merged > /dev/null
+          echo "Sent data-merged to $ENGINE_REPO." >> "$GITHUB_STEP_SUMMARY"

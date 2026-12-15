@@ -226,12 +226,14 @@ def write_examples(tree: Path, catalogue: dict, decisions: list[dict], as_of: da
         (COMPARE, COMPARE_TITLE, "Choose a decision method for the job and the moment a model must be selected.",
          _comparison(as_of), []),
     )
+    evidence_as_of = build.evidence_as_of(snapshot, as_of)
     for path, title, description, body, nodes in pages:
         page = tree / path.lstrip("/") / "index.html"
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(build._use_case_shell(
             title, description, path, body, as_of, indexable=True, article=path != INDEX,
             collection="guides", extra_nodes=nodes, worked_example=path == CHOOSE,
+            evidence_as_of=evidence_as_of,
         ), encoding="utf-8")
     paths = [row[0] for row in pages]
     return {"sitemap_paths": paths, "sitemap_dates": {path: as_of.isoformat() for path in paths}}
@@ -242,6 +244,7 @@ def write(tree: Path, public_root: Path) -> dict:
         template = next(t for t in catalogue["templates"] if t["id"] == TEMPLATE)
         exclusions = build.use_case_exclusions(template, snapshot, registry)
         build.write_use_case_pages(tree, public_root, examples=(catalogue, decisions, as_of),
-                                   exclusions={TEMPLATE: exclusions})
+                                   exclusions={TEMPLATE: exclusions},
+                                   evidence_as_of=build.evidence_as_of(snapshot, as_of))
         return write_examples(tree, catalogue, decisions, as_of, snapshot, registry,
                               exclusions=exclusions)

@@ -66,11 +66,37 @@ function heapHeadroom(result, limitMiB) {
     wasmBytes: result.wasm_bytes, nextHeapBytes: nextBytes, stepBytes, marginBytes, steppedSteadyBytes };
 }
 
+function resolveR2Catalogue(r2Dir) {
+  const root = path.resolve(r2Dir);
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    throw new Error(`--r2-dir does not exist: ${r2Dir}`);
+  }
+  const directManifest = path.join(root, 'manifest.json');
+  if (fs.existsSync(directManifest)) {
+    const manifest = JSON.parse(fs.readFileSync(directManifest, 'utf8'));
+    if (!manifest.version) throw new Error('R2 manifest.json is missing version');
+    return { mountRoot: root, mountPoint: `/r2/catalogue/${manifest.version}`, version: String(manifest.version) };
+  }
+  const prefixDir = path.join(root, 'catalogue');
+  if (!fs.existsSync(prefixDir) || !fs.statSync(prefixDir).isDirectory()) {
+    throw new Error(`--r2-dir has neither manifest.json nor catalogue/: ${r2Dir}`);
+  }
+  const versions = fs.readdirSync(prefixDir).filter(name =>
+    fs.existsSync(path.join(prefixDir, name, 'manifest.json')),
+  );
+  if (versions.length !== 1) {
+    throw new Error(`--r2-dir must contain exactly one catalogue/<version>/manifest.json (found ${versions.length})`);
+  }
+  const manifest = JSON.parse(fs.readFileSync(path.join(prefixDir, versions[0], 'manifest.json'), 'utf8'));
+  return { mountRoot: root, mountPoint: '/r2', version: String(manifest.version || versions[0]) };
+}
+
 async function main() {
   const { parseArgs } = require('node:util');
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     'limit-mib': { type: 'string', default: '120' },
     baseline: { type: 'string' }, output: { type: 'string' },
+    'r2-dir': { type: 'string' },
     attribute: { type: 'boolean', default: false },
     successor: { type: 'boolean', default: false },
     'measure-only': { type: 'boolean', default: false },
@@ -79,6 +105,7 @@ async function main() {
   const limitMiB = Number(values['limit-mib']);
   const period = values.successor ? 'successor' : 'current';
   const baseline = values.baseline ? JSON.parse(fs.readFileSync(values.baseline, 'utf8')) : null;
+  const r2Catalogue = values['r2-dir'] ? resolveR2Catalogue(values['r2-dir']) : null;
   assessMemory({ steady_bytes: 1, period }, { limitMiB, baseline });
   const { loadPyodide } = require('pyodide');
   const bundle = path.resolve(positionals[0]);
@@ -95,8 +122,18 @@ async function main() {
     }
   }
   copy(bundle, '/bundle');
+  if (r2Catalogue) {
+    py.FS.mkdirTree(r2Catalogue.mountPoint);
+    if (py.FS.filesystems && py.FS.filesystems.NODEFS) {
+      py.FS.mount(py.FS.filesystems.NODEFS, { root: r2Catalogue.mountRoot }, r2Catalogue.mountPoint);
+    } else {
+      copy(r2Catalogue.mountRoot, r2Catalogue.mountPoint);
+    }
+  }
   py.globals.set("verification_key", process.env.MODELSPEC_SNAPSHOT_KEY || "model247-memory-fixture-key");
   py.globals.set('probe_successor', values.successor);
+  py.globals.set('r2_root', r2Catalogue ? '/r2' : '');
+  py.globals.set('r2_version', r2Catalogue ? r2Catalogue.version : '');
   if (!global.gc) throw new Error('probe requires --expose-gc');
   // Package/runtime setup precedes the Worker measurement. Release its
   // unreachable V8 temporaries before sampling imports and real requests.
@@ -118,7 +155,7 @@ async function main() {
   });
   const sampling = setInterval(recordPeak, 5);
   try {
-    await py.runPythonAsync(`import sys, json, types
+    await py.runPythonAsync(`import hashlib, json, os, sys, types
 sys.path.insert(0, '/bundle')
 async def no_network(*args, **kwargs):
     raise AssertionError('bundle probe attempted a network request')
@@ -135,19 +172,66 @@ class Request:
         self.payload = json.dumps(payload) if payload else ''
     async def text(self):
         return self.payload
+class LocalR2Object:
+    def __init__(self, payload):
+        self._payload = payload
+        self.httpEtag = hashlib.sha256(payload).hexdigest()
+    async def arrayBuffer(self):
+        return self._payload
+class LocalR2Bucket:
+    def __init__(self, root, *, remap=None):
+        self._root = root
+        self._remap = remap or {}
+    async def get(self, key):
+        mapped = self._remap.get(key, key)
+        target = os.path.join(self._root, mapped)
+        if not os.path.isfile(target):
+            return None
+        with open(target, 'rb') as handle:
+            return LocalR2Object(handle.read())
 sys.modules['js'] = types.SimpleNamespace(fetch=no_network)
 sys.modules['workers'] = types.SimpleNamespace(Response=Response, WorkerEntrypoint=type('WorkerEntrypoint', (), {}))
 record_stage('before_worker_import')
-import bundled_data, entry
+if not r2_root:
+    import bundled_data, entry
+else:
+    assert not os.path.exists('/bundle/bundled_data.py'), 'R2 probe expects a bundle without bundled_data.py'
+    import entry, catalogue_store
+    catalogue_store.clear_cache()
 record_stage('after_worker_import')
 worker = entry.Default()
-worker.env = types.SimpleNamespace(MODELSPEC_SNAPSHOT_KEY=verification_key, BUILD_COMMIT='memory-probe')
+if not r2_root:
+    worker.env = types.SimpleNamespace(MODELSPEC_SNAPSHOT_KEY=verification_key, BUILD_COMMIT='memory-probe')
+else:
+    worker.env = types.SimpleNamespace(
+        MODELSPEC_SNAPSHOT_KEY=verification_key,
+        BUILD_COMMIT='memory-probe',
+        CATALOGUE=LocalR2Bucket(r2_root),
+        CATALOGUE_VERSION=r2_version,
+    )
 if probe_successor:
     from datetime import UTC, datetime
-    import decision.snapshot as snapshot_runtime
-    probe_boundary = entry._bundled_decision_snapshot.valid_until
+    try:
+        import decision.snapshot_loader as snapshot_runtime
+    except ModuleNotFoundError:
+        import decision.snapshot as snapshot_runtime
+    if not r2_root:
+        probe_boundary = entry._bundled_decision_snapshot.valid_until
+        probe_previous_id = entry._bundled_decision_snapshot.snapshot_id
+    else:
+        with catalogue_store.use_env(worker.env):
+            current_snap = await entry._decision_holder("https://modelspec.dev").current(verification_key)
+        probe_boundary = current_snap.valid_until
+        probe_previous_id = current_snap.snapshot_id
+        del current_snap
+        entry._decision_holders.clear()
+        catalogue_store.clear_cache()
+        prefix = f"catalogue/{r2_version}/decision/"
+        worker.env.CATALOGUE = LocalR2Bucket(r2_root, remap={
+            prefix + "snapshot.json.gz.gz": prefix + "snapshot-successor.json.gz.gz",
+            prefix + "vocabulary.json.gz": prefix + "vocabulary-successor.json.gz",
+        })
     assert probe_boundary is not None, 'successor probe requires a bounded current snapshot'
-    probe_previous_id = entry._bundled_decision_snapshot.snapshot_id
     class BoundaryClock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -181,6 +265,8 @@ record_stage('after_rank')
 response = await worker.fetch(Request('POST', '/v1/policy-check', {'policy': {'commercial_use': {'required': True}}}))
 assert response.status == 200
 assert entry._policy_cache['catalogue'] is not None
+if r2_root:
+    assert 'bundled_data' not in sys.modules
 record_peak()
 record_stage('after_policy_check')
 `);
@@ -197,7 +283,7 @@ record_stage('after_policy_check')
   const steady = wasm + liveNonWasm;
   // Allocator break: the heap beyond it is the margin before the next growth.
   const brk = readHeapBreak(py._module);
-  const result = { runtime: 'Pyodide 0.28.3', period, before_bytes: before,
+  const result = { runtime: 'Pyodide 0.28.3', ...(r2Catalogue ? { mode: 'r2' } : {}), period, before_bytes: before,
     heap_margin_bytes: brk !== null && brk <= wasm ? wasm - brk : null,
     peak_bytes: peak, peak_mib: peak / 1048576,
     wasm_peak_bytes: wasmPeak, wasm_peak_mib: wasmPeak / 1048576,
@@ -296,7 +382,7 @@ json.dumps({'kind': 'python_retained_graph_bytes', 'categories_overlap': True, '
   }
 }
 
-module.exports = { assessMemory, heapHeadroom, nextHeapStep, readHeapBreak };
+module.exports = { assessMemory, heapHeadroom, nextHeapStep, readHeapBreak, resolveR2Catalogue };
 if (require.main === module) {
   main().catch(error => { console.error('Memory probe failed:', error.name); process.exitCode = 1; });
 }

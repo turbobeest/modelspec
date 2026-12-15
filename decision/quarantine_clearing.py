@@ -61,6 +61,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from decision.fact_state import is_state
+
 #: The append-only clearing log, under the data directory.
 CLEARINGS_FILE = "verification/quarantine-clearings.jsonl"
 RULE = "quarantine-clearing@1"
@@ -132,16 +134,161 @@ def later_than(verdict: Mapping[str, Any], at: datetime) -> bool:
 
 
 def _canonical(value: Any, facet_id: str) -> str:
-    from decision.cited_reader import canonical
+    """A value in the one exact spelling every check that binds a block to its logged agreement
+    compares (MODEL-656): a number by its exact value, never rounded, whether JSON spells it as
+    an integer or a float, so ``128000`` and ``128000.0`` are one value and ``128000.0000004``
+    is another; a boolean never as a number (``true`` is not ``1``); a string exactly; a set
+    member by member in any order (``decision.proof.value_key`` on the number-folded value).
 
-    return canonical(value, facet_id)
+    Why integer and float are one here, unlike on the proof path (``value_key``, which keeps its
+    own rule): the @1 readers' JSON answers keep their number type, and the @1 parser takes
+    either, so two readers that answer ``128000.0`` for a card filed as ``128000`` log an
+    agreement on the filed value. Telling the types apart would refuse that true agreement;
+    rounding would admit a card edited by a hair. The owner's ruling (J9): exact, but not by
+    type."""
+    from decision.proof import value_key
+
+    return value_key(_folded(value), facet_id)
+
+
+def _folded(value: Any) -> Any:
+    """``value`` with every float that is a whole number written as that integer (``128000.0``
+    as ``128000``), exactly (``float.is_integer``, then ``int``: no rounding), in lists and
+    mappings too. A boolean, a fractional or non-finite float and any other value is as given."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else value
+    if isinstance(value, list):
+        return [_folded(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _folded(item) for key, item in value.items()}
+    return value
+
+
+def proved_spellings(entry: Mapping[str, Any], facet_id: str) -> tuple[str, ...]:
+    """The values code proved on a template @2 read (``decision.proof.proved_values``: one per
+    reader whose ``proof`` is ``proved``, ``()`` for a line that does not count), each in the
+    binding checks' spelling (``_canonical``), to be compared with a value filed under @1."""
+    from decision.proof import _counted
+
+    if not _counted(entry):
+        return ()
+    return tuple(_canonical(reader.get("value"), facet_id) for reader in entry["readers"]
+                 if reader.get("proof") == "proved")
+
+
+def reader_pair(items: Any) -> frozenset[tuple[str, str, str]] | None:
+    """The ``(reader_id, family, version)`` of exactly two distinct readers (an attempt line's
+    ``readers``, or the gate's ``Reader`` objects), or ``None`` when that cannot be read."""
+    if not isinstance(items, (list, tuple)) or len(items) != 2:
+        return None
+    pair = set()
+    for item in items:
+        get = item.get if isinstance(item, Mapping) else (lambda k, i=item: getattr(i, k, None))
+        ident = tuple(get(k) for k in ("reader_id", "family", "version"))
+        if not all(isinstance(part, str) and part.strip() for part in ident):
+            return None
+        pair.add(ident)
+    return frozenset(pair) if len(pair) == 2 else None
+
+
+def split_set_aside(split: Mapping[str, Any], pair: frozenset[tuple[str, str, str]] | None
+                    ) -> bool:
+    """Whether a re-read by the readers ``pair`` sets the logged ``split`` aside (MODEL-603):
+    ``split`` is a complete attempt made through the harness whose two readers, both recorded,
+    did not agree, and ``pair`` is not the pair that split: a reader's id, family or version
+    changed since. A malformed or incomplete line, a look-alike (``agreed`` not ``False``), a
+    seeded split whose blindness was never proven (``harness`` not ``True``), or a split by the
+    very same readers is never set aside: the same readers re-asked are a retry, not a re-read.
+    A template @2 line (``decision.proof.is_v2``) is never set aside."""
+    from decision.proof import is_v2
+
+    if is_v2(split):
+        return False
+    if not (isinstance(split, Mapping) and split.get("complete") is True
+            and split.get("agreed") is False and split.get("harness") is True):
+        return False
+    own = reader_pair(split.get("readers"))
+    return own is not None and pair is not None and own != pair
+
+
+def _harness_attempt(entry: Any) -> bool:
+    """A complete attempt made through the harness, with its prompt, page and text hashes, by two
+    readers of distinct known families whose answers it records: the only kind of line that may
+    set a split aside (MODEL-603). A seeded or hand-written line never does."""
+    from types import SimpleNamespace
+
+    from decision.cited_change import _check_identities
+
+    if not (isinstance(entry, Mapping) and entry.get("complete") is True
+            and entry.get("harness") is True
+            and all(_HEX.fullmatch(str(entry.get(k) or ""))
+                    for k in ("prompt_sha256", "page_sha256", "text_sha256"))):
+        return False
+    readers = entry.get("readers")
+    if not isinstance(readers, list) or len(readers) != 2 \
+            or not all(isinstance(r, Mapping) and "value" in r for r in readers):
+        return False
+    return _check_identities([SimpleNamespace(**{k: r.get(k) for k in
+                                                 ("reader_id", "family", "version")})
+                              for r in readers]) is None
+
+
+def stale_splits(entries: Sequence[Mapping[str, Any]],
+                 setter: Callable[[Mapping[str, Any]], bool] | None = None) -> set[int]:
+    """The positions in ``entries`` (log order) of the splits a later complete attempt in
+    ``entries`` set aside (MODEL-603): it is a harness attempt by two distinct known families
+    with its hashes (``_harness_attempt``), and its reader pair is the pair of no split logged
+    before it (``split_set_aside`` of each); ``setter``, when given, must also accept it. A pair
+    that split once never sets a split aside, so alternating between two pairs re-reads nothing.
+    That later attempt still counts on its own: a split by the new pair blocks, and so does an
+    agreement on another value. A template @2 line (``decision.proof.is_v2``) is no split here
+    and sets none aside."""
+    from decision.proof import is_v2
+
+    out: set[int] = set()
+    seen: set[str] = set()
+    for m, later in enumerate(entries):
+        spelled = _json(later) if isinstance(later, Mapping) else ""
+        copy = spelled in seen  # a copy of an earlier line is that reading, not a re-read
+        seen.add(spelled)
+        if copy or is_v2(later) or not _harness_attempt(later) \
+                or (setter is not None and not setter(later)):
+            continue
+        pair = reader_pair(later.get("readers"))
+        before = [n for n in range(m) if isinstance(entries[n], Mapping)
+                  and not is_v2(entries[n])
+                  and entries[n].get("complete") and not entries[n].get("agreed")]
+        if pair is None or any(reader_pair(entries[n].get("readers")) == pair for n in before):
+            continue
+        out.update(n for n in before if split_set_aside(entries[n], pair))
+    return out
 
 
 def epoch_problem(entries: Sequence[Mapping[str, Any]], value: Any, facet_id: str) -> str | None:
     """A disagreement recorded among ``entries``: a complete attempt that did not agree, or any
-    recorded answer (agreed, or inside an incomplete attempt) that is not ``value``."""
+    recorded answer (agreed, or inside an incomplete attempt) that is not ``value``. A split a
+    later complete attempt by a changed reader pair set aside (``stale_splits``, MODEL-603) is
+    no disagreement; that later attempt counts as any other.
+
+    A template @2 line (``decision.proof.is_v2``) disagrees only when it proves a value that is
+    not ``value`` (``proved_spellings``), and not when a stale line among
+    ``entries`` names it (``decision.proof.stale_lines``, by the ``line_hash`` of the line as
+    ``read_page_v2`` writes it, ``_written``)."""
+    from decision.proof import is_v2, stale_lines
+
     want = _canonical(value, facet_id)
-    for entry in entries:
+    stale = stale_splits(entries)
+    named = stale_lines(entries)
+    for n, entry in enumerate(entries):
+        if n in stale:
+            continue
+        if is_v2(entry):
+            if any(v != want for v in proved_spellings(entry, facet_id)) \
+                    and (not named or line_hash(_written(entry)) not in named):
+                return "a proof in the epoch is of another value"
+            continue
         if entry.get("complete"):
             if entry.get("agreed") is not True:
                 return "a complete attempt in the epoch did not agree"
@@ -156,11 +303,16 @@ def epoch_problem(entries: Sequence[Mapping[str, Any]], value: Any, facet_id: st
 
 
 def agreement_problem(attempt: Mapping[str, Any], value: Any, facet_id: str) -> str | None:
-    """Why ``attempt`` is not a two-reader agreement on ``value`` made through the harness."""
+    """Why ``attempt`` is not a two-reader agreement on ``value`` made through the harness. A
+    template @2 read (``decision.proof.is_v2``) is not one: a proof block names it, and
+    ``decision.proof_record.proof_problem`` is its test."""
     from types import SimpleNamespace
 
     from decision.cited_change import _check_identities
+    from decision.proof import is_v2
 
+    if is_v2(attempt):
+        return "the agreement is a template @2 read, which only a proof block names"
     readers = attempt.get("readers")
     if not (attempt.get("complete") is True and attempt.get("agreed") is True
             and attempt.get("harness") is True
@@ -186,6 +338,12 @@ def line_hash(raw: str) -> str:
     """An attempt's id for a clearing: the sha256 of its line in the attempt log, byte for byte
     (without the newline). A row rebuilt with the same fields in another spelling is not it."""
     return "sha256:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _written(entry: Mapping[str, Any]) -> str:
+    """The line ``cited_reader.read_page_v2`` writes for ``entry``. A line logged in another
+    spelling has another hash, so no stale line names it by this one."""
+    return json.dumps(entry, sort_keys=True, ensure_ascii=False)
 
 
 class AttemptLog:
@@ -262,24 +420,25 @@ def queue_history(path: Path, ids: set[str]) -> dict[str, list[dict[str, Any]]]:
     time, a later line on a tie), for the ids asked for. An absent queue has none. An event whose
     time cannot be read is kept, after every dated one (in line order): no pairing uses it (a
     pairing needs a time), and ``never_left_first`` refuses when it sees one (MODEL-491)."""
+    from decision.log_segments import iter_lines
     from decision.owner_ruling import loads
 
     rows: dict[str, list[tuple[bool, datetime, int, dict[str, Any]]]] = {}
     never = datetime.max.replace(tzinfo=UTC)
-    if not ids or not path.is_file():
+    if not ids:
         return {}
     few = len(ids) <= 64
-    with path.open(encoding="utf-8") as handle:
-        for index, raw in enumerate(handle):
-            if '"collected"' not in raw and '"checked"' not in raw and '"retired"' not in raw:
-                continue
-            if few and not any(i in raw for i in ids):
-                continue  # a quick text test first, for a handful of ids; the parse decides
-            event = loads(raw)  # a repeated key refuses (MODEL-554)
-            target = _event_target(event)
-            at = _event_at(event)
-            if target in ids and event.get("event") in ("collected", "checked", "retired"):
-                rows.setdefault(target, []).append((at is None, at or never, index, event))
+    # The legacy file, then the monthly segments in name order (MODEL-599): one line order.
+    for index, raw in enumerate(iter_lines(path)):
+        if '"collected"' not in raw and '"checked"' not in raw and '"retired"' not in raw:
+            continue
+        if few and not any(i in raw for i in ids):
+            continue  # a quick text test first, for a handful of ids; the parse decides
+        event = loads(raw)  # a repeated key refuses (MODEL-554)
+        target = _event_target(event)
+        at = _event_at(event)
+        if target in ids and event.get("event") in ("collected", "checked", "retired"):
+            rows.setdefault(target, []).append((at is None, at or never, index, event))
     return {k: [e for *_, e in sorted(v, key=lambda r: r[:3])] for k, v in rows.items()}
 
 
@@ -359,7 +518,11 @@ def verdict_epoch(verdict: Mapping[str, Any], *, history: Sequence[Mapping[str, 
     epoch by the end of the verdict's day is in ``first`` (``never_left_first``, MODEL-491).
     ``first`` is returned only when no disqualifier applies (``first_epoch_disqualified``), for
     a paired ordinary claim too: a later value by the end of the day, a rule-15, ruling, retired
-    or undated claim, or an attempt."""
+    or undated claim, or an attempt.
+    Only a template @1 line sets the epoch: a template @2 line (``decision.proof.is_v2``) never
+    does."""
+    from decision.proof import is_v2
+
     # A fact's first epoch is its facet's (``cited_reader.epoch_root``, MODEL-491 E6): the epoch a
     # record that never left it is in, by the pinned registry, never by a data line.
     if first == "initial" and settings is None:
@@ -394,6 +557,7 @@ def verdict_epoch(verdict: Mapping[str, Any], *, history: Sequence[Mapping[str, 
         at = _at(entry.get("at"))
         epoch = str(entry.get("epoch") or "")
         if (entry.get("subject"), entry.get("facet")) == (subject, facet) \
+                and not is_v2(entry) \
                 and entry.get("complete") is True and entry.get("agreed") is True \
                 and entry.get("harness") is True and at is not None and filed_at is not None \
                 and checked_at is not None and at <= filed_at and at < checked_at \
@@ -1096,7 +1260,7 @@ def fact_chain(fact: Mapping[str, Any], subject: str, *, verdict: Mapping[str, A
     if has_ruling(fact) or (stored is not None and stored != location):
         return None
     value = fact.get("value")
-    if fact.get("state") != ("not_disclosed" if value is None else "known"):
+    if not is_state(fact.get("state"), "not_disclosed" if value is None else "known"):
         return None
     return _chain(fact, verdict=verdict, subject=subject, facet=facet,
                   ids=lambda rid: rid == location, value=value, clearings=clearings,

@@ -12,9 +12,11 @@ import access
 import access_billing as store
 import access_keys as keys
 import billing_reversals
+import body_json
 import billing_stripe
 import credits
 import sale_alerts
+import telemetry
 from access_config import AccessPolicy, PolicyError, PriceMapping, friends_price
 from access_kv import MemoryKV, StoreNotConfigured, UnboundKV
 from billing_stripe import SignatureError
@@ -445,6 +447,15 @@ async def _resolve_friends_event(event: dict[str, Any], *, policy: AccessPolicy,
 
 def _ledger(ledger: Any) -> Any:
     return ledger if ledger is not None else credits.UnboundLedger()
+
+
+def key_authority(ledger: Any) -> Any:
+    """The ledger as the authoritative key state, or None when none is bound.
+
+    With no ledger Durable Object no claim or rotation can have run, so the KV
+    record is the only key state there is.
+    """
+    return store._authority(ledger)
 
 
 def _billing_ledger(ledger: Any, kv: Any) -> Any:
@@ -883,7 +894,8 @@ async def _apply_checkout(obj: dict[str, Any], *, kv: Any, policy: AccessPolicy,
                 kv, fingerprint_hex=fingerprint, session_id=session_id,
                 units=mapping.credits, ledger=ledger, now=now, policy=policy,
                 tx=payment_intent)
-            await keys.set_tier(kv, fingerprint, mapping.tier, policy=policy)
+            await keys.set_tier(kv, fingerprint, mapping.tier, policy=policy,
+                                authority=key_authority(ledger))
             if grant == "granted":
                 action = "credited"
         return action, None
@@ -942,7 +954,8 @@ async def _apply_checkout(obj: dict[str, Any], *, kv: Any, policy: AccessPolicy,
         session_id=session_id, now=now, policy=policy,
         pending_monthly=mapping.credits,
         pending_invoice_id=invoice_id,
-        plan_name=mapping.name, plan_credits=mapping.credits, key_fingerprint=fingerprint)
+        plan_name=mapping.name, plan_credits=mapping.credits, key_fingerprint=fingerprint,
+        authority=key_authority(ledger))
     grant = await store.grant_monthly(
         kv, subscription_id, ledger=ledger, units=mapping.credits,
         invoice_id=invoice_id, plan=mapping.name)
@@ -973,7 +986,13 @@ async def _expect_pack(ledger: Any, session_id: str, units: int,
         return
     try:
         await ledger.expect(f"pack:{session_id}", units, payment_intent, "pack")
-    except credits.StoreNotConfigured:
+    except credits.StoreNotConfigured as exc:
+        telemetry.log_error(
+            event="billing_expect_pack_skipped",
+            where="billing._expect_pack",
+            exc=exc,
+            error_code=STORE_NOT_CONFIGURED,
+        )
         return
 
 
@@ -1039,7 +1058,8 @@ async def _apply_invoice_paid(obj: dict[str, Any], *, kv: Any, policy: AccessPol
         plan_name=mapping.name, plan_credits=mapping.credits,
         key_fingerprint=fingerprint,
         promote=(isinstance(ledger, credits.UnboundLedger)
-                 or not (bound or fingerprint)))
+                 or not (bound or fingerprint)),
+        authority=key_authority(ledger))
     await store.record_chronology(
         kv, subscription_id, now=now, policy=policy,
         customer_id=_id(obj.get("customer")), invoice_id=invoice_id,
@@ -1096,7 +1116,7 @@ async def webhook(*, payload: str, signature: str | None, secret: str | None,
             "ACCESS KV is not bound; a signed event cannot be applied",
             service_commit=service_commit, endpoint=endpoint)
     try:
-        event = json.loads(payload) if payload else None
+        event = body_json.loads(payload) if payload else None
     except ValueError as exc:
         return _refusal(INVALID_REQUEST, f"the body is not valid JSON: {exc}",
                         service_commit=service_commit, endpoint=endpoint)
@@ -1111,6 +1131,12 @@ async def webhook(*, payload: str, signature: str | None, secret: str | None,
                 event = await _resolve_friends_event(
                     event, policy=policy, secret=stripe_secret, http=http)
             except (RuntimeError, OSError, ValueError) as exc:
+                telemetry.log_error(
+                    event="billing_stripe_unavailable",
+                    where="billing.webhook.resolve_friends",
+                    exc=exc,
+                    error_code=STRIPE_UNAVAILABLE,
+                )
                 return _refusal(STRIPE_UNAVAILABLE, str(exc),
                                 service_commit=service_commit, endpoint=endpoint)
         return await apply_event(event, kv=kv, policy=policy, now=now,
@@ -1210,8 +1236,14 @@ async def claim(*, session_id: str, kv: Any, policy: AccessPolicy,
 
 
 async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
-                 now: datetime, service_commit: str, ledger: Any = None) -> Outcome:
-    """Not gated by `BILLING_ENABLED`: an existing key holder must always be able to rotate."""
+                 now: datetime, service_commit: str, ledger: Any = None,
+                 idempotency_key: str | None = None) -> Outcome:
+    """Not gated by `BILLING_ENABLED`: an existing key holder must always be able to rotate.
+
+    MODEL-618: with an `Idempotency-Key` (16 to 255 characters), a retry
+    that presents the same key and header within the window gets a fresh new
+    key, and the previous, never-used new key is revoked.
+    """
     endpoint = "billing.rotate"
     if isinstance(kv, UnboundKV):
         return _refusal(STORE_NOT_CONFIGURED, "ACCESS KV is not bound",
@@ -1226,8 +1258,17 @@ async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
         return _refusal(
             INVALID_REQUEST, "sandbox keys are not stored and cannot be rotated",
             service_commit=service_commit, endpoint=endpoint)
+    billing_ledger = _billing_ledger(ledger, kv)
+    retry_header = str(idempotency_key or "").strip()
+    if retry_header and not (
+            store.RETRY_KEY_MIN <= len(retry_header) <= store.RETRY_KEY_MAX):
+        return _refusal(
+            INVALID_REQUEST,
+            f"Idempotency-Key must be {store.RETRY_KEY_MIN} to {store.RETRY_KEY_MAX} "
+            "characters; use a random value, such as a UUID",
+            service_commit=service_commit, endpoint=endpoint)
     try:
-        record = await keys.lookup(kv, key)
+        record = await keys.resolve(kv, key, authority=key_authority(billing_ledger))
     except StoreNotConfigured as exc:
         return _refusal(STORE_NOT_CONFIGURED, str(exc),
                         service_commit=service_commit, endpoint=endpoint)
@@ -1236,8 +1277,9 @@ async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
                         service_commit=service_commit, endpoint=endpoint)
     try:
         rotated = await store.rotate(
-            kv, key, now=now, policy=policy, ledger=_billing_ledger(ledger, kv))
-    except credits.StoreNotConfigured as exc:
+            kv, key, now=now, policy=policy, ledger=billing_ledger,
+            retry_token=store.retry_token(idempotency_key))
+    except (StoreNotConfigured, credits.StoreNotConfigured) as exc:
         return _refusal(STORE_NOT_CONFIGURED, str(exc),
                         service_commit=service_commit, endpoint=endpoint)
     if rotated is None:
@@ -1257,7 +1299,7 @@ async def rotate(*, api_key: str | None, kv: Any, policy: AccessPolicy,
 
 async def _bound_checkout_fingerprint(api_key: str | None, *, kv: Any,
                                       policy: AccessPolicy, service_commit: str,
-                                      endpoint: str
+                                      endpoint: str, authority: Any = None
                                       ) -> tuple[str | None, Outcome | None]:
     """Resolve a presented live key to its fingerprint, or 401. None, None = anonymous."""
     key = keys.normalise(api_key)
@@ -1268,7 +1310,7 @@ async def _bound_checkout_fingerprint(api_key: str | None, *, kv: Any,
             INVALID_KEY, "sandbox keys cannot buy credits",
             service_commit=service_commit, endpoint=endpoint)
     try:
-        record = await keys.lookup(kv, key)
+        record = await keys.resolve(kv, key, authority=authority)
     except StoreNotConfigured as exc:
         return None, _refusal(STORE_NOT_CONFIGURED, str(exc),
                               service_commit=service_commit, endpoint=endpoint)
@@ -1309,7 +1351,8 @@ def _omitted_price_refusal(*, policy: AccessPolicy, service_commit: str,
 
 async def checkout(*, payload: Any, flag: bool, secret: str | None, origin: str,
                    kv: Any, policy: AccessPolicy, service_commit: str,
-                   http: Any, api_key: str | None = None) -> Outcome:
+                   http: Any, api_key: str | None = None,
+                   authority: Any = None) -> Outcome:
     endpoint = "billing.checkout"
     if not flag:
         return _refusal(BILLING_NOT_ENABLED, "BILLING_ENABLED is off",
@@ -1335,7 +1378,7 @@ async def checkout(*, payload: Any, flag: bool, secret: str | None, origin: str,
             detail={"fields": stray, "accepted": ["price_id"]})
     fingerprint, key_error = await _bound_checkout_fingerprint(
         api_key, kv=kv, policy=policy, service_commit=service_commit,
-        endpoint=endpoint)
+        endpoint=endpoint, authority=authority)
     if key_error is not None:
         return key_error
     price_id = payload.get("price_id")
@@ -1374,6 +1417,12 @@ async def checkout(*, payload: Any, flag: bool, secret: str | None, origin: str,
             allow_promotion_codes=(mapping.kind == "plan"
                                    and bool(policy.billing.friends_promotion_code_prefix)))
     except RuntimeError as exc:
+        telemetry.log_error(
+            event="billing_stripe_unavailable",
+            where="billing.checkout.create_session",
+            exc=exc,
+            error_code=STRIPE_UNAVAILABLE,
+        )
         return _refusal(STRIPE_UNAVAILABLE, str(exc),
                         service_commit=service_commit, endpoint=endpoint)
     extra: dict[str, Any] = {
@@ -1405,7 +1454,7 @@ def is_form_post(content_type: str | None, raw: str) -> bool:
     if media != FORM_CONTENT_TYPE or not raw.strip():
         return False
     try:
-        json.loads(raw)
+        body_json.loads(raw)
     except ValueError:
         return True
     return False

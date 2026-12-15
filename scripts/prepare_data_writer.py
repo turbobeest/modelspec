@@ -2,6 +2,16 @@
 
 Run only in modelspec-data. Physical copies keep __file__ roots in that
 checkout. Copied files are locally ignored, so only private data enters PRs.
+
+Who composes this way (MODEL-690). Only the recall check (`recall-private.yml`)
+and local writer checkouts. Every scheduled writer, `daily-research.yml`
+included, composes the other way: it runs the verified engine checkout with the
+`DATA_PATHS` symlinked in from the data checkout and only the engine on the
+import path (MODEL-363, `tests/test_writer_isolation.py`, which refuses this
+script in a writer). Both compositions split the tree with the same rule,
+`pipeline.data_source.is_data_path`, and keep the same scratch files out of a
+pull request (`WRITER_SCRATCH`). `tests/test_ci_workflows.py` holds the two
+equal, so neither can drift without a failing test.
 """
 
 from __future__ import annotations
@@ -16,6 +26,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pipeline.data_source import check_private, is_data_path  # noqa: E402
+
+#: Root-level files the daily research writer leaves in the private checkout and never
+#: commits. Ignored here; in the linked composition its pull request adds `models/**` only.
+WRITER_SCRATCH: tuple[str, ...] = (
+    "survey.txt",
+    "validation.json",
+    "stale-guides.md",
+    "attribution.md",
+)
 
 
 def prepare(engine: Path, data: Path, *, skip_append_only: bool = False) -> None:
@@ -53,14 +72,7 @@ def prepare(engine: Path, data: Path, *, skip_append_only: bool = False) -> None
         shutil.copy2(source, target)
         ignored.append("/" + relative)
     # Ignore generated Python/install files and writer scratch outputs too.
-    ignored += [
-        "__pycache__/",
-        "*.egg-info/",
-        "/survey.txt",
-        "/validation.json",
-        "/stale-guides.md",
-        "/attribution.md",
-    ]
+    ignored += ["__pycache__/", "*.egg-info/", *("/" + name for name in WRITER_SCRATCH)]
     git_dir = subprocess.run(
         ["git", "-C", str(data), "rev-parse", "--absolute-git-dir"],
         check=True,

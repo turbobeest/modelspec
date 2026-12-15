@@ -57,14 +57,14 @@ def _response_bytes_at_base_contract(response):
     body = response.body
     data = response.json()
     field = "projects_contract" if data.get("representation") == "bounded" else "contract_version"
-    assert data[field] == "2.21"
-    current = f'"{field}":"2.21"'
+    assert data[field] == "3.0"
+    current = f'"{field}":"3.0"'
     assert body.count(current) == 1
     body = body.replace(current, f'"{field}":"2.17"', 1)
     if data.get("representation") == "bounded":
-        assert data["bounded_version"] == "1.5"
-        assert body.count('"bounded_version":"1.5"') == 1
-        body = body.replace('"bounded_version":"1.5"', '"bounded_version":"1.4"', 1)
+        assert data["bounded_version"] == "2.0"
+        assert body.count('"bounded_version":"2.0"') == 1
+        body = body.replace('"bounded_version":"2.0"', '"bounded_version":"1.4"', 1)
     return body.encode()
 
 
@@ -87,10 +87,13 @@ def test_flag_off_agent_copy_matches_reviewed_catalogue():
     # Reviewed hardware-fit copy and MODEL-404's detailed-board links.
     # MODEL-458 refreshed the guide hash when hosted snapshot replay was qualified.
     # MODEL-470 refreshed the rendered copy and the guide when the one sentence changed.
-    assert hashlib.sha256(agent_copy.render(copy).encode()).hexdigest() == "650e4fbd502cc97191e1cec9118ed94e55721dcb2262cd07e18bb323e63bd00e"
-    assert hashlib.sha256(agent_copy.guide()[1].encode()).hexdigest() == "dbdbad3f62fae2e1aa4c501765cde583c80e01d4f8fdd33c2d8e5e7b2776e146"
+    # MODEL-639 refreshed both when the copy gained how a fact that does not apply reads.
+    # MODEL-675 refreshed both when the guide gained its sandbox section.
+    assert hashlib.sha256(agent_copy.render(copy).encode()).hexdigest() == "6dc17a9f3bc28cf784215994ad5cffd1c064ede8dcec7502f12405071e38cd0e"
+    assert hashlib.sha256(agent_copy.guide()[1].encode()).hexdigest() == "c04761518dd8779d4d59a164e7cee4ca14af302b13f658c517fc9e63b7e2f486"
+    # MODEL-631 refreshed the CLI text when the bundled coverage line gained its image date.
     raw = json.dumps(agent_copy.cli_text(), sort_keys=True).encode()
-    assert hashlib.sha256(raw).hexdigest() == "625b4b758472c68f454847573d4bdd9ff1fc2aa7a5800f739dba925cf547ee86"
+    assert hashlib.sha256(raw).hexdigest() == "03f3656efdfb3e85a1c1f938a45a287f8e42e4fb0c1acab6db3505924c096bea"
 
 
 def test_decision_link_flag_is_off_in_every_deployed_config():

@@ -605,8 +605,12 @@ def copied_identity(root: Path | None = None) -> list[Finding]:
 
 
 def presence(
-    texts: Mapping[str, str], *, absent: frozenset[str] = frozenset(), holding: bool = False
+    texts: Mapping[str, str], *, absent: frozenset[str] = frozenset(), holding: bool = False,
+    claims: tuple[entity.Claim, ...] | None = None,
 ) -> list[Finding]:
+    """``claims`` defaults to production's (`entity.CLAIMS`); `lint` passes the
+    claims for the vars it lints against (MODEL-677)."""
+    claims = entity.CLAIMS if claims is None else claims
     findings = []
     page = Page(texts.get("index.html", ""))
     if page.title != entity.TITLE:
@@ -697,7 +701,7 @@ def presence(
                     entity.DISAMBIGUATION,
                 )
             )
-        for claim in entity.CLAIMS:
+        for claim in claims:
             if claim.statement not in about.visible:
                 findings.append(
                     Finding("about/index.html", "presence.claim", "missing", claim.statement)
@@ -1082,7 +1086,8 @@ def lint(
 ) -> list[Finding]:
     """Pure checks over relative path -> text maps; no filesystem or network I/O."""
     return (
-        presence(texts, absent=absent, holding=holding)
+        presence(texts, absent=absent, holding=holding,
+                 claims=entity.claims_for(dict(variables)))
         + lexicon(texts, variables, commitment)
         + structured_data(texts)
         + agent_surfaces(texts, copy, absent=absent)

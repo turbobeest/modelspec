@@ -235,6 +235,38 @@ def test_surface_lint_accepts_article_structured_data() -> None:
     )
 
 
+def test_an_enabled_blog_without_an_index_fails_the_build_instead_of_a_404(
+    built: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MODEL-677: the switch on and nothing to publish is a build failure."""
+    monkeypatch.setenv("BLOG_ENABLED", "true")
+    source, web = built
+    (source / "modelspec/blog/index.html").unlink()
+    with pytest.raises(ValueError, match="BLOG_ENABLED is true"):
+        live.build(source, web, tmp_path / "live")
+
+
+@pytest.mark.parametrize("value,probed", [("true", True), (None, False), ("false", False)])
+def test_the_live_smoke_fetches_the_blog_exactly_when_it_is_published(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, probed: bool,
+) -> None:
+    if value is None:
+        monkeypatch.delenv("BLOG_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("BLOG_ENABLED", value)
+    seen: list[str] = []
+
+    def fetch(url: str) -> tuple[int, dict[str, str], bytes]:
+        seen.append(url.removeprefix("https://modelspec.dev"))
+        return (404, {}, b"") if url.endswith("/blog/") else (200, {}, b"ok")
+
+    failed = live.smoke("https://modelspec.dev", fetch)
+    assert ("/blog/" in seen) is probed
+    assert ("/blog/: 404" in failed) is probed
+
+
 def test_workflows_gate_blog_publication_and_notify_only_after_production_deploy() -> None:
     deployment = yaml.safe_load((ROOT / ".github/workflows/deploy-sites.yml").read_text())
     assert deployment["env"]["BLOG_ENABLED"] == "${{ vars.BLOG_ENABLED }}"

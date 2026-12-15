@@ -81,6 +81,7 @@ const GROUPS: Readonly<Record<string, string>> = {
   "model.max_output_tokens": "Size of work",
   "offering.provider": "Where it runs",
   "offering.region": "Where it runs",
+  "offering.eu_resident": "Where it runs",
   "offering.private_deployment": "Where it runs",
   "model.fits_hardware": "Where it runs",
   "offering.data.trains_on_customer_data": "Your data",
@@ -736,7 +737,8 @@ export function groupFacets(vocabulary: Vocabulary) {
       threshold: "where",
     },
   }));
-  const all = [...capabilityFacets, ...vocabulary.facets];
+  // A vocabulary fact that applies to no model in the lineup (`of` is 0) is on no list (MODEL-649). The capability facets keep theirs: their `of` is 0 when no count is published.
+  const all = [...capabilityFacets, ...vocabulary.facets.filter((facet) => facet.of !== 0)];
   const tracked = all.filter((facet) => facet.has_data !== false && facet.known !== 0);
   const groups = GROUP_ORDER.map((name) => ({
     name,

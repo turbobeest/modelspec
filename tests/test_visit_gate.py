@@ -12,6 +12,7 @@ import pytest
 from tests.test_human_gate import (Storage, ORIGIN, KEY, IP, PRIMARY, PLOT, INTENT,
                                   human_gate_do, verified)
 from tests.test_x402 import entry, _Req, _entry_env, _decision_worker  # noqa: F401
+from tests.test_sandbox_endpoints import generated  # noqa: F401 - pytest fixture
 import visit_token
 from pipeline.worker_flags import production_vars
 
@@ -123,9 +124,11 @@ def test_exchange_and_replay(entry, monkeypatch):
     (None, "absent", "true", 401), (None, "absent", "false", 200),
     (None, "invalid", "true", 401), (None, "invalid", "false", 200),
     ("unknown-key", "valid", "true", 401), ("unknown-key", "valid", "false", 401),
-    ("unknown-key", "invalid", "true", 401), ("test_fixture", "valid", "true", 400),
+    ("unknown-key", "invalid", "true", 401), ("test_fixture", "valid", "true", 200),
 ])
-def test_precedence_matrix(entry, key, token_kind, enforced, expected):
+def test_precedence_matrix(entry, generated, monkeypatch, key, token_kind, enforced, expected):
+    monkeypatch.setitem(sys.modules, "sandbox_data", generated)
+    monkeypatch.setattr(entry.access_sandbox, "_decision_data", None)
     env = environment(ACCESS_ENFORCED=enforced, X402_ENABLED="false")
     worker = _decision_worker(entry, env)
     token = mint(env) if token_kind == "valid" else "tampered" if token_kind == "invalid" else None
@@ -133,6 +136,9 @@ def test_precedence_matrix(entry, key, token_kind, enforced, expected):
     assert response.status == expected
     if key == "unknown-key":
         assert response.json()["error"]["code"] == "invalid_api_key"
+    if key == "test_fixture":
+        # The key outranks the valid visit token: the sandbox answers, not the visit path.
+        assert response.headers["x-modelspec-tier"] == "sandbox"
     if key or token_kind != "valid":
         assert not env.HUMAN_GATE.objects
 
@@ -462,34 +468,53 @@ def test_a_token_from_yesterday_is_refused_after_the_daily_identity_rotates(entr
     assert not env.HUMAN_GATE.objects
 
 
-def test_missing_connecting_ip_fails_closed_on_exchange_and_admit(entry, capsys):
+def test_missing_connecting_ip_fails_closed_on_exchange_and_admit(entry, caplog, capsys):
     env = environment()
     token = mint(env)
-    exchange = asyncio.run(visit_token.exchange(request(ip="", **{"x-modelspec-turnstile": "single-use"}), env, {ORIGIN}, verified))
-    assert exchange[0] == 503
-    worker = _decision_worker(entry, env)
-    for path in ("/v1/decide", "/v1/vocabulary"):
-        admitted = asyncio.run(visit_token.admit(request(path, token=token, ip=""), env, {ORIGIN}, path.rsplit("/", 1)[-1], PRIMARY))
-        assert admitted[:2] == (503, "human_gate_unavailable")
-    response = asyncio.run(worker.fetch(request(token=token, ip="")))
+    with caplog.at_level("ERROR", logger="modelspec.worker"):
+        exchange = asyncio.run(visit_token.exchange(request(ip="", **{"x-modelspec-turnstile": "single-use"}), env, {ORIGIN}, verified))
+        assert exchange[0] == 503
+        worker = _decision_worker(entry, env)
+        for path in ("/v1/decide", "/v1/vocabulary"):
+            admitted = asyncio.run(visit_token.admit(request(path, token=token, ip=""), env, {ORIGIN}, path.rsplit("/", 1)[-1], PRIMARY))
+            assert admitted[:2] == (503, "human_gate_unavailable")
+        response = asyncio.run(worker.fetch(request(token=token, ip="")))
     assert response.status == 503
     assert response.json()["error"]["code"] == "human_gate_unavailable"
     assert not env.HUMAN_GATE.objects
-    logged = capsys.readouterr().out
-    assert "human_gate_unavailable where=visit_exchange type=ValueError" in logged
-    assert "human_gate_unavailable where=visit_admit type=ValueError" in logged
+    assert capsys.readouterr().out == ""
+    records = [json.loads(r.getMessage()) for r in caplog.records if r.name == "modelspec.worker"]
+    gate_errors = [r for r in records if r.get("event") == "human_gate_unavailable"]
+    assert any(r.get("where") == "visit_exchange" and r.get("exc_type") == "ValueError" for r in gate_errors)
+    assert any(r.get("where") == "visit_admit" and r.get("exc_type") == "ValueError" for r in gate_errors)
 
 
-def test_failure_logs_name_the_cause_but_never_a_credential(capsys):
+def test_failure_logs_name_the_cause_but_never_a_credential(caplog, capsys):
     env = environment(VISIT_TOKEN_HMAC_KEY=None)
     secret = "fixture-visit-signing-secret-0123456789"
     turnstile = "single-use-turnstile-value"
-    assert asyncio.run(visit_token.exchange(request(**{"x-modelspec-turnstile": turnstile}), env, {ORIGIN}, verified))[0] == 503
-    token = mint(environment())
-    assert asyncio.run(visit_token.admit(request(token=token), env, {ORIGIN}, "decide", PRIMARY))[0] == 503
-    logged = capsys.readouterr().out
-    assert logged.count("visit signing secret unavailable") == 2
-    for value in (secret, turnstile, token, KEY, IP):
+    with caplog.at_level("ERROR", logger="modelspec.worker"):
+        assert asyncio.run(visit_token.exchange(request(**{"x-modelspec-turnstile": turnstile}), env, {ORIGIN}, verified))[0] == 503
+        token = mint(environment())
+        assert asyncio.run(visit_token.admit(request(token=token), env, {ORIGIN}, "decide", PRIMARY))[0] == 503
+
+        async def exploding_siteverify(_secret, _token):
+            raise RuntimeError("upstream failed with api_key='shortSecret'")
+
+        assert asyncio.run(
+            visit_token.exchange(
+                request(**{"x-modelspec-turnstile": turnstile}),
+                environment(),
+                {ORIGIN},
+                exploding_siteverify,
+            )
+        )[0] == 503
+    assert capsys.readouterr().out == ""
+    messages = [r.getMessage() for r in caplog.records if r.name == "modelspec.worker"]
+    logged = "\n".join(messages)
+    records = [json.loads(m) for m in messages]
+    assert sum(1 for r in records if r.get("detail") == "visit signing secret unavailable") == 2
+    for value in (secret, turnstile, token, KEY, IP, "shortSecret", "api_key"):
         assert value not in logged
 
 

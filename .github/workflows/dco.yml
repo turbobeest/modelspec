@@ -13,6 +13,7 @@ concurrency:
 
 jobs:
   dco:
+    # privileged: names secrets.GITHUB_TOKEN (MODEL-596, tests/test_runner_routing.py)
     name: Check sign-off
     runs-on: ubuntu-latest
 

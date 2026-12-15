@@ -22,11 +22,22 @@ from typing import Any
 
 import yaml
 
+from decision.log_segments import rotated_log_of
 from decision.model import Verification, fact_verification_value, value_hash
 from release_signals.pipeline import resolve_signal
 from scripts.slo.report import Release, ReleaseHistory
 
-_PATHS = ("models", "offerings", "verification/log.jsonl", "premier/slice-1.yaml")
+#: ``verification``: the verification log and its monthly segments (MODEL-599); every other
+#: file there is dropped by ``_wanted`` (``git ls-tree`` takes no pathspec glob).
+_PATHS = ("models", "offerings", "verification", "premier/slice-1.yaml")
+_LOG = "verification/log.jsonl"
+
+
+def _wanted(path: str) -> bool:
+    """A path the history reads: a card, offering or lineup file, or a file of the log."""
+    if path.startswith("verification/"):
+        return rotated_log_of(path) == _LOG
+    return path.endswith((".md", ".yaml", ".yml", ".jsonl"))
 _LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
@@ -234,6 +245,8 @@ def read_release_history(root: Path, *, ref: str = "HEAD",
         cards: dict[str, dict] = {}
         offerings: dict[str, Any] = {}
         verification: Sequence[dict] = ()
+        #: The log's files at the revision: the legacy file, then its segments (MODEL-599).
+        log_parts: dict[str, Sequence[dict]] = {}
         premier: dict = {}
         card_times: dict[str, datetime | None] = {}
         score_times: dict[str, datetime | None] = {}
@@ -246,8 +259,7 @@ def read_release_history(root: Path, *, ref: str = "HEAD",
                 paths = _git(root, "ls-tree", "-r", "--name-only", revision, "--", *_PATHS)
             else:
                 paths = _git(root, "diff", "--name-only", previous, revision, "--", *_PATHS)
-            selected = [p for p in paths.decode().splitlines()
-                        if p.endswith((".md", ".yaml", ".yml", ".jsonl"))]
+            selected = [p for p in paths.decode().splitlines() if _wanted(p)]
             docs = _documents(root, revision, selected) if selected else {}
             for path, doc in docs.items():
                 if path.startswith("models/"):
@@ -261,11 +273,16 @@ def read_release_history(root: Path, *, ref: str = "HEAD",
                         score_times.setdefault(mid, at if previous else None)
                 elif path.startswith("offerings/"):
                     offerings[path] = doc
-                elif path == "verification/log.jsonl":
-                    verification = doc or ()
+                elif rotated_log_of(path) == _LOG:
+                    if doc is None:
+                        log_parts.pop(path, None)
+                    else:
+                        log_parts[path] = doc
+                    verification = [row for part in sorted(log_parts, key=lambda p: (p != _LOG, p))
+                                     for row in log_parts[part]]
                 elif path == "premier/slice-1.yaml":
                     premier = doc or {}
-            if any(p.startswith("offerings/") or p == "verification/log.jsonl" for p in docs):
+            if any(p.startswith("offerings/") or rotated_log_of(p) == _LOG for p in docs):
                 priced = _priced(offerings, verification, at)
                 for mid in priced:
                     price_times.setdefault(mid, at if previous else None)

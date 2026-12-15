@@ -21,6 +21,10 @@ and state of a fact with no cited-change block files its record and read date; t
 state stay as filed. Such a record may be written for a card fact too (``--subject`` a model
 id): its one block in the card's front matter is replaced (``file_owner_ruling.replace_fact``,
 every other byte kept) and its claim is filed under its location id, ``<model>#<facet>``.
+
+A proof record (MODEL-646, written by ``scripts.prove_fact``) is written for a card fact the same
+way, once the filed fact passes ``proof_record.proof_problem`` against the logs on disk; its
+claim's collector method is the proof block's rule.
 """
 
 from __future__ import annotations
@@ -117,16 +121,52 @@ def _fact_id(record: dict[str, Any], found: Lookup) -> str:
     return found.fact["id"]
 
 
+def proof_rule(record: dict[str, Any]) -> str | None:
+    """The record's proof rule (``proof_record.PROOF_RULE`` or ``PROOF_RETAINED_RULE``), or
+    ``None`` for a record that is not a proof."""
+    from decision.proof_record import PROOF_RETAINED_RULE, PROOF_RULE
+
+    block = ((record.get("derivation") or {}).get("cited_change")) or {}
+    rule = block.get("rule") if isinstance(block, dict) else None
+    return rule if rule in (PROOF_RULE, PROOF_RETAINED_RULE) else None
+
+
 def claim(record: dict[str, Any], found: Lookup) -> Claim:
+    """The claim a record files. A proof's collector method is its block's rule."""
     from decision.registry import default
 
     facet = default().facet(record["facet"])
+    method = proof_rule(record) or RULE
     return Claim(
         target=TargetRef(kind="fact", id=_fact_id(record, found)), subject=record["subject"],
         names=found.names, field=record["facet"], value=record["value"],
-        collector=VerificationActor(agent=AGENT, model_family=DETERMINISTIC, method=RULE),
+        collector=VerificationActor(agent=AGENT, model_family=DETERMINISTIC, method=method),
         sources=(source_ref(record),), unit=facet.unit, label=facet.label,
         state=record["state"])
+
+
+def checked_reason(record: dict[str, Any]) -> str:
+    """The reason the claim's ``checked`` result gives. A proof's names its read's outcome:
+    ``filed``, ``found_by_one`` confirmed or ``silence``; never a value or a word of the page."""
+    if proof_rule(record) is None:
+        return "cite-only; two readers of different families agree (cited_change)"
+    block = record["derivation"]["cited_change"]
+    if block.get("found_by_one_confirmed") is True:
+        return "proved; one reader proved the value and the other confirmed it " \
+            "(found_by_one confirmed)"
+    if record.get("value") is None:
+        return "proved; both readers found the page silent (silence)"
+    return "proved; both readers proved one value (filed)"
+
+
+def file_claim(record: dict[str, Any], filed: Claim, data_dir: str | Path, *,
+               at: datetime | None = None) -> None:
+    """Append the claim to the queue, ``collected`` then ``checked`` with outcome ``cited``, at
+    ``at``, by default the record's read time."""
+    at = at or datetime.fromisoformat(record["source"]["retrieved_at"])
+    queue = Queue(Path(data_dir) / "verification")
+    queue.file(filed, at=at)
+    queue.checked(Result(filed.target, "cited", reason=checked_reason(record)), at=at)
 
 
 class _NoAliases(yaml.SafeDumper):
@@ -204,23 +244,72 @@ def _reconfirmed_fact(record: dict[str, Any], found: Lookup, data_dir: Path, *,
     return fact
 
 
-def apply(outcome: CitedChange, *, data_dir: str | Path, private: bool = False) -> Path:
-    """Write a ``cited_change`` outcome for an offering fact (or a reconfirmation of a card
-    fact): the file, then the claim."""
+def proof_stands(fact: dict[str, Any], subject: str, found: Lookup, data_dir: Path, *,
+                 private: bool = False) -> None:
+    """Refuse a proof the build would not serve: ``proof_record.proof_problem`` against the logs
+    on disk."""
+    from decision.proof_record import proof_problem
+    from pipeline.load import LoadError, _correction_inputs
+
+    try:
+        log, verdicts, cutoff = _correction_inputs(data_dir, None, private)
+    except LoadError as error:
+        raise WriteRefused(f"the logs cannot be read: {error}") from None
+    urls = {str(k): str(v.get("url")) for k, v in found.sources.items()
+            if isinstance(v, dict) and v.get("url")}
+    problem = proof_problem(fact, subject, log=log, verdicts=verdicts, sources=urls,
+                            cutoff=cutoff, ids=found.fact_ids)
+    if problem is not None:
+        raise WriteRefused(f"the proof would not stand in the build: {problem}")
+
+
+def _proved_fact(record: dict[str, Any], found: Lookup, data_dir: Path, *,
+                 private: bool = False) -> dict[str, Any]:
+    """The fact a proof files, or a refusal: the fact on disk must still be the one the gate read
+    (by ``read_against``, and its value the block's ``previous_value``), and the filed fact must
+    pass the build's own test (``proof_stands``). Any derivation the gate admitted is replaced."""
+    from decision.reconfirmation import fact_sha256
+
+    block = record["derivation"]["cited_change"]
+    current = dict(found.fact)
+    if record.get("read_against") != fact_sha256(current) or "previous_value" not in block \
+            or json.dumps(current.get("value")) != json.dumps(block["previous_value"]):
+        raise WriteRefused("the fact changed since the gate read it; read it again")
+    fact = new_fact(current, {k: v for k, v in record.items() if k != "read_against"})
+    proof_stands(fact, record["subject"], found, data_dir, private=private)
+    return fact
+
+
+def apply(outcome: CitedChange, *, data_dir: str | Path, private: bool = False,
+          report: dict[str, Any] | None = None) -> Path:
+    """Write a ``cited_change`` outcome for an offering fact (or a reconfirmation or a proof of
+    a card fact): the file, then the claim, then (MODEL-605) the end row of the fact's held
+    listing, if it has one and the re-file ends it (``held_list.end_after_refile``); its outcome
+    goes into ``report["listing"]``. A proof (MODEL-646) is written only to a card fact, and only
+    once the filed fact passes the build's own test (``_proved_fact``)."""
+    from decision.proof_record import is_proof
+
     if not outcome.changed or outcome.record is None:
         raise WriteRefused("only a cited_change is written")
     record = {k: v for k, v in outcome.record.items() if k not in {"clearings", "read_against"}}
     found = lookup(record["subject"], record["facet"], data_dir)
     if found.path is None or found.kind not in {"offering", "model"}:
         raise WriteRefused("not an offering or card fact")
-    reconfirming = MARK in (record["derivation"]["cited_change"])
-    if reconfirming:
+    proving = proof_rule(record) is not None
+    if proving and found.kind != "model":
+        raise WriteRefused("a proof is written only to a card fact")
+    if not proving and is_proof(record):
+        raise WriteRefused("a proof block of a rule this writer does not file")
+    reconfirming = not proving and MARK in (record["derivation"]["cited_change"])
+    if proving:
+        fact = _proved_fact(outcome.record, found, Path(data_dir), private=private)
+    elif reconfirming:
         fact = _reconfirmed_fact(outcome.record, found, Path(data_dir), private=private)
     else:
         fact = new_fact(dict(found.fact), record)
     before = found.path.read_text(encoding="utf-8")
     if found.kind == "model":
-        if not reconfirming:
+        if not (reconfirming or proving):
             raise WriteRefused("a card fact is written here only for a reconfirmation")
         from scripts.file_owner_ruling import Refused, replace_fact
 
@@ -234,15 +323,15 @@ def apply(outcome: CitedChange, *, data_dir: str | Path, private: bool = False) 
         check_rewrite(before, after, found.fact["id"], fact)
     filed = claim(record, found)
     found.path.write_text(after, encoding="utf-8")
-    at = datetime.fromisoformat(record["source"]["retrieved_at"])
-    queue = Queue(Path(data_dir) / "verification")
-    queue.file(filed, at=at)
-    queue.checked(Result(filed.target, "cited",
-                         reason="cite-only; two readers of different families agree (cited_change)"),
-                  at=at)
+    file_claim(record, filed, data_dir)
     from decision.quarantine_clearing import append
 
     append(outcome.record.get("clearings") or (), data_dir)
+    from decision.held_list import end_listing_after_write
+
+    listing = end_listing_after_write(data_dir, record["subject"], record["facet"])
+    if report is not None:
+        report["listing"] = listing
     return found.path
 
 
@@ -284,15 +373,17 @@ def main(argv: list[str] | None = None) -> int:
                            clear_quarantine=args.clear_quarantine,
                            allow_unchanged=args.allow_unchanged, private=args.private_data)
     written = None
+    report: dict[str, Any] = {}
     if outcome.changed and not args.no_write:
-        written = str(apply(outcome, data_dir=args.data_dir, private=args.private_data)
-                      .relative_to(args.data_dir))
+        written = str(apply(outcome, data_dir=args.data_dir, private=args.private_data,
+                            report=report).relative_to(args.data_dir))
     print(json.dumps({"outcome": outcome.outcome, "reason": outcome.reason, "detail": outcome.detail,
                       "readers": _readers_seen(outcome, args.data_dir, args.subject, args.facet),
                       "state": (outcome.record or {}).get("state"),
                       "clearings": len((outcome.record or {}).get("clearings") or ()),
-                      "written": written}))
-    return 0
+                      "written": written,
+                      "listing": report.get("listing")}))
+    return 3 if (report.get("listing") or {}).get("problem") else 0
 
 
 if __name__ == "__main__":

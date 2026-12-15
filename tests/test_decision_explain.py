@@ -1,18 +1,34 @@
 """Decisions and reports disclose the snapshot measurements they use."""
 
+from dataclasses import replace
 from datetime import date
 
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from decision import registry as registry_module
 from decision import snapshot as decision_snapshot
-from decision.contract import parse_spec
+from decision.contract import (
+    NOT_COLLECTED_WARNING,
+    Decision,
+    FunnelStep,
+    NotApplicableFacet,
+    parse_spec,
+)
 from decision.engine import decide
 from decision.registry import facet as facets
 from decision.snapshot import SnapshotInputs, build_snapshot, load_snapshot
 from tests.test_decision_snapshot import SOURCES, evidence, fact, model
-from tests.snapshot_records import loaded_index
+from decision.optimise import NO_APPLICABLE_OBJECTIVE, NO_COMPLETE_OBJECTIVE_VALUES
+from tests.snapshot_records import (
+    NA_SENTENCE,
+    loaded_index,
+    loaded_inputs,
+    not_applicable_inputs,
+    not_applicable_registry,
+    offering,
+)
 
 _TEST_PRIVATE = Ed25519PrivateKey.generate()
 _TEST_SIGNER = decision_snapshot.Ed25519Signer(
@@ -353,8 +369,8 @@ def test_none_bypasses_explanation_without_changing_decision(index, monkeypatch)
 def test_cli_writes_full_html_from_local_snapshot(index, tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
-    from cli.modelspec import decide_cmd
-    from cli.modelspec.legacy import app
+    from ops_cli import decide_cmd
+    from ops_cli.legacy import app
 
     monkeypatch.setattr(decide_cmd, "_facet_lookup", lambda: facets)
     spec_path = tmp_path / "spec.yaml"
@@ -653,3 +669,474 @@ def test_constraint_costs_keep_the_requested_access_reach(where, admits, gain):
     assert cost.gain == gain
     if not result.results:
         assert result.relax_single.gates[0].admits == admits
+
+
+# ── a fact that does not apply (MODEL-639) ──────────────────────────────────
+
+EMBED = "lab/embed"
+TOOLS, OUTPUT, ACTIVE = "feature.tool_calling", "model.max_output_tokens", "model.parameters_active"
+TOOLS_SUFFIX = f"; Tool calling does not apply to this model: {NA_SENTENCE}."
+OUTPUT_SUFFIX = f"; Maximum output tokens does not apply to this model: {NA_SENTENCE}."
+
+
+@pytest.fixture(scope="module")
+def na_built(tmp_path_factory):
+    registry = not_applicable_registry(tmp_path_factory.mktemp("na"))
+    return registry, loaded_inputs(not_applicable_inputs(), registry=registry)
+
+
+@pytest.fixture
+def na_index(na_built, monkeypatch):
+    """The lineup, with the fixture registry as the one loaded at decision time."""
+    registry, index = na_built
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    return index
+
+
+def na_decide(index, level="full", **request):
+    request = {"spec_version": 1, "explain": level, "limit": 10} | request
+    return decide(parse_spec(request, facets=facets), index, facets=facets)
+
+
+def _models(rows):
+    return [row.offering.model for row in rows]
+
+
+def assert_counts_add_up(decision):
+    """Each step passes its rows on to the next, and every row is somewhere exactly once."""
+    funnel = decision.eliminated.funnel
+    for step, following in zip(funnel, funnel[1:]):
+        assert (following.before, following.models_before, following.offerings_before) == (
+            step.after, step.models_after, step.offerings_after)
+    assert funnel[-1].after == len(decision.results)
+    if decision.explain == "full":
+        assert funnel[0].before == (len(decision.results) + len(decision.may_qualify)
+                                    + len(decision.eliminated.models))
+        removed = sum(step.before - step.after - step.may_qualify for step in funnel)
+        assert removed == len(decision.eliminated.models)
+
+
+def test_a_condition_on_a_fact_that_does_not_apply_names_it_and_the_sentence(na_index):
+    decision = na_decide(na_index, where=["feature.tool_calling = true"],
+                         optimize={"max": "model.context_window"})
+    (row,) = [row for row in decision.eliminated.models if row.model == EMBED]
+    assert row.condition == "feature.tool_calling = true" + TOOLS_SUFFIX
+    assert row.not_applicable == [TOOLS]
+    assert (row.value, row.values, row.records) == (None, [], [])
+    (group,) = [group for group in decision.eliminated.model_groups if group.model == EMBED]
+    (offering,) = group.offerings
+    assert offering.condition == row.condition
+    assert offering.not_applicable == [TOOLS]
+    beta = next(row for row in decision.eliminated.models if row.model == "lab/beta")
+    assert beta.condition == "feature.tool_calling = true"
+    assert "not_applicable" not in beta.model_dump()
+
+
+@pytest.mark.parametrize("level", ["none", "summary", "full"])
+def test_a_model_the_condition_does_not_apply_to_is_left_out_at_every_level(na_index, level):
+    decision = na_decide(na_index, level, where=["feature.tool_calling = true"],
+                         optimize={"max": "model.context_window"})
+    assert _models(decision.results) == ["lab/alpha"]
+    assert decision.may_qualify == []
+    assert EMBED not in {row.model for row in decision.by_model if row.status != "eliminated"}
+    if level == "none":
+        assert decision.eliminated.funnel == []
+        return
+    assert [step.condition for step in decision.eliminated.funnel] == [
+        "feature.tool_calling = true"]
+    assert_counts_add_up(decision)
+
+
+def test_a_gate_that_does_not_apply_is_not_counted_as_data_not_collected(na_index):
+    decision = na_decide(na_index, "none", where=["feature.tool_calling = true",
+                                                  "offering.price.input <= 2"],
+                         optimize={"min": "offering.price.input"})
+    assert decision.status == "no_feasible"
+    assert decision.may_qualify == []
+    assert decision.warnings == []
+    assert decision._uncollected == ()
+
+
+def test_an_elimination_for_a_fact_that_does_not_apply_is_never_a_near_miss(na_index):
+    decision = na_decide(na_index, where=["feature.tool_calling = true"],
+                         optimize={"max": "model.context_window"})
+    assert _models(decision.near_misses) == ["lab/beta"]
+    assert all(miss.value is not None for miss in decision.near_misses)
+
+
+@pytest.mark.parametrize("level", ["none", "summary", "full"])
+def test_a_row_the_objective_removed_is_an_elimination_with_its_funnel_step(na_index, level):
+    decision = na_decide(na_index, level, optimize={"max": "model.max_output_tokens"})
+    assert decision.status == "answered"
+    assert _models(decision.results) == ["lab/alpha", "lab/beta"]
+    assert decision.may_qualify == []
+    assert decision._feasible_models == ("lab/alpha", "lab/beta")
+    if level == "none":
+        assert decision.eliminated.funnel == []
+        return
+    assert decision.eliminated.funnel == [FunnelStep(
+        condition="max model.max_output_tokens", before=3, after=2, may_qualify=0,
+        models_before=3, models_after=2, offerings_before=3, offerings_after=2)]
+    assert_counts_add_up(decision)
+    if level == "summary":
+        assert decision.eliminated.models == []
+        return
+    (row,) = decision.eliminated.models
+    assert (row.model, row.offering.provider) == (EMBED, "sambanova")
+    assert row.condition == "max model.max_output_tokens" + OUTPUT_SUFFIX
+    assert row.not_applicable == [OUTPUT]
+    assert row.value is None
+
+
+RELEASED = "model.release_date >= 2020-01-01"
+OBJECTIVE = "max model.max_output_tokens"
+EVERY = ("lab/alpha", "lab/beta", EMBED)
+
+
+def na_lineup(na_built, monkeypatch, *, released, models=EVERY):
+    """The fixture lineup cut to ``models``. Only ``released`` have a release date, so
+    ``RELEASED`` sets the others aside."""
+    registry, _ = na_built
+    inputs = not_applicable_inputs()
+    cards = [card for card in inputs.models if card["id"] in models]
+    for card in cards:
+        if card["id"] in released:
+            card["facts"].append(fact("model", card["id"], "model.release_date", "2024-01-01"))
+    inputs = replace(
+        inputs, models=cards,
+        offerings=[row for row in inputs.offerings if row["model"] in models],
+        evidence=[row for row in inputs.evidence if row["subject"]["id"] in models])
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    return loaded_inputs(inputs, registry=registry)
+
+
+def _steps(decision):
+    return [(s.condition, s.before, s.after, s.may_qualify) for s in decision.eliminated.funnel]
+
+
+@pytest.mark.parametrize("level", ["none", "summary", "full"])
+def test_the_objective_removes_a_row_a_hard_condition_set_aside(na_built, monkeypatch, level):
+    index = na_lineup(na_built, monkeypatch, released=("lab/alpha", "lab/beta"))
+    decision = na_decide(index, level, where=[RELEASED], optimize={"max": OUTPUT})
+    assert decision.status == "answered"
+    assert _models(decision.results) == ["lab/alpha", "lab/beta"]
+    assert decision.may_qualify == [] and decision.warnings == []
+    assert _steps(decision) == ([] if level == "none" else [
+        (RELEASED, 3, 2, 1), (OBJECTIVE, 2, 2, 0)])
+    assert [(row.model, row.condition, row.not_applicable)
+            for row in decision.eliminated.models] == (
+        [(EMBED, OBJECTIVE + OUTPUT_SUFFIX, [OUTPUT])] if level == "full" else [])
+    assert [row.status for row in decision.by_model if row.model == EMBED] == (
+        ["eliminated"] if level == "full" else [])
+
+
+@pytest.mark.parametrize("optimize", [
+    {"weights": {OUTPUT: 0.5, "-offering.price.input": 0.5}},
+    {"pareto": [OUTPUT, "-offering.price.input"]},
+    {"lexicographic": [{"max": "model.context_window"}, {"max": OUTPUT}]},
+], ids=["weights", "pareto", "later lexicographic step"])
+def test_an_objective_that_removes_no_row_leaves_a_set_aside_row_listed(
+        na_built, monkeypatch, optimize):
+    index = na_lineup(na_built, monkeypatch, released=("lab/alpha", "lab/beta"))
+    decision = na_decide(index, where=[RELEASED], optimize=optimize)
+    assert decision.status == "partial"
+    assert [(row.model, row.unknown) for row in decision.may_qualify] == [
+        (EMBED, ["model.release_date"])]
+    assert _steps(decision) == [(RELEASED, 3, 2, 1)]
+    assert decision.eliminated.models == []
+
+
+def test_nothing_is_uncollected_for_a_set_aside_row_the_objective_removed(na_built, monkeypatch):
+    index = na_lineup(na_built, monkeypatch, released=("lab/alpha", "lab/beta"))
+    decision = na_decide(index, where=[RELEASED, "offering.price.input <= 1"],
+                         optimize={"max": OUTPUT})
+    assert (decision.status, decision.may_qualify) == ("no_feasible", [])
+    assert decision.warnings == [] and decision._uncollected == ()
+    assert decision.relax == ["offering.price.input <= 1"]
+    assert _steps(decision) == [(RELEASED, 3, 2, 1), ("offering.price.input <= 1", 2, 0, 0),
+                                (OBJECTIVE, 0, 0, 0)]
+    assert {row.model: row.condition for row in decision.eliminated.models} == {
+        "lab/alpha": "offering.price.input <= 1", "lab/beta": "offering.price.input <= 1",
+        EMBED: OBJECTIVE + OUTPUT_SUFFIX}
+
+
+def test_the_objective_removes_a_row_the_reach_left_unknown(na_index):
+    from decision.engine import _decide
+    from decision.estate import Reach
+
+    row = "sambanova/{}/global/standard".format
+    reach = Reach(via={row("lab/alpha"): ("api", "sambanova"), row("lab/beta"): ("api", "sambanova")},
+                  unknown={row(EMBED): ("model.fits_hardware",)}, hosted=frozenset(), marginal={})
+    spec = parse_spec({"spec_version": 1, "explain": "full", "limit": 10,
+                       "optimize": {"max": OUTPUT}}, facets=facets)
+    decision = _decide(spec, na_index, facets=facets, _reach=reach)
+    assert (decision.status, decision.may_qualify) == ("answered", [])
+    assert decision.warnings == [] and decision._uncollected == ()
+    assert _steps(decision) == [(OBJECTIVE, 2, 2, 0)]
+    assert [(r.model, r.condition) for r in decision.eliminated.models] == [
+        (EMBED, OBJECTIVE + OUTPUT_SUFFIX)]
+
+
+class _Unread:
+    """An index that fails when read."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"the index was read: {name}")
+
+
+def test_the_seam_reads_nothing_without_a_set_aside_row_or_for_a_computed_fact(
+        na_index, monkeypatch):
+    from decision import engine as engine_module
+    from decision.not_applicable import set_aside_unrankable
+
+    output = parse_spec({"spec_version": 1, "optimize": {"max": OUTPUT}}, facets=facets).optimize
+    cost = parse_spec({"spec_version": 1, "optimize": {"min": "offering.cost_per_task"}},
+                      facets=facets).optimize
+    assert set_aside_unrankable(_Unread(), output, ()) == ()
+    assert set_aside_unrankable(_Unread(), cost, ["lab/alpha"]) == ()
+
+    def unread(*_args, **_kwargs):
+        raise AssertionError("the seam ran with no set-aside row")
+
+    monkeypatch.setattr(engine_module, "set_aside_unrankable", unread)
+    decision = na_decide(na_index, optimize={"max": OUTPUT})
+    assert _models(decision.results) == ["lab/alpha", "lab/beta"]
+
+
+def test_a_model_with_one_offering_kept_and_one_set_aside_is_removed_whole(na_built, monkeypatch):
+    registry, _ = na_built
+    inputs = not_applicable_inputs()
+    second = "groq/lab/embed/global/standard"   # no input price: the price condition sets it aside
+    inputs = replace(inputs, offerings=[*inputs.offerings, offering(EMBED, "groq", facts=[
+        fact("offering", second, "offering.price.batch_input", "not_offered", source="src-pricing")])])
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    decision = na_decide(loaded_inputs(inputs, registry=registry),
+                         where=["offering.price.input <= 5"], optimize={"max": OUTPUT})
+    assert (decision.status, decision.may_qualify) == ("answered", [])
+    gate, objective = decision.eliminated.funnel
+    assert (gate.before, gate.after, gate.may_qualify, gate.models_may_qualify) == (4, 3, 1, 1)
+    assert (objective.before, objective.after, objective.models_before, objective.models_after,
+            objective.offerings_before, objective.offerings_after) == (3, 2, 3, 2, 3, 2)
+    assert sorted((r.model, r.offering.provider) for r in decision.eliminated.models) == [
+        (EMBED, "groq"), (EMBED, "sambanova")]
+    (entry,) = [r for r in decision.by_model if r.model == EMBED]
+    assert (entry.status, [o.status for o in entry.offerings]) == (
+        "eliminated", ["eliminated", "eliminated"])
+
+
+def test_the_conditions_keep_nothing_and_the_objective_removes_the_rest(na_built, monkeypatch):
+    index = na_lineup(na_built, monkeypatch, released=(), models=(EMBED,))
+    decision = na_decide(index, where=[RELEASED], optimize={"max": OUTPUT})
+    assert (decision.status, decision.may_qualify) == ("no_feasible", [])
+    assert decision.warnings == [] and decision._uncollected == ()
+    # Dropping the condition leaves only a model the objective cannot rank.
+    assert decision.relax == [NO_APPLICABLE_OBJECTIVE]
+    assert decision.relax_single.status == "none"
+    assert _steps(decision) == [(RELEASED, 1, 0, 1), (OBJECTIVE, 0, 0, 0)]
+    assert [(r.model, r.condition) for r in decision.eliminated.models] == [
+        (EMBED, OBJECTIVE + OUTPUT_SUFFIX)]
+
+
+def test_a_condition_whose_removal_admits_a_rankable_model_is_still_relax(na_built, monkeypatch):
+    index = na_lineup(na_built, monkeypatch, released=("lab/alpha",), models=("lab/alpha", EMBED))
+    cheap = "offering.price.input <= 1"
+    decision = na_decide(index, where=[RELEASED, cheap], optimize={"max": OUTPUT})
+    assert (decision.status, decision.may_qualify) == ("no_feasible", [])
+    assert decision.relax == [cheap]
+    assert {row.model: row.condition for row in decision.eliminated.models} == {
+        "lab/alpha": cheap, EMBED: OBJECTIVE + OUTPUT_SUFFIX}
+
+
+def test_a_rankable_row_still_set_aside_keeps_relax_off_the_objective(na_built, monkeypatch):
+    # lab/alpha's class is unknown: the class condition sets it aside, and fewest() never
+    # drops a class condition. The objective can rank it, so it does not apply to "none".
+    index = na_lineup(na_built, monkeypatch, released=("lab/alpha",), models=("lab/alpha", EMBED))
+    decision = na_decide(index, where=["any(model.class = text-generator; model.class = vectoriser)",
+                                       RELEASED], optimize={"max": OUTPUT})
+    assert decision.status == "no_feasible"
+    assert "lab/alpha" in [row.model for row in decision.may_qualify]
+    assert [(r.model, r.condition) for r in decision.eliminated.models] == [
+        (EMBED, OBJECTIVE + OUTPUT_SUFFIX)]
+    assert decision.relax != [NO_APPLICABLE_OBJECTIVE]
+    assert decision.relax == [NO_COMPLETE_OBJECTIVE_VALUES]
+
+
+def test_rows_the_objective_can_rank_stay_set_aside_when_it_removes_every_kept_row(
+        na_built, monkeypatch):
+    index = na_lineup(na_built, monkeypatch, released=(EMBED,))
+    decision = na_decide(index, where=[RELEASED], optimize={"max": OUTPUT})
+    assert (decision.status, decision.relax) == ("no_feasible", [NO_APPLICABLE_OBJECTIVE])
+    assert [(row.model, row.unknown) for row in decision.may_qualify] == [
+        ("lab/alpha", ["model.release_date"]), ("lab/beta", ["model.release_date"])]
+    assert decision.warnings == []
+    assert _steps(decision) == [(RELEASED, 3, 1, 2), (OBJECTIVE, 1, 0, 0)]
+
+
+def test_the_objective_funnel_step_is_absent_when_it_removed_no_row(na_index):
+    decision = na_decide(na_index, "summary", optimize={"max": "model.context_window"})
+    assert decision.eliminated.funnel == []
+
+
+def test_a_lexicographic_first_step_names_its_direction(na_index):
+    decision = na_decide(na_index, optimize={"lexicographic": [
+        {"min": "model.max_output_tokens"}, {"max": "model.context_window"}]})
+    assert decision.eliminated.funnel[-1].condition == "min model.max_output_tokens"
+    (row,) = decision.eliminated.models
+    assert row.condition == "min model.max_output_tokens" + OUTPUT_SUFFIX
+
+
+@pytest.mark.parametrize("level", ["none", "summary", "full"])
+def test_an_objective_that_applies_to_none_is_no_feasible(na_index, level):
+    decision = na_decide(na_index, level, where=["offering.price.input <= 1"],
+                         optimize={"max": "model.max_output_tokens"})
+    assert decision.status == "no_feasible"
+    assert decision.relax == [NO_APPLICABLE_OBJECTIVE]
+    assert decision.results == decision.may_qualify == []
+    assert decision._feasible_models == ()
+    assert NOT_COLLECTED_WARNING not in decision.warnings
+    if level == "none":
+        return
+    funnel = decision.eliminated.funnel
+    assert [(step.condition, step.before, step.after) for step in funnel] == [
+        ("offering.price.input <= 1", 3, 1), ("max model.max_output_tokens", 1, 0)]
+    assert_counts_add_up(decision)
+    if level == "full":
+        removed = next(row for row in decision.eliminated.models if row.model == EMBED)
+        assert removed.condition == "max model.max_output_tokens" + OUTPUT_SUFFIX
+
+
+def test_the_top_picks_preference_earns_no_credit_and_says_why(na_index):
+    decision = na_decide(na_index, optimize={"weights": {
+        "-offering.price.input": 0.9, "feature.tool_calling": {"prefer": True, "weight": 0.1}}})
+    top = decision.results[0]
+    assert top.model == EMBED
+    (part,) = [part for part in top.contributions if part.dimension == TOOLS]
+    assert (part.preference_status, part.not_applicable_reason) == ("not_applicable", NA_SENTENCE)
+    assert (part.value, part.raw_value, part.preferred_value) == (0.0, None, True)
+    assert "unknown_preference_value" not in top.warnings
+    others = [part for row in decision.results[1:] for part in row.contributions
+              if part.dimension == TOOLS]
+    assert {part.preference_status for part in others} == {"satisfied", "not_satisfied"}
+    assert all(part.not_applicable_reason is None for part in others)
+    (shown,) = [row for row in decision.top if row.offering.model == EMBED]
+    assert shown.contributions == []
+    assert shown.not_applicable_facets == [NotApplicableFacet(facet=TOOLS, reason=NA_SENTENCE)]
+    assert TOOLS not in shown.unknown_facets
+
+
+def test_a_weighted_term_that_does_not_apply_is_listed_on_the_row(na_index):
+    decision = na_decide(na_index, optimize={"weights": {
+        "model.max_output_tokens": 0.5, "-offering.price.input": 0.5}})
+    embed = next(row for row in decision.results if row.model == EMBED)
+    (part,) = [part for part in embed.contributions if part.dimension == OUTPUT]
+    assert (part.value, part.raw_value, part.not_applicable_reason) == (0.0, None, NA_SENTENCE)
+    assert part.preference_status is None
+    assert "missing_objective_value" not in embed.warnings
+    for row in decision.top:
+        listed = [item.facet for item in row.not_applicable_facets]
+        assert listed == ([OUTPUT] if row.offering.model == EMBED else [])
+    assert all(part.not_applicable_reason is None
+               for row in decision.results if row.model != EMBED for part in row.contributions)
+
+
+def test_a_term_no_feasible_row_has_a_value_for_reports_no_range(na_index):
+    decision = na_decide(na_index, where=["offering.price.input <= 1"], optimize={"weights": {
+        "model.max_output_tokens": 0.5, "-offering.price.input": 0.5}})
+    (row,) = decision.results
+    (part,) = [part for part in row.contributions if part.dimension == OUTPUT]
+    assert part.normalisation == (
+        "feasible min-max; max; no feasible candidate has a value, so there is no range")
+    assert "None" not in part.normalisation
+    Decision.model_validate_json(decision.model_dump_json())
+
+
+def test_an_architecture_fact_that_does_not_apply_is_not_listed_as_unknown(na_index):
+    decision = na_decide(na_index, where=["model.parameters_active >= 1 soft(0.1)"],
+                         optimize={"min": "offering.price.input"})
+    shown = {row.offering.model: row for row in decision.top}
+    assert shown[EMBED].not_applicable_facets == [
+        NotApplicableFacet(facet=ACTIVE, reason=NA_SENTENCE)]
+    assert ACTIVE not in shown[EMBED].unknown_facets
+    assert "model.architecture" in shown[EMBED].unknown_facets
+    assert shown["lab/alpha"].not_applicable_facets == []
+    assert "model.architecture" in shown["lab/alpha"].unknown_facets
+
+
+def test_the_html_report_says_a_fact_does_not_apply_and_never_unknown(na_index):
+    from decision.explain import render_html
+
+    decision = na_decide(na_index, optimize={"weights": {
+        "model.max_output_tokens": 0.5, "-offering.price.input": 0.5}})
+    html = render_html(decision, na_index)
+    not_applicable = f"Not applicable: {NA_SENTENCE}."
+    assert f"<p>{OUTPUT}: {not_applicable}; normalised value 0 dimensionless;" in html
+    assert f"<p>{OUTPUT}: {not_applicable}</p>" in html
+    assert f"{OUTPUT}: unknown" not in html
+
+
+def test_an_offering_is_eliminated_with_the_same_words_as_its_models_other_offering(
+        na_built, monkeypatch, tmp_path):
+    """Review Focus 1, on a model sold through two offerings."""
+    from tests.snapshot_records import offering
+
+    registry, _ = na_built
+    inputs = not_applicable_inputs()
+    inputs.offerings.append(offering(EMBED, "fireworks-ai", price=1.5))
+    index = loaded_inputs(inputs, registry=registry)
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    decision = na_decide(index, where=["feature.tool_calling = true"],
+                         optimize={"max": "model.context_window"})
+    (group,) = [group for group in decision.eliminated.model_groups if group.model == EMBED]
+    assert sorted(row.offering.provider for row in group.offerings) == ["fireworks-ai", "sambanova"]
+    assert {row.condition for row in group.offerings} == {
+        "feature.tool_calling = true" + TOOLS_SUFFIX}
+    assert [row.not_applicable for row in group.offerings] == [[TOOLS], [TOOLS]]
+    (viewed,) = [row for row in decision.by_model if row.model == EMBED]
+    assert sorted(item.offering.provider for item in viewed.offerings) == [
+        "fireworks-ai", "sambanova"]
+    assert [item.not_applicable_facets for item in viewed.offerings] == [
+        [NotApplicableFacet(facet=TOOLS, reason=NA_SENTENCE)]] * 2
+
+
+def test_an_objective_with_no_ranking_fact_refuses_a_removed_row():
+    from types import SimpleNamespace
+
+    from decision.contract import Objective
+    from decision.explain import objective_eliminations
+
+    ordered = SimpleNamespace(not_applicable=((EMBED, OUTPUT),))
+    with pytest.raises(ValueError, match="ranks on no single fact"):
+        objective_eliminations(Objective(weights={OUTPUT: 1.0}), ordered)
+
+
+def test_the_objective_step_is_told_from_a_gates_step(na_index):
+    from decision.explain import is_objective_condition
+
+    decision = na_decide(na_index, "summary", where=["offering.price.input <= 2"],
+                         optimize={"max": OUTPUT})
+    gate, objective = decision.eliminated.funnel
+    assert not is_objective_condition(gate.condition)
+    assert is_objective_condition(objective.condition)
+    assert not is_objective_condition("max_output(x) = 1")
+
+
+def test_a_relaxation_admits_no_row_the_objective_cannot_rank(na_index):
+    decision = na_decide(na_index, optimize={"max": OUTPUT},
+                         where=["offering.price.input <= 1", "model.context_window >= 999999"])
+    costs = {cost.condition: cost.admits for cost in decision.constraint_costs}
+    assert costs == {"offering.price.input <= 1": 0, "model.context_window >= 999999": 0}
+    rerun = na_decide(na_index, where=["offering.price.input <= 1"], optimize={"max": OUTPUT})
+    assert rerun.results == []
+
+
+@pytest.mark.parametrize(("optimize", "listed"), [
+    ({"max": OUTPUT}, []),
+    ({"lexicographic": [{"max": OUTPUT}, {"min": "offering.price.input"}]}, []),
+    ({"weights": {OUTPUT: 0.5, "-offering.price.input": 0.5}}, [EMBED]),
+    ({"pareto": [OUTPUT, "-offering.price.input"]}, [EMBED]),
+], ids=["max", "lexicographic", "weights", "pareto"])
+def test_a_near_miss_the_objective_cannot_rank_is_never_listed(na_index, optimize, listed):
+    decision = na_decide(na_index, where=["offering.price.input <= 0.5"], optimize=optimize)
+    assert [miss.offering.model for miss in decision.near_misses
+            if miss.offering.model == EMBED] == listed
+    assert {"lab/alpha", "lab/beta"} <= set(_models(decision.near_misses))

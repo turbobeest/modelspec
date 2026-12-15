@@ -18,6 +18,7 @@ permissions:
 
 jobs:
   enable:
+    # privileged: holds a repository-write token and contents: write (MODEL-596, tests/test_runner_routing.py)
     name: Queue squash auto-merge
     if: >
       github.event.pull_request.draft == false &&

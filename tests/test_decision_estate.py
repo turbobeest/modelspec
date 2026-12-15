@@ -383,7 +383,7 @@ def test_marginal_cost_drives_a_cost_objective(snapshot) -> None:
 
 
 def test_the_contract_version_took_the_next_minor() -> None:
-    assert c.CONTRACT_VERSION == "2.21"
+    assert c.CONTRACT_VERSION == "3.0"
 
 
 def test_the_json_schema_publishes_the_estate_types() -> None:
@@ -432,7 +432,7 @@ ESTATES = [
 def test_cli_and_worker_return_the_same_bytes_with_an_estate(
     tmp_path, snapshot_bytes, snapshot, estate,
 ) -> None:
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
 
     service = _service()
     payload = _raw(estate)

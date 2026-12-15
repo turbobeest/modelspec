@@ -1,5 +1,8 @@
 """MODEL-372: recover meter usage across lost RPC replies and key rotation.
 
+MODEL-617: a lost commit reply never leaves a debit without the answer it
+paid for (ToS 6.3).
+
 The real CreditsObject writes to SQLite. Only RPC delivery and Stripe HTTP
 are simulated; the tests do not contact a provider.
 """
@@ -68,7 +71,11 @@ class _Namespace:
         self.obj = credits_do.CreditsObject(
             SimpleNamespace(storage=SimpleNamespace(sql=self.sql)), env=None)
         self.lose_commit_reply = False
+        self.drop_commit = False
+        self.lose_settlement = False
+        self.lose_release = False
         self.lose_ack_reply = ""
+        self.settlement_calls = 0
 
     def idFromName(self, name):  # noqa: N802 - Workers binding API
         assert name == "ledger"
@@ -82,11 +89,25 @@ class _Namespace:
         return getattr(self.obj, name)
 
     async def commit(self, holder, reservation_id):
+        if self.drop_commit:
+            self.drop_commit = False
+            raise TimeoutError("commit RPC did not reach DO")
         result = await self.obj.commit(holder, reservation_id)
         if self.lose_commit_reply:
             self.lose_commit_reply = False
             raise TimeoutError("committed debit, lost DO reply")
         return result
+
+    async def settlement(self, holder, reservation_id):
+        self.settlement_calls += 1
+        if self.lose_settlement:
+            raise TimeoutError("settlement RPC lost")
+        return await self.obj.settlement(holder, reservation_id)
+
+    async def release(self, holder, reservation_id):
+        if self.lose_release:
+            raise TimeoutError("release RPC lost")
+        return await self.obj.release(holder, reservation_id)
 
     async def ack_uncertain(self, holder, identifier):
         loss, self.lose_ack_reply = self.lose_ack_reply, ""
@@ -177,7 +198,7 @@ async def _charge(entry, env, holder, *, units=1, enabled=False):
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_lost_do_reply_after_commit_reports_usage_once_on_a_later_prepaid_request(
+def test_lost_do_reply_after_commit_delivers_the_answer_and_reports_usage_once(
         entry, namespace, enabled):
     env = SimpleNamespace(STRIPE_SECRET_KEY="sk_test_fixture", CREDITS=namespace)
     ledger = credits.ledger_from_env(env)
@@ -187,20 +208,109 @@ def test_lost_do_reply_after_commit_reports_usage_once_on_a_later_prepaid_reques
     entry.fetch = stripe.fetch
     namespace.lose_commit_reply = True
 
-    with pytest.raises(TimeoutError, match="committed debit, lost DO reply"):
-        run(_charge(entry, env, holder, units=3, enabled=enabled))
+    # The ledger confirms the debit, so the request gets the answer it paid for.
+    assert run(_charge(entry, env, holder, units=3, enabled=enabled)) == run(_ok())
+    assert namespace.settlement_calls == 1
     assert run(ledger.balance(holder)).overage_used == 3
-    assert stripe.attempts == []
+    assert stripe.units() == 3
+    assert len(stripe.attempts) == 1
 
     namespace.restart()
     assert run(ledger.credit(holder, "pack_recovery", 2, "tx_recovery")).credited
     assert run(_charge(entry, env, holder, enabled=enabled))[0] == 200
-    assert stripe.units() == 3
-    assert len(stripe.attempts) == 1
-    assert stripe.attempts[0]["payload[value]"] == "3"
     assert run(_charge(entry, env, holder, enabled=enabled))[0] == 200
     assert len(stripe.attempts) == 1
     assert run(ledger.balance(holder)).overage_used == 3
+
+
+# Each way a commit RPC can be lost: (commit applied, ledger answers the
+# follow-up question, outcome). A request either gets its answer for exactly
+# one debit, or is charged nothing.
+_LOST_DO_REPLY = [
+    ("after", True, "delivered"),
+    ("before", True, "delivered"),
+    ("after", False, "delivered"),
+    ("before", False, "free"),
+]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("loss,asked,outcome", _LOST_DO_REPLY)
+def test_a_lost_do_reply_returns_the_answer_with_one_debit_or_none(
+        entry, namespace, enabled, loss, asked, outcome):
+    env = SimpleNamespace(STRIPE_SECRET_KEY="sk_test_fixture", CREDITS=namespace)
+    ledger = credits.ledger_from_env(env)
+    holder = "key:lost-reply-" + loss
+    assert run(ledger.set_monthly(holder, 5, "in_lost_" + loss, "Solo")).credited
+    namespace.lose_commit_reply = loss == "after"
+    namespace.drop_commit = loss == "before"
+    namespace.lose_settlement = not asked
+
+    status, body = run(_charge(entry, env, holder, units=3, enabled=enabled))
+
+    # The client always receives the produced answer here...
+    assert (status, body) == run(_ok())
+    namespace.lose_settlement = False
+    after = run(ledger.balance(holder))
+    assert after.reserved == 0
+    # ...and is debited once for it, or not at all. Never twice.
+    assert after.available == (2 if outcome == "delivered" else 5)
+    assert namespace.stored()["accounts"][holder]["reservations"] == {}
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("record", ["released", "pruned"])
+def test_a_lost_commit_reply_the_ledger_cannot_confirm_still_returns_the_answer(
+        entry, namespace, enabled, record):
+    """`none` from the ledger: released (no debit) or a pruned record (one debit).
+
+    Either way the client gets the answer, so no debit is left without it.
+    """
+    env = SimpleNamespace(STRIPE_SECRET_KEY="sk_test_fixture", CREDITS=namespace)
+    ledger = credits.ledger_from_env(env)
+    holder = "key:lost-" + record
+    assert run(ledger.set_monthly(holder, 5, "in_lost_" + record, "Solo")).credited
+    obj = namespace.obj
+    original = obj.commit
+
+    async def lost(who, token):
+        if record == "released":
+            await obj.release(who, token)
+        else:
+            await original(who, token)
+            state = obj._stored()
+            state.accounts[who].settled.clear()
+            obj._save(state)
+        raise TimeoutError("commit RPC reply lost")
+
+    obj.commit = lost
+    try:
+        result = run(_charge(entry, env, holder, units=3, enabled=enabled))
+    finally:
+        obj.commit = original
+    assert result == run(_ok())
+    after = run(ledger.balance(holder))
+    assert after.reserved == 0
+    assert after.available == (5 if record == "released" else 2)
+
+
+def test_a_failed_usage_report_never_takes_back_a_paid_answer(entry, namespace):
+    env = SimpleNamespace(STRIPE_SECRET_KEY="sk_test_fixture", CREDITS=namespace)
+    ledger = credits.ledger_from_env(env)
+    holder = "key:report-raises"
+    assert run(ledger.set_monthly(holder, 0, "in_report", "Scale", "cus_durable")).credited
+
+    async def report(_value, _identifier):
+        raise RuntimeError("fixture report failure")
+
+    result = run(x402.charge(
+        config=_cfg(enabled=False), ledger=ledger, facilitator=StubFacilitator(),
+        get_header=lambda _name: None, holder=holder, resource_url=RESOURCE,
+        envelope=ENVELOPE, produce=_ok, units=2, overage_cap=100, on_overage=report))
+    assert result == run(_ok())
+    account = namespace.stored()["accounts"][holder]
+    assert account["overage_used"] == 2
+    assert [row["units"] for row in account["overage_pending"]] == [2]
 
 
 @pytest.mark.parametrize("lose_reply", [False, True])
@@ -319,9 +429,11 @@ def test_lost_commit_replies_keep_a_bounded_queue_and_report_all_overflow_once(
     stripe = _Stripe()
     entry.fetch = stripe.fetch
     for _ in range(25):
+        # The ledger cannot be asked either, so nothing reports this usage now.
         namespace.lose_commit_reply = True
-        with pytest.raises(TimeoutError, match="committed debit, lost DO reply"):
-            run(_charge(entry, env, holder))
+        namespace.lose_settlement = True
+        assert run(_charge(entry, env, holder))[0] == 200
+    namespace.lose_settlement = False
     account = namespace.stored()["accounts"][holder]
     assert len(account["overage_pending"]) == credits.PENDING_METER_CAP
     assert account["overage_unreported"] == 5
@@ -410,8 +522,10 @@ def test_an_exhausted_overage_cap_still_drains_a_lost_commit_report(
     stripe = _Stripe()
     entry.fetch = stripe.fetch
     namespace.lose_commit_reply = True
-    with pytest.raises(TimeoutError, match="committed debit, lost DO reply"):
-        run(_charge(entry, env, holder, units=100, enabled=enabled))
+    namespace.lose_settlement = True
+    assert run(_charge(entry, env, holder, units=100, enabled=enabled))[0] == 200
+    namespace.lose_settlement = False
+    assert stripe.attempts == []
     namespace.restart()
     status, _body = run(_charge(entry, env, holder, enabled=enabled))
     assert status == (402 if enabled else 200)

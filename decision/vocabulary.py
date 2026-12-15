@@ -9,11 +9,15 @@ list of facets or benchmarks of its own:
   below), with its label, unit, subject, value type, the condition operators
   that type admits, whether it can be an objective, and how much of the
   snapshot's lineup knows it (``known`` of ``of``), with the values or the
-  range it takes there. A facet no lineup candidate knows is listed with
-  ``known: 0``; a client should not offer it. A facet whose lineup values
+  range it takes there. ``of`` leaves out the models the fact does not apply
+  to (MODEL-649), so it is 0 when the fact applies to no model in the lineup.
+  A facet no lineup candidate knows is listed with ``known: 0``; a client should not offer it. A facet whose lineup values
   ModelSpec measured adds ``measurement``: who measured, the method and its
   URL, the workloads, how many values, the smallest sample and the window
-  (MODEL-212). An unmeasured facet has no ``measurement`` key.
+  (MODEL-212). An unmeasured facet has no ``measurement`` key. A fact the
+  registry's table says cannot exist for some model classes adds
+  ``not_applicable_to``: each such class, by ID, with its label and the rule's
+  sentence (MODEL-639). Any other facet has no ``not_applicable_to`` key.
 * ``benchmarks``: every benchmark with verified evidence in the snapshot, with
   its name, unit, domains and directness, how many lineup models have a
   verified row (``models``), how many have one not reported by their own lab
@@ -64,6 +68,7 @@ from decision.contract import (
 )
 from decision.coverage import class_counts, estimate_models as _estimate_models, lineup as _lineup
 from decision.engine import decide
+from decision.fact_state import does_not_apply, has_value
 from decision.filter import _INDEPENDENT as INDEPENDENT_MEASURERS
 from decision.refinements import evidence_state as refinement_evidence_state
 from decision.templates import load_catalogue
@@ -179,9 +184,11 @@ def _facet_row(facet: Any, snapshot: Any, subjects: Iterable[str], unit_definiti
     subjects = list(subjects)
     values: list[Any] = []
     measured: list[Mapping[str, Any]] = []
+    applies = 0
     for cid in subjects:
         fact = snapshot.fact(cid, facet.id)
-        if fact.state == "known" and fact.value is not None:
+        applies += not does_not_apply(fact.state)
+        if has_value(fact.state) and fact.value is not None:
             values.append(fact.value)
             if fact.measurement is not None:
                 measured.append(fact.measurement)
@@ -211,7 +218,7 @@ def _facet_row(facet: Any, snapshot: Any, subjects: Iterable[str], unit_definiti
         "risk": facet.risk,
         "computed_by": facet.computed_by,
         "known": len(values),
-        "of": len(subjects),
+        "of": applies,
     }
     if kind == "number":
         numbers = [n for n in map(_number, values) if n is not None]
@@ -235,6 +242,19 @@ def _facet_row(facet: Any, snapshot: Any, subjects: Iterable[str], unit_definiti
                 else {})}
             for v in sorted(counts, key=lambda v: (str(type(v)), str(v)))]
     return row
+
+
+def _not_applicable_to(registry: Any) -> dict[str, list[dict[str, str]]]:
+    """Facet id to the classes the fact does not apply to, by class id, each with its label
+    and the rule's sentence (MODEL-639). A fact the table names for no class is absent."""
+    klass = registry.facet("model.class")
+    rows: dict[str, list[dict[str, str]]] = {}
+    for class_id in sorted(registry.allowed_values(klass) or ()):
+        for facet_id, reason in registry.not_applicable_facts(class_id).items():
+            rows.setdefault(facet_id, []).append({
+                "class": class_id, "label": klass.value_label(class_id) or class_id,
+                "reason": reason})
+    return rows
 
 
 def _measurement_summary(blocks: list[Mapping[str, Any]]) -> dict[str, Any]:
@@ -523,6 +543,7 @@ def build_vocabulary(snapshot: Any, *, pages: Mapping[str, Mapping[str, Any]] | 
     lineup = _lineup(view)
     by_kind = {kind: [cid for cid in lineup if view.kind(cid) == kind]
                for kind in ("model", "offering")}
+    not_applicable = _not_applicable_to(registry)
     facets = []
     for facet in registry.facets():
         # offering.plan.price_monthly exists only for a spec with access (MODEL-200).
@@ -538,6 +559,8 @@ def build_vocabulary(snapshot: Any, *, pages: Mapping[str, Mapping[str, Any]] | 
         allowed = registry.allowed_values(facet)
         if allowed is not None or facet.value_type.kind == "boolean":
             row["allowed_values"] = [True, False] if facet.value_type.kind == "boolean" else sorted(allowed)
+        if facet.id in not_applicable:
+            row["not_applicable_to"] = not_applicable[facet.id]
         facets.append(row)
     benchmarks = _benchmark_rows(view, lineup, pages or {})
     covered = {row["id"]: row for row in benchmarks}

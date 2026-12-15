@@ -350,5 +350,6 @@ sources:
         "source_unchanged": 0,
         "source_changed": 0,
         "render_required": 0,
+        "redirect_unclassified": 0,
         "missing_source_metadata": 1,
     }

@@ -295,15 +295,17 @@ def test_annotation_only_import_inside_a_function_is_not_a_bundle_dependency(
     ]
 
 
-def test_builder_exclusion_does_not_hide_a_runtime_import(tmp_path: Path) -> None:
+def test_bundle_check_has_no_non_worker_scopes_exclusions(tmp_path: Path) -> None:
+    """MODEL-684: bundle_check enforces full reachability without NON_WORKER_SCOPES."""
     checker = _load_checker()
-    (tmp_path / "entry.py").write_text("import decision.snapshot\n", encoding="utf-8")
+    assert not hasattr(checker, "NON_WORKER_SCOPES")
+    (tmp_path / "entry.py").write_text("import decision.snapshot_loader\n", encoding="utf-8")
     package = tmp_path / "decision"
     package.mkdir()
     (package / "__init__.py").touch()
-    (package / "snapshot.py").write_text(
+    (package / "snapshot_loader.py").write_text(
         "def collect_repo():\n"
-        "    import pipeline.load\n"
+        "    import decision.repo_load\n"
         "class _Compiler:\n"
         "    def compile(self):\n"
         "        import decision.labs\n"
@@ -315,30 +317,9 @@ def test_builder_exclusion_does_not_hide_a_runtime_import(tmp_path: Path) -> Non
     missing, _visited = checker.missing_imports(tmp_path)
 
     assert [(item.module, item.imported_by) for item in missing] == [
-        ("missing_runtime_package", "decision.snapshot")
-    ]
-
-
-def test_builder_name_in_a_nested_function_does_not_inherit_the_exclusion(
-    tmp_path: Path,
-) -> None:
-    checker = _load_checker()
-    (tmp_path / "entry.py").write_text("import decision.snapshot\n", encoding="utf-8")
-    package = tmp_path / "decision"
-    package.mkdir()
-    (package / "__init__.py").touch()
-    (package / "snapshot.py").write_text(
-        "def runtime():\n"
-        "    def collect_repo():\n"
-        "        import missing_runtime_package\n"
-        "    return collect_repo()\n",
-        encoding="utf-8",
-    )
-
-    missing, _visited = checker.missing_imports(tmp_path)
-
-    assert [(item.module, item.imported_by) for item in missing] == [
-        ("missing_runtime_package", "decision.snapshot")
+        ("decision.labs", "decision.snapshot_loader"),
+        ("decision.repo_load", "decision.snapshot_loader"),
+        ("missing_runtime_package", "decision.snapshot_loader"),
     ]
 
 
@@ -350,11 +331,11 @@ def test_ed25519_imports_stay_excluded_only_inside_load_snapshot_bytes(
         "cryptography.exceptions",
         "cryptography.hazmat.primitives.asymmetric.ed25519",
     }
-    (tmp_path / "entry.py").write_text("import decision.snapshot\n", encoding="utf-8")
+    (tmp_path / "entry.py").write_text("import decision.snapshot_loader\n", encoding="utf-8")
     package = tmp_path / "decision"
     package.mkdir()
     (package / "__init__.py").touch()
-    (package / "snapshot.py").write_text(
+    (package / "snapshot_loader.py").write_text(
         "def load_snapshot_bytes():\n"
         "    import missing_runtime_package\n"
         "    from missing_from_package import answer\n"
@@ -369,10 +350,10 @@ def test_ed25519_imports_stay_excluded_only_inside_load_snapshot_bytes(
     missing, _visited = checker.missing_imports(tmp_path)
 
     assert sorted((item.module, item.imported_by) for item in missing) == [
-        ("cryptography.exceptions", "decision.snapshot"),
-        ("cryptography.hazmat.primitives", "decision.snapshot"),
-        ("missing_from_package", "decision.snapshot"),
-        ("missing_runtime_package", "decision.snapshot"),
+        ("cryptography.exceptions", "decision.snapshot_loader"),
+        ("cryptography.hazmat.primitives", "decision.snapshot_loader"),
+        ("missing_from_package", "decision.snapshot_loader"),
+        ("missing_runtime_package", "decision.snapshot_loader"),
     ]
 
 
@@ -528,6 +509,64 @@ def test_worker_snapshot_callers_stay_on_the_hmac_path() -> None:
             service.load_snapshot(b"unused", key=empty)
 
 
+#: What reaches the sandbox decision data in entry.py: the gate's `sandbox`
+#: callables, which it calls for a sandbox key alone, and the vocabulary
+#: route's sandbox answer.
+_SANDBOX_DATA_CALLERS = frozenset({"sandbox", "_sandbox_vocabulary"})
+
+
+def test_the_sandbox_snapshot_site_loads_only_synthetic_data() -> None:
+    """MODEL-675. The one load off the HMAC path reads the generated sandbox
+    module, with no key and no public keys, so nothing it loads can verify as
+    signed; and only a `test_` key's path reaches it."""
+    tree = ast.parse((WORKER_ROOT / "src" / "access_sandbox.py").read_text(encoding="utf-8"))
+    loader = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_load_decision_data"
+    )
+    calls = [
+        node for node in ast.walk(loader)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "load_snapshot_bytes"
+    ]
+    assert len(calls) == 1
+    key = _keyword(calls[0], "key")
+    public_keys = _keyword(calls[0], "public_keys")
+    assert key is not None and isinstance(key.value, ast.Constant) and key.value.value is None
+    assert public_keys is not None and isinstance(public_keys.value, ast.Dict)
+    assert public_keys.value.keys == []
+    (raw,) = calls[0].args
+    assert ast.unparse(raw) == "base64.b64decode(sandbox_data.SNAPSHOT)"
+    imported = {alias.name for node in ast.walk(loader) if isinstance(node, ast.Import)
+                for alias in node.names}
+    assert imported == {"sandbox_data"}
+
+    reached: list[str] = []
+    branches: list[str] = []
+
+    def walk(node: ast.AST, scope: str, guard: str | None) -> None:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            target = ast.unparse(node.func)
+            if target.startswith("access_sandbox.") and node.func.attr in {
+                    "decision_snapshot", "vocabulary", "_load_decision_data"}:
+                reached.append(scope)
+            if target in {"self._sandbox_vocabulary", "worker._sandbox_vocabulary"}:
+                branches.append(guard or "")
+        for child in ast.iter_child_nodes(node):
+            child_scope = (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                           else scope)
+            child_guard = (ast.unparse(node.test)
+                           if isinstance(node, ast.If) and child in node.body else guard)
+            walk(child, child_scope, child_guard)
+
+    src_root = WORKER_ROOT / "src"
+    for path in sorted({src_root / "entry.py", *src_root.glob("entry_*.py"), *src_root.glob("routes_*.py")}):
+        walk(ast.parse(path.read_text(encoding="utf-8")), "<module>", None)
+    assert reached and set(reached) <= _SANDBOX_DATA_CALLERS
+    assert branches == ["sandboxed"]
+
+
 _SNAPSHOT_LOADERS = frozenset({
     "load_snapshot_bytes",
     "load_snapshot",
@@ -546,13 +585,17 @@ def _snapshot_loader_bindings(tree: ast.AST) -> tuple[dict[str, str], set[str]]:
                     bound[local] = alias.name
                 elif alias.name == "load_built_snapshot":
                     bound[local] = alias.name
-                elif alias.name == "load_snapshot" and node.module == "decision.snapshot":
+                elif alias.name == "load_snapshot" and node.module in {
+                    "decision.snapshot", "decision.snapshot_loader",
+                }:
                     bound[local] = alias.name
-                elif node.module == "decision" and alias.name == "snapshot":
+                elif node.module == "decision" and alias.name in {
+                    "snapshot", "snapshot_loader",
+                }:
                     modules.add(local)
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "decision.snapshot" and alias.asname:
+                if alias.name in {"decision.snapshot", "decision.snapshot_loader"} and alias.asname:
                     modules.add(alias.asname)
     return bound, modules
 
@@ -607,7 +650,7 @@ def _snapshot_call_kind(
     value = func.value
     if (
         isinstance(value, ast.Attribute)
-        and value.attr == "snapshot"
+        and value.attr in {"snapshot", "snapshot_loader"}
         and isinstance(value.value, ast.Name)
         and value.value.id == "decision"
     ):
@@ -658,17 +701,19 @@ def _worker_snapshot_call_sites() -> list[tuple[str, str, str]]:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         sites.extend(_snapshot_sites_in_tree(tree, path.relative_to(root).as_posix()))
-    repo_snapshot = REPO_ROOT / "decision" / "snapshot.py"
-    tree = ast.parse(repo_snapshot.read_text(encoding="utf-8"), filename=str(repo_snapshot))
-    sites.extend(_snapshot_sites_in_tree(tree, "decision/snapshot.py"))
+    repo_loader = REPO_ROOT / "decision" / "snapshot_loader.py"
+    tree = ast.parse(repo_loader.read_text(encoding="utf-8"), filename=str(repo_loader))
+    sites.extend(_snapshot_sites_in_tree(tree, "decision/snapshot_loader.py"))
     return sites
 
 
 def test_every_worker_snapshot_call_is_a_site_the_hmac_test_checks() -> None:
     assert sorted(_worker_snapshot_call_sites()) == [
+        # MODEL-675: the synthetic sandbox snapshot, unsigned and for test_ keys
+        # only; held by test_the_sandbox_snapshot_site_loads_only_synthetic_data.
+        ("access_sandbox.py", "_load_decision_data", "load_snapshot_bytes"),
         ("decide_service.py", "load_snapshot", "load_snapshot_bytes"),
-        ("decision/snapshot.py", "load_built_snapshot", "load_snapshot_bytes"),
-        ("decision/snapshot.py", "load_snapshot", "load_snapshot_bytes"),
+        ("decision/snapshot_loader.py", "load_snapshot", "load_snapshot_bytes"),
         ("entry.py", "<module>", "load_snapshot_bytes"),
     ]
 
@@ -736,3 +781,43 @@ def test_decision_startup_does_not_load_the_full_card_schema() -> None:
         cwd=REPO_ROOT, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_entry_preserves_compatibility_namespace_and_default_methods() -> None:
+    """MODEL-685: decomposing entry.py preserves all compatibility re-exports and Default methods."""
+    entry_tree = ast.parse((WORKER_ROOT / "src" / "entry.py").read_text(encoding="utf-8"))
+    top_level: set[str] = set()
+    default_methods: set[str] = set()
+    for node in entry_tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            top_level.add(node.name)
+            if node.name == "Default":
+                for sub in node.body:
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        default_methods.add(sub.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    top_level.add(target.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            top_level.add(node.target.id)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                top_level.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                top_level.add(alias.asname or alias.name)
+
+    expected_stdlib = {"BytesIO", "StringIO", "UTC", "datetime", "parse_qs", "replace"}
+    assert expected_stdlib <= top_level, sorted(expected_stdlib - top_level)
+
+    expected_methods = {
+        "fetch", "_fetch", "_meter_catalog_read", "_serve_catalog_as_free",
+        "_credit_params", "_limits_for", "_signals", "_human_status",
+        "_feedback", "_x402_wrap", "_credits", "_billing", "_rank",
+        "_hardware_fit", "_sandbox_vocabulary", "_decide", "_decision_link",
+        "_compare", "_method_not_allowed", "_policy_check", "_policy_answer",
+        "_health", "_determinations_health",
+    }
+    assert expected_methods <= default_methods, sorted(expected_methods - default_methods)
+    assert len(default_methods) == 23

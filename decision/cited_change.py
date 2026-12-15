@@ -77,6 +77,7 @@ from urllib.parse import urljoin
 
 import yaml
 from pydantic import JsonValue
+from decision.fact_state import has_value, is_state
 from schema.yaml_loader import load_yaml_unique
 
 from decision.cited_reader import (
@@ -118,6 +119,7 @@ USER_AGENT = "ModelSpec-Cite-Read/1.0 (+https://modelspec.dev)"
 REFUSALS = (
     "registry_lookup_failed",
     "unknown_facet",
+    "not_applicable",
     "host_not_cite_only",
     "host_unreadable",
     "source_kind_not_permitted",
@@ -157,6 +159,18 @@ REFUSALS = (
     "correction_not_admitted",
     "confirmation_not_admitted",
     "reconfirmation_not_admitted",
+    # The gate entry for a proof (``decision.proof_gate``, MODEL-646), and the @1 gate's
+    # refusal of a fact whose epoch reads under template @2.
+    "proof_required",
+    "template_not_open",
+    "conflict",
+    "found_by_one",
+    "not_found",
+    "silent",
+    "page_reads_exhausted",
+    "pages_exhausted",
+    "proof_not_admitted",
+    "proof_record_refused",
 )
 #: The most attempts, complete or not, at one subject, facet and epoch (MODEL-558 review): a
 #: re-run cannot reset the retry budget to read again until two readers happen to agree.
@@ -225,6 +239,11 @@ class Lookup:
     #: (the card's ``model_id``, the offering row's own provider, model, region and tier), the
     #: one the build keys it by (its stored ``id`` wins there) and the one the gate was asked for.
     fact_ids: tuple[str, ...] = ()
+    #: A card's class signals (MODEL-638): its ``model_type`` and its ``model.class`` row, in the
+    #: shape the build reads it (``decision.snapshot.collect_repo``). ``None`` for an offering,
+    #: and where the card holds no such field or row or no ``model_id``.
+    model_type: str | None = None
+    class_fact: Mapping[str, Any] | None = None
 
     @property
     def registered_ids(self) -> tuple[str, ...]:
@@ -341,8 +360,15 @@ def lookup(subject: str, facet: str, data_dir: str | Path | None = None) -> Look
             # The build keys a card fact by the card's ``model_id`` (and a stored id over it).
             ids = (f"{subject}#{facet}", f"{front.get('model_id') or subject}#{facet}",
                    facts[0].get("id"))
+            klass = [f for f in front["facts"] if f.get("facet") == "model.class"]
+            # A file with no ``model_id`` is not a card the build reads (``load_models``).
+            model_id = front.get("model_id")
+            klass = ({"subject": {"kind": "model", "id": model_id},
+                      "id": f"{model_id}#model.class", **klass[0]}
+                     if len(klass) == 1 and model_id else None)
+            model_type = front.get("model_type")
             found = Lookup(name, facts[0], sources, redirects, "model", path, None, (name,),
-                           _ids(ids))
+                           _ids(ids), model_type if isinstance(model_type, str) else None, klass)
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError,
             yaml.YAMLError) as error:
         raise LookupFailed(f"{type(error).__name__}") from None
@@ -648,14 +674,17 @@ def quarantine_rows(fact_ids: Sequence[str], fact: Mapping[str, Any],
     root = data_dir or os.environ.get(DATA_DIR_ENV, "").strip()
     if not root:
         raise LookupFailed("no data directory is named")
-    from decision.owner_ruling import read_json_lines
+    from decision.owner_ruling import read_json_log
 
     path = Path(root) / VERIFICATION_LOG
     try:
-        rows = read_json_lines(path)
+        rows = read_json_log(path)  # the legacy file, then its monthly segments (MODEL-599)
         # MODEL-491's rule when the gate's caller states the data is private.
-        return held_rows(_Compiler._verification_log(rows, retire=_PRIVATE.get()), fact_ids,
-                         fact, kind=kind, owns=owns)
+        from decision.stale_hold_release import attach, gate_inputs
+
+        ranked = attach(_Compiler._verification_log(rows, retire=_PRIVATE.get()),
+                        gate_inputs(root) if _PRIVATE.get() else None)
+        return held_rows(ranked, fact_ids, fact, kind=kind, owns=owns)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise LookupFailed(f"verification log: {type(error).__name__}") from None
 
@@ -680,6 +709,7 @@ def held_rows(latest: Mapping[tuple[str, str, str], Any], fact_ids: Sequence[str
 
     ids = set(fact_ids)
     retire = bool(getattr(latest, "retire", False))
+    ranked = latest
     latest = dict(latest)
     inline = fact.get("verification")
     if isinstance(inline, Mapping) and isinstance(inline.get("target"), Mapping) \
@@ -689,9 +719,21 @@ def held_rows(latest: Mapping[tuple[str, str, str], Any], fact_ids: Sequence[str
         entry = (str(inline["date"]), 0, dict(inline))
         if key not in latest or entry[:2] >= latest[key][:2]:
             latest[key] = entry
-    return sorted(((key, dict(row)) for key, (_, _, row) in latest.items()
+    held = sorted(((key, dict(row)) for key, (_, _, row) in latest.items()
                    if key[0] == kind and (key[1] in ids or (owns is not None and owns(key[1])))
                    and row.get("outcome") != "verified"), key=lambda item: item[0])
+    if kind == "fact" and getattr(ranked, "release_inputs", None) is not None:
+        # MODEL-603: a stale mismatch a new two-family agreement released, by the one test the
+        # gate and the build ask (``stale_hold_release.release_problem``), holds the fact no
+        # more. Only a caller that attached the attempt log and source rows can release one. A
+        # fact that claims a release is held by the verdict it names unless the test passes,
+        # whether or not that verdict still counts.
+        from decision.stale_hold_release import release_block, released, unbacked
+
+        held = [(key, row) for key, row in held if not released(fact, key, row, ranked)]
+        if release_block(fact) is not None:
+            held = sorted([*held, *unbacked(fact, ranked, held, ids)], key=lambda item: item[0])
+    return held
 
 
 def _check_silence(found: Lookup, facet: Any, source_id: str, page_bytes: bytes,
@@ -782,6 +824,10 @@ def _engine_reads(found: Lookup, subject: str, facet: Any, pages: Mapping[str, b
                 except Exception as error:  # noqa: BLE001  an unrun check is no abstention
                     return f"unrun ({type(error).__name__})"
                 if result.verification is None:
+                    continue
+                # MODEL-603: an absence verdict is no reading. A "verified" not_disclosed says
+                # only that no reader found the label; it does not read the fact.
+                if result.outcome == "verified" and claim.value is None:
                     continue
                 if result.outcome == "verified" or (result.outcome == "mismatch" and any(
                         d.field in {"value", "unit"} and d.found is not None
@@ -1146,7 +1192,7 @@ def _gate(*, subject: str, facet: str, source_id: str, **kw: Any) -> CitedChange
 
 
 def _log_refusal(reason: str, *, subject: str, facet: str, source_id: str, fetched: bool,
-                 now: datetime | None) -> None:
+                 now: datetime | None, epoch: str | None = None) -> None:
     """Append the refusal line for a fact the gate found: its value hash and epoch as filed."""
     from decision.hold_evidence import log_refusal, refusal_line
     from decision.model import fact_verification_value, value_hash
@@ -1159,8 +1205,119 @@ def _log_refusal(reason: str, *, subject: str, facet: str, source_id: str, fetch
         return
     log_refusal(refusal_line(subject=subject, facet=facet,
                              value_hash=value_hash(fact_verification_value(found.fact)),
-                             reason=reason, epoch=fact_epoch(found.fact), source_id=source_id,
-                             fetched=fetched, at=now or datetime.now(UTC)))
+                             reason=reason,
+                             epoch=epoch if epoch is not None else fact_epoch(found.fact),
+                             source_id=source_id, fetched=fetched, at=now or datetime.now(UTC)))
+
+
+def _class_served(found: Lookup, subject: str) -> bool:
+    """Whether the snapshot build serves the card's ``model.class`` row as authored, so it derives
+    ``not_applicable`` from it (``decision.snapshot._Compiler._derive_not_applicable``), by the
+    parts of the build's test (``_Compiler._add_facts``, ``_Compiler._admit``) that need only the
+    card and the data files, through the build's own functions: the row is not cited, names no
+    excluded source, names at least one source and each is registered, and its winning verdict
+    binds its value and is ``verified`` (``snapshot.bound_verdict``) under both data settings,
+    retirement off and on (``SnapshotInputs.retire_rsp``), whatever the caller states: a row one
+    build serves and the other does not is not served.
+
+    The rest needs the build's own state (its day, its standing held list, an owner's ruling, a
+    clearing or a cited row's hold), so a row any of it could decide reads as not served: one a
+    held listing names, one with a ``derivation``, a ``measurement`` or a dated price, and one
+    that is cited. The gate then refuses no more than the build derives (MODEL-638)."""
+    import os
+
+    from decision.citation import fact_citation
+    from decision.excluded import excluded_sources
+    from decision.held_list import HELD_FILE
+    from decision.held_list import read as read_held
+    from decision.model import fact_verification_value, unordered_facet
+    from decision.owner_ruling import read_json_log
+    from decision.registry import default
+    from decision.snapshot import _Compiler, bound_verdict
+    from decision.sources import configured_copy_store, load_sources
+
+    row = found.class_fact or {}
+    if any(row.get(key) is not None for key in
+           ("derivation", "measurement", "effective_from", "effective_until")):
+        return False
+    root = Path(os.environ.get(DATA_DIR_ENV, "").strip() or ".")
+    model_id = (row.get("subject") or {}).get("id")
+    try:
+        if any(entry.get("facet") == "model.class" and entry.get("subject") in {subject, model_id}
+               for entry in read_held(root / HELD_FILE)):
+            return False
+        sources = {sid: str(source.url) for sid, source in
+                   load_sources(root / "registry" / "sources.yaml").items()}
+        if fact_citation(row, sources, configured_copy_store()) is not None:
+            return False
+        refs = row.get("sources") or ()
+        source_ids = _Compiler._source_ids(refs)
+        urls = [sources[s] for s in source_ids if s in sources]
+        extra = [url for ref in refs for url in ref.get("resolved_urls") or ()]
+        if not source_ids or len(urls) != len(source_ids) \
+                or any(excluded_sources().url(url) for url in [*urls, *extra]):
+            return False
+        logged = read_json_log(root / VERIFICATION_LOG)
+        unordered = unordered_facet(default().facet("model.class"))
+        verdicts = [bound_verdict(_Compiler._verification_log(logged, retire=retire), "fact",
+                                  row.get("id"), row.get("verification"),
+                                  fact_verification_value(row), unordered=unordered,
+                                  facet="model.class")
+                    for retire in (False, True)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return all(not unsure and record is not None and record.get("outcome") == "verified"
+               for record, unsure in verdicts)
+
+
+def _engine_veto(found: Lookup, subject: str, facet_def: Any, source_id: str, page_bytes: bytes,
+                 request: Request | None) -> CitedChange | None:
+    """Before any reader is asked: if an engine reader reads the fact from any retaining page
+    the fact cites, the verified path applies (``engine_reader_reads``). ``page_bytes`` are the
+    page of ``source_id``; every other retaining page the fact cites is fetched here."""
+    pages = {source_id: page_bytes}
+    for entry in found.fact.get("sources") or []:
+        other = entry.get("source_id")
+        other_row = found.sources.get(other) or {}
+        if other in pages or cite_only_status(other_row.get("url")) is not False:
+            continue  # a cite-only page is not read by the engine and is not fetched here
+        got = _fetch(other_row["url"], request or _http_once, retaining=True)
+        if isinstance(got, CitedChange):
+            return _refuse("engine_reader_reads",
+                           f"{other} could not be read for the engine check ({got.reason})")
+        pages[other] = got[0]
+    method = _engine_reads(found, subject, facet_def, pages)
+    if method is not None:
+        return _refuse("engine_reader_reads",
+                       f"{method} reads this fact; the verified path applies")
+    return None
+
+
+def _preamble(*, subject: str, facet: str) -> tuple[Any, Lookup] | CitedChange:
+    """``(facet, lookup)`` for a fact gate, or its refusal: the facet is registered and of the
+    subject's kind, the registry lookup reads, and the fact applies to the model's class."""
+    facet_def = _facet(facet)
+    if facet_def is None:
+        return _refuse("unknown_facet", facet)
+    kind = subject_kind(subject)
+    if kind is not None and (kind == "offering") != (facet_def.subject == "offering"):
+        return _refuse("registry_lookup_failed", f"{facet} is not a facet of a {kind}")
+    try:
+        found = lookup(subject, facet)
+    except LookupFailed as error:
+        return _refuse("registry_lookup_failed", str(error))
+    if found.kind == "model" and found.class_fact is not None:
+        # Before any page is fetched or reader asked: a fact the model's class cannot have is
+        # never researched. In doubt (the class signals missing or at odds, or a class row the
+        # build may not serve) the fact applies.
+        from decision.not_applicable import rule_class
+        from decision.registry import default
+
+        klass = rule_class(found.class_fact.get("state"), found.class_fact.get("value"),
+                           found.model_type)
+        if facet in default().not_applicable_facts(klass) and _class_served(found, subject):
+            return _refuse("not_applicable", facet)
+    return facet_def, found
 
 
 def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader],
@@ -1180,16 +1337,10 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
     value and state equal to the filed ones on a fact with no cited-change block, and nothing
     else (``decision.reconfirmation``, MODEL-572)."""
     now = now or datetime.now(UTC)
-    facet_def = _facet(facet)
-    if facet_def is None:
-        return _refuse("unknown_facet", facet)
-    kind = subject_kind(subject)
-    if kind is not None and (kind == "offering") != (facet_def.subject == "offering"):
-        return _refuse("registry_lookup_failed", f"{facet} is not a facet of a {kind}")
-    try:
-        found = lookup(subject, facet)
-    except LookupFailed as error:
-        return _refuse("registry_lookup_failed", str(error))
+    got = _preamble(subject=subject, facet=facet)
+    if isinstance(got, CitedChange):
+        return got
+    facet_def, found = got
     # Up front, before any read or attempt: an unresolved verdict on this fact is not lifted here,
     # unless the caller asks for a clearing and the verdict may be cleared (MODEL-552).
     try:
@@ -1223,7 +1374,7 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
             return kept
         held = kept
     replaced_hold = False
-    if held and retaining and found.fact.get("state") == "known":
+    if held and retaining and has_value(found.fact.get("state")):
         from decision.owner_ruling import has_ruling as ruled
         from decision.retained_correction import is_correction, mismatch_on, owner_only
 
@@ -1276,7 +1427,7 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
 
         # MODEL-491 E4: a rule-16 confirmation of the filed value may be cleared from the epoch it
         # moved the record into; only the gate's retaining path asks, and only for that value.
-        confirmed = found.fact.get("value") if retaining and found.fact.get("state") == "known" \
+        confirmed = found.fact.get("value") if retaining and has_value(found.fact.get("state")) \
             and is_confirmation(found.fact) else None
         urls = {str(k): str(v.get("url")) for k, v in found.sources.items()
                 if isinstance(v, Mapping) and v.get("url")}
@@ -1303,6 +1454,17 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
         return _refuse("epoch_not_current",
                        "the named epoch is not the filed fact's; the gate reads only in that one")
     epoch = current
+    if clearing is None:
+        # MODEL-646: an epoch that reads under template @2, or holds a line of it, is read only by
+        # the gate entry for a proof (``decision.proof_gate``), so no @1 line enters it. A
+        # clearing epoch is read under @1 and the proof gate never reads there.
+        from decision.cited_reader import CONFIRM_TEMPLATE, TEMPLATE_V2, template_for
+
+        in_epoch = attempts(subject, facet, epoch)
+        if template_for(facet, epoch, in_epoch, at=now) == TEMPLATE_V2 or any(
+                line.get("template") in (TEMPLATE_V2, CONFIRM_TEMPLATE) for line in in_epoch):
+            return _refuse("proof_required",
+                           "the fact's epoch reads under template @2; the proof gate reads it")
 
     def recorded() -> list[dict]:
         """Every attempt counted for disagreement: this epoch's, and the fact's when clearing."""
@@ -1310,13 +1472,20 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
             attempts(subject, facet, base) if clearing is not None else [])
 
     from decision.owner_ruling import blocks_rule_15
+    from decision.quarantine_clearing import reader_pair, split_set_aside
 
     logged = attempts(subject, facet, epoch)
     history = [a for a in recorded() if a.get("complete")]
-    # The one split test the owner-ruling filer uses too (MODEL-491).
-    if any(blocks_rule_15(a) for a in history):
+    # The one split test the owner-ruling filer uses too (MODEL-491). Every split counted here
+    # is set aside only when this read's readers are not the pair that logged it: a reader's
+    # version (or identity) changed since (MODEL-603). A split by these very readers, at any
+    # time in the epoch, still blocks, so alternating between pairs re-reads nothing.
+    # A ruled fact's split is the owner's: it is never set aside (MODEL-551, MODEL-562).
+    pair = None if has_ruling(found.fact) else reader_pair(list(readers))
+    if any(blocks_rule_15(a) and not split_set_aside(a, pair) for a in history):
         return _refuse("prior_attempt_disagreed",
                        "an earlier complete attempt at this fact did not agree")
+    history = [a for a in history if not (blocks_rule_15(a) and split_set_aside(a, pair))]
     # An answer inside an incomplete attempt counts: two that differ, or one that differs from
     # an agreed value, is a disagreement (MODEL-558 review).
     seen = {_canonical(v, facet_def) for v in _incomplete_values(recorded())} | {
@@ -1342,23 +1511,9 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
         if refusal is not None:
             return refusal
     if retaining:
-        # Before any reader is asked: if an engine reader reads the fact from any retaining page
-        # the fact cites, the verified path applies.
-        pages = {source_id: page_bytes}
-        for entry in found.fact.get("sources") or []:
-            other = entry.get("source_id")
-            other_row = found.sources.get(other) or {}
-            if other in pages or cite_only_status(other_row.get("url")) is not False:
-                continue  # a cite-only page is not read by the engine and is not fetched here
-            got = _fetch(other_row["url"], request or _http_once, retaining=True)
-            if isinstance(got, CitedChange):
-                return _refuse("engine_reader_reads",
-                               f"{other} could not be read for the engine check ({got.reason})")
-            pages[other] = got[0]
-        method = _engine_reads(found, subject, facet_def, pages)
-        if method is not None:
-            return _refuse("engine_reader_reads",
-                           f"{method} reads this fact; the verified path applies")
+        refusal = _engine_veto(found, subject, facet_def, source_id, page_bytes, request)
+        if refusal is not None:
+            return refusal
     # The bytes are the gate's own fetch, with its own transport (MODEL-573): never a caller's.
     own_fetch = request is None and (gate_fetched or own_page)
     answers: list[ReaderAnswer] = []
@@ -1374,7 +1529,10 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
                                 own_fetch=own_fetch, filed=found.fact,
                                 kind=_read_kind(found.fact, facet_def, correct=correct,
                                                 clearing=clearing is not None,
-                                                retaining=retaining),
+                                                retaining=retaining, released=released,
+                                                silence=retaining and _check_silence(
+                                                    found, facet_def, source_id, page_bytes,
+                                                    history) is None),
                                 filed_kinds=None if retaining else ("split", "silent"))
             break
         except ReaderError:
@@ -1427,7 +1585,7 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
         refusal = _check_silence(found, facet_def, source_id, page_bytes, history)
         if refusal is not None:
             return refusal
-        same = found.fact.get("state") == "not_disclosed" and filed is None
+        same = is_state(found.fact.get("state"), "not_disclosed") and filed is None
         if reconfirm and not same:
             return _refuse("value_differs", "the readers agree the page is silent and the fact "
                            "is filed with a value; a reconfirmation changes nothing")
@@ -1453,7 +1611,7 @@ def _gate_read(*, subject: str, facet: str, source_id: str, readers: Sequence[Re
     problem = _value_fits(value, facet_def)
     if problem is not None:
         return _refuse("value_invalid", problem)
-    same = found.fact.get("state") == "known" \
+    same = has_value(found.fact.get("state")) \
         and _canonical(value, facet_def) == _canonical(filed, facet_def)
     if reconfirm:
         if not same:
@@ -1517,15 +1675,24 @@ def _reconfirmed(found: Lookup, record: dict[str, JsonValue], *, subject: str, e
 
 
 def _read_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool, clearing: bool,
-               retaining: bool) -> Callable[[Mapping[str, Any]], str | None]:
+               retaining: bool, silence: bool = False,
+               released: bool = False) -> Callable[[Mapping[str, Any]], str | None]:
     """What a fact read shows, written into its attempt line by ``read_page`` (``kind``) under
     the line's hash, so nothing later infers it from the line's other fields (MODEL-491):
     ``refused`` when a reader gave no usable answer (an incomplete attempt), ``split`` when the
     two readers disagreed, ``silent`` when both agreed the page states nothing; on a retaining
     page an agreed value is ``_retained_kind``'s. None of these three moves or serves anything
     (``quarantine_clearing.line_kind`` knows only ``LINE_KINDS``); a held listing will rest on
-    them."""
-    retained = _retained_kind(fact, facet_def, correct=correct, clearing=clearing)
+    them. ``silence`` says the page can show an absence (``_check_silence`` passed on these
+    bytes before the read, MODEL-607): an agreed absence is tagged a confirmation or a
+    correction only then, so a read the gate refuses never carries a tag that files."""
+    tagged = _retained_kind(fact, facet_def, correct=correct, clearing=clearing)
+
+    def retained(entry: Mapping[str, Any]) -> str | None:
+        # A fact a clearing released is never corrected (``_corrected``), and the build cannot
+        # see the release: its read never carries a correction tag (MODEL-607 review).
+        found = tagged(entry)
+        return None if released and found == "correction" else found
 
     def kind(entry: Mapping[str, Any]) -> str | None:
         if entry.get("complete") is not True:
@@ -1533,10 +1700,39 @@ def _read_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool, cleari
         if entry.get("agreed") is False:
             return "split"
         if entry.get("agreed") is True and entry.get("agreed_value") is None:
+            # MODEL-603: on a retaining page, an agreed absence of a fact filed not_disclosed is
+            # a confirmation of it; MODEL-607: one asked to correct a filed value is a
+            # correction (``_retained_outcome`` decides whether either files).
+            if retaining and silence and retained(entry) in ("confirmation", "correction"):
+                return retained(entry)
             return "silent"
         return retained(entry) if retaining else None
 
     return kind
+
+
+def _absence_confirms(fact: Mapping[str, Any]) -> bool:
+    """Whether two readers' agreed absence on a retaining page may confirm ``fact`` (MODEL-603):
+    it is filed ``not_disclosed`` with no value, and no correction filed it. The confirmation is
+    still tested as any other (``retained_correction.confirmation_problem``)."""
+    from decision.retained_correction import is_correction
+
+    return isinstance(fact, Mapping) and is_state(fact.get("state"), "not_disclosed") \
+        and fact.get("value") is None and not is_correction(fact)
+
+
+def _absence_corrects(fact: Mapping[str, Any], *, correct: bool) -> bool:
+    """Whether two readers' agreed absence on a retaining page may correct ``fact`` to
+    ``not_disclosed`` (MODEL-607, orchestrator 2026-12-04, J11): asked for (``correct``) on a
+    fact filed ``known`` with a value, or a re-read of a fact an absence correction filed. The
+    correction is still tested as any other (``retained_correction.correction_problem``)."""
+    from decision.retained_correction import is_correction
+
+    if not isinstance(fact, Mapping):
+        return False
+    if is_correction(fact) and is_state(fact.get("state"), "not_disclosed") and fact.get("value") is None:
+        return True
+    return correct and has_value(fact.get("state")) and fact.get("value") is not None
 
 
 def _retained_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool,
@@ -1551,9 +1747,18 @@ def _retained_kind(fact: Mapping[str, Any], facet_def: Any, *, correct: bool,
     corrected = is_correction(fact)
 
     def kind(entry: Mapping[str, Any]) -> str | None:
-        if entry.get("agreed") is not True or entry.get("agreed_value") is None:
+        if entry.get("agreed") is not True:
             return None
-        same = fact.get("state") == "known" and _canonical(entry.get("agreed_value"), facet_def) \
+        if entry.get("agreed_value") is None:
+            # MODEL-603: an agreed absence confirms only a fact filed not_disclosed, never in a
+            # clearing. MODEL-607: asked to correct (or on a fact an absence correction filed),
+            # it corrects a filed value to not_disclosed (``_absence_corrects``).
+            if clearing:
+                return None
+            if _absence_confirms(fact):
+                return "confirmation"
+            return "correction" if _absence_corrects(fact, correct=correct) else None
+        same = has_value(fact.get("state")) and _canonical(entry.get("agreed_value"), facet_def) \
             == _canonical(fact.get("value"), facet_def)
         if same and not corrected:
             return "confirmation"
@@ -1576,9 +1781,37 @@ def _retained_outcome(subject: str, facet_def: Any, value: JsonValue, filed: Jso
     ``correct``, or for a fact a correction filed, an agreed other value corrects it within
     ``decision.retained_correction``'s limits (MODEL-573); anything else is ``value_differs``."""
     from decision.retained_correction import is_correction
+    if value is None and not clearing and not replaced_hold \
+            and _absence_corrects(found.fact, correct=correct):
+        # MODEL-607: an agreed absence corrects a filed value to not_disclosed, under
+        # ``_check_silence``'s conditions (no earlier agreement on a value, the whole page read,
+        # no other permitted page cited) and the correction rule's limits and test.
+        refusal = _check_silence(found, facet_def, source_id, page_bytes, history)
+        if refusal is not None:
+            return refusal
+        return _corrected(subject, facet_def, None, filed, found, row, source_id, now,
+                          page_bytes, answers, resolved, epoch=epoch, released=released,
+                          own_fetch=own_fetch)
     if value is None:
-        return _refuse("no_value", "the readers agree the page states nothing; a retaining page "
-                       "confirms a value and files no absence")
+        # MODEL-603: an agreed absence files nothing, except that it confirms a fact filed
+        # not_disclosed, under ``_check_silence``'s conditions and the build's own test.
+        if not _absence_confirms(found.fact) or clearing or replaced_hold:
+            return _refuse("no_value", "the readers agree the page states nothing; a retaining "
+                           "page confirms a value or a filed not_disclosed, and files no other "
+                           "absence")
+        refusal = _check_silence(found, facet_def, source_id, page_bytes, history)
+        if refusal is not None:
+            return refusal
+        record = _record(subject, facet_def.id, None, row, source_id, now, sha256(page_bytes),
+                         text_sha256(page_bytes), answers, filed, found.registered_ids, resolved,
+                         retaining=True)
+        record["state"] = "not_disclosed"
+        for entry in record["derivation"]["cited_change"]["readers"]:
+            entry["finding"] = "not_stated"
+        problem = _confirmation_problem(subject, found, record, now)
+        if problem is not None:
+            return _refuse("confirmation_not_admitted", problem)
+        return CitedChange("cited_change", None, "", record)
     if any(a.get("agreed") and _canonical(a.get("agreed_value"), facet_def)
            != _canonical(value, facet_def) for a in history):
         return _refuse("prior_attempt_disagreed",
@@ -1586,7 +1819,7 @@ def _retained_outcome(subject: str, facet_def: Any, value: JsonValue, filed: Jso
     problem = _value_fits(value, facet_def)
     if problem is not None:
         return _refuse("value_invalid", problem)
-    same = found.fact.get("state") == "known" \
+    same = has_value(found.fact.get("state")) \
         and _canonical(value, facet_def) == _canonical(filed, facet_def)
     corrected = is_correction(found.fact)
     if same and replaced_hold:
@@ -1641,6 +1874,11 @@ def _corrected(subject: str, facet_def: Any, value: JsonValue, filed: JsonValue,
                      retaining=True)
     block = record["derivation"]["cited_change"]
     block["rule"], block["decided_by"] = CORRECTION_RULE, CORRECTION_DECIDED_BY
+    if value is None:
+        # MODEL-607: an absence correction files not_disclosed; each reader stated "not stated".
+        record["state"] = "not_disclosed"
+        for entry in block["readers"]:
+            entry["finding"] = "not_stated"
     from decision.cited_reader import _attempts_path
 
     try:
@@ -1750,15 +1988,19 @@ def _ranked_verdicts() -> Mapping[tuple[str, str, str], Any]:
     """The verification log ranked by the build's own rule, as ``quarantine_rows`` reads it."""
     import os
 
-    from decision.owner_ruling import read_json_lines
+    from decision.owner_ruling import read_json_log
     from decision.snapshot import _Compiler
 
     root = os.environ.get(DATA_DIR_ENV, "").strip()
     if not root:
         raise LookupFailed("no data directory is named")
+    from decision.stale_hold_release import attach, gate_inputs
+
     try:
-        return _Compiler._verification_log(read_json_lines(Path(root) / VERIFICATION_LOG),
-                                           retire=_PRIVATE.get())  # the caller's statement
+        ranked = _Compiler._verification_log(read_json_log(Path(root) / VERIFICATION_LOG),
+                                             retire=_PRIVATE.get())  # the caller's statement
+        # MODEL-603: a release is checked only on the private data, whose caller states it.
+        return attach(ranked, gate_inputs(root) if _PRIVATE.get() else None)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise LookupFailed(f"verification log: {type(error).__name__}") from None
 
@@ -2407,7 +2649,7 @@ def _reading_held(found: ReadingLookup, data_dir: str | Path | None = None, *,
     when the log or the queue cannot be read."""
     import os
 
-    from decision.owner_ruling import read_json_lines
+    from decision.owner_ruling import read_json_log
     from decision.quarantine_clearing import (
         QUEUE_FILE,
         queue_history,
@@ -2418,7 +2660,7 @@ def _reading_held(found: ReadingLookup, data_dir: str | Path | None = None, *,
 
     root = Path(data_dir or os.environ.get(DATA_DIR_ENV, "").strip() or ".")
     try:
-        latest = _Compiler._verification_log(read_json_lines(root / VERIFICATION_LOG),
+        latest = _Compiler._verification_log(read_json_log(root / VERIFICATION_LOG),
                                              retire=_PRIVATE.get() if retire is None else retire)
         own = str(found.row.get("id") or "")
         earlier = {key[1] for key, _ in reading_candidates(latest, found.row,
@@ -2816,13 +3058,13 @@ def cited_change_block(fact: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return block if isinstance(block, Mapping) else None
 
 
-def fact_epoch(fact: Mapping[str, Any]) -> str:
+def fact_epoch(fact: Mapping[str, Any], *, at: object = None) -> str:
     """The attempt-log epoch a fact is in: after a cited change, the re-read epoch its recorded
     text hash names; otherwise its facet's first epoch (``cited_reader.epoch_root``, MODEL-491
-    E6): the one in force now, or for a ruled fact the one in force when it was ruled (its
-    ruling block's ``ruled_at``, which the build binds to the ruling line), so a ruling is read in
-    the epoch of the split it resolved and a later version never moves it. ``reread`` reads in
-    this epoch."""
+    E6): the one in force on ``at`` (now when ``None``), or for a ruled fact the one in force when
+    it was ruled (its ruling block's ``ruled_at``, which the build binds to the ruling line), so a
+    ruling is read in the epoch of the split it resolved and a later version never moves it.
+    ``reread`` reads in this epoch."""
     if not isinstance(fact, Mapping):
         return "initial"
     block = cited_change_block(fact)
@@ -2833,7 +3075,7 @@ def fact_epoch(fact: Mapping[str, Any]) -> str:
         facet = str(fact.get("facet"))
         if ruling is not None:
             return epoch_root(facet, ruling.get("ruled_at") or "")  # no day: the oldest
-        return epoch_root(facet)
+        return epoch_root(facet, at)
     text = block.get('text_sha256') or block.get('sha256')
     cleared = block.get("clearing_epoch")
     # A block a quarantine clearing made (MODEL-566) is re-read in an epoch named by its
@@ -2941,6 +3183,12 @@ class Reread:
     ``changed``: two readers agree on another value; ``record`` carries it. ``flagged``:
     the readers disagree, are not two, or a condition failed; the fact stays as filed and
     is listed for review. ``reason`` names the refusal.
+
+    A fact whose epoch reads under template @2 is read by ``proof_gate.prove``: ``confirmed``
+    and ``changed`` compare the proved value with the filed one, by ``proof.value_key`` for a
+    value filed with a proof block and by ``cited_reader.canonical`` for one filed under @1. A
+    ruled, cleared or released fact, which the proof gate does not admit, is ``flagged``
+    ``proof_not_admitted``, its ``detail`` saying it is held for the owner.
     """
 
     outcome: Literal["current", "confirmed", "changed", "flagged"]
@@ -2971,6 +3219,12 @@ def reread(fact: Mapping[str, Any], *, source_id: str, readers: Sequence[Reader]
     block = cited_change_block(found.fact)
     if block is None:
         return Reread("flagged", "not_a_cited_change", None, "the filed fact carries no block")
+    now = datetime.now(UTC)
+    proved = _reads_v2(found.fact, subject, facet, now)
+    if isinstance(proved, Reread):
+        return proved
+    if proved:
+        return _reread_proof(found, subject, facet, source_id, readers, request, now)
     from decision.retained_correction import RULE as CORRECTION_RULE
 
     # A correction's block (MODEL-573) is re-read on the retaining gate too, and re-filed as a
@@ -2985,7 +3239,7 @@ def reread(fact: Mapping[str, Any], *, source_id: str, readers: Sequence[Reader]
                     request=request, allow_unchanged=True, page=fetched, retaining=retaining,
                     own_page=request is None, correct=block.get("rule") == CORRECTION_RULE,
                     accept_not_disclosed=not retaining
-                    and found.fact.get("state") == "not_disclosed")
+                    and is_state(found.fact.get("state"), "not_disclosed"))
     if not outcome.changed:
         return Reread("flagged", outcome.reason, None, outcome.detail)
     facet_def = _facet(facet)
@@ -2994,19 +3248,107 @@ def reread(fact: Mapping[str, Any], *, source_id: str, readers: Sequence[Reader]
     return Reread("confirmed" if same else "changed", None, outcome.record)
 
 
+def _reads_v2(fact: Mapping[str, Any], subject: str, facet: str, now: datetime
+              ) -> bool | Reread:
+    """Whether the fact's epoch (``fact_epoch``) reads under template @2
+    (``cited_reader.template_for`` on that epoch's attempt lines, on the day of ``now``). The
+    attempt log is read only for a facet whose proof block is open; a log that cannot be read
+    is a ``flagged`` ``Reread``."""
+    from decision.cited_reader import TEMPLATE_V2, template_for
+
+    epoch = fact_epoch(fact)
+    if template_for(facet, epoch, (), at=now) != TEMPLATE_V2:
+        return False
+    try:
+        logged = attempts(subject, facet, epoch)
+    except (OSError, ValueError, ReaderError) as error:
+        return Reread("flagged", "registry_lookup_failed", None,
+                      f"attempt log: {type(error).__name__}")
+    return template_for(facet, epoch, logged, at=now) == TEMPLATE_V2
+
+
+#: The detail of a re-read of a fact the proof gate does not admit (``proof_not_admitted``).
+HELD_FOR_OWNER = "held for the owner"
+
+
+def _proved(outcome: CitedChange, filed: Mapping[str, Any], facet: str) -> Reread:
+    """The ``Reread`` of a ``proof_gate.prove`` result. A record is ``confirmed`` when its value
+    is the filed value: by ``proof.value_key`` for a fact filed with a proof block
+    (``proof_record.is_proof``), by ``cited_reader.canonical`` for a value filed under @1; any
+    other record is ``changed``. A refusal is ``flagged`` with its reason; a ``proof_not_admitted``
+    refusal of a ruled, cleared or released fact says it is held for the owner."""
+    from decision.proof import value_key
+    from decision.proof_record import is_proof
+
+    if not outcome.changed:
+        if outcome.reason == "proof_not_admitted" and _held_for_owner(filed):
+            return Reread("flagged", "proof_not_admitted", None,
+                          f"{HELD_FOR_OWNER}: {outcome.detail}")
+        return Reread("flagged", outcome.reason, None, outcome.detail)
+    agreed = outcome.record["value"] if outcome.record else None
+    if is_proof(filed):
+        same = value_key(agreed, facet) == value_key(filed.get("value"), facet)
+    else:
+        same = canonical(agreed, facet) == canonical(filed.get("value"), facet)
+    return Reread("confirmed" if same else "changed", None, outcome.record)
+
+
+def _held_for_owner(fact: Mapping[str, Any]) -> bool:
+    """The fact carries an owner's ruling, a clearing or a release block: the facts the proof
+    gate refuses ``proof_not_admitted`` until the owner opens them."""
+    from decision.owner_ruling import has_ruling
+    from decision.quarantine_clearing import is_cleared
+    from decision.stale_hold_release import release_block
+
+    return has_ruling(fact) or is_cleared(fact) or release_block(fact) is not None
+
+
+def _reread_proof(found: Lookup, subject: str, facet: str, source_id: str,
+                  readers: Sequence[Reader], request: Request | None, now: datetime) -> Reread:
+    """``reread`` of a fact whose epoch reads under template @2, whatever its block's rule. The
+    page is fetched as ``proof_gate.prove`` fetches it, by its host's class (a host that lets us
+    keep copies is read on the retaining path), and an unchanged visible text is ``current``.
+    Otherwise ``prove`` reads the fetched page."""
+    from decision.proof_gate import prove
+
+    url = found.sources[source_id]["url"]
+    retaining = cite_only_status(url) is False
+    fetched = _fetch(url, request or _http_once, retaining=retaining)
+    if isinstance(fetched, CitedChange):
+        return Reread("flagged", fetched.reason, None, fetched.detail)
+    if not reread_required(found.fact, fetched[0]):
+        return Reread("current")
+    outcome = prove(subject=subject, facet=facet, source_id=source_id, readers=readers,
+                    request=request, page=fetched, now=now, own_page=request is None,
+                    accept_not_disclosed=is_state(found.fact.get("state"), "not_disclosed"))
+    return _proved(outcome, found.fact, facet)
+
+
 def _reread_ruled(found: Lookup, subject: str, facet: str, source_id: str,
                   readers: Sequence[Reader], request: Request | None) -> Reread:
     """``reread`` of an owner-ruled fact (MODEL-562). The page is compared with what the ruling's
     resolved disagreement read (``decision.ruling_reread.page_status``), never with the cited-change block
     the fact kept: a page back at the text before the ruling is not ``current``. ``current``
     only for the ruled page or a change outside the cited region; otherwise the gate decides,
-    reading the page itself, in the epoch that page names."""
+    reading the page itself, in the epoch that page names.
+
+    A ruled fact whose epoch reads under template @2 is refused ``proof_not_admitted`` by
+    ``proof_gate.prove`` before any fetch, and held for the owner."""
     import os
 
     from decision.cited_reader import ATTEMPTS_FILE
     from decision.owner_ruling import read_lines
     from decision.ruling_reread import Records, _inputs, page_status, standing_ruling
 
+    now = datetime.now(UTC)
+    proved = _reads_v2(found.fact, subject, facet, now)
+    if isinstance(proved, Reread):
+        return proved
+    if proved:
+        from decision.proof_gate import prove
+
+        return _proved(prove(subject=subject, facet=facet, source_id=source_id, readers=readers,
+                             request=request, now=now), found.fact, facet)
     row = found.sources[source_id]
     fetched = _fetch(row["url"], request or _http_once)
     if isinstance(fetched, CitedChange):
@@ -3026,7 +3368,7 @@ def _reread_ruled(found: Lookup, subject: str, facet: str, source_id: str,
         return Reread("current")
     outcome = _gate(subject=subject, facet=facet, source_id=source_id, readers=readers,
                     request=request, allow_unchanged=True,
-                    accept_not_disclosed=found.fact.get("state") == "not_disclosed")
+                    accept_not_disclosed=is_state(found.fact.get("state"), "not_disclosed"))
     if not outcome.changed:
         return Reread("flagged", outcome.reason, None,
                       outcome.detail or (status.kind if status else "no standing ruling"))

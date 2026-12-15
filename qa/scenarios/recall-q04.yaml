@@ -13,12 +13,20 @@ expected:
     1499.4 to 1515.7), Opus 5 max (1504.96), Opus 5 high (1504.92) and Opus 4.6 high (1502.96). Style
     control changes the leader to Fable 5 (1505.68) and the intervals still overlap. This is preference,
     not a tool-use score. GPT-6 Astra max is overall rank 59. The MODEL-161 triage at docs/recall/2026-09-25-model-161-triage.md
-    records the approved additional Arena overall evidence (read 2026-09-25).
+    records the approved additional Arena overall evidence (read 2026-09-25). MODEL-478: the Arena
+    text overall board published 2026-11-22 (https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset,
+    read 2026-12-01) has rows for GPT-6 Sol (Max), rank 165 at 1397.93, and GPT-6 Luna (Max), rank
+    176 at 1390.58. Each is that model''s only, and so highest-effort, row. Their preference rating
+    is now known, so they are no longer may-qualify models, and they are far below the leading cluster,
+    so they are not acceptable. The same board has Claude Opus 5.5 (High), its only row, at rank
+    4 with 1514.12 (interval 1508.48 to 1519.76), overlapping Fable 5.1 max. It moves from may-qualify
+    to acceptable.
 
     '
   acceptable:
   - model_id: anthropic/claude-fable-5-1
-    reason: Highest raw Arena overall rating. The interval overlaps Opus 5 and Opus 4.6 high.
+    reason: Highest raw Arena overall rating in the 2026-09-13 snapshot. The interval overlaps Opus
+      5 and Opus 4.6 high.
     sources:
     - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
       read: '2026-09-24'
@@ -43,32 +51,21 @@ expected:
     sources:
     - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
       read: '2026-09-25'
+  - model_id: anthropic/claude-opus-5-5
+    reason: 'Arena text overall rank 4 at 1514.12 (interval 1508.48 to 1519.76, published 2026-11-22)
+      for Claude Opus 5.5 (High), its only row. The interval overlaps Fable 5.1 max.
+
+      '
+    sources:
+    - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
+      read: '2026-12-01'
   must_never:
   - model_id: openai/text-embedding-3-large
     reason: An embedding model is not a general assistant.
     sources:
     - url: https://github.com/turbobeest/modelspec/blob/76eabc11/models/openai/text-embedding-3-large.md
       read: '2026-09-24'
-  must_flag:
-  - model_id: anthropic/claude-opus-5-5
-    reason: Released after the Arena snapshot, so its preference rating is unknown.
-    sources:
-    - url: https://matharena.ai/models
-      read: '2026-09-24'
-    - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
-      read: '2026-09-24'
-  - model_id: openai/gpt-6-sol
-    reason: MathArena dates the max variant 2026-09-22, after the Arena snapshot.
-    sources:
-    - url: https://matharena.ai/models
-      read: '2026-09-24'
-  - model_id: openai/gpt-6-luna
-    reason: On the current OpenAI price list, and not in the Arena snapshot's leading rows.
-    sources:
-    - url: https://developers.openai.com/api/docs/pricing
-      read: '2026-09-24'
-    - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
-      read: '2026-09-24'
+  must_flag: []
   missing_cards: []
 expected_source: tests/recall/expected.yaml#Q04
 sources:

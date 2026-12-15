@@ -208,27 +208,7 @@ def _observation(run: SourceRun, seen: Seen) -> dict:
     return evidence
 
 
-def _hub_scope_reason(seen: Seen, source: Source) -> str | None:
-    """Tag first, then the name rules, then another organisation's base model.
-
-    Page and OpenRouter rows have no hub tags. Pending signals without tags
-    still meet the name rules in process.
-    """
-    if source.kind != "huggingface":
-        return None
-    decision = tag_scope(seen.pipeline_tag, seen.tags)
-    reason = (
-        decision.reason if decision.decided
-        else out_of_scope_reason(seen.provider, seen.model_name)
-    )
-    if reason is None:
-        reason = hub_artefact_reason(seen.key, seen.pipeline_tag, seen.tags)
-    if reason:
-        return reason
-    bases: str | tuple[str, ...] | None = (
-        seen.base_models if seen.base_models else seen.base_model
-    )
-    return derivative_reason(seen.key, bases)
+from release_signals.scope import _hub_scope_reason  # noqa: E402, F401
 
 
 def filter_releases(

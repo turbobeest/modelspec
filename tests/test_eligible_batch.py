@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import datetime
 
 import pytest
 
@@ -7,10 +7,10 @@ from scripts.benchmarks import next_batch
 from tests.test_benchmark_eligibility import evidence, reference
 
 
-class AssessmentDate(date):
+class AssessmentClock(datetime):
     @classmethod
-    def today(cls):
-        return date(2026, 9, 8)
+    def now(cls, tz=None):
+        return datetime(2026, 9, 8, 12, tzinfo=tz)
 
 
 def test_batch_admits_only_recomputed_eligible_ids(tmp_path, monkeypatch):
@@ -30,7 +30,7 @@ def test_batch_admits_only_recomputed_eligible_ids(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(next_batch, "ROOT", tmp_path)
     monkeypatch.setattr(next_batch, "CENSUS", census)
-    monkeypatch.setattr(next_batch, "date", AssessmentDate)
+    monkeypatch.setattr(next_batch, "datetime", AssessmentClock)
     monkeypatch.setattr("sys.argv", ["next_batch.py"])
     next_batch.main()
     output = census / "next_batch_eligible.json"

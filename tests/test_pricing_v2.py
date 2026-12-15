@@ -7,6 +7,7 @@ Webhooks still grant those rows. Tests inject HTTP; none of them call Stripe.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import re
 import sys
@@ -335,7 +336,8 @@ def test_a_legacy_pack_still_grants_1250(policy):
     assert bal.grants[0].expires_at.startswith("2027-09-17")
 
 
-def test_existing_credit_balances_survive_the_v2_table(policy):
+def test_existing_credit_balances_survive_the_v2_table(policy, monkeypatch):
+    monkeypatch.setattr(credits, "_unix_now", lambda: int(datetime(2026, 10, 8, tzinfo=UTC).timestamp()))
     ledger = credits.MemoryLedger()
     holder = "key:" + "ab" * 32
     assert run(ledger.set_monthly(holder, 4000, "in_kept", "Solo")).credited
@@ -624,8 +626,8 @@ def test_cancelled_key_with_pack_credits_is_admitted_and_charged(
     before = run(ledger.balance(holder))
     assert (before.available, before.monthly, before.packs, before.plan) == (2, 0, 2, "")
     day_bucket, _reset = access_limits.day_window(datetime.now(UTC))
-    run(kv.put(access_limits.counter_name(record.key_id, access_limits.DAY, day_bucket),
-               str(free_reads)))
+    counter = access_limits.counter_name(record.key_id, access_limits.DAY, day_bucket)
+    ledger._rate_limits[counter] = (free_reads, "2099-01-01T00:00:00Z")
 
     worker = _decision_worker(bundled_entry, env)
     response = run(worker.fetch(_vocab(key, method=method)))
@@ -640,8 +642,7 @@ def test_cancelled_key_with_pack_credits_is_admitted_and_charged(
         assert run(worker.fetch(_vocab(key, method=method))).status == 200
     assert run(ledger.balance(holder)).available == 0
     assert ledger.state.accounts[holder].read_count == 20
-    counter = access_limits.counter_name(record.key_id, access_limits.DAY, day_bucket)
-    assert kv.data[counter] == str(free_reads)
+    assert ledger._rate_limits[counter][0] == free_reads
     exhausted = run(worker.fetch(_vocab(key, method=method)))
     assert exhausted.status == (429 if free_reads == 10 else 200)
     assert ledger.state.accounts[holder].read_count == 20
@@ -687,7 +688,15 @@ def test_a_refused_vocabulary_read_is_not_charged(bundled_entry):
     assert env.CREDITS.state.accounts[holder].read_count == 0
 
 
-def test_vocabulary_free_paths_are_not_charged(bundled_entry):
+def test_vocabulary_free_paths_are_not_charged(bundled_entry, monkeypatch):
+    from api.worker import sandbox_build
+
+    # MODEL-675: a `test_` key reads the sandbox vocabulary, which vendor.py embeds.
+    raw, vocabulary = sandbox_build.build()
+    monkeypatch.setitem(sys.modules, "sandbox_data", SimpleNamespace(
+        SNAPSHOT=base64.b64encode(raw).decode("ascii"),
+        VOCABULARY=sandbox_build.encode_vocabulary(vocabulary)))
+    monkeypatch.setattr(sys.modules["access_sandbox"], "_decision_data", None)
     env = environment(HUMAN_GATE_ENABLED="false", X402_ENABLED="false")
     worker = _decision_worker(bundled_entry, env)
     visit = run(worker.fetch(_vocab(token=mint(env))))
@@ -703,8 +712,8 @@ def test_vocabulary_free_paths_are_not_charged(bundled_entry):
     assert x402.holder_from_key(exempt) not in env.CREDITS.state.accounts
 
     sandbox = run(worker.fetch(_vocab("test_read_sandbox")))
-    assert sandbox.status == 400
-    assert sandbox.json()["error"]["code"] == "sandbox_not_available"
+    assert sandbox.status == 200
+    assert sandbox.headers["x-modelspec-tier"] == "sandbox"
     assert env.CREDITS.state.accounts == {}
 
     open_env = environment(
@@ -885,8 +894,8 @@ def test_a_scale_key_without_a_stripe_customer_does_not_draw_overage(bundled_ent
     key_id = first.headers["x-modelspec-key-id"]
     now = datetime.now(UTC)
     day_bucket, _reset = access_limits.day_window(now)
-    env.ACCESS.store.data[access_limits.counter_name(
-        key_id, access_limits.DAY, day_bucket)] = "10"
+    env.CREDITS._rate_limits[access_limits.counter_name(
+        key_id, access_limits.DAY, day_bucket)] = (10, "2099-01-01T00:00:00Z")
     limited = run(worker.fetch(_decision_request(key=key)))
     assert limited.status == 429
     assert limited.json()["error"]["code"] == "rate_limited"
@@ -1920,8 +1929,8 @@ def test_a_free_keys_eleventh_vocabulary_head_in_a_day_is_rate_limited(bundled_e
     key_id = first.headers["x-modelspec-key-id"]
     now = datetime.now(UTC)
     day_bucket, _reset = access_limits.day_window(now)
-    env.ACCESS.store.data[access_limits.counter_name(
-        key_id, access_limits.DAY, day_bucket)] = "10"
+    env.CREDITS._rate_limits[access_limits.counter_name(
+        key_id, access_limits.DAY, day_bucket)] = (10, "2099-01-01T00:00:00Z")
     limited = run(worker.fetch(_vocab(free, method="HEAD")))
     assert limited.status == 429 and limited.body is None
     assert limited.headers["ratelimit-limit"] == "10"
@@ -1940,7 +1949,8 @@ def test_an_exhausted_paid_key_reads_vocabulary_under_the_free_daily_limit(bundl
     key_id = first.headers["x-modelspec-key-id"]
     now = datetime.now(UTC)
     day_bucket, _reset = access_limits.day_window(now)
-    env.ACCESS.store.data[access_limits.counter_name(key_id, access_limits.DAY, day_bucket)] = "9"
+    env.CREDITS._rate_limits[access_limits.counter_name(
+        key_id, access_limits.DAY, day_bucket)] = (9, "2099-01-01T00:00:00Z")
     assert run(worker.fetch(_vocab(key))).status == 200
     limited = run(worker.fetch(_vocab(key)))
     assert limited.status == 429

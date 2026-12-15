@@ -12,13 +12,19 @@ expected:
   notes: 'Same Arena snapshot as Q04. Raw overall and style control do not agree on a winner, and
     the leading intervals overlap. GPT-4.1 (2025-04-14) is overall rank 157 at 1382.77, far below
     that cluster. The MODEL-161 triage at docs/recall/2026-09-25-model-161-triage.md records the
-    approved additional Arena overall evidence (read 2026-09-25).
+    approved additional Arena overall evidence (read 2026-09-25). MODEL-478: the Arena text overall
+    board published 2026-11-22 (https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset, read
+    2026-12-01) has a row for GPT-6 Sol (Max), its only and so highest-effort row, at rank 165 and
+    1397.93. Its preference rating is now known, so it is no longer a may-qualify model, and it is
+    far below the leading cluster, so it is not acceptable. The same board has Claude Opus 5.5 (High),
+    its only row, at rank 4 with 1514.12 (interval 1508.48 to 1519.76). It moves from may-qualify
+    to acceptable.
 
     '
   acceptable:
   - model_id: anthropic/claude-fable-5-1
-    reason: Highest raw Arena overall rating, not separated by its interval from Opus 5 or Opus 4.6
-      high.
+    reason: Highest raw Arena overall rating in the 2026-09-13 snapshot, not separated by its interval
+      from Opus 5 or Opus 4.6 high.
     sources:
     - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
       read: '2026-09-24'
@@ -42,6 +48,14 @@ expected:
     sources:
     - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
       read: '2026-09-25'
+  - model_id: anthropic/claude-opus-5-5
+    reason: 'Arena text overall rank 4 at 1514.12 (interval 1508.48 to 1519.76, published 2026-11-22)
+      for Claude Opus 5.5 (High), its only row. The interval overlaps Fable 5.1 max.
+
+      '
+    sources:
+    - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
+      read: '2026-12-01'
   must_never:
   - model_id: openai/gpt-4-1
     reason: 'Arena overall rank 157 at 1382.77. It is not a leading chat model on this snapshot.
@@ -55,19 +69,7 @@ expected:
     sources:
     - url: https://github.com/turbobeest/modelspec/blob/76eabc11/models/openai/text-embedding-3-large.md
       read: '2026-09-24'
-  must_flag:
-  - model_id: anthropic/claude-opus-5-5
-    reason: Not in the Arena snapshot published 2026-09-13.
-    sources:
-    - url: https://matharena.ai/models
-      read: '2026-09-24'
-    - url: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
-      read: '2026-09-24'
-  - model_id: openai/gpt-6-sol
-    reason: Dated 2026-09-22 by MathArena, after the Arena snapshot.
-    sources:
-    - url: https://matharena.ai/models
-      read: '2026-09-24'
+  must_flag: []
   missing_cards: []
 expected_source: tests/recall/expected.yaml#Q05
 sources:

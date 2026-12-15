@@ -253,6 +253,36 @@ def test_a_new_snapshot_id_alone_does_not_reorder_the_best_band(budget_snapshot)
     assert seen == [[("lab/solid", 0.2976), ("lab/budget", 0.1184), ("lab/frontier", 0.0935)]] * 3
 
 
+def test_the_best_band_orders_on_unrounded_p_best(budget_snapshot, monkeypatch) -> None:
+    """MODEL-624: two P(best) values equal to four places keep their unrounded order.
+
+    A wider posterior lifts lab/frontier's P(best) to 2e-5 above lab/budget's,
+    below the reported precision; lab/budget has the higher point score, so an
+    order on the rounded value put it first.
+    """
+    from dataclasses import replace
+
+    from decision import engine
+
+    real = engine._score_distribution
+
+    def wider(row, *args):
+        distribution = real(row, *args)
+        if budget_snapshot.model_of(row.candidate_id) == "lab/frontier":
+            return replace(distribution, sd=0.21292)
+        return distribution
+
+    monkeypatch.setattr(engine, "_score_distribution", wider)
+    decision = _decide(budget_snapshot, {"weights": {
+        "software_engineering": 0.6, "-offering.cost_per_task": 0.4}})
+    best = {entry.model: entry for entry in decision.bands.best}
+
+    assert best["lab/budget"].score > best["lab/frontier"].score
+    assert best["lab/frontier"].p_best == best["lab/budget"].p_best == 0.1142
+    assert [entry.model for entry in decision.bands.best] == [
+        "lab/solid", "lab/frontier", "lab/budget"]
+
+
 def test_a_lexicographic_objective_has_no_bands(budget_snapshot) -> None:
     decision = _decide(budget_snapshot, {"lexicographic": [
         {"max": "software_engineering"}, {"min": "offering.cost_per_task"}]})
@@ -346,3 +376,36 @@ def test_band_estimate_counts_direct_and_proxy_benchmarks_separately():
         assert estimate.dimension == "software_engineering"
         assert estimate.benchmarks == 3
         assert estimate.direct_benchmarks == 1
+
+
+def _weighted_row(model_id: str, output: float | None, params: float) -> OptimisedResult:
+    """Two weighted terms; ``output=None`` is an output cap that does not apply."""
+    cap = (DimensionContribution("model.max_output_tokens", None, 0.0, 1.0,
+                                 Normalisation(4000.0, 8000.0, "max"), interval=(0.0, 0.0),
+                                 not_applicable=True)
+           if output is None else
+           DimensionContribution("model.max_output_tokens", output, (output - 4000) / 4000,
+                                 1.0, Normalisation(4000.0, 8000.0, "max"),
+                                 interval=((output - 4000) / 4000,) * 2))
+    size = DimensionContribution("model.parameters_total", params, params, 1.0,
+                                 Normalisation(0.0, 1.0, "max"), interval=(params, params))
+    score = cap.value + size.value
+    return OptimisedResult(model_id, (cap, size), score, 0.0, (), (), (score, score))
+
+
+def test_a_term_that_does_not_apply_neither_leads_nor_joins_the_order_on_it() -> None:
+    rows = [_weighted_row("lab/long", 8000.0, 0.2), _weighted_row("lab/embed", None, 0.9)]
+
+    output, size = bands.blend(rows, lambda cid: cid, lambda _distributions: {})
+
+    assert (output.leaders, output.order, output.value) == (["lab/long"], ["lab/long"], 8000.0)
+    assert size.order == ["lab/embed", "lab/long"]
+    assert bands.published_variance(rows[1]) == 0.0
+
+
+def test_a_term_no_ranked_model_has_has_no_leader() -> None:
+    rows = [_weighted_row("lab/embed", None, 0.9), _weighted_row("lab/vector", None, 0.4)]
+
+    output, _size = bands.blend(rows, lambda cid: cid, lambda _distributions: {})
+
+    assert (output.leaders, output.order, output.value) == ([], [], None)

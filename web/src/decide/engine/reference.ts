@@ -5,7 +5,7 @@
 //
 // Nothing outside src/decide/adapter/ imports this module. The UI talks to
 // the adapter, never to the engine.
-import { BENCH, TODAY, TYPES } from "./catalogue";
+import { BENCH, TYPES } from "./catalogue";
 import type {
   BenchDef,
   Catalogue,
@@ -43,14 +43,23 @@ export const tok = (n: number | null | undefined) =>
   n == null ? "unknown" : n >= 1e6 ? n / 1e6 + "M" : Math.round(n / 1000) + "K";
 export const num = (n: number | null | undefined) =>
   n == null ? "—" : n.toLocaleString("en-US");
-export const daysAgo = (d: string) =>
-  Math.round((new Date(TODAY).getTime() - new Date(d).getTime()) / 864e5);
+/** The UTC calendar day of an instant, as YYYY-MM-DD. */
+export const utcDay = (now: Date) => now.toISOString().slice(0, 10);
+/**
+ * Whole days from the date `d` to the reference day `ref` (both YYYY-MM-DD,
+ * read as UTC midnight). The caller names the reference day: hosted results
+ * pass the current UTC day, never a fixture constant (MODEL-616).
+ */
+export const daysAgo = (d: string, ref: string) =>
+  Math.round((Date.parse(ref) - Date.parse(d)) / 864e5);
 
 // ---------- conditions
 /** A condition's result on one offering: pass (1), unknown (0) or fail (−1). */
 export interface Test {
   s: 1 | 0 | -1;
   why?: string;
+  /** The sentence, when the condition's fact does not apply to the row's model. */
+  na?: string;
 }
 const P: Test = { s: 1 };
 const un = (why: string): Test => ({ s: 0, why });
@@ -299,6 +308,10 @@ export interface Row {
   norm?: Weights;
   _q?: number;
   unrankedWhy?: string;
+  /** Facts that cannot exist for this model's class, each with its reason (contract 3.0). */
+  notApplicableFacets?: { facet: string; reason: string }[];
+  /** Preferences this model earned no credit on because the fact does not apply to it. */
+  noCreditFacets?: string[];
 }
 /** A qualifying row in engine rank order; hosted decisions may lack capability data. */
 export type RankedRow = Row & {
@@ -312,6 +325,8 @@ export interface FunnelStep {
   n: number;
   may: number;
   idx?: number;
+  /** The engine's text for this step; absent for the population and a step it did not return. */
+  condition?: string;
 }
 export interface NearMiss {
   row: Row;

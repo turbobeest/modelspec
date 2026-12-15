@@ -14,7 +14,7 @@ def test_distribution_metadata_and_console_command() -> None:
     project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
 
     assert project["name"] == "modelspec-dev"
-    assert project["version"] == "1.1.0"
+    assert project["version"] == "1.2.0"
     assert "keyed client" in project["description"]
     assert project["readme"] == "README.md"
     assert project["license"] == "MIT"
@@ -31,29 +31,16 @@ def test_wheel_has_an_explicit_runtime_file_set() -> None:
     wheel = config["tool"]["hatch"]["build"]["targets"]["wheel"]
 
     paths = set(wheel["only-include"])
-    assert {
-        "cli/modelspec/cli.py",
-        "cli/modelspec/agent-bundle.json",
-        "cli/modelspec/spec.schema.json",
-        "cli/modelspec/feedback.schema.json",
-    } <= paths
+    assert paths == {"cli/__init__.py", "cli/modelspec"}
     assert all(path.startswith("cli/") for path in paths)
-    assert not any(
-        name in paths
-        for name in (
-            "cli",
-            "cli/modelspec/legacy.py",
-            "cli/modelspec/offline.py",
-            "cli/modelspec/snapshot.py",
-        )
-    )
+    assert not any(path.startswith("ops_cli") for path in paths)
     assert not wheel.get("force-include")
     assert {"pydantic", "falkordb", "cryptography"}.isdisjoint(
         dependency.split(">=")[0] for dependency in config["project"]["dependencies"]
     )
     sdist = config["tool"]["hatch"]["build"]["targets"]["sdist"]["only-include"]
     assert not any(
-        path.startswith(("models/", "benchmarks/", "registry/", "decision/")) for path in sdist
+        path.startswith(("models/", "benchmarks/", "registry/", "decision/", "ops_cli")) for path in sdist
     )
 
 

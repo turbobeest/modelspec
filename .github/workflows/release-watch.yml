@@ -28,6 +28,7 @@ concurrency:
 
 jobs:
   watch:
+    # privileged: holds the signals key, which files discoveries, and issues: write (MODEL-596, tests/test_runner_routing.py)
     name: Diff watched sources and file discoveries
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -109,6 +110,7 @@ jobs:
           if-no-files-found: warn
 
   dispatch:
+    # privileged: holds the private-workflow dispatch token (MODEL-596, tests/test_runner_routing.py)
     name: Dispatch private processing for discovered releases
     needs: watch
     # !cancelled(): an outage fails the watch job, but what the other sources

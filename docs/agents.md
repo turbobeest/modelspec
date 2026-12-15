@@ -1,6 +1,6 @@
 # ModelSpec agent guide
 
-Guide version: 1-9135abd62c344ffd.
+Guide version: 1-def62d77e6ecfe66.
 Canonical URL: https://modelspec.dev/agents.md
 Full API reference: https://modelspec.dev/openapi.yaml
 Coverage: https://modelspec.dev/api/coverage.json
@@ -160,6 +160,7 @@ Never add a gate or constraint the user didn't state. Relax only constraints the
 If `reading.omitted` reports truncation, use the complete answer.members and issues
 lists. These rules also apply when reading is absent: inspect answer, issues, and
 result evidence directly. `may_qualify` means a required fact is unknown, not a pass.
+A test on a fact that does not apply to a model's class is never met and never unknown, and `not(...)` does not turn it into a pass. When that decides the condition, the model is eliminated as not applicable; another branch of an `any(...)` can still keep it. It never appears under may_qualify for that reason.
 `status=partial` is incomplete evidence. `no_match` is not a winner. No single leader
 is an answer: report the tie. Do not fall back to `rank`. An undetermined policy is
 not permission.
@@ -254,3 +255,12 @@ The client must read initialize.result.instructions and inject that text plus
 Keep the guide outside individual tool results. Reuse it for subsequent calls;
 refresh if a new initialize advertises a different version. The MCP server cannot
 write client files or force a client to honor instructions.
+
+## Build and test: the sandbox
+
+A key starting `test_` is the sandbox: unlimited, no signup, never billed. The HTTP
+API and the MCP answer it on decide, vocab (`/v1/vocabulary`), policy_check and rank with the real engines over five
+synthetic `sandbox/fixture-…` models. Answers carry `x-modelspec-tier: sandbox`;
+decide reports `signature_verified: false`, rank and policy-check bodies carry
+`sandbox: true`. Other keyed calls refuse it with `sandbox_not_available`. Build
+and test an integration with it; never report a sandbox answer as a recommendation.

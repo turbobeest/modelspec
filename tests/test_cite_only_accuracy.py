@@ -73,7 +73,7 @@ def test_fidelity_fetch_preserves_hash_date_and_redirect_origin(tmp_path):
 
 
 def test_verify_cli_does_not_call_a_cited_check_verified(tmp_path, monkeypatch):
-    from cli.modelspec.verify_cmd import app
+    from ops_cli.verify_cmd import app
 
     (tmp_path / "registry").mkdir()
     (tmp_path / "registry" / "sources.yaml").write_text(

@@ -2,7 +2,14 @@
 // built from the vocabulary's `coverage` counts and the decision's own funnel,
 // eliminations and unknowns; nothing is written per question.
 import type { Decision } from "../adapter/contract";
-import { facetName, renderContractCondition, valueWithUnit } from "../adapter/condition-label";
+import {
+  conditionWithoutSentence,
+  facetName,
+  isObjectiveCondition,
+  renderContractCondition,
+  valueWithUnit,
+} from "../adapter/condition-label";
+import { appliesToNoModelLine } from "../adapter/not-applicable";
 import { contractCondition } from "../adapter/view-model";
 import type { Cond, Spec } from "../engine/types";
 import { CLASS_OF_TYPE } from "./index";
@@ -51,6 +58,8 @@ function list(items: string[]): string {
 }
 
 const COMPARISON = /^([a-z][a-z0-9_.-]*)\s+(not in|in|!=|<=|>=|=|<|>)\s+(.+?)(\s+(?:@|soft\(|unknown\().*)?$/;
+/** The objective's funnel step, `max <fact>` or `min <fact>`: the fact it ranks on. */
+const OBJECTIVE_STEP = /^(?:max|min) ([a-z][a-z0-9_.-]*)$/;
 
 function askedClass(spec: Spec): string | null {
   for (const c of spec.conds) {
@@ -61,6 +70,53 @@ function askedClass(spec: Spec): string | null {
   return null;
 }
 
+/** The engine's warning that a required value is unrecorded for every candidate (MODEL-628). */
+const NOT_COLLECTED = "data_not_collected";
+const OBJECTIVE_GAP = "no model that meets the requirements has a value for ";
+
+/**
+ * The facets the `data_not_collected` warning refers to: the objective the
+ * engine names in `relax` when the gates left candidates, otherwise the facets
+ * the `may_qualify` rows are unknown on. Mirrors `decision.summary.uncollected_facets`.
+ */
+export function uncollectedFacets(decision: Decision): string[] {
+  if (!decision.warnings.includes(NOT_COLLECTED)) return [];
+  const gap = decision.relax.find((item) => item.startsWith(OBJECTIVE_GAP));
+  let rows = decision.may_qualify.map((m) => new Set(m.unknown));
+  if (gap) {
+    // relax names every objective dimension, known or not. A row a gate set aside
+    // lacks a gate's facet: keep the rows past every gate, and the dimensions they lack.
+    const named = new Set(gap.slice(OBJECTIVE_GAP.length).split(", "));
+    const gated = new Set(
+      decision.eliminated.funnel
+        .filter((step) => step.may_qualify > 0)
+        .map((step) => step.condition.split(" ", 1)[0]),
+    );
+    rows = rows
+      .filter((row) => ![...row].some((f) => gated.has(f)))
+      .map((row) => new Set([...row].filter((f) => named.has(f))))
+      .filter((row) => row.size > 0);
+  }
+  if (!rows.length) return [];
+  const shared = [...rows[0]].filter((f) => rows.every((row) => row.has(f)));
+  return (shared.length ? shared : [...new Set(rows.flatMap((row) => [...row]))]).sort();
+}
+
+/**
+ * Whether a step's `may_qualify` count names it. Once the objective removed rows (its step
+ * is in the funnel), only while some listed model is unknown on the step's fact: the
+ * objective can remove the rows the step set aside. Without that step, as before MODEL-649.
+ */
+function setAsideAndListed(
+  decision: Decision,
+  step: Decision["eliminated"]["funnel"][number],
+): boolean {
+  if (step.may_qualify <= 0) return false;
+  if (!decision.eliminated.funnel.some((s) => isObjectiveCondition(s.condition))) return true;
+  const facet = COMPARISON.exec(step.condition)?.[1];
+  return !facet || decision.may_qualify.some((m) => m.unknown.includes(facet));
+}
+
 function neededLine(
   decision: Decision,
   step: Decision["eliminated"]["funnel"][number],
@@ -69,7 +125,9 @@ function neededLine(
   const coverage = v.coverage!;
   const [, facet, op, raw] = COMPARISON.exec(step.condition) ?? [];
   const label = renderContractCondition(step.condition);
-  const out = decision.eliminated.models.filter((m) => m.condition === step.condition);
+  const out = decision.eliminated.models.filter(
+    (m) => conditionWithoutSentence(m.condition) === step.condition,
+  );
   const may = new Set(
     decision.may_qualify
       .filter((m) => facet && m.unknown.includes(facet))
@@ -80,9 +138,15 @@ function neededLine(
     const row = coverage.classes.find((c) => c.id === raw);
     if (row && row.models === 0) return `${label} — the lineup has no ${noun(row.id, 2)} yet`;
   }
+  // The objective's own step names its fact too, for this sentence only.
+  const ranked = OBJECTIVE_STEP.exec(step.condition)?.[1];
+  if (v.facets.find((f) => f.id === (facet ?? ranked))?.of === 0)
+    return `${label} — ${appliesToNoModelLine()}`;
   const known = v.facets.find((f) => f.id === facet);
   if (known && known.known === 0)
     return `${label} — not recorded for any of the ${known.of === undefined ? "lineup" : count(known.of, known.subject)} yet${mayText}`;
+  if (facet && uncollectedFacets(decision).includes(facet))
+    return `${label} — no data yet settles it for the models that could qualify, so ModelSpec cannot evaluate it${mayText}`;
   const remaining = new Set(out.map((m) => m.model)).size;
   let closest = "";
   const values = out.map((m) => m.value).filter((x): x is number => typeof x === "number");
@@ -104,9 +168,21 @@ export function lineupCoverage(
 
   const funnel = decision.eliminated.funnel;
   const needed = funnel
-    .filter((step) => (step.before > 0 && step.after === 0) || step.may_qualify > 0)
+    .filter((step) => (step.before > 0 && step.after === 0) || setAsideAndListed(decision, step))
     .map((step) => neededLine(decision, step, v));
   const left = funnel.at(-1)?.after ?? 0;
+  // The objective gap stopped the ranking even when a condition also left models unknown.
+  if (left > 0 && decision.relax.some((item) => item.startsWith(OBJECTIVE_GAP))) {
+    for (const facet of uncollectedFacets(decision)) {
+      const may = new Set(
+        decision.may_qualify.filter((m) => m.unknown.includes(facet)).map((m) => m.model),
+      ).size;
+      needed.push(
+        `${facetName(facet)} — no data yet for any model that meets the other conditions, ` +
+          `so ModelSpec cannot rank on it; ${count(may, "model")} may qualify once it is recorded`,
+      );
+    }
+  }
   if (!needed.length && left > 0 && spec.w.cap > 0) {
     const name = v.benchmarks.find((b) => b.id === spec.bench)?.name ?? facetName(spec.bench);
     needed.push(`${name} — no model left after the conditions has a verified result to rank on`);

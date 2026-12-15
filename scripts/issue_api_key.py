@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Issue a live ModelSpec API key directly into the Worker's KV namespace."""
+"""Issue a live ModelSpec API key through the Worker's operator route.
+
+The route writes the authoritative key state (the ledger Durable Object) and
+the ACCESS KV cache. `--put` needs the operator secret in OPERATOR_KEY_SECRET.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
-import shlex
-import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -17,11 +19,13 @@ if str(SCRIPTS_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_ROOT))
 
 from api_key_operator import (  # noqa: E402
-    DEFAULT_WRANGLER_CONFIG,
+    DEFAULT_API_BASE,
+    OPERATOR_SECRET_ENV,
     WORKER_SRC,
     OperatorKeyError,
-    access_binding,
-    wrangler_target,
+    key_state_url,
+    operator_secret,
+    post_key_state,
 )
 
 if str(WORKER_SRC) not in sys.path:
@@ -33,7 +37,7 @@ import access_keys  # noqa: E402
 
 @dataclass(frozen=True)
 class IssuedKey:
-    """The one-time secret and the non-secret KV material derived from it."""
+    """The one-time secret and the non-secret record derived from it."""
 
     secret: str
     fingerprint: str
@@ -72,42 +76,36 @@ def build_key(
     )
 
 
-def put_command(
-    issued: IssuedKey,
-    config: Path = DEFAULT_WRANGLER_CONFIG,
-    environment: str | None = None,
-) -> list[str]:
-    """Build the Wrangler command that writes the non-secret record."""
-    environment_args = ["--env", environment] if environment else []
-    return [
-        "npx",
-        "wrangler",
-        "kv",
-        "key",
-        "put",
-        issued.name,
-        "--value",
-        issued.value,
-        *environment_args,
-        *wrangler_target(config),
-    ]
+def issue_payload(issued: IssuedKey) -> dict[str, object]:
+    """The operator-route body: the fingerprint and the non-secret record."""
+    return {
+        "action": "issue",
+        "fingerprint": issued.fingerprint,
+        "record": json.loads(issued.value),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--owner", required=True, help="operator label for the key owner")
-    parser.add_argument("--label", default="", help="optional purpose shown in the KV record")
+    parser.add_argument("--label", default="", help="optional purpose shown in the key record")
     parser.add_argument("--tier", default="free", help="tier from api/worker/tiers.json")
     parser.add_argument(
-        "--config", type=Path, default=DEFAULT_WRANGLER_CONFIG, help="Wrangler config path"
+        "--api-base", default=DEFAULT_API_BASE, help="Worker origin that serves the operator route"
     )
-    parser.add_argument("--env", help="Wrangler environment, for example staging")
-    parser.add_argument("--put", action="store_true", help="write the record to remote Workers KV")
+    parser.add_argument(
+        "--put",
+        action="store_true",
+        help=f"store the key through the Worker's operator route (needs {OPERATOR_SECRET_ENV})",
+    )
     args = parser.parse_args(argv)
 
     try:
+        url = key_state_url(args.api_base)
+        # Read the secret before a key is shown, so a key is never printed
+        # for a write that cannot happen.
+        secret = operator_secret() if args.put else None
         issued = build_key(owner=args.owner, label=args.label, tier=args.tier)
-        command = put_command(issued, args.config, args.env)
     except (access_config.PolicyError, OperatorKeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -115,19 +113,27 @@ def main(argv: list[str] | None = None) -> int:
     print(f"API key: {issued.secret}")
     print("Store it in 1Password now. This key will not be shown again.")
     print(f"Fingerprint: {issued.fingerprint}")
-    print(f"KV name: {issued.name}")
-    print(f"KV value: {issued.value}")
-    print("Wrangler command:")
-    print("  " + shlex.join(command))
+    print(f"Key record: {issued.value}")
+    print(f"Operator route: POST {url}")
 
-    if not args.put:
+    if secret is None:
+        print("Not stored. Re-run with --put to store a new key.")
         return 0
     try:
-        subprocess.run(command, check=True)
-    except (OSError, subprocess.CalledProcessError) as exc:
-        print(f"error: Wrangler did not store the key record: {exc}", file=sys.stderr)
+        answer = post_key_state(issue_payload(issued), api_base=args.api_base, secret=secret)
+    except OperatorKeyError as exc:
+        print(f"error: the key may not be stored: {exc}", file=sys.stderr)
+        print(
+            "If the request may have reached the Worker, revoke this fingerprint with "
+            "scripts/revoke_api_key.py before issuing another key.",
+            file=sys.stderr,
+        )
         return 1
-    print(f"Stored API key record {issued.fingerprint[:12]} in {access_binding(args.config)}.")
+    if answer.get("cache_written") is False:
+        print(f"Stored API key {issued.fingerprint[:12]} in the ledger key state; "
+              "the ACCESS cache was not written. The Worker serves the key from the ledger.")
+    else:
+        print(f"Stored API key {issued.fingerprint[:12]} in the ledger key state and ACCESS.")
     return 0
 
 

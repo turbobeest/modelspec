@@ -19,7 +19,7 @@ AT = datetime(2026, 10, 19, 12, tzinfo=UTC)
 #: Jamie, 2026-11-25 (S8, MODEL-473): read in memory and cite, never keep a copy.
 JAMIE_2026_11_25 = ("aistudio.google.com", "thinkingmachines.ai", "arena.ai", "gemma.ai", "grok.com")
 #: Further cite-only hosts.
-MORE_CITE_ONLY_HOSTS = ("deepmind.google",)
+MORE_CITE_ONLY_HOSTS = ("deepmind.google", "spacexsi.com")
 
 
 def test_cite_only_policy_contains_exactly_the_approved_hosts():
@@ -82,7 +82,7 @@ def test_new_cite_only_hosts_require_a_label_boundary(host):
     "anthropic.com", "docs.anthropic.com", "openai.com", "api.openai.com",
     "claude.com", "support.claude.com",
     "google.com", "ai.google.dev", "lmarena.ai", "gemma.google.com",
-    "google-deepmind.github.io", "deepmind.com",
+    "google-deepmind.github.io", "deepmind.com", "spacex.com", "www.spacex.com",
 ])
 def test_new_cite_only_hosts_do_not_include_parents_or_siblings(host):
     assert cite_only_status(f"https://{host}/models") is False

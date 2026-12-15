@@ -20,6 +20,7 @@ from decision.contract import (
     Contribution,
     CITE_ONLY_NOTICE,
     CITE_ONLY_WARNING,
+    NOT_COLLECTED_WARNING,
     Decision,
     InSet,
     InventoryProfile,
@@ -33,7 +34,13 @@ from decision.contract import (
     _render_value,
     render_condition,
 )
-from decision.optimise import OBJECTIVE_GAP_PREFIX, OPTIMISER_DIAGNOSTICS
+from decision.explain import is_objective_condition
+from decision.optimise import (
+    NO_APPLICABLE_OBJECTIVE,
+    OBJECTIVE_GAP_PREFIX,
+    OPTIMISER_DIAGNOSTICS,
+    gap_facts,
+)
 from decision.next_move import (
     applied_conditions as _applied_conditions,
     objective_is_cost_only,
@@ -83,6 +90,15 @@ _NOT_CHECKED = " was not applied; ModelSpec did not check it."
 _MISSING_OBJECTIVE = (
     "No model that meets the requirements has complete values for the objective "
     "({objective}), so ModelSpec cannot order them."
+)
+#: ``NO_APPLICABLE_OBJECTIVE`` as a sentence, with the objective's name when there is one.
+_NO_APPLICABLE_OBJECTIVE = (
+    NO_APPLICABLE_OBJECTIVE[:1].upper() + NO_APPLICABLE_OBJECTIVE[1:]
+    + "{objective}, so ModelSpec cannot order them."
+)
+_NOT_COLLECTED = (
+    "ModelSpec has no data yet that settles {facets} for the candidates that "
+    "could qualify, so it cannot evaluate that requirement and does not guess."
 )
 _BOARD_ONE = (
     " has no leaderboard data for {dimensions}; its position is estimated, not measured."
@@ -365,20 +381,27 @@ def _why(
     omit_joint: bool = False,
 ) -> list[str]:
     if decision.status == "no_feasible":
-        # A diagnostic from optimise([]) is an objective failure only when the
-        # gates left candidates. Otherwise it is the engine's placeholder for
+        uncollected = _not_collected(decision, spec, limits)
+        # NO_APPLICABLE_OBJECTIVE is the objective's failure wherever the gates left
+        # the rows it removed: kept, or set aside when they kept none.
+        if NO_APPLICABLE_OBJECTIVE in decision.relax:
+            objective = _objective_phrase(spec) if spec is not None else ""
+            return [_NO_APPLICABLE_OBJECTIVE.format(
+                objective=f" ({objective})" if objective else ""), *uncollected]
+        # Any other diagnostic from optimise([]) is an objective failure only when
+        # the gates left candidates. Otherwise it is the engine's placeholder for
         # a lineup the gates already emptied.
         if _optimiser_diagnostic(decision) and _gates_left_candidates(decision, feasible):
             objective = _objective_name(decision, spec)
             if objective:
-                return [_MISSING_OBJECTIVE.format(objective=objective)]
+                return [_MISSING_OBJECTIVE.format(objective=objective), *uncollected]
         gates, _dont = _gates(spec, set(unapplied), conditions)
         if gates:
             listed = _bounded(gates, limits["hard"])
             exclude = f"These requirements together exclude every model: {listed}."
         else:
             exclude = "These requirements together exclude every model."
-        sentences = [exclude]
+        sentences = [*uncollected, exclude]
         named: frozenset[str] = frozenset()
         single = decision.relax_single
         if single is not None and single.status != "none":
@@ -408,6 +431,51 @@ def _why(
     if count:
         sentences.append(_qualify_sentence(count))
     return sentences
+
+
+def uncollected_facets(decision: Decision) -> tuple[str, ...]:
+    """The facets ``data_not_collected`` refers to (MODEL-628), or none.
+
+    In process the engine records them. A decision read back from JSON
+    recovers them: the objective dimensions named in ``relax`` that the rows
+    past every gate lack, when the gates left candidates, otherwise the facets
+    its ``may_qualify`` rows are unknown on. The gates are read from the
+    funnel, which ``explain: none`` leaves empty.
+    """
+    if NOT_COLLECTED_WARNING not in decision.warnings:
+        return ()
+    if decision._uncollected is not None:
+        return decision._uncollected
+    from decision.engine import shared_unknowns
+
+    rows = [set(row.unknown) for row in decision.may_qualify]
+    for item in decision.relax:
+        if item.startswith(OBJECTIVE_GAP_PREFIX):
+            # relax names every objective dimension that applies to a row
+            # past every gate, known or not. A row a gate set aside lacks a
+            # gate's facet; only the rows that passed every gate show what
+            # stopped the ranking. Keep those, and only the objective
+            # dimensions they lack.
+            named = set(item.removeprefix(OBJECTIVE_GAP_PREFIX).split(", "))
+            gated = {step.condition.split(" ", 1)[0]
+                     for step in decision.eliminated.funnel if step.may_qualify}
+            rows = [row & named for row in rows if row & named and not row & gated]
+            break
+    return tuple(shared_unknowns(rows))
+
+
+def _not_collected(decision: Decision, spec: Spec | None, limits: dict[str, int]) -> list[str]:
+    """MODEL-628: name the unrecorded facets that left nothing to rank."""
+    names = _unknown_names(uncollected_facets(decision), spec)
+    if not names:
+        return []
+    return [_NOT_COLLECTED.format(facets=_bounded(names, limits["missing"]))]
+
+
+def not_collected_sentence(decision: Decision, spec: Spec | None = None) -> str:
+    """MODEL-633: the data_not_collected sentence, or empty. For with_estate,
+    whose own probe decision carries the warning and the facets."""
+    return " ".join(_not_collected(decision, spec, {"missing": 12}))
 
 
 def _qualify_sentence(count: int) -> str:
@@ -440,14 +508,17 @@ def _gates_left_candidates(decision: Decision, feasible: int | None = None) -> b
     ``feasible`` is ``len(FilterResult.feasible)``, the tuple ``run_optimise``
     passes to ``optimise`` after profile rules and ``where``. ``explain``
     ``none`` does not record the funnel. An empty funnel is not evidence
-    that the gates excluded everyone.
+    that the gates excluded everyone. When the objective removed rows the
+    funnel ends with its step, after the gates' steps; the gates left that
+    step's ``before``.
     """
     if feasible is not None:
         return feasible > 0
     funnel = decision.eliminated.funnel
     if not funnel:
         return True
-    return funnel[-1].after > 0
+    last = funnel[-1]
+    return (last.before if is_objective_condition(last.condition) else last.after) > 0
 
 
 def _objective_name(decision: Decision, spec: Spec | None) -> str | None:
@@ -458,7 +529,7 @@ def _objective_name(decision: Decision, spec: Spec | None) -> str | None:
     ``may_qualify``.
     """
     if spec is not None:
-        return _objective_phrase(spec) or None
+        return _objective_phrase(spec, decision.relax) or None
     names = _unknown_names(
         (facet for row in decision.may_qualify for facet in row.unknown), None,
     )
@@ -647,8 +718,8 @@ def _plain_openness_either(condition: object) -> bool:
     )
 
 
-def _objective_phrase(spec: Spec) -> str:
-    bases = _objective_bases(spec)
+def _objective_phrase(spec: Spec, relax: Iterable[str] = ()) -> str:
+    bases = _objective_bases(spec, relax)
     if len(bases) == 1:
         return bases[0]
     return ", ".join(bases)
@@ -1101,6 +1172,9 @@ def _contribution_matches(contribution: Contribution, dimension: str, base: str)
 
 
 def _contribution_measured(contribution: Contribution) -> bool:
+    # A fact that cannot exist for the candidate's class is no position left to measure.
+    if contribution.not_applicable_reason:
+        return True
     formula = (contribution.formula or "").lower()
     if contribution.unit == _LATENT_UNIT or "estimate" in formula:
         return False
@@ -1258,7 +1332,8 @@ def _cost_only(decision: Decision, spec: Spec | None) -> bool:
     return objective_is_cost_only(spec)
 
 
-def _objective_bases(spec: Spec) -> list[str]:
+def _objective_bases(spec: Spec, relax: Iterable[str] = ()) -> list[str]:
+    """The objective's facts by display name. With ``relax``, those its gap entry names."""
     objective = spec.optimize
     if objective.max:
         names = [objective.max]
@@ -1269,8 +1344,8 @@ def _objective_bases(spec: Spec) -> list[str]:
     else:
         names = list(objective.weights or objective.pareto or [])
     bases: list[str] = []
-    for name in names:
-        display = _dimension_name(name.removeprefix("-"))
+    for name in gap_facts(relax, [name.removeprefix("-") for name in names]):
+        display = _dimension_name(name)
         if display:
             bases.append(split_dimension(display)[0])
     return bases

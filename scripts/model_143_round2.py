@@ -708,10 +708,13 @@ def clear_previous_round2_verification() -> None:
             '"at": "2026-09-25T18:00:00+00:00"'
         ),
     }
-    for path, marker in paths_and_markers.items():
-        lines = [line for line in path.read_text(encoding="utf-8").splitlines()
-                 if marker not in line]
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    from decision.log_segments import log_files
+
+    for legacy, marker in paths_and_markers.items():
+        for path in log_files(legacy):  # the legacy file and its monthly segments (MODEL-599)
+            lines = [line for line in path.read_text(encoding="utf-8").splitlines()
+                     if marker not in line]
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def write_report(before: Counter, facts_by_model: dict[str, list[Fact]]) -> None:

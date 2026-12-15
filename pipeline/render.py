@@ -1452,6 +1452,77 @@ def _stat_cell(label: str, value: str, extra: str = "") -> str:
             f"{esc(value)}</div></div>")
 
 
+def editorial_nuance_section(front: dict[str, Any]) -> str:
+    """Human-authored editorial context, rendered separately from machine-verified facts."""
+    nuance = front.get("editorial_nuance")
+    if not isinstance(nuance, dict):
+        return ""
+    parts: list[str] = []
+    summary = str(nuance.get("summary") or "").strip()
+    if summary:
+        parts.append(f"<p>{esc(summary)}</p>")
+    for key, label in (("strengths", "Strengths"), ("caveats", "Caveats"), ("notes", "Notes")):
+        raw_items = nuance.get(key)
+        if isinstance(raw_items, list):
+            items = [f"<li>{esc(str(item).strip())}</li>"
+                     for item in raw_items if str(item or "").strip()]
+            if items:
+                parts.append(f"<h3>{esc(label)}</h3><ul>{''.join(items)}</ul>")
+    overrides = nuance.get("overrides")
+    if isinstance(overrides, dict):
+        rows = [
+            f"<li><strong>{esc(str(k).strip())}:</strong> {esc(str(v).strip())}</li>"
+            for k, v in overrides.items()
+            if str(k or "").strip() and str(v or "").strip()
+        ]
+        if rows:
+            parts.append(f"<h3>Context notes</h3><ul>{''.join(rows)}</ul>")
+    if not parts:
+        return ""
+    meta_bits: list[str] = []
+    author = str(nuance.get("author") or "").strip()
+    updated = str(nuance.get("updated_at") or "").strip()
+    if author:
+        meta_bits.append(f"Editorial note by {esc(author)}")
+    if updated:
+        meta_bits.append(f"updated {esc(updated)}")
+    if meta_bits:
+        parts.append(f'<p class="meta">{" &middot; ".join(meta_bits)}</p>')
+    return _section(
+        "Editorial notes",
+        "".join(parts),
+        "Human-authored qualitative context. Separate from machine-verified facts and ranking inputs.",
+    )
+
+
+def _model_body_href(url: str) -> str | None:
+    """Allow only absolute http(s) links inside model card Markdown bodies."""
+    u = url.strip()
+    if u.lower().startswith(("http://", "https://")):
+        return u
+    return None
+
+
+def model_body_section(model: Model) -> str:
+    """Render non-empty Markdown body prose for a model card, fully HTML-escaped."""
+    raw = (model.body or "").strip()
+    if not raw:
+        return ""
+    lines = raw.splitlines()
+    # Drop a redundant top-level `# <display_name>` heading since the page already has `<h1>`.
+    first = _HEADING.match(lines[0].strip()) if lines else None
+    if (first and len(first.group(1)) == 1 and first.group(2)
+            and _norm_heading(first.group(2)) == _norm_heading(model.display_name)):
+        lines = lines[1:]
+    cleaned = "\n".join(lines).strip()
+    if not cleaned:
+        return ""
+    rendered = render_markdown_body(cleaned, link_resolver=_model_body_href, min_heading=3)
+    if not rendered:
+        return ""
+    return _section("Notes", f'<div class="prose">{rendered}</div>')
+
+
 def model_page(model: Model, build: Build, benchmarks: dict[str, Benchmark],
                catalogue: Catalogue, relations: Any = None,
                pages: Collection[str] | None = None,
@@ -1495,7 +1566,7 @@ def model_page(model: Model, build: Build, benchmarks: dict[str, Benchmark],
 <p class="meta">{esc(model.provider_display)} &middot; <span class="mono">{esc(model.model_id)}</span></p>{supplier_disclosure(front)}
 {chips}
 {stat_strip(model)}{cited_facts_section(model)}
-{sections}{authoring_guide_section(front)}{strips}
+{sections}{editorial_nuance_section(front)}{model_body_section(model)}{authoring_guide_section(front)}{strips}
 {evidence_section(model, build_day(build))}
 <h2>Reported benchmark scores</h2>
 {stale if scores else NO_SCORES}
@@ -1754,7 +1825,7 @@ def _emphasis(escaped: str) -> str:
     return _EM.sub(lambda m: f"<em>{m.group(1) or m.group(2)}</em>", escaped)
 
 
-def _inline(text: str) -> str:
+def _inline(text: str, *, link_resolver: Callable[[str], str | None] = _body_href) -> str:
     """Escape one run of Markdown text, allowing only code spans, links and emphasis."""
     out: list[str] = []
     pos = 0
@@ -1763,7 +1834,7 @@ def _inline(text: str) -> str:
         if m.group(1) is not None:
             out.append(f"<code>{esc(m.group(1))}</code>")
         else:
-            href = _body_href(m.group(3))
+            href = link_resolver(m.group(3))
             out.append(_safe_link(href, m.group(2)) if href else esc(m.group(2)))
         pos = m.end()
     out.append(_emphasis(esc(text[pos:])))
@@ -1790,12 +1861,14 @@ def _body_headings(text: str) -> set[str]:
     return out
 
 
-def render_markdown_body(text: str) -> str:
-    """A minimal, escape-everything Markdown renderer for benchmark page bodies.
+def render_markdown_body(text: str, *,
+                         link_resolver: Callable[[str], str | None] = _body_href,
+                         min_heading: int = 2) -> str:
+    """A minimal, escape-everything Markdown renderer for card and benchmark bodies.
 
     Supports headings, paragraphs, bullet and numbered lists, fenced code, inline
     code, emphasis and links. Authored HTML is always escaped, never passed through.
-    Page headings start at h2 because the page title is the h1.
+    Page headings start at ``min_heading`` (default h2, since page title is h1).
     """
     blocks: list[str] = []
     para: list[str] = []
@@ -1806,11 +1879,15 @@ def render_markdown_body(text: str) -> str:
     def flush() -> None:
         nonlocal kind
         if para:
-            blocks.append(f"<p>{_inline(' '.join(para))}</p>")
+            blocks.append(f"<p>{_inline(' '.join(para), link_resolver=link_resolver)}</p>")
             para.clear()
         if items:
             tag = "ol" if kind == "ol" else "ul"
-            blocks.append(f"<{tag}>" + "".join(f"<li>{_inline(i)}</li>" for i in items) + f"</{tag}>")
+            blocks.append(
+                f"<{tag}>"
+                + "".join(f"<li>{_inline(i, link_resolver=link_resolver)}</li>" for i in items)
+                + f"</{tag}>"
+            )
             items.clear()
         kind = ""
 
@@ -1836,8 +1913,10 @@ def render_markdown_body(text: str) -> str:
         elif heading:
             flush()
             if heading.group(2):
-                level = 2 if len(heading.group(1)) <= 2 else 3
-                blocks.append(f"<h{level}>{_inline(heading.group(2))}</h{level}>")
+                level = min_heading if len(heading.group(1)) <= 2 else min(6, min_heading + 1)
+                blocks.append(
+                    f"<h{level}>{_inline(heading.group(2), link_resolver=link_resolver)}</h{level}>"
+                )
         elif bullet or numbered:
             want = "ul" if bullet else "ol"
             if para or (items and kind != want):

@@ -1,5 +1,6 @@
 """Live premier proposals use private records and the existing admission clauses."""
 
+import dataclasses
 import json
 import subprocess
 import sys
@@ -544,6 +545,339 @@ def test_snapshot_cited_fact_without_log_verification_does_not_count(tmp_path):
     document = premier_slice1.build(data_dir=root, as_of=TODAY)
     assert document["models"] == []
     assert document["counts"]["clause_3_pool"] == 0
+
+
+# MODEL-673: clause 5 counts a cited price whose last verified log reading has the same value.
+CITE_PRICE_URL = "https://www.anthropic.com/docs/models"
+PRICES = {"input": 0.25, "output": 1.0}
+
+
+def write_priced_model(root, mid, *, source="src-lab-docs", prices=PRICES):
+    """A benchmarked card with one offering whose two price facts cite ``source``. Its reading
+    is older than a year, so only clause 5 can admit it."""
+    write_card(root, mid, rows=[evidence(mid, BENCH, 80, day="2025-01-01")])
+    oid = f"sambanova/{mid}/global/standard"
+    cited = source != "src-lab-docs"
+    write_yaml(root / "offerings/sambanova" / f"{mid}.yaml", [{
+        "model": mid, "provider": "sambanova", "region": "global", "tier": "standard",
+        "facts": [fact("offering", oid, f"offering.price.{kind}", value, source=source,
+                       outcome=None if cited else "verified")
+                  for kind, value in prices.items()],
+    }])
+    return oid
+
+
+def log_price(root, oid, kind, value, *, day="2026-09-21", outcome="verified"):
+    from tests.snapshot_records import verification
+
+    row = verification("fact", f"{oid}#offering.price.{kind}", outcome, day, value=value)
+    path = root / "verification/log.jsonl"
+    path.write_text(path.read_text() + json.dumps(row) + "\n")
+
+
+def cited_price_catalogue(tmp_path):
+    root = catalogue(tmp_path)
+    add_source(root, "src-cite", CITE_PRICE_URL)
+    return root
+
+
+def budget_rows(root):
+    return premier_live.load_inputs(root, TODAY)["budget_candidates"]
+
+
+@pytest.mark.parametrize("logged", [PRICES, {"input": 0.25, "output": 1}])
+def test_cited_price_matching_its_last_verified_reading_counts_for_clause_5(tmp_path, logged):
+    root = cited_price_catalogue(tmp_path)
+    mid = "lab/cited-price"
+    oid = write_priced_model(root, mid, source="src-cite")
+    for kind, value in logged.items():  # an integer and a float of one value match
+        log_price(root, oid, kind, value)
+    document = premier_slice1.build(data_dir=root, as_of=TODAY)
+    assert [row["model_id"] for row in document["models"]] == [mid]
+    [clause] = document["models"][0]["clauses"]
+    assert clause["clause"] == 5
+    assert clause["read_date"] == "2026-09-21"
+    [row] = budget_rows(root)
+    assert row["prices_verified"] is False and row["prices_cited"] is True
+
+
+@pytest.mark.parametrize("outcome", [None, "mismatch"])
+def test_cited_price_without_a_verified_log_reading_does_not_count(tmp_path, outcome):
+    root = cited_price_catalogue(tmp_path)
+    mid = "lab/unread-price"
+    oid = write_priced_model(root, mid, source="src-cite")
+    if outcome:
+        for kind, value in PRICES.items():
+            log_price(root, oid, kind, value, outcome=outcome)
+    assert budget_rows(root) == []
+    assert premier_slice1.build(data_dir=root, as_of=TODAY)["models"] == []
+
+
+@pytest.mark.parametrize("readings,counts", [
+    ([{"input": 0.25, "output": 2.0}], False),
+    ([PRICES, {"input": 0.3, "output": 1.0}], False),
+    ([{"input": 0.3, "output": 1.0}, PRICES], True),
+])
+def test_cited_price_counts_only_when_the_latest_verified_reading_matches(
+        tmp_path, readings, counts):
+    root = cited_price_catalogue(tmp_path)
+    mid = "lab/reread-price"
+    oid = write_priced_model(root, mid, source="src-cite")
+    for day, reading in zip(("2026-09-10", "2026-09-21"), readings, strict=False):
+        for kind, value in reading.items():
+            log_price(root, oid, kind, value, day=day)
+    document = premier_slice1.build(data_dir=root, as_of=TODAY)
+    assert [row["model_id"] for row in document["models"]] == ([mid] if counts else [])
+
+
+def test_cited_prices_never_count_with_the_switch_off(tmp_path, monkeypatch):
+    root = cited_price_catalogue(tmp_path)
+    mid = "lab/cited-price"
+    oid = write_priced_model(root, mid, source="src-cite")
+    for kind, value in PRICES.items():
+        log_price(root, oid, kind, value)
+    monkeypatch.setattr(premier_live, "CITE_ONLY_PRICES_COUNT_AS_VERIFIED", False)
+    assert budget_rows(root) == []
+    assert premier_slice1.build(data_dir=root, as_of=TODAY)["models"] == []
+
+
+def test_a_verified_uncited_price_counts_as_before(tmp_path, monkeypatch):
+    root = cited_price_catalogue(tmp_path)
+    mid = "lab/verified-price"
+    write_priced_model(root, mid)
+    for switch in (True, False):
+        monkeypatch.setattr(premier_live, "CITE_ONLY_PRICES_COUNT_AS_VERIFIED", switch)
+        [row] = budget_rows(root)
+        assert row["prices_verified"] is True and "prices_cited" not in row
+        assert row["read_date"] == "2026-09-20"
+        document = premier_slice1.build(data_dir=root, as_of=TODAY)
+        assert clause_numbers(document, mid) == {5}
+
+
+@pytest.mark.parametrize("outcome", ["mismatch", "unreachable"])
+@pytest.mark.parametrize("spelled", [1.0, 1], ids=["same-spelling", "equal-number"])
+def test_a_later_verdict_on_the_same_value_revokes_a_cited_price(tmp_path, outcome, spelled):
+    root = cited_price_catalogue(tmp_path)
+    mid = "lab/revoked-price"
+    oid = write_priced_model(root, mid, source="src-cite")
+    for kind, value in PRICES.items():
+        log_price(root, oid, kind, value, day="2026-09-10")
+    log_price(root, oid, "output", spelled, day="2026-09-21", outcome=outcome)
+    assert budget_rows(root) == []
+    assert premier_slice1.build(data_dir=root, as_of=TODAY)["models"] == []
+
+
+@pytest.mark.parametrize("order,counts", [((PRICES, {"input": 0.3, "output": 1.0}), False),
+                                          (({"input": 0.3, "output": 1.0}, PRICES), True)])
+def test_same_date_readings_resolve_by_line_order(tmp_path, order, counts):
+    root = cited_price_catalogue(tmp_path)
+    mid = "lab/same-day-price"
+    oid = write_priced_model(root, mid, source="src-cite")
+    for reading in order:
+        for kind, value in reading.items():
+            log_price(root, oid, kind, value, day="2026-09-21")
+    assert [row["model_id"] for row in budget_rows(root)] == ([mid] if counts else [])
+
+
+def _log_rows(*readings):
+    from tests.snapshot_records import verification
+
+    return {("fact", "x#offering.price.input"): [
+        (day, line, verification("fact", "x#offering.price.input", outcome, day, value=value))
+        for line, (day, value, outcome) in enumerate(readings, 1)
+    ]}
+
+
+def test_price_spellings_treat_equal_numbers_as_one_value():
+    from decision.model import value_hash
+
+    spell = premier_live.price_spellings
+    assert spell(2.0) == spell(2) == {value_hash(2), value_hash(2.0)}
+    assert spell(0) == spell(-0.0) == spell(0.0) == {
+        value_hash(0), value_hash(0.0), value_hash(-0.0)}
+    big = 2 ** 60  # exactly representable as a float, past 2**53
+    assert spell(big) == spell(float(big)) == {value_hash(big), value_hash(float(big))}
+    assert spell(2 ** 53 + 1) == {value_hash(2 ** 53 + 1)}  # no exactly equal float
+    assert spell(0.25) == {value_hash(0.25)}
+    assert spell(10 ** 400) == {value_hash(10 ** 400)}
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_boolean_price_never_counts(value):
+    assert premier_live.price_spellings(value) == frozenset()
+    rows = _log_rows(("2026-09-21", value, "verified"))
+    assert premier_live.cited_price_reading("x#offering.price.input", value, rows) is None
+    number = int(value)
+    rows = _log_rows(("2026-09-21", number, "verified"))
+    assert premier_live.cited_price_reading("x#offering.price.input", value, rows) is None
+
+
+def test_equal_number_readings_revoke_and_admit_as_one_value():
+    read = premier_live.cited_price_reading
+    fid = "x#offering.price.input"
+    assert read(fid, 1.0, _log_rows(("2026-09-10", 1, "verified")))["date"] == "2026-09-10"
+    assert read(fid, -0.0, _log_rows(("2026-09-10", 0, "verified"))) is not None
+    assert read(fid, 1.0, _log_rows(("2026-09-10", 1.0, "verified"),
+                                ("2026-09-21", 1, "mismatch"))) is None
+    assert read(fid, 0.0, _log_rows(("2026-09-10", 0.0, "verified"),
+                                ("2026-09-21", -0.0, "unreachable"))) is None
+
+
+def _default_universe_catalogue(tmp_path):
+    """Two benchmarked cards in one class, filed the way the default build reads them: the
+    verified one dearer, the cited one cheaper with a matching verified reading."""
+    from decision.model import value_hash
+
+    from tests.snapshot_records import verification
+
+    root = cited_price_catalogue(tmp_path)
+    rows = []
+    for mid, source, price in (("lab/dear-verified", "src-lab-docs", 2.0),
+                               ("lab/cheap-cited", "src-cite", 0.5)):
+        oid = write_priced_model(root, mid, source=source,
+                                 prices={"input": price, "output": price})
+        row = evidence(mid, BENCH, 80, day="2025-01-01")
+        rows.append(verification("evidence", row["id"], value=row["score"]))
+        for kind in ("input", "output"):
+            rows.append(verification("fact", f"{oid}#offering.price.{kind}", value=price))
+    assert value_hash(0.5) != value_hash(2.0)
+    path = root / "verification/log.jsonl"
+    path.write_text(path.read_text() + "".join(json.dumps(row) + "\n" for row in rows))
+    return root
+
+
+def test_the_default_universe_ranks_a_cited_matching_price_with_the_verified_ones(tmp_path):
+    root = _default_universe_catalogue(tmp_path)
+    universe = premier_slice1.budget_candidate_universe(premier_slice1.load_cards(root), root)
+    by_model = {row["model_id"]: row for row in universe}
+    assert by_model["lab/dear-verified"]["prices_verified"] is True
+    assert "prices_cited" not in by_model["lab/dear-verified"]
+    assert by_model["lab/cheap-cited"]["prices_cited"] is True
+    assert by_model["lab/cheap-cited"]["prices_verified"] is False
+    [seat] = premier_slice1.select_budget_candidates(universe, quota_per_class=1)
+    assert seat["model_id"] == "lab/cheap-cited"
+
+
+def test_the_default_universe_with_the_switch_off_is_the_approved_one(tmp_path, monkeypatch):
+    """Off, no price is labelled cited: the approved rule admits the cited price by its exact
+    verified reading and calls it verified, as origin/main did."""
+    root = _default_universe_catalogue(tmp_path)
+    monkeypatch.setattr(premier_live, "CITE_ONLY_PRICES_COUNT_AS_VERIFIED", False)
+    universe = premier_slice1.budget_candidate_universe(premier_slice1.load_cards(root), root)
+    assert sorted(row["model_id"] for row in universe) == ["lab/cheap-cited", "lab/dear-verified"]
+    assert all(row["prices_verified"] is True and "prices_cited" not in row for row in universe)
+
+
+def test_the_default_universe_never_counts_a_boolean_price(tmp_path):
+    from tests.snapshot_records import verification
+
+    root = cited_price_catalogue(tmp_path)
+    mid = "lab/boolean-price"
+    oid = write_priced_model(root, mid, prices={"input": True, "output": True})
+    row = evidence(mid, BENCH, 80, day="2025-01-01")
+    lines = [verification("evidence", row["id"], value=row["score"])] + [
+        verification("fact", f"{oid}#offering.price.{kind}", value=True)
+        for kind in ("input", "output")]
+    (root / "verification/log.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    assert premier_slice1.budget_candidate_universe(premier_slice1.load_cards(root), root) == []
+
+
+def _equivalence_catalogue(tmp_path):
+    """Four benchmarked cards: a verified price, a cited price whose last verified reading
+    matches, a cited price with an exact verified reading a later reading of another value
+    superseded, and a cited price with an exact verified reading a later mismatch spelled as
+    an equal integer follows. The log holds every reading the default build reads."""
+    from tests.snapshot_records import verification
+
+    root = cited_price_catalogue(tmp_path)
+    lines = []
+    plan = {
+        "lab/p-verified": ("src-lab-docs", 1.0, [("2026-09-21", 1.0, "verified")]),
+        "lab/p-cited-match": ("src-cite", 0.5, [("2026-09-21", 0.5, "verified")]),
+        "lab/p-cited-old": ("src-cite", 0.25, [("2026-09-10", 0.25, "verified"),
+                                               ("2026-09-21", 0.3, "verified")]),
+        "lab/p-cited-spelled": ("src-cite", 2.0, [("2026-09-10", 2.0, "verified"),
+                                                  ("2026-09-21", 2, "mismatch")]),
+    }
+    for mid, (source, price, readings) in plan.items():
+        oid = write_priced_model(root, mid, source=source,
+                                 prices={"input": price, "output": price})
+        row = evidence(mid, BENCH, 80, day="2025-01-01")
+        lines.append(verification("evidence", row["id"], value=row["score"]))
+        for day, value, outcome in readings:
+            for kind in ("input", "output"):
+                lines.append(verification("fact", f"{oid}#offering.price.{kind}", outcome,
+                                          day, value=value))
+    path = root / "verification/log.jsonl"
+    path.write_text(path.read_text() + "".join(json.dumps(line) + "\n" for line in lines))
+    return root, {mid: price for mid, (_, price, _) in plan.items()}
+
+
+def _approved_row(mid, price, read_date):
+    """A clause-5 candidate exactly as origin/main's builders wrote one (frozen)."""
+    return {
+        "model_id": mid, "class": "text-generator",
+        "input_price_per_million": price, "output_price_per_million": price,
+        "benchmark_id": BENCH, "source_url": SOURCES["src-lab-docs"] if mid == "lab/p-verified"
+        else CITE_PRICE_URL, "read_date": read_date,
+        "prices_verified": True, "has_admitted_evidence": True,
+    }
+
+
+def _universes(root):
+    default = premier_slice1.budget_candidate_universe(premier_slice1.load_cards(root), root)
+    return ({row["model_id"]: row for row in default},
+            {row["model_id"]: row for row in budget_rows(root)})
+
+
+def test_with_the_switch_off_every_clause_5_path_is_the_approved_one(tmp_path, monkeypatch):
+    root, prices = _equivalence_catalogue(tmp_path)
+    monkeypatch.setattr(premier_live, "CITE_ONLY_PRICES_COUNT_AS_VERIFIED", False)
+    default, live = _universes(root)
+    # origin/main's default universe admits any price whose exact value the log verifies,
+    # cited or not, and labels it verified; its live path admits only an uncited verified one.
+    assert default == {mid: _approved_row(mid, price, "2026-09-26")
+                       for mid, price in prices.items()}
+    assert live == {"lab/p-verified": _approved_row("lab/p-verified", 1.0, "2026-09-21")}
+    labelled = {**_approved_row("lab/p-cited-match", 0.5, "2026-09-21"),
+                "prices_verified": False, "prices_cited": True}
+    assert premier_slice1.select_budget_candidates([labelled], quota_per_class=3) == []
+
+
+def test_with_the_switch_on_nothing_the_approved_rule_admitted_stops_counting(tmp_path):
+    root, prices = _equivalence_catalogue(tmp_path)
+    default, live = _universes(root)
+    assert set(default) == set(prices)
+    for mid in ("lab/p-verified", "lab/p-cited-old", "lab/p-cited-spelled"):
+        assert default[mid] == _approved_row(mid, prices[mid], "2026-09-26")
+    assert default["lab/p-cited-match"] == {
+        **_approved_row("lab/p-cited-match", 0.5, "2026-09-21"),
+        "prices_verified": False, "prices_cited": True}
+    assert set(live) == {"lab/p-verified", "lab/p-cited-match"}
+    assert live["lab/p-verified"] == _approved_row("lab/p-verified", 1.0, "2026-09-21")
+    assert live["lab/p-cited-match"]["prices_cited"] is True
+
+
+def test_a_cited_price_seat_says_so_and_a_verified_one_keeps_the_approved_text(tmp_path):
+    root = cited_price_catalogue(tmp_path)
+    write_priced_model(root, "lab/verified-price")
+    verified_only = premier_slice1.build(data_dir=root, as_of=TODAY)
+    [clause] = verified_only["models"][0]["clauses"]
+    assert clause["note"] == "Within the cheapest verified, benchmarked candidates in its class."
+    assert verified_only["rule"][4] == (
+        "Among the cheapest verified candidates in its class with admitted benchmark evidence.")
+    oid = write_priced_model(root, "lab/cited-price", source="src-cite")
+    for kind, value in PRICES.items():
+        log_price(root, oid, kind, value)
+    document = premier_slice1.build(data_dir=root, as_of=TODAY)
+    notes = {row["model_id"]: row["clauses"][0]["note"] for row in document["models"]}
+    assert notes == {
+        "lab/verified-price": "Within the cheapest verified, benchmarked candidates in its class.",
+        "lab/cited-price": "Within the cheapest priced, benchmarked candidates in its class "
+                           "(price cited; matches its last verified reading).",
+    }
+    assert "cheapest verified" not in document["rule"][4]
+    assert "cited and matching their last verified reading" in document["rule"][4]
 
 
 def test_fixture_follows_the_approved_rule(tmp_path):
@@ -1125,7 +1459,7 @@ def test_the_fallback_audit_is_flagged_with_its_offerings(tmp_path, monkeypatch)
     monkeypatch.setattr(premier_live, "audit_build", spy)
     monkeypatch.setattr(
         premier_live, "collect_repo",
-        lambda r, **kw: (lambda i: premier_live.replace(i, offerings=[*i.offerings, bad]))(real_collect(r, **kw)),
+        lambda r, **kw: (lambda i: dataclasses.replace(i, offerings=[*i.offerings, bad]))(real_collect(r, **kw)),
     )
     live = premier_live.load_inputs(root, TODAY)
     assert live["completeness_audit"] == "filtered-fallback"

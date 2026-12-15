@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
@@ -23,7 +24,7 @@ from decision.registry import facet
 from decision.reading import for_refusal
 from decision.recovery import recovery_hints
 from decision.router_config import EmptyAllowListError
-from decision.snapshot import (
+from decision.snapshot_loader import (
     SnapshotError,
     SnapshotIntegrityError,
     load_snapshot_bytes,
@@ -58,6 +59,12 @@ _STALE_HEADER_MAX = 200
 LOAD_WAIT_SECONDS = 20
 #: How often a waiting request looks at the load it is waiting on.
 LOAD_POLL_SECONDS = 0.025
+#: The issue when a spec's numbers or nesting are beyond what the engine can
+#: evaluate (MODEL-661).
+UNEVALUABLE_REASON = (
+    "the spec's numbers or nesting are too large to evaluate; use smaller weights, "
+    "values and token counts, and fewer nested conditions"
+)
 
 
 class SnapshotRefusalError(ValueError):
@@ -429,9 +436,9 @@ def error_response(
 def bounded_unavailable(message: str, *, snapshot_id: str) -> tuple[int, dict[str, Any]]:
     """A refusal only a bounded drill-down can receive.
 
-    It belongs to the bounded representation, not to the 2.x error enum: a
-    caller that never sends ``evidence_for`` never sees it, so it carries the
-    bounded identity instead of a 2.x ``contract_version``.
+    It belongs to the bounded representation, not to the complete contract's
+    error enum: a caller that never sends ``evidence_for`` never sees it, so it
+    carries the bounded identity instead of a ``contract_version``.
     """
     return HTTP_SERVICE_UNAVAILABLE, {
         "representation": "bounded",
@@ -519,6 +526,9 @@ def decide(payload: Any, snapshot, *,
             reading=for_refusal(exc.issues),
             coverage=coverage,
         )
+    except (OverflowError, RecursionError) as exc:
+        logging.error("decide could not parse a spec: %s", type(exc).__name__)
+        return _beyond_limits(snapshot.snapshot_id)
     if spec.snapshot not in ("latest", snapshot.snapshot_id):
         return error_response(
             "snapshot_not_loaded",
@@ -600,7 +610,23 @@ def decide(payload: Any, snapshot, *,
             reading=for_refusal(exc.issues),
             coverage=coverage_for_spec(spec, snapshot),
         )
+    except (OverflowError, RecursionError) as exc:
+        # A spec the engine still cannot evaluate gets the contract's refusal,
+        # not a 5xx page (MODEL-661). Logged, because it marks a missed limit.
+        logging.error("decide could not evaluate an admitted spec: %s", type(exc).__name__)
+        return _beyond_limits(snapshot.snapshot_id)
     return HTTP_OK, decision.model_dump(mode="json")
+
+
+def _beyond_limits(snapshot_id: str) -> tuple[int, dict[str, Any]]:
+    issue = contract.Issue(None, None, UNEVALUABLE_REASON, "")
+    return error_response(
+        "invalid_spec",
+        "the request body is not a valid decision spec",
+        status=HTTP_BAD_REQUEST,
+        snapshot_id=snapshot_id,
+        issues=_issues(contract.SpecError([issue])),
+    )
 
 
 def compare(payload: Any, old_snapshot, new_snapshot, *,

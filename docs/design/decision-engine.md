@@ -99,7 +99,7 @@ It returns decisions. It does not proxy model traffic ([ADR 0001](../adr/0001-de
 
 **Evidence.** `(subject: model or offering, benchmark@version, sub-category, value, unit)` plus qualifiers: effort, harness, tools, configuration, `measured_by` (benchmark author, independent evaluator, provider self-report, ModelSpec, outcome protocol), evidence date and date type, source snapshot, verification status. Evidence is never copied between models. A missing value is a missing value, never an estimate.
 
-**Fact.** `(subject, facet, value, state)`, where state is one of `known`, `unknown`, `not_disclosed` or `requires_contract`, plus source snapshot and verification status.
+**Fact.** `(subject, facet, value, state)`, where state is one of `known`, `unknown`, `not_disclosed`, `requires_contract` or `not_applicable`, plus source snapshot and verification status. `not_applicable` is never authored: the build derives it from the registry's class rule and stores it with no value and no sources (MODEL-638, [not-applicable-state.md](not-applicable-state.md)).
 
 **Source.** A registered URL that one or more facts or pieces of evidence were read from, with how to fetch it (plain HTTP, conditional request, or rendered), how to normalise it, and which **cited regions** of it the facts depend on. Many facts share one source, so one fetch re-checks all of them.
 

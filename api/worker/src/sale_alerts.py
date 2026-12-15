@@ -19,12 +19,12 @@ with the same ref inside one isolate. This module does not write KV.
 from __future__ import annotations
 
 import asyncio
-import logging
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 from urllib.parse import urlencode
 
 import access
+import telemetry
 
 PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
 TIMEOUT_MS = 5_000
@@ -42,8 +42,13 @@ def notify_sale(env: Any, ctx: Any, *, channel: str, product: str,
     try:
         _schedule(env, ctx, channel=channel, product=product,
                   amount_usd=amount_usd, ref=ref)
-    except Exception:
-        logging.error("sale_alert_schedule")
+    except Exception as exc:
+        telemetry.log_error(
+            event="sale_alert_schedule",
+            where="sale_alerts.notify_sale",
+            exc=exc,
+            error_code="sale_alert_schedule",
+        )
 
 
 def _schedule(env: Any, ctx: Any, *, channel: str, product: str,
@@ -115,8 +120,13 @@ async def _deliver(body: str) -> None:
         status = int(getattr(response, "status", 0) or 0)
         if status and not 200 <= status < 300:
             raise RuntimeError("sale_alert_http")
-    except Exception:
-        logging.error("sale_alert_post")
+    except Exception as exc:
+        telemetry.log_error(
+            event="sale_alert_post",
+            where="sale_alerts._deliver",
+            exc=exc,
+            error_code="sale_alert_post",
+        )
 
 
 async def _fetch(url: str, body: str) -> Any:
@@ -138,13 +148,22 @@ def _handoff(ctx: Any, work: Any) -> None:
     wait = getattr(ctx, "waitUntil", None)
     if not callable(wait):
         _close(work)
-        logging.error("sale_alert_schedule")
+        telemetry.log_error(
+            event="sale_alert_schedule",
+            where="sale_alerts._handoff",
+            error_code="sale_alert_schedule",
+        )
         return
     promise = _promise(work)
     try:
         wait(work if promise is None else promise)
-    except Exception:
-        logging.error("sale_alert_schedule")
+    except Exception as exc:
+        telemetry.log_error(
+            event="sale_alert_schedule",
+            where="sale_alerts._handoff",
+            exc=exc,
+            error_code="sale_alert_schedule",
+        )
         _close(work)
 
 

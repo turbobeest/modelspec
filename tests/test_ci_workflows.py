@@ -11,10 +11,12 @@ normal suite, so the repository never contains a permanently failing test.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -93,6 +95,18 @@ def test_required_check_job_names_match_branch_protection() -> None:
     deploy_workflow = (WORKFLOWS / "deploy-sites.yml").read_text(encoding="utf-8")
     assert "    name: Run pytest\n" in test_workflow
     assert "    name: Build both sites\n" in deploy_workflow
+
+
+def test_a_merge_to_main_never_cancels_an_in_flight_production_deploy() -> None:
+    """MODEL-677. Rapid merges queue behind a running deploy; PR builds still supersede."""
+    import yaml
+
+    workflow = yaml.safe_load((WORKFLOWS / "deploy-sites.yml").read_text(encoding="utf-8"))
+    concurrency = workflow["concurrency"]
+    assert concurrency["group"] == "deploy-sites-${{ github.ref }}"
+    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    assert all("concurrency" not in job for job in workflow["jobs"].values()), (
+        "a job-level concurrency group could cancel the deploy job on its own")
 
 
 def test_site_build_requires_both_human_gate_browser_variants() -> None:
@@ -261,6 +275,73 @@ def test_shard_timings_cover_the_current_suite_and_browser_modules() -> None:
     assert all(durations.get(path, 0) > 0 for path in browser_modules), (
         "all browser modules need measured timings for shard balancing"
     )
+
+
+def test_worker_aware_8_shard_balance_stays_within_target() -> None:
+    """MODEL-613: predicted slowest/median wall-clock ratio stays <= 1.20 on 4-vCPU runners."""
+    import shlex
+    import statistics
+
+    from scripts.pytest_shards import (
+        DEFAULT_DURATIONS_PATH,
+        file_weights,
+        load_durations,
+        partition_files,
+        test_files,
+    )
+
+    workflow = yaml.safe_load((WORKFLOWS / "test.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["pytest-shards"]
+    matrix = job["strategy"]["matrix"]["include"]
+    selection = next(
+        step["run"]
+        for step in job["steps"]
+        if step.get("name") == "Select test files and collect node ids"
+    )
+    command = selection.split(" > shard-files.txt", 1)[0].replace("\\\n", "")
+    tokens = shlex.split(command)
+    isolated: list[Path] = []
+    for index, token in enumerate(tokens):
+        if token == "--isolate":
+            isolated.append(REPO_ROOT / tokens[index + 1])
+
+    files = test_files(REPO_ROOT)
+    durations = load_durations(REPO_ROOT / DEFAULT_DURATIONS_PATH)
+    discovered = {path.relative_to(REPO_ROOT).as_posix() for path in files}
+    assert discovered <= durations.keys(), (
+        f"missing shard durations for: {sorted(discovered - durations.keys())}"
+    )
+
+    weights = file_weights(files, REPO_ROOT, durations)
+    shards = partition_files(
+        files, len(matrix), root=REPO_ROOT, durations=durations, isolated_files=isolated,
+    )
+    runner_vcpus = 4
+    wall_times = []
+    for entry, shard in zip(matrix, shards, strict=True):
+        workers = runner_vcpus if entry["workers"] == "auto" else max(1, int(entry["workers"]))
+        wall_times.append(sum(weights[path] for path in shard) / workers)
+
+    ratio = max(wall_times) / statistics.median(wall_times)
+    assert ratio <= 1.20, (
+        f"8-shard predicted slowest/median wall ratio {ratio:.3f} exceeds 1.20 "
+        f"(wall_times={[round(t, 2) for t in wall_times]})"
+    )
+
+
+def test_legacy_falkordb_scripts_import_cleanly_without_falkordb(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MODEL-686: legacy graph scripts do not import falkordb at module import time."""
+    import importlib
+    import sys
+
+    monkeypatch.setitem(sys.modules, "falkordb", None)
+    for module_name in ("scripts.ingest_all", "scripts.compute_competition"):
+        sys.modules.pop(module_name, None)
+        module = importlib.import_module(module_name)
+        with pytest.raises(RuntimeError, match="legacy-graph"):
+            module._connect_falkordb()
 
 
 def test_pytest_shards_have_a_bounded_job_timeout() -> None:
@@ -582,6 +663,30 @@ def test_junit_refresh_sums_testcases_by_file(tmp_path: Path) -> None:
     }
 
 
+def test_junit_refresh_averages_runs_and_keeps_unmeasured_weights(tmp_path: Path) -> None:
+    from scripts.refresh_shard_durations import durations_from_junit, refreshed_durations
+
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name in ("test_a.py", "test_b.py", "test_c.py"):
+        (tests / name).write_text("", encoding="utf-8")
+    runs = []
+    for index, (a_time, b_time) in enumerate(((2.0, 1.0), (4.0, None))):
+        cases = f'<testcase classname="tests.test_a" name="t" time="{a_time}" />'
+        if b_time is not None:
+            cases += f'<testcase classname="tests.test_b" name="t" time="{b_time}" />'
+        xml_file = tmp_path / f"run-{index}.xml"
+        xml_file.write_text(f"<testsuite>{cases}</testsuite>", encoding="utf-8")
+        runs.append(xml_file)
+
+    measured = durations_from_junit(runs, tmp_path)
+    assert measured == {"tests/test_a.py": 3.0, "tests/test_b.py": 1.0}
+    previous = {"tests/test_a.py": 9.0, "tests/test_c.py": 5.0, "tests/test_gone.py": 7.0}
+    assert refreshed_durations(measured, previous, tmp_path) == {
+        "tests/test_a.py": 3.0, "tests/test_b.py": 1.0, "tests/test_c.py": 5.0,
+    }
+
+
 def test_required_workflows_run_on_every_pull_request() -> None:
     """A path filter on a required job leaves the check pending and deadlocks merge."""
     for name in ("test.yml", "deploy-sites.yml"):
@@ -774,10 +879,7 @@ def test_workflow_failure_masking_is_explicitly_audited() -> None:
                 )
             ):
                 unexpected.append(f"{workflow_path.name}:{line_number}: {line.strip()}")
-            if "|| true" in line and not (
-                workflow_path.name == "daily-research.yml"
-                and "grep -c '^    NEW' survey.txt" in line
-            ):
+            if "|| true" in line:
                 unexpected.append(f"{workflow_path.name}:{line_number}: {line.strip()}")
 
     assert not unexpected, "unexpected workflow failure masking:\n" + "\n".join(unexpected)
@@ -1192,3 +1294,350 @@ def test_deploys_use_the_production_environment() -> None:
         workflow = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
         assert workflow["jobs"]["deploy"]["environment"] == "production", name
         assert workflow[True]["workflow_dispatch"] == {}, name
+
+
+# ── MODEL-690: a data merge redeploys the Worker through repository_dispatch ──
+
+PRIVATE_WRITERS = REPO_ROOT / ".github" / "private-writers"
+NOTIFIER = PRIVATE_WRITERS / "notify-engine-deploy.yml"
+DATA_MERGED = "data-merged"
+EVENTS = ("push", "pull_request", "workflow_dispatch", "schedule", "repository_dispatch")
+
+
+def _yaml(path: Path) -> dict:
+    import yaml
+
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def _triggers(document: dict) -> dict:
+    return document.get("on", document.get(True))  # PyYAML reads a bare `on` as True
+
+
+def _expression(condition: str, *, event: str, split: bool, ref: str = "refs/heads/main") -> bool:
+    """Evaluate the small GitHub expression subset rank-api.yml uses for its job conditions."""
+    import re
+
+    text = condition.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    names = {"github.event_name": repr(event), "github.ref": repr(ref),
+             "vars.DATA_SPLIT_ENABLED": repr("true" if split else "")}
+    for name, value in names.items():
+        text = text.replace(name, value)
+    text = text.replace("&&", " and ").replace("||", " or ")
+    leftover = re.sub(r"'[^']*'|\band\b|\bor\b|==|!=|[()\s]", "", text)
+    assert leftover == "", f"unsupported expression parts: {leftover!r}"
+    return bool(eval(text, {"__builtins__": {}}, {}))  # noqa: S307 - literals and operators only
+
+
+def test_rank_api_listens_for_data_merged_and_keeps_its_six_hour_safety_net() -> None:
+    triggers = _triggers(_yaml(RANK_API))
+    assert triggers["repository_dispatch"] == {"types": [DATA_MERGED]}
+    assert triggers["schedule"] == [{"cron": "17 */6 * * *"}]
+    assert triggers["push"] == {"branches": ["main"]}
+    assert "pull_request" in triggers and "workflow_dispatch" in triggers
+
+
+def test_a_data_merged_dispatch_coalesces_with_main_deploys_and_never_cancels_one() -> None:
+    workflow = _yaml(RANK_API)
+    # repository_dispatch runs on the default branch, so it shares push's and the cron's group.
+    assert workflow["concurrency"] == {
+        "group": "rank-api-${{ github.ref }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+    assert workflow["jobs"]["deploy"]["concurrency"] == {
+        "group": "rank-api-deploy", "cancel-in-progress": False,
+    }
+
+
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize("event", EVENTS)
+def test_the_deploy_runs_on_a_data_merge_exactly_when_the_cron_would(
+    event: str, split: bool,
+) -> None:
+    jobs = _yaml(RANK_API)["jobs"]
+    deploys = _expression(jobs["deploy"]["if"], event=event, split=split)
+    bundles = _expression(jobs["bundle"]["if"], event=event, split=split)
+    expected = {
+        "push": True,
+        "pull_request": False,
+        "workflow_dispatch": split,
+        "schedule": split,
+        "repository_dispatch": split,
+    }[event]
+    assert deploys is expected
+    assert bundles is (event not in {"schedule", "repository_dispatch"} or split)
+    assert not _expression(jobs["deploy"]["if"], event=event, split=split, ref="refs/heads/other")
+
+
+@pytest.mark.parametrize("event", ["schedule", "repository_dispatch", "workflow_dispatch", "push"])
+def test_a_data_merge_deploy_reads_the_private_data_like_the_cron(event: str) -> None:
+    for job_name in ("deploy", "deploy-staging"):
+        steps = {step.get("name"): step for step in _yaml(RANK_API)["jobs"][job_name]["steps"]}
+        for name in ("Require the private checkout credential", "Read the private data"):
+            assert _expression(steps[name]["if"], event=event, split=True), (job_name, name)
+            assert not _expression(steps[name]["if"], event=event, split=False), (job_name, name)
+
+
+def test_rank_api_never_reads_the_dispatch_payload() -> None:
+    code = "\n".join(line for line in RANK_API.read_text(encoding="utf-8").splitlines()
+                     if not line.lstrip().startswith("#"))
+    assert "client_payload" not in code
+    assert "github.event.action" not in code
+
+
+def test_the_notifier_sends_data_merged_from_private_main_and_nothing_else() -> None:
+    workflow = _yaml(NOTIFIER)
+    triggers = _triggers(workflow)
+    assert set(triggers) == {"push", "workflow_dispatch"}
+    assert triggers["push"]["branches"] == ["main"]
+    from pipeline.data_source import DATA_PATHS
+
+    ignored = triggers["push"]["paths-ignore"]
+    assert ignored == [".engine-pin", ".github/**", "README.md"]
+    assert not any(path == pattern.rstrip("*").rstrip("/") or path.startswith(".github")
+                   for path in DATA_PATHS for pattern in ignored), "a data path must always notify"
+    assert workflow["permissions"] == {"contents": "read"}
+    (job,) = workflow["jobs"].values()
+    assert job["permissions"] == {}
+    (step,) = job["steps"]
+    assert "uses" not in step, "the notifier checks out nothing and runs no action"
+    run = step["run"]
+    assert 'gh api --method POST "repos/$ENGINE_REPO/dispatches"' in run
+    assert f"-f event_type={DATA_MERGED}" in run
+    assert step["env"] == {
+        "GH_TOKEN": "${{ secrets.MODELSPEC_ENGINE_DISPATCH_TOKEN }}",
+        "ENGINE_REPO": "turbobeest/modelspec",
+    }
+    # A5/P4: nothing of the private repository crosses into a public run.
+    text = NOTIFIER.read_text(encoding="utf-8")
+    for leak in ("client_payload", "github.sha", "github.event.", "head_commit", "python"):
+        assert leak not in text.split("\njobs:", 1)[1], leak
+    assert _triggers(_yaml(RANK_API))["repository_dispatch"]["types"] == [DATA_MERGED]
+
+
+@pytest.mark.parametrize("token", ["", "fine-grained-test-token"])
+def test_the_notifier_step_fails_loudly_without_its_token_and_sends_one_call_with_it(
+    tmp_path: Path, token: str,
+) -> None:
+    import shutil
+    import subprocess
+
+    if shutil.which("bash") is None:
+        pytest.skip("bash is missing")
+    (step,) = next(iter(_yaml(NOTIFIER)["jobs"].values()))["steps"]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "gh-calls"
+    fake = bin_dir / "gh"
+    fake.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\n'
+        f'printf "%s\\n" "$GH_TOKEN" >> "{calls}"\n'
+    )
+    fake.chmod(0o755)
+    summary = tmp_path / "summary.md"
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_STEP_SUMMARY": str(summary),
+           "GH_TOKEN": token, "ENGINE_REPO": step["env"]["ENGINE_REPO"]}
+    completed = subprocess.run(["bash", "-e", "-c", step["run"]], env=env,
+                               capture_output=True, text=True, check=False)
+    if not token:
+        assert completed.returncode == 1
+        assert "::error::MODELSPEC_ENGINE_DISPATCH_TOKEN is not set" in completed.stdout
+        assert not calls.exists()
+    else:
+        assert completed.returncode == 0, completed.stderr
+        assert calls.read_text().splitlines() == [
+            "api --method POST repos/turbobeest/modelspec/dispatches -f event_type=data-merged",
+            token,
+        ]
+        assert "Sent data-merged to turbobeest/modelspec." in summary.read_text()
+
+
+# ── MODEL-690: the daily research writer's composition, held equal to prepare_data_writer ──
+
+DAILY_RESEARCH = PRIVATE_WRITERS / "daily-research.yml"
+
+
+def test_daily_research_cannot_use_prepare_data_writer_as_writers_run_the_verified_engine(
+) -> None:
+    """The constraint that keeps two compositions (MODEL-363): a writer may not copy engine code
+    into the data checkout. The recall check alone composes with the script."""
+    from tests.test_writer_isolation import isolation_problems
+
+    daily = DAILY_RESEARCH.read_text(encoding="utf-8")
+    assert "prepare_data_writer" not in daily
+    assert isolation_problems(daily, workflow_file="daily-research.yml") == []
+    planted = daily.replace("python -I -m scripts.seed_models_dev --new-only --dry-run",
+                            "python -I ../engine/scripts/prepare_data_writer.py", 1)
+    assert "prepare_data_writer still runs" in isolation_problems(
+        planted, workflow_file="daily-research.yml")
+    users = sorted(path.name for path in PRIVATE_WRITERS.glob("*.yml")
+                   if "prepare_data_writer" in path.read_text(encoding="utf-8"))
+    assert users == ["recall-private.yml"]
+
+
+def test_daily_research_links_exactly_the_paths_prepare_data_writer_leaves_out(capsys) -> None:
+    from pipeline import data_source
+
+    assert data_source.main(["paths"]) == 0
+    linked = tuple(capsys.readouterr().out.split())
+    assert linked == data_source.DATA_PATHS
+    # The script skips a tracked engine file by the same rule the link step mounts by.
+    assert all(data_source.is_data_path(path) for path in linked)
+    assert all(data_source.is_data_path(path + "/x") for path in linked if "." not in path)
+    research = _yaml(DAILY_RESEARCH)["jobs"]["research"]["steps"]
+    link = next(step for step in research
+                if str(step.get("name", "")).startswith("Link the data paths"))
+    assert 'paths="$(python -I engine/pipeline/data_source.py paths)"' in link["run"]
+
+
+def test_daily_research_scratch_files_are_the_ones_prepare_data_writer_ignores() -> None:
+    import re
+
+    from scripts.prepare_data_writer import WRITER_SCRATCH
+
+    steps = _yaml(DAILY_RESEARCH)["jobs"]["research"]["steps"]
+    runs = "\n".join(str(step.get("run", "")) for step in steps)
+    written = set(re.findall(r"(?<![\w./$-])([a-z][a-z-]*\.(?:txt|json|md))\b", runs))
+    assert written == set(WRITER_SCRATCH)
+    pr = next(step for step in steps
+              if str(step.get("uses", "")).startswith("peter-evans/create-pull-request"))
+    assert pr["with"]["add-paths"].split() == ["models/**"], \
+        "scratch never reaches the pull request"
+    assert "rm -f stale-guides.md" in runs and "rm -f attribution.md" in runs
+
+
+# ── MODEL-697: Grok Bot signals before release watcher discoveries ──────────
+
+LANE_STEP = "Name the lane of each pending signal"
+RELEASE_SIGNALS = REPO_ROOT / ".github" / "private-writers" / "release-signals.yml"
+LANE_RUN = (
+    'python -I -m scripts.release_signal_lanes "$RUNNER_TEMP/pending.json" '
+    '"$RUNNER_TEMP/lanes.json"'
+)
+
+
+def _matrix_ids(tmp_path: Path, name: str, pending: dict, limit: str = "10",
+                run: str = "0", lanes: dict[str, str] | None = None) -> list[str]:
+    from tests.test_release_signals import _run_pending_matrix
+
+    directory = tmp_path / name
+    directory.mkdir()
+    parsed = _run_pending_matrix(directory, pending, limit, run, lanes=lanes)
+    work = json.loads(parsed["matrix"])["work"]
+    assert parsed["count"] == str(len(work))
+    return [item["signal_id"] for item in work]
+
+
+def _run_lane_step(directory: Path, pending: dict) -> dict[str, str]:
+    """The pending job's lane step, as the workflow runs it, on this checkout's engine."""
+    import subprocess
+    import sys
+
+    steps = yaml.safe_load(RELEASE_SIGNALS.read_text(encoding="utf-8"))["jobs"]["pending"]["steps"]
+    step = next(item for item in steps if item.get("name") == LANE_STEP)
+    assert step["run"].strip() == LANE_RUN
+    directory.mkdir()
+    (directory / "pending.json").write_text(json.dumps(pending), encoding="utf-8")
+    # `-I` would import whichever engine is installed; the workflow installs the pinned one.
+    # Here the module runs from this checkout with the same two arguments.
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.release_signal_lanes",
+         str(directory / "pending.json"), str(directory / "lanes.json")],
+        cwd=REPO_ROOT, capture_output=True, text=True,
+        env=os.environ | {"PYTHONPATH": str(REPO_ROOT)},
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads((directory / "lanes.json").read_text(encoding="utf-8"))
+
+
+def _post(signal_id: str, handle: str, provider: str, day: int) -> dict:
+    return {
+        "signal_id": signal_id, "model_name": "Orbit 2", "provider": provider,
+        "first_seen_url": f"https://x.com/{handle}/status/19000000000000000{day:02d}",
+        "timestamp": f"2026-12-{day:02d}T00:00:00Z", "confidence": 0.95,
+    }
+
+
+def test_the_lane_step_runs_on_the_verified_engine_before_the_matrix() -> None:
+    steps = yaml.safe_load(RELEASE_SIGNALS.read_text(encoding="utf-8"))["jobs"]["pending"]["steps"]
+    names = [step.get("name") for step in steps]
+    install = names.index("Install lane dependencies")
+    lane = names.index(LANE_STEP)
+    matrix = next(index for index, step in enumerate(steps) if step.get("id") == "matrix")
+    assert install < lane < matrix
+    assert names.index("Check out the pinned public engine") < install
+    assert '--slurpfile lanes "$RUNNER_TEMP/lanes.json"' in steps[matrix]["run"]
+    assert 'startswith("watch:")' not in steps[matrix]["run"]
+
+
+def test_an_unlisted_or_mismatched_grok_bot_signal_waits_behind_fast_lane_signals(
+    tmp_path: Path,
+) -> None:
+    # Codex review: only `dispatch(...).lane == "fast"` earns priority. A Grok Bot post from
+    # an account not on the watchlist, or from a listed account naming another lab, is
+    # standard like a watcher discovery. All three are older, so age alone would run them first.
+    unlisted = _post("grok-20261201-unlisted", "orbit_leaks", "OpenAI", 1)
+    mismatch = _post("grok-20261202-mismatch", "OpenAI", "Anthropic", 2)
+    watch = {**_post("watch:openai-news:orbit-2", "OpenAI", "OpenAI", 3),
+             "first_seen_url": "https://openai.com/index/orbit-2/"}
+    fast = [_post("grok-20261210-openai", "OpenAI", "OpenAI", 10),
+            _post("grok-20261211-anthropic", "AnthropicAI", "Anthropic", 11)]
+    pending = {"signals": [unlisted, mismatch, watch, *fast], "rechecks": []}
+
+    lanes = _run_lane_step(tmp_path / "lanes", pending)
+
+    assert lanes == {
+        "grok-20261210-openai": "fast", "grok-20261211-anthropic": "fast",
+        "grok-20261201-unlisted": "standard", "grok-20261202-mismatch": "standard",
+        "watch:openai-news:orbit-2": "standard",
+    }
+    every = _matrix_ids(tmp_path, "all", pending, lanes=lanes)
+    assert every == ["grok-20261210-openai", "grok-20261211-anthropic",
+                     "grok-20261201-unlisted", "grok-20261202-mismatch",
+                     "watch:openai-news:orbit-2"]
+    # Three signal slots: both fast signals, then one standard slot for the oldest.
+    scarce = _matrix_ids(tmp_path, "scarce", pending, limit="3", lanes=lanes)
+    assert scarce == ["grok-20261210-openai", "grok-20261211-anthropic",
+                      "grok-20261201-unlisted"]
+
+
+def test_the_standard_lane_keeps_one_slot_while_fast_signals_fill_the_rest(
+    tmp_path: Path,
+) -> None:
+    fast = [{"signal_id": f"fast-{index:02d}",
+             "timestamp": f"2026-12-{10 + index:02d}T00:00:00Z"} for index in range(12)]
+    standard = [{"signal_id": f"standard-{index}",
+                 "timestamp": f"2026-11-{1 + index:02d}T00:00:00Z"} for index in range(3)]
+    lanes = {row["signal_id"]: "fast" for row in fast} | {
+        row["signal_id"]: "standard" for row in standard}
+
+    for run in ("0", "1", "7"):
+        ids = _matrix_ids(tmp_path, f"run{run}", {"signals": standard + fast, "rechecks": []},
+                          run=run, lanes=lanes)
+        assert len(ids) == 10
+        assert [item for item in ids if item.startswith("standard-")] == ids[-1:]
+
+
+def test_an_id_the_lane_file_does_not_name_is_standard(tmp_path: Path) -> None:
+    # No lane file entry, whatever the ID looks like: age order, as before lanes existed.
+    grok = [{"signal_id": f"grok-2026121{index}-{index}",
+             "timestamp": f"2026-12-{10 + index:02d}T00:00:00Z"} for index in range(3)]
+    watch = [{"signal_id": f"watch:acme-news:orbit-{index}",
+              "timestamp": f"2026-11-{1 + index:02d}T00:00:00Z"} for index in range(3)]
+
+    ids = _matrix_ids(tmp_path, "unnamed", {"signals": grok + watch, "rechecks": []})
+
+    assert ids == [row["signal_id"] for row in watch + grok]
+
+
+@pytest.mark.parametrize("lane", ["standard", "fast"])
+def test_with_one_lane_the_selection_is_unchanged(tmp_path: Path, lane: str) -> None:
+    rows = [{"signal_id": f"s-{index:02d}", "timestamp": f"2026-11-{1 + index:02d}T00:00:00Z"}
+            for index in range(12)]
+
+    ids = _matrix_ids(tmp_path, lane, {"signals": rows, "rechecks": []}, run="1",
+                      lanes={row["signal_id"]: lane for row in rows})
+
+    assert ids == [row["signal_id"] for row in rows[1:11]]

@@ -41,7 +41,7 @@ from api.ranking.engine import (
     USE_CASE_PROFILES,
     ranking_policy,
 )
-from pipeline.ranking import Candidate, rank_report
+from api.ranking.report import Candidate, rank_report
 
 #: Bumped only for an incompatible change to this envelope. Distinct from
 #: `build.export_schema_version` (the published JSON tree) and from the CLI's
@@ -445,7 +445,7 @@ def candidate_from_row(row: Mapping[str, Any], shared: _Shared | None = None) ->
 def candidates_from_export(export: dict[str, Any]) -> list[Candidate]:
     """Rebuild ranking records from `/api/rank/candidates.json`.
 
-    Field for field what `cli.modelspec.offline._candidates` does with the same
+    Field for field what `ops_cli.offline._candidates` does with the same
     file out of the local snapshot. Both feed the same `Candidate`, which is why
     the rows that come out are the same rows.
     """

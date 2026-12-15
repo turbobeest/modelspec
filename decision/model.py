@@ -35,6 +35,8 @@ from pydantic import (
 )
 
 from decision.contract import NATIVE_EXCLUDE_IF, apply_exclude_if
+from decision.fact_state import AuthoredFactState, has_value, is_state
+from decision.regions import is_country_code
 from schema.evidence import BenchmarkEvidence
 
 Text = Annotated[str, Field(min_length=1, pattern=r"\S", strict=True)]
@@ -141,6 +143,11 @@ RETIRED_METHODS = frozenset({"retained-source-proof@1"})
 LABEL_MATCHERS = frozenset({"model-page-label-match@1", "key-value-match@1",
                             "table-header-match@1"})
 ROUND_ONE = ("codex-model-143", "2026-09-25")
+#: The derived-recompute reader (MODEL-577, ``decision.derived_recompute``) and the only facets
+#: its rows may decide. On any other fact a recompute row never counts: it is not a reading of a
+#: page, so it is never a page fact's second key.
+DERIVED_RECOMPUTE_METHOD = "derived-recompute@1"
+DERIVED_FACETS = frozenset({"model.fits_hardware", "model.hardware_fit_indeterminate"})
 _NULL_HASH = "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
 
 
@@ -156,6 +163,17 @@ def verification_row_counts(row: Any, *, retire: bool = False) -> bool:
       only whether the page named the model: a "verified" shows nothing about a value the page
       does not state, and a "mismatch" nothing against one it does. Later absence readings by
       the same readers are not affected.
+    - A derived-recompute row (``DERIVED_RECOMPUTE_METHOD``, MODEL-577) counts only on a fact
+      target whose id names a ``DERIVED_FACETS`` facet, with either ``retire``: on a page fact
+      it is never a second key. The snapshot also checks the fact's own facet (``_verdicts``).
+    - A held-listing end row (``HELD_LISTING_END_METHOD``, MODEL-603) never counts, on either
+      rule: ``decision.held_list`` reads it as the record of an end, never as a verdict.
+    - A release row (``STALE_HOLD_RELEASE_METHOD``, MODEL-603) never counts, on either rule:
+      ``decision.stale_hold_release`` reads it as the record of a release, never as a verdict.
+    - Under the private rule, a ``key-value-match@1`` ``mismatch`` whose diff says only that the
+      model's name was not found never counts (MODEL-603): the reader was abstaining, and now
+      abstains (``KeyValueExtractor``). This is the documented release of the holds that bug
+      made. A diff that names a sibling model or any other field still counts.
 
     ``retire=False`` keeps the rule before MODEL-491 (the same-family rule only). That is for the
     engine's frozen public data image alone, which is frozen as filed and reproduced byte for
@@ -176,18 +194,73 @@ def verification_row_counts(row: Any, *, retire: bool = False) -> bool:
     if not verification_counts(outcome, field(collector, "model_family"),
                                field(verifier, "model_family")):
         return False
+    methods = {str(get("method") or ""), field(verifier, "method")}
+    if STALE_HOLD_RELEASE_METHOD in methods or HELD_LISTING_END_METHOD in methods:
+        return False  # a release record (MODEL-603) is never a verdict, on either rule
+    target = get("target")
+    if DERIVED_RECOMPUTE_METHOD in methods:
+        def part(name: str) -> str:
+            got = target.get(name) if isinstance(target, Mapping) else getattr(target, name, None)
+            return str(got or "")
+
+        target_id = part("id")
+        if part("kind") != "fact" or "#" not in target_id \
+                or target_id.rsplit("#", 1)[-1] not in DERIVED_FACETS:
+            return False
     if not retire:
         return True
-    methods = {str(get("method") or ""), field(verifier, "method")}
     if methods & RETIRED_METHODS:
         return False
-    target = get("target")
     value_hash_ = target.get("value_hash") if isinstance(target, Mapping) \
         else getattr(target, "value_hash", None)
     if methods & LABEL_MATCHERS and str(value_hash_ or "") == _NULL_HASH \
             and (field(collector, "agent"), str(get("date") or "")) == ROUND_ONE:
         return False
+    if name_not_found_row(row):
+        return False
     return True
+
+
+def name_not_found_row(row: Any) -> bool:
+    """Whether a logged row is a ``key-value-match@1`` ``mismatch`` whose diff says only that the
+    model's name was not found (MODEL-603): the reader abstaining, logged as a mismatch."""
+    get = row.get if isinstance(row, Mapping) else (lambda k, d=None: getattr(row, k, d))
+    verifier = get("verifier")
+    method = verifier.get("method") if isinstance(verifier, Mapping) \
+        else getattr(verifier, "method", None)
+    return str(get("outcome")) == "mismatch" \
+        and KEY_VALUE_MATCH in {str(get("method") or ""), str(method or "")} \
+        and _name_not_found(get("diff"))
+
+
+#: The key-value reader (``decision.verify.KeyValueExtractor``). Before MODEL-603 it logged a
+#: ``mismatch`` when it only failed to find the model's name on a page.
+KEY_VALUE_MATCH = "key-value-match@1"
+#: A release row (MODEL-603, ``decision.stale_hold_release``): it records that a stale mismatch
+#: was released on a new two-family agreement. It is never a verdict, on any rule.
+STALE_HOLD_RELEASE_METHOD = "stale-hold-release@1"
+#: An end row (MODEL-603, ``decision.held_list.end_row``): it records that a held listing ended
+#: because its fact was re-filed through an admitted record. It is never a verdict, on any rule.
+HELD_LISTING_END_METHOD = "held-listing-end@1"
+
+
+def _name_not_found(diff: Any) -> bool:
+    """Whether a logged diff says only that the reader did not find the model's name: every
+    entry is a ``model`` diff that found nothing (MODEL-603). Such a row was the key-value
+    reader abstaining, so under the private rule it never decides a value (the documented
+    release of the holds that bug made). A diff that cannot be read, or names anything else (a
+    sibling model, a value, a unit, a condition), is a real mismatch and keeps counting."""
+    import json
+
+    if not isinstance(diff, str):
+        return False
+    try:
+        entries = json.loads(diff)
+    except ValueError:
+        return False
+    return isinstance(entries, list) and bool(entries) and all(
+        isinstance(e, dict) and e.get("field") == "model" and "found" in e
+        and e.get("found") is None for e in entries)
 
 
 class Verification(Record):
@@ -297,6 +370,13 @@ def _check_value(value: JsonValue, facet, registry) -> None:
     members = value if kind in ("set", "string_set") else [value]
     if allowed is not None and any(member not in allowed for member in members):
         raise ValueError(f"value must use the facet's registered values: {sorted(allowed)}")
+    if (getattr(value_type, "values_from", None) == "iso_3166_1_alpha_2"
+            and facet.id != "offering.region"
+            and any(not is_country_code(member) for member in members)):
+        # An open code list is still a list (MODEL-663): a spec refuses a value that is
+        # not a code, so no stored value may be one. A region also takes a provider's
+        # region name, which the identity check reads (decision.regions).
+        raise ValueError("value must use ISO 3166-1 alpha-2 codes")
 
 
 def value_hash(value: JsonValue) -> str:
@@ -441,7 +521,7 @@ def validate_price_schedules(facts: Iterable[Any]) -> None:
         value = _fact_field(fact, "value")
         if (_fact_field(subject, "kind") != "offering"
                 or not facet.startswith("offering.price.")
-                or _fact_field(fact, "state") != "known"
+                or not has_value(_fact_field(fact, "state"))
                 or type(value) not in (int, float) or not math.isfinite(value) or value < 0):
             raise ValueError(
                 "a dated price must be a known nonnegative numeric offering.price fact")
@@ -565,7 +645,7 @@ class Fact(Record):
     subject: SubjectRef
     facet: Text
     value: JsonValue = None
-    state: Literal["known", "unknown", "not_disclosed", "requires_contract"]
+    state: AuthoredFactState
     sources: list[SourceRef] = Field(default_factory=list)
     checked_sources: list[Text] = Field(default_factory=list)
     derivation: dict[str, JsonValue] | None = None
@@ -590,14 +670,14 @@ class Fact(Record):
             )
         if self.subject.kind == "provider":
             _registered(info, "provider", self.subject.id)
-        if self.state == "known":
+        if has_value(self.state):
             if self.value is None or not self.sources:
                 raise ValueError("a known fact requires a value and sources")
             _check_value(self.value, facet, _registry(info))
         elif self.value is not None:
             raise ValueError("only a known fact may have a value")
         if self.measurement is not None:
-            if self.state != "known" or self.value != self.measurement.median:
+            if not has_value(self.state) or self.value != self.measurement.median:
                 raise ValueError("a measured fact is known and its value is the median")
             if "modelspec_measurement" not in facet.permitted_source_kinds:
                 raise ValueError(f"facet {self.facet} does not admit a ModelSpec measurement")
@@ -626,7 +706,7 @@ class RenderedControl(Record):
     @field_validator("selector")
     @classmethod
     def css_selector(cls, value: str) -> str:
-        from decision.normalise import Locator
+        from decision.normalise_spec import Locator
 
         Locator("css", value)
         return value
@@ -706,7 +786,7 @@ class Source(Record):
 
     @model_validator(mode="after")
     def unique_regions(self) -> Self:
-        from decision.normalise import NORMALISERS, Locator
+        from decision.normalise_spec import NORMALISERS, Locator
 
         ids = [region.id for region in self.cited_regions]
         if len(ids) != len(set(ids)):
@@ -928,9 +1008,9 @@ class SubscriptionOffering(Record):
                 f"missing={missing}, extra={extra}"
             )
         for fact in self.facts:
-            if fact.state == "unknown" and fact.facet in self.PLAN_FACETS:
+            if is_state(fact.state, "unknown") and fact.facet in self.PLAN_FACETS:
                 continue
-            if fact.state != "known" and not fact.checked_sources:
+            if not has_value(fact.state) and not fact.checked_sources:
                 raise ValueError(
                     f"{fact.id}: a non-known subscription fact requires checked_sources"
                 )

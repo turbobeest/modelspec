@@ -39,6 +39,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
+import body_json
+import telemetry
+
 SCHEMA_VERSION = "1.0"
 ENDPOINT_URL = "https://api.modelspec.dev/v1/feedback"
 SCHEMA_URL = "https://modelspec.dev/api/feedback/v1.schema.json"
@@ -442,7 +445,7 @@ def origin_allowed(origin: str | None, allowed: frozenset[str]) -> bool:
 
 async def submit(
     *,
-    raw: bytes,
+    raw: bytes | None,
     address: str,
     origin: str | None,
     allowed_origins: frozenset[str],
@@ -453,10 +456,11 @@ async def submit(
     now = (now or datetime.now(UTC)).astimezone(UTC)
     if not origin_allowed(origin, allowed_origins):
         return error("origin_not_allowed", "this origin may not send feedback")
-    if len(raw) > MAX_BODY_BYTES:
+    # None: the runtime refused to buffer the body; it is over the limit.
+    if raw is None or len(raw) > MAX_BODY_BYTES:
         return error("payload_too_large", f"the body must be at most {MAX_BODY_BYTES} bytes")
     try:
-        payload = json.loads(raw.decode("utf-8"))
+        payload = body_json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         return error("invalid_request", f"the body is not valid JSON: {type(exc).__name__}")
     parsed = parse(payload)
@@ -494,12 +498,22 @@ async def submit(
     counters_until = _midnight(today, _COUNTER_DAYS)
     try:
         await store.kv.put(address_name, str(mine + 1), expiration=counters_until)
-    except Exception:  # noqa: BLE001 - a missed count is not a lost record
-        pass
+    except Exception as exc:  # noqa: BLE001 - a missed count is not a lost record
+        telemetry.log_error(
+            event="feedback_counter_write_failed",
+            where="feedback_service.submit.address_counter",
+            exc=exc,
+            error_code="feedback_counter_write_failed",
+        )
     try:
         await store.kv.put(global_name, str(total + 1), expiration=counters_until)
-    except Exception:  # noqa: BLE001 - a missed count is not a lost record
-        pass
+    except Exception as exc:  # noqa: BLE001 - a missed count is not a lost record
+        telemetry.log_error(
+            event="feedback_counter_write_failed",
+            where="feedback_service.submit.global_counter",
+            exc=exc,
+            error_code="feedback_counter_write_failed",
+        )
     # The record last, so a receipt is only ever returned for a record written.
     receipt = f"fbr_{now.strftime('%Y%m%d')}_{secrets.token_hex(16)}"
     try:
@@ -530,7 +544,7 @@ def _record_name(receipt: str) -> str:
 
 async def withdraw(
     *,
-    raw: bytes,
+    raw: bytes | None,
     address: str,
     origin: str | None,
     allowed_origins: frozenset[str],
@@ -541,10 +555,11 @@ async def withdraw(
     now = (now or datetime.now(UTC)).astimezone(UTC)
     if not origin_allowed(origin, allowed_origins):
         return error("origin_not_allowed", "this origin may not delete feedback")
-    if len(raw) > MAX_BODY_BYTES:
+    # None: the runtime refused to buffer the body; it is over the limit.
+    if raw is None or len(raw) > MAX_BODY_BYTES:
         return error("payload_too_large", f"the body must be at most {MAX_BODY_BYTES} bytes")
     try:
-        payload = json.loads(raw.decode("utf-8"))
+        payload = body_json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         return error("invalid_request", f"the body is not valid JSON: {type(exc).__name__}")
     if not isinstance(payload, dict) or set(payload) != {"receipt"} \

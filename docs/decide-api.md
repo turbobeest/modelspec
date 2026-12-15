@@ -5,6 +5,11 @@ Spec. It runs `decision.engine.decide` against the signed decision Snapshot
 embedded in the Worker deployment when `DATA_SPLIT_ENABLED` is on. Main
 Worker deploys build these exports from the private `modelspec-data` repository.
 
+An [inventory profile](decision-contract.md#the-inventory-profile) in the Spec,
+inline or referenced, applies its `rules`, then its `budget` as the condition
+`offering.cost_per_task <= <budget>`; when it lists `offerings` or `local`
+models, only those rows are candidates (MODEL-657).
+
 The installed `modelspec-dev` CLI is a thin HTTP client. `modelspec decide`
 sends a keyed request to this endpoint; it does not download a catalogue or
 run the engine locally.
@@ -35,7 +40,7 @@ The free site uses its verified visit token for that endpoint.
 The legacy non-split export mode publishes a signed Snapshot at
 `modelspec.dev/api/decision/snapshot.json.gz`. A Worker without bundled data
 can fetch and revalidate that export. Local engine execution remains in the
-library and `cli.modelspec.legacy`; it is not the installed command's transport.
+library and `ops_cli.legacy`; it is not the installed command's transport.
 
 `api/worker/vendor.py` copies the required `decision/`, `schema/`, and
 `registry/` files byte for byte into the Worker bundle. `--check` loads the
@@ -46,7 +51,7 @@ are the Worker's declared Python dependencies.
 
 The JSON body is a Spec from [`decision-contract.md`](decision-contract.md).
 `spec_version` is the integer `1`; the current compatible contract release is
-`2.21`.
+`3.0`.
 
 ```http
 POST /v1/decide
@@ -78,7 +83,18 @@ log the estate: it lives in the request body and the reply. An estate ID the
 vocabulary does not list is a `400 invalid_spec` naming its path
 (`estate.providers[0]`). The estate is part of `spec_hash`.
 
-Unknown fields and unknown facet IDs are errors. Free-text `task` remains
+Unknown fields and unknown facet IDs are errors. A condition value outside its
+facet's vocabulary is a `400 invalid_spec` whose issue names the `value`, the
+`value_type`, `allowed_values` when the list is finite, and `next`, the
+vocabulary lookup for the facet (MODEL-318). An `offering.region` value must be
+a region name the vocabulary lists or an ISO 3166-1 alpha-2 code: `us`, `USA`
+and `Singapore` are refused. An `origin.lab_jurisdiction`,
+`origin.base_lineage` or `origin.weights_hosting` value must be an ISO 3166-1
+alpha-2 code the standard assigns: `us`, `USA`, `EU` and `UK` are refused
+(MODEL-663). A region name in `in {…}` or `not in {…}`
+matches as `=` and `!=` do; a country code asks which countries the name
+guarantees (MODEL-659, see
+[Conditions](decision-contract.md#the-compact-form)). Free-text `task` remains
 unsupported in slice 1. A Spec may request `latest` or the ID of the loaded
 Snapshot. Any other ID returns `409 snapshot_not_loaded` rather than silently
 using different data.
@@ -132,7 +148,10 @@ The thin keyed CLI wraps this endpoint as
 `modelspec compare --template ID --to SNAP [--json]`.
 
 The response groups changes by model and includes entries, departures, changed
-Must values, capability estimates, and prices with their record IDs. The
+Must values, capability estimates, and prices with their record IDs. From
+contract 3.0, a changed value's `old` or `new` side for a fact that does not
+apply to the model's class is `{"not_applicable_reason": <sentence>}`, with no
+`value`, `unit` or `records`; a missing value keeps `value: null`. The
 Worker resolves `/api/decision/snapshots/<snapshot-id>.json.gz` and verifies
 its signature with the same key as the current Snapshot. A bundled split
 deployment reads only its bundle and never falls back to the public origin.
@@ -148,7 +167,7 @@ to the legacy library/CLI path, not the installed thin CLI.
 ## Response
 
 A successful body is the decision contract's Decision object without a Worker
-wrapper, as compact JSON (contract 2.21). This keeps it byte-identical to the
+wrapper, as compact JSON (contract 3.0). This keeps it byte-identical to the
 JSON printed by `modelspec decide --json` for the same Spec and Snapshot. It is
 shown indented here for reading.
 
@@ -159,7 +178,7 @@ shown indented here for reading.
   "chart": null,
   "number_origins": [],
   "sources": [],
-  "contract_version": "2.21",
+  "contract_version": "3.0",
   "decision_id": "dec_0123456789abcdef01234567",
   "snapshot": "snap_0123456789abcdef",
   "spec_hash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -297,7 +316,7 @@ confusing `400 invalid_spec`, the page sends `X-ModelSpec-Snapshot`:
 
 ```json
 {
-  "contract_version": "2.21",
+  "contract_version": "3.0",
   "endpoint": "decide",
   "snapshot": "snap_new0123456789ab",
   "error": {
@@ -323,8 +342,12 @@ The endpoint runs through the same `access.gate` and x402 wrapper as
 `POST /v1/rank`. Production `ACCESS_ENFORCED` and `BILLING_ENABLED` are
 `"true"` (MODEL-96); checked-in production `X402_ENABLED` is also `"true"`. A direct keyless request
 gets 401 `missing_api_key`, with `how_to_get_a_key: https://modelspec.dev/pricing`
-and the API documentation URL. A sandbox key is refused because there is no
-synthetic signed Snapshot.
+and the API documentation URL. A `test_` sandbox key is answered from a
+synthetic, unsigned Snapshot of five `sandbox/fixture-…` models, compiled by the
+real Snapshot builder when the Worker is vendored (`api/worker/sandbox_build.py`,
+MODEL-675). Its answers report `signature_verified: false` and carry
+`x-modelspec-tier: sandbox`. `/v1/compare` and `/v1/compare-models` still refuse
+a sandbox key with `sandbox_not_available`.
 
 The free decide page uses the MODEL-292 visit gate, which remains on. It
 exchanges a managed Turnstile verification for a visitor-and-origin-bound

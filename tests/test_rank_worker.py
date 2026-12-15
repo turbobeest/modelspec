@@ -45,7 +45,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from api.ranking.engine import (  # noqa: E402
     MIN_BENCHMARK_COUNT, MIN_BENCHMARK_COVERAGE, USE_CASE_PROFILES, WIZARD_BENCHMARK_COVERAGE,
 )
-from cli.modelspec import snapshot  # noqa: E402
+from ops_cli import snapshot  # noqa: E402
 from pipeline import hardware as hardware_module  # noqa: E402
 from pipeline import ranking  # noqa: E402
 from pipeline.ranking import authoring_guides_from_cards  # noqa: E402
@@ -145,7 +145,7 @@ def cache(tmp_path_factory) -> Path:
 @functools.lru_cache(maxsize=1)
 def _modelspec_cli() -> list[str]:
     """Run the repository's retained offline implementation with this interpreter."""
-    return [sys.executable, "-m", "cli.modelspec.legacy"]
+    return [sys.executable, "-m", "ops_cli.legacy"]
 
 
 def _cli_rank(args: list[str], cache_dir: Path) -> dict[str, Any]:
@@ -484,7 +484,7 @@ def test_the_vendored_bundle_is_the_repositorys_own_files(tmp_path: Path) -> Non
     for source, target in vendor.SOURCES.items():
         assert (bundle / target).read_bytes() == (REPO_ROOT / source).read_bytes(), (
             f"{target} in the Worker bundle is not {source} from this repository")
-    assert (bundle / "pipeline" / "ranking.py").exists()
+    assert (bundle / "api" / "ranking" / "report.py").exists()
     assert (bundle / "api" / "ranking" / "engine.py").exists()
 
 
@@ -505,7 +505,7 @@ def test_the_service_module_imports_no_workers_runtime() -> None:
     source = (WORKER_SRC / "rank_service.py").read_text(encoding="utf-8")
     assert "from js import" not in source
     assert "from workers import" not in source
-    assert "import pipeline.ranking" in source or "from pipeline.ranking import" in source
+    assert "import api.ranking.report" in source or "from api.ranking.report import" in source
 
 
 def test_the_entry_point_holds_no_ranking_logic() -> None:
@@ -536,7 +536,7 @@ def test_the_export_publishes_the_device_vocabulary_the_worker_needs(tmp_path: P
         f"{sorted(fitted - published)[:5]}")
 
     # And the writer really does emit the file, not just this fixture.
-    source = (REPO_ROOT / "pipeline" / "ranking.py").read_text(encoding="utf-8")
+    source = (REPO_ROOT / "api" / "ranking" / "export.py").read_text(encoding="utf-8")
     assert 'dump("hardware.json"' in source
     assert 'authoring_guides' in source
 
@@ -773,6 +773,86 @@ def test_worker_refuses_unrepresentable_rank_numbers(entry, number, field, enfor
     assert body["error"]["code"] == "invalid_request"
     assert field in body["error"]["message"]
 
+
+
+def _nested(depth: int) -> str:
+    return '{"use_case":"coding","constraints":' + "[" * depth + "]" * depth + "}"
+
+
+@pytest.mark.parametrize("path,raw", [
+    ("/v1/rank", _nested(100)),
+    ("/v1/rank", _nested(7000)),
+    ("/v1/decide", _nested(100)),
+    ("/v1/decide", _nested(12000)),
+    ("/v1/policy-check", _nested(100)),
+    ("/v1/policy-check", _nested(12000)),
+], ids=["rank-100", "rank-7000", "decide-100", "decide-12000",
+        "policy-100", "policy-12000"])
+def test_worker_answers_every_malformed_body_with_400(entry, path, raw) -> None:
+    worker = entry.Default()
+    worker.env = _entry_env(ACCESS_ENFORCED="false", X402_ENABLED="false")
+    response = asyncio.run(worker.fetch(_Req(path, raw)))
+    body = json.loads(response.body)
+    assert response.status == 400
+    assert body["error"]["code"] == "invalid_request"
+
+
+class _UnreadableReq(_Req):
+    async def text(self):
+        raise RuntimeError("body could not be buffered")
+
+
+@pytest.mark.parametrize("path", ["/v1/rank", "/v1/decide", "/v1/policy-check"])
+def test_worker_answers_an_unreadable_body_with_413(entry, path) -> None:
+    worker = entry.Default()
+    worker.env = _entry_env(ACCESS_ENFORCED="false", X402_ENABLED="false")
+    response = asyncio.run(worker.fetch(_UnreadableReq(path, "{}")))
+    assert response.status == 413
+    assert json.loads(response.body)["error"]["code"] == "payload_too_large"
+
+
+@pytest.mark.parametrize("path, method, headers, status, code", [
+    ("/v1/billing/stripe-webhook", "POST", {"stripe-signature": "t=1,v1=00"},
+     400, "invalid_request"),
+    ("/v1/billing/claim", "POST", {}, 400, "invalid_request"),
+    ("/v1/billing/checkout", "POST", {"content-type": "application/json"},
+     400, "invalid_request"),
+    ("/v1/feedback", "POST", {}, 413, "payload_too_large"),
+    ("/v1/feedback", "DELETE", {}, 413, "payload_too_large"),
+    ("/v1/signals", "POST", {"x-modelspec-signature": "sha256=" + "0" * 64},
+     413, "payload_too_large"),
+    ("/v1/signals/discovered", "POST", {"authorization": "Bearer read-fixture"},
+     413, "payload_too_large"),
+    ("/v1/signals/ack", "POST", {"authorization": "Bearer read-fixture"},
+     400, "invalid_request"),
+], ids=["webhook", "claim", "checkout", "feedback-post", "feedback-delete",
+        "signals", "signals-discovered", "signals-ack"])
+def test_every_body_route_answers_an_unreadable_body(entry, path, method, headers, status,
+                                                     code) -> None:
+    worker = entry.Default()
+    worker.env = _entry_env(ACCESS_ENFORCED="false", X402_ENABLED="false",
+                            SIGNALS_ENABLED="true", SIGNALS_HMAC_SECRET="hmac-fixture",
+                            SIGNALS_READ_KEY="read-fixture")
+    request = _UnreadableReq(path, "{}", method=method, headers=headers)
+    response = asyncio.run(worker.fetch(request))
+    assert response.status == status
+    assert json.loads(response.body)["error"]["code"] == code
+
+
+def test_body_parser_bounds() -> None:
+    src = str(REPO_ROOT / "api" / "worker" / "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    import body_json
+
+    limit = body_json.MAX_DEPTH
+    assert body_json.loads("[" * limit + "]" * limit) is not None
+    with pytest.raises(ValueError):
+        body_json.loads("[" * (limit + 1) + "]" * (limit + 1))
+    inside = json.dumps({"a": "[" * 500 + '\\"{' * 200})
+    assert body_json.loads(inside) == json.loads(inside)
+    with pytest.raises(ValueError):
+        body_json.loads('"' + '\\"' * 20000)
 
 def test_unranged_benchmark_clamps_before_image_generation_ranking():
     candidate = ranking.Candidate(

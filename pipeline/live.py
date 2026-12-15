@@ -28,19 +28,21 @@ from __future__ import annotations
 
 import argparse
 import html
+import http.client
 import os
 import subprocess
 import re
 import shutil
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import date
 from pathlib import Path
 
 from pipeline import (agent_ready, brand, entity, landing, landing_chrome, public_data, security_headers,
-                      social_cards, structured_data)
+                      social_cards, structured_data, transport_retry)
 
 BASE = "https://modelspec.dev"
 
@@ -299,6 +301,27 @@ def not_found() -> str:
     )
 
 
+def blog_enabled() -> bool:
+    """The `BLOG_ENABLED` repository variable, exactly "true" (MODEL-223).
+
+    It is the publication switch for /blog/: unset, the live tree has no blog
+    and /blog/ is the 404 page.
+    """
+    return os.environ.get("BLOG_ENABLED") == "true"
+
+
+def _make_writable(root: Path) -> None:
+    if root.is_dir():
+        for current, _, files in os.walk(root):
+            cur = Path(current)
+            cur.chmod(cur.stat().st_mode | 0o200)
+            for name in files:
+                path = cur / name
+                path.chmod(path.stat().st_mode | 0o200)
+    elif root.is_file():
+        root.chmod(root.stat().st_mode | 0o200)
+
+
 def build(src: Path, web: Path, out: Path) -> None:
     """Write the live modelspec and benchgraph trees under `out`."""
     real = src / "modelspec"
@@ -308,8 +331,10 @@ def build(src: Path, web: Path, out: Path) -> None:
     tree.mkdir(parents=True)
     for rel in KEEP_DIRS:
         shutil.copytree(real / rel, tree / rel)
+        _make_writable(tree / rel)
     for rel in KEEP_FILES:
         shutil.copy2(real / rel, tree / rel)
+        _make_writable(tree / rel)
     namespace = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
     source_urls = ET.parse(real / "sitemap.xml").findall("s:url", namespace)
     use_case_dates = {
@@ -331,14 +356,21 @@ def build(src: Path, web: Path, out: Path) -> None:
         if row.findtext("s:loc", "", namespace).startswith(BASE + "/guides/")
     }
     blog_dates = {}
-    if os.environ.get("BLOG_ENABLED") == "true" and (real / "blog/index.html").is_file():
+    if blog_enabled():
+        # MODEL-677: with the switch on, /blog/ is published or the build
+        # fails. It used to be skipped in silence, and production answered 404.
+        if not (real / "blog/index.html").is_file():
+            raise ValueError("BLOG_ENABLED is true, but the v1 build wrote no blog/index.html "
+                             "to publish at /blog/")
         blog_dates = blog_sitemap_dates(real)
         shutil.copytree(real / "blog", tree / "blog")
+        _make_writable(tree / "blog")
     # Rendered in CI only (MODELSPEC_RENDER_SOCIAL_CARDS); the workflow checks
     # every one is present before it deploys.
     for rel in social_cards.all_card_filenames():
         if (real / rel).is_file():
             shutil.copy2(real / rel, tree / rel)
+            _make_writable(tree / rel)
     for entry, route, capsule in (
         ("decide.html", "decide", decide_capsule()),
         ("decide-details.html", "decide/details", details_capsule()),
@@ -353,6 +385,7 @@ def build(src: Path, web: Path, out: Path) -> None:
     templates = real / "decide" / "templates"
     if templates.is_dir():
         shutil.copytree(templates, tree / "decide" / "templates")
+        _make_writable(tree / "decide" / "templates")
     (tree / "d").mkdir()
     shutil.copy2(web / "decision.html", tree / "d" / "index.html")
     (tree / "404.html").write_text(not_found(), encoding="utf-8")
@@ -360,6 +393,9 @@ def build(src: Path, web: Path, out: Path) -> None:
                     ignore=shutil.ignore_patterns("main-*"))
     redirects = (public_data.REDIRECTS if public_data.enabled() else "") + REDIRECTS
     (tree / "_redirects").write_text(redirects, encoding="utf-8")
+    if public_data.enabled():
+        # MODEL-677: withdrawn data routes answer 410 Gone, not a 200 tombstone.
+        public_data.write_gone(tree)
     (tree / "robots.txt").write_text(ROBOTS, encoding="utf-8")
     (tree / "sitemap.xml").write_text(
         sitemap(blog_dates=blog_dates, use_case_dates=use_case_dates,
@@ -392,6 +428,7 @@ def build(src: Path, web: Path, out: Path) -> None:
         security_headers.add_to(headers, tree), encoding="utf-8")
     (out / "benchgraph").mkdir()
     shutil.copy2(src / "benchgraph" / "_redirects", out / "benchgraph" / "_redirects")
+    _make_writable(out / "benchgraph" / "_redirects")
 
 
 def resolves(tree: Path, path: str) -> bool:
@@ -455,17 +492,25 @@ def smoke(origin: str, fetch=None) -> list[str]:
     def get(url: str) -> tuple[int, dict[str, str], bytes]:
         request = urllib.request.Request(url, headers={"User-Agent": "modelspec-smoke"})
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            # MODEL-597: retried only when no HTTP response arrived.
+            with transport_retry.open_with_retry(
+                    lambda: urllib.request.urlopen(request, timeout=30),
+                    urllib.parse.urlsplit(url).path or "/") as response:
                 return response.status, {k.lower(): v for k, v in response.headers.items()}, response.read()
         except urllib.error.HTTPError as error:
             return error.code, {}, b""
+        except (OSError, http.client.HTTPException):
+            # Reported as status 0, never as exception text in a public log.
+            return 0, {}, b""
 
     fetch = fetch or get
     failed: list[str] = []
     deployed = () if os.environ.get("DATA_SPLIT_ENABLED") == "true" else DEPLOYED_ONLY
+    # MODEL-677: a published blog is checked like any page.
+    blog = ("/blog/",) if blog_enabled() else ()
     # A guide alias passes only by following its 301 to the guide.
     for path in (*(f"/{rel}" for rel in DISCOVERY), "/openapi.yaml", *PAGES, *deployed,
-                 *GUIDE_ALIASES):
+                 *blog, *GUIDE_ALIASES):
         status, headers, body = fetch(origin.rstrip("/") + path)
         if status != 200 or not body:
             failed.append(f"{path}: {status}")

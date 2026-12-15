@@ -264,8 +264,11 @@ def test_live_mode_deploys_the_composed_dist_and_internal_deploys_its_identical_
     assert 'if [ "$mode" = "live" ]; then production=dist;' in run
     deploy = jobs['deploy']['steps']
     commands = [step.get('with', {}).get('command', '') for step in deploy]
-    assert any('needs.build.outputs.production' in command and '--branch=main' in command
-               for command in commands)
+    live = [step for step in deploy
+            if step.get('with', {}).get('command', '').startswith('pages deploy dist/modelspec ')]
+    assert [step['if'] for step in live] == [
+        "steps.creds.outputs.ready == 'true' && needs.build.outputs.mode == 'live'"]
+    assert '--branch=main' in live[0]['with']['command']
     assert any('pages deploy dist-internal/modelspec' in command and '--branch=internal' in command
                for command in commands)
 

@@ -358,30 +358,50 @@ def test_private_deploy_requires_memory_for_both_periods(
     job = workflow["jobs"][job_name]
     steps = job["steps"]
     gate = next(s for s in steps if s.get("name") == "Check private steady bundle memory against 120 MiB")
+    upload_name = (
+        "Upload versioned R2 catalogue to staging"
+        if job_name == "deploy-staging"
+        else "Upload versioned R2 catalogue"
+    )
+    upload = next(s for s in steps if s.get("name") == upload_name)
     deploy = next(s for s in steps if s.get("name") == ("Deploy staging" if job_name == "deploy-staging" else "Deploy"))
-    assert steps.index(gate) < steps.index(deploy)
+    assert steps.index(gate) < steps.index(upload) < steps.index(deploy)
     assert gate["if"] == "vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main'"
+    assert upload["if"] == "vars.DATA_SPLIT_ENABLED == 'true' && github.ref == 'refs/heads/main'"
+    expected_bucket = "modelspec-catalogue-staging" if job_name == "deploy-staging" else "modelspec-catalogue"
+    assert f"--bucket {expected_bucket}" in upload["run"]
+    assert "--remote" in upload["run"]
     assert not gate.get("continue-on-error") and not job.get("continue-on-error")
     assert "if" not in deploy
-    bundle = tmp_path / "api" / "worker" / "src"
-    bundle.mkdir(parents=True)
-    blobs = {
-        "/api/decision/snapshot.json.gz": "private-fixture-value private-fixture-sha",
-    }
-    blobs.update({
-        key: "private-fixture-value private-fixture-sha"
-        for key in _PRIVATE_SUCCESSOR_PAIRS[pair]
-    })
-    (bundle / "bundled_data.py").write_text(f"BLOBS = {blobs!r}\n")
+    version_dir = tmp_path / "r2-catalogue" / "catalogue" / "fixture"
+    version_dir.mkdir(parents=True)
+    files = [{
+        "path": "/api/decision/snapshot.json.gz",
+        "key": "catalogue/fixture/decision/snapshot.json.gz.gz",
+        "sha256": "private-fixture-value private-fixture-sha",
+    }]
+    files.extend({
+        "path": key,
+        "key": f"catalogue/fixture/{key.removeprefix('/api/')}.gz",
+        "sha256": "private-fixture-value private-fixture-sha",
+    } for key in _PRIVATE_SUCCESSOR_PAIRS[pair])
+    (version_dir / "manifest.json").write_text(json.dumps({
+        "schema_version": 1,
+        "version": "fixture",
+        "files": files,
+    }))
     real_node = shutil.which("node")
     assert real_node is not None, "Node is required for the workflow memory regression"
     binaries = tmp_path / "bin"
     binaries.mkdir()
+    (binaries / "python").symlink_to(sys.executable)
     node = binaries / "node"
     node.write_text(f"#!{sys.executable}\n" + '''import json, os, subprocess, sys
 from pathlib import Path
 args = sys.argv[1:]
 assert '--measure-only' not in args
+assert '--r2-dir' in args
+assert args[args.index('--r2-dir') + 1] == str(Path(os.environ['RUNNER_TEMP']) / 'r2-catalogue')
 period = 'successor' if '--successor' in args else 'current'
 mib = float(os.environ[period.upper() + '_MIB'])
 limit = args[args.index('--limit-mib') + 1] if '--limit-mib' in args else '120'

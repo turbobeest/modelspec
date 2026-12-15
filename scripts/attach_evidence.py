@@ -22,7 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -219,7 +219,7 @@ def main() -> int:
     only = {part.strip() for part in args.only.split(",") if part.strip()} or None
 
     accepted = load_accepted()
-    today = date.today().isoformat()
+    today = datetime.now(UTC).date().isoformat()
 
     by_card: dict[str, list[BenchmarkEvidence]] = {}
     unmapped: dict[str, int] = {}

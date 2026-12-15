@@ -136,15 +136,16 @@ DECIDE = [
         '{"max":"model.context_window","within":Infinity},'
         '{"max":"model.max_output_tokens"}]}}'
     ), "answered", BOTH),
+    # A profile that lists local models is the inventory (MODEL-657).
     ("memory_string_inf", _base(profile={
         "profile_version": 1,
         "local": [{"model": "lab/a", "hardware": {"class": "gpu", "memory_gb": "Infinity"}}],
-    }), "answered", BOTH),
+    }), "answered", ["lab/a"]),
     ("memory_token_inf", _json(
         '{"spec_version":1,"where":[],"optimize":{"max":"model.context_window"},'
         '"profile":{"profile_version":1,"local":[{"model":"lab/a","hardware":'
         '{"class":"gpu","memory_gb":Infinity}}]}}'
-    ), "answered", BOTH),
+    ), "answered", ["lab/a"]),
     ("budget_string_inf", _base(profile={
         "profile_version": 1,
         "budget": {"max_cost_per_task_usd": "Infinity"},
@@ -196,7 +197,7 @@ REFUSE = [
 
 
 def test_contract_version_stays_current() -> None:
-    assert CONTRACT_VERSION == "2.21"
+    assert CONTRACT_VERSION == "3.0"
 
 
 @pytest.mark.parametrize(("name", "body", "status", "models"), DECIDE, ids=[row[0] for row in DECIDE])

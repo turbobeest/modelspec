@@ -25,7 +25,7 @@ FINAL = "status-final"
 STATUS_JOBS = (PENDING, FINAL)
 DISPATCH_ONLY = "github.event_name == 'workflow_dispatch'"
 
-# The recall job's step names, in order, as they were before this change.
+# The recall job's step names, in order.
 RECALL_STEPS = [
     "Check out private data",
     "Verify the engine pin is on modelspec main",
@@ -36,6 +36,7 @@ RECALL_STEPS = [
     "Refuse code and symlinks in linked data paths",
     "Compose engine code with private data",
     "Install engine dependencies",
+    "Hold the count of card rows the not-applicable table overrides",
     "Check public writer mirrors",
     "Run broader data tests",
     "Load the private merge-base baseline",
@@ -86,6 +87,33 @@ def test_the_recall_job_keeps_its_permissions_and_its_steps() -> None:
     assert [step["name"] for step in recall["steps"]] == RECALL_STEPS
     assert "needs" not in recall
     assert "if" not in recall
+
+
+def test_the_recall_job_takes_its_runner_from_one_variable_and_falls_back_to_the_hosted_runner() -> None:
+    # Only this job may leave the hosted runner: it holds no write permission and no secret.
+    assert _jobs()["recall"]["runs-on"] == (
+        "${{ vars.MODELSPEC_DATA_RECALL_RUNNER || 'ubuntu-latest' }}"
+    )
+    text = RECALL_PATH.read_text(encoding="utf-8")
+    assert text.count("vars.") == 1
+    assert "secrets." not in text
+
+
+def test_the_broader_data_tests_run_on_two_workers_with_each_file_kept_whole() -> None:
+    # This step is most of the job's time. Run one file after another it sits close to the
+    # job's time limit; a run that passes it is cancelled, which reads as a failed check.
+    # Two workers is the number that was measured; more would multiply the large fixtures
+    # each worker builds on a runner with little memory.
+    step = next(s for s in _jobs()["recall"]["steps"] if s["name"] == "Run broader data tests")
+    lines = step["run"].splitlines()
+    assert lines[0] == "python -m pytest -q -n 2 --dist loadfile .github/scripts/tests \\"
+    assert step["run"].count("pytest") == 1
+    # Nothing may swallow a failure: the last test line ends the command, and the next
+    # line is the owner-rulings check.
+    assert "||" not in step["run"]
+    assert "continue-on-error" not in step
+    assert "continue-on-error" not in _jobs()["recall"]
+    assert lines[-1] == "python .github/scripts/check_owner_rulings.py --root ."
 
 
 def test_only_the_status_jobs_hold_statuses_write_and_nothing_else() -> None:

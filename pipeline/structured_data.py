@@ -87,7 +87,12 @@ def dataset(tree: Path) -> dict[str, Any]:
     # With data splitting, the index path contains a removal notice instead
     # of a catalogue. Its missing count has the same meaning as an absent file.
     count = json.loads(index.read_text(encoding="utf-8")).get("count") if index.is_file() else None
-    return {
+    # The dataset is dated by its data, never by the build (MODEL-615): the
+    # coverage export's snapshot date, else the eligibility report's date.
+    coverage = tree / "api" / "coverage.json"
+    data_date = (json.loads(coverage.read_text(encoding="utf-8")).get("as_of")
+                 if coverage.is_file() else None) or build.get("eligibility_as_of")
+    node = {
         "@type": "Dataset",
         "@id": f"{BASE}/#dataset",
         "name": "ModelSpec catalogue and decision snapshot",
@@ -106,8 +111,10 @@ def dataset(tree: Path) -> dict[str, Any]:
         "creator": {"@id": ORG},
         "publisher": {"@id": ORG},
         "version": build["export_schema_version"],
-        "dateModified": build["built_at"],
     }
+    if data_date:
+        node["dateModified"] = data_date
+    return node
 
 
 def api() -> dict[str, Any]:

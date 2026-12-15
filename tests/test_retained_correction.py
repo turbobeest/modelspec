@@ -137,9 +137,12 @@ def test_same_family_readers_are_refused_before_any_read(data, readers):
 
 
 def test_a_disagreement_in_the_epoch_blocks_the_correction(data):
+    # The split's readers are the readers asked now (MODEL-603: a split by a changed reader
+    # pair is re-read; ``test_model603_verify_gate`` covers that).
     gate.seed(data, complete=True, agreed=False, readers=[
-        {"reader_id": "codex", "family": "gpt-5", "version": "1", "value": AGREED},
-        {"reader_id": "claude", "family": "claude-sonnet-5", "version": "1", "value": ["text"]}])
+        {"reader_id": "codex", "family": "gpt-5", "version": "1.0", "value": AGREED},
+        {"reader_id": "claude", "family": "claude-sonnet-5", "version": "1.0",
+         "value": ["text"]}])
     refused("prior_attempt_disagreed")
 
 
@@ -941,6 +944,23 @@ def test_an_admitted_correction_is_dated_by_its_logged_agreement():
     log = AttemptLog([raw(attempt)])
     assert agreement_day(row, MID, log=log, verdicts={}, sources={"src-lab-docs": URL},
                          cutoff=TODAY) == date(2026, 10, 11)
+
+
+def test_a_correction_that_also_carries_a_retaining_ruling_is_never_dated_by_the_ruling():
+    from scripts.data_trust.catalogue import _agreement_dates
+
+    attempt = agreement()
+    row = corrected_row(attempt)
+    row["sources"][0]["retrieved_at"] = "2026-10-12T00:00:00+00:00"  # not the agreement day
+    inputs, compiler = _compiled(row, [attempt])
+    # The filer keeps an existing derivation block, so the authored fact may carry both.
+    row["derivation"]["owner_ruling"] = {"section": {"text": "a section"},
+                                         "source_ids": ["src-lab-docs"]}
+    # The correction's own test (``agreement_day``) rules, never the ruling's source retrieval
+    # (2026-10-12): it refuses the extra block, so the fact stays undated.
+    assert _agreement_dates(inputs, compiler) == {}
+    del row["derivation"]["owner_ruling"]
+    assert _agreement_dates(inputs, compiler) == {_key(row): "2026-10-10"}
 
 
 def test_an_admitted_confirmation_is_dated_by_its_logged_agreement():

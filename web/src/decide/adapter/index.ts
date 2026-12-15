@@ -17,6 +17,7 @@ import {
   tok,
   num,
   daysAgo,
+  utcDay,
 } from "../engine/reference";
 import type { Row, FullEval, RankedRow } from "../engine/reference";
 import type { BenchDef, Cond, Evidence, Spec } from "../engine/types";
@@ -56,6 +57,7 @@ export {
   tok,
   num,
   daysAgo,
+  utcDay,
 };
 export type { Row, RankedRow, Cond, Evidence, Spec };
 export const catalogue = buildCatalogue();

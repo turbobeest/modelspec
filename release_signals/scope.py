@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from scripts.attribution import normalise
+from release_signals.attribution import normalise
 
 _IMAGE_TOKEN_EXCEPTIONS = frozenset({
     "vl",
@@ -552,3 +552,29 @@ def hub_metadata(
     ):
         tags = (*tags, ADAPTER_CONFIG_FILE_TAG)
     return pipeline_tag, tags, reported_base_model(repository, listed), listed
+
+
+def hub_scope_reason(seen: Any, source: Any) -> str | None:
+    """Tag first, then the name rules, then another organisation's base model.
+
+    Page and OpenRouter rows have no hub tags. Pending signals without tags
+    still meet the name rules in process.
+    """
+    if source.kind != "huggingface":
+        return None
+    decision = tag_scope(seen.pipeline_tag, seen.tags)
+    reason = (
+        decision.reason if decision.decided
+        else out_of_scope_reason(seen.provider, seen.model_name)
+    )
+    if reason is None:
+        reason = hub_artefact_reason(seen.key, seen.pipeline_tag, seen.tags)
+    if reason:
+        return reason
+    bases: str | tuple[str, ...] | None = (
+        seen.base_models if seen.base_models else seen.base_model
+    )
+    return derivative_reason(seen.key, bases)
+
+
+_hub_scope_reason = hub_scope_reason

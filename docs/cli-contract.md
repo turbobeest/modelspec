@@ -1,6 +1,6 @@
 # The ModelSpec CLI contract
 
-MODEL-307. `modelspec-dev` 1.1.0 is a thin keyed client for the hosted API.
+MODEL-307. `modelspec-dev` 1.2.0 is a thin keyed client for the hosted API.
 The command is `modelspec`. Version 0.2.0 was yanked. Release publication is
 an operator step after review; this repository does not publish to PyPI.
 
@@ -17,7 +17,7 @@ Decisions require a ModelSpec API key. No data download and no local decision
 cache. The CLI does not include the engine, registry, model cards, or offline
 and snapshot commands. Repository tooling retains the
 [historical offline contract](history/offline-cli-contract.md), unchanged under
-its own versions, through `python -m cli.modelspec.legacy`.
+its own versions, through `python -m ops_cli.legacy`.
 
 ## Install and orient
 
@@ -175,16 +175,16 @@ is at most 128 characters and matches
 before validating those IDs, exactly as `decide` does. This form cannot use
 `--spec`, `--template` or `--to`. It sends exactly `{"models": [A, B, ...]}`
 to `POST /v1/compare-models`; no Spec or defaults are added. Its response has
-the independent `comparison_version: "1.3"`, with no `contract_version`.
-The shared Decision contract is 2.21 and the bounded projection is 1.5.
+the independent `comparison_version: "2.0"`, with no `contract_version`.
+The shared Decision contract is 3.0 and the bounded projection is 2.0.
 The CLI error contract stays 2.0. It returns models in request order with
 sourced facts, offering facts and benchmark evidence from the current signed snapshot.
 It computes no ranking or winner. Human output uses one column per model,
-shows lifecycle and explicit unknown values, labels absent response records
+shows lifecycle and explicit unknown values (a fact that does not apply prints as not applicable with its reason), labels absent response records
 "not shown", keeps evidence with different measurement conditions on separate
 rows, and lists source URLs and omitted record counts.
 JSON output preserves the server body unchanged. This form is present in the
-repository; its package metadata is 1.1.0. Release publication requires operator
+repository; its package metadata is 1.2.0. Release publication requires operator
 review and is not established by the repository version.
 
 The snapshot form of `compare` requires exactly one of `--spec` and
@@ -196,7 +196,9 @@ locally before reading the Spec or making a request. It sends exactly
 Spec fields. The server compares that Spec across the retained and current
 signed snapshots. Human output lists the old and new snapshot IDs and statuses,
 change counts, and one block per changed model with entered, departed or changed,
-the changed values and their record IDs. JSON output is the server body
+the changed values and their record IDs. A value side that carries
+`not_applicable_reason` (a fact that does not apply to the model's class)
+prints as `not applicable (<reason>)`, never as unknown. JSON output is the server body
 unchanged, without a CLI envelope. Unchanged comparisons exit 0.
 The origin does not host retained snapshots yet; a
 `409 comparison_snapshot_unavailable` adds next steps explaining that and
@@ -340,7 +342,9 @@ the exception below on 2026-10-04 at 11:21 ET, when the contract was at 2.13:
   to be accepted is a major change. Every sourced snapshot fact is checked
   against the registry when the snapshot is built, so an unregistered value
   matches no model. Offering identity facets (provider, region, tier) are the
-  one gap, and a follow-up closes it. `=` and `in` with such a value matched nothing, `!=`
+  one gap, and a follow-up closes it; MODEL-659 closes it for region. The
+  ISO 3166-1 alpha-2 origin facets were a second gap, as the build did not
+  check their codes; MODEL-663 closes it. `=` and `in` with such a value matched nothing, `!=`
   and `not in` matched every model and so constrained nothing, and a
   non-number on a number facet raised a server error. A client that sent one
   got an answer that ignored or misread its requirement. The vocabulary always
@@ -351,6 +355,25 @@ the exception below on 2026-10-04 at 11:21 ET, when the contract was at 2.13:
   refuse every answer, to cover input no correct client sends. A minor bump
   signals an addition, which this is not. `error.recovery` (MODEL-285) set the
   precedent of adding optional error keys without a bump.
+
+MODEL-661 refuses a spec past the decision contract's size limits with HTTP
+400 `invalid_spec`, naming the path: conditions nested more than 8 levels
+deep, more than 64 conditions in `where` and an inline profile's `rules`
+together, more than 256 values across a spec's sets, more than 64
+lexicographic steps, or a `task_tokens` count larger than a float can hold.
+Before, a spec past one of these limits answered. This change needs no
+version bump of its own; the decision contract stays at 3.0. Jamie accepted
+the exception below on 2026-12-12:
+
+- The response side is unchanged. `error.code` stays `invalid_spec`, the
+  status stays 400, and an issue carries no new key. Successful responses do
+  not change.
+- The input side is an exception to the rule that refusing a spec that used
+  to be accepted is a major change, as MODEL-318's is. The limits keep every
+  spec answered in bounded time. Each is far above any published template or
+  test spec, and no correct client comes near one.
+- A major bump would make every 3.x decoder refuse every answer, to cover
+  input no correct client sends.
 
 The new client error contract is 2.0 because it replaces the retired offline
 CLI. It does not change the decision API contract, the legacy CLI envelope
@@ -364,6 +387,10 @@ error contract stays at 2.0. The decision API contract is unchanged. The
 server already returned this representation when a request set `fields`.
 
 ## Release notes
+
+### 1.2.0
+
+A minor release: `modelspec compare` prints `not applicable (<reason>)`, or `not applicable` when no reason is given, for a comparison fact in the `not_applicable` state. The snapshot form (`--to`) prints a compared value that carries `not_applicable_reason` the same way, never as unknown. The service does not send that state yet, so no output changes today. Older versions, the published 1.1.0 included, print plain `unknown` for a side of a decision comparison that carries only `not_applicable_reason`; they print `unknown (not_applicable)` for the named model comparison only. The CLI error contract stays at 2.0.
 
 ### 1.1.0
 

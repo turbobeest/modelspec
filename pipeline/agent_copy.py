@@ -174,7 +174,10 @@ def cli_text(root: Path = ROOT) -> dict[str, Any]:
         "access": ACCESS,
         "privacy": CLI_PRIVACY,
         "package_warning": PACKAGE_WARNING,
-        "coverage": ("Bundled public coverage summary, {as_of}: {models} catalogue cards, "
+        # MODEL-631: say the date and that the bundle does not refresh after release.
+        "coverage": ("Bundled public coverage summary, from the frozen public data image "
+                     "dated {as_of}; it is fixed at this CLI release and not refreshed: "
+                     "{models} catalogue cards, "
                      "{providers} catalogue providers, {benchmarks} benchmarks. {summary} "
                      "Current coverage may differ. See https://modelspec.dev/api/coverage.json."),
         "answers": ("Ask about model requirements, sourced capability evidence, cost, context, "
@@ -570,6 +573,7 @@ quality on the user's exact prompt. Replace the example hardware ID with the use
 If `reading.omitted` reports truncation, use the complete answer.members and issues
 lists. These rules also apply when reading is absent: inspect answer, issues, and
 result evidence directly. `may_qualify` means a required fact is unknown, not a pass.
+A test on a fact that does not apply to a model's class is never met and never unknown, and `not(...)` does not turn it into a pass. When that decides the condition, the model is eliminated as not applicable; another branch of an `any(...)` can still keep it. It never appears under may_qualify for that reason.
 `status=partial` is incomplete evidence. `no_match` is not a winner. No single leader
 is an answer: report the tie. Do not fall back to `rank`. An undetermined policy is
 not permission.
@@ -664,6 +668,15 @@ The client must read initialize.result.instructions and inject that text plus
 Keep the guide outside individual tool results. Reuse it for subsequent calls;
 refresh if a new initialize advertises a different version. The MCP server cannot
 write client files or force a client to honor instructions.
+
+## Build and test: the sandbox
+
+A key starting `test_` is the sandbox: unlimited, no signup, never billed. The HTTP
+API and the MCP answer it on {SANDBOX_SURFACES} with the real engines over five
+synthetic `sandbox/fixture-…` models. Answers carry `x-modelspec-tier: sandbox`;
+decide reports `signature_verified: false`, rank and policy-check bodies carry
+`sandbox: true`. Other keyed calls refuse it with `sandbox_not_available`. Build
+and test an integration with it; never report a sandbox answer as a recommendation.
 """
     return "\n".join(line.rstrip() for line in text.split("\n"))
 
@@ -681,6 +694,11 @@ def context_guide(tiers: dict[str, Any]) -> str:
                   lambda match: "```json\n" + json.dumps(json.loads(match[1]), separators=(",", ":")) + "\n```",
                   text, flags=re.S)
     return text + "\n\n" + RESPONSE_BUDGET_RULES + "\n"
+
+#: What a `test_` key is answered on (MODEL-675), as the guide names it. The
+#: Worker's own list is `access_sandbox.ENDPOINTS`; `tests/test_sandbox_endpoints.py`
+#: holds the two together.
+SANDBOX_SURFACES = "decide, vocab (`/v1/vocabulary`), policy_check and rank"
 
 NOT_A_ROUTER = (
     "Not a router: call it once per job or role, not per request, then route among the "
@@ -740,6 +758,7 @@ def copy(tiers: dict[str, Any] | None = None) -> dict[str, Any]:
         "compare_models": (
             "What facts do 2 to 4 named models have? "
             "Returns sourced snapshot facts, offerings and evidence in caller order; unknowns stay null. "
+            "A fact that does not apply to a model's class has state not_applicable and a reason, never a value. "
             f"{price([w['decide.full']], tiers)} "
             "It doesn't choose a model and does not rank. "
             f"Proxies POST {API}/v1/compare-models with {{models: [...]}} "

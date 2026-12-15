@@ -15,7 +15,7 @@ import os
 import re
 import sys
 import tempfile
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -25,10 +25,13 @@ import yaml
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from release_signals.identities import (  # noqa: E402
+    KNOWN_IDENTITIES_PATH,
+    PROVIDER_MAP,
+    load_known_identities as _load_known_identities,
+)
 from scripts.card_updates import StaleNotice, carry_guide_forward, write_notices  # noqa: E402
 from scripts import attribution  # noqa: E402
-
-KNOWN_IDENTITIES_PATH = PROJECT_ROOT / "scripts" / "models_dev_known_identities.yaml"
 
 from schema.card import (
     ModelCard,
@@ -57,107 +60,6 @@ from schema.enums import ModelStatus, ModelType, Modality
 # Alibaba's page lists Moonshot's Kimi K3 and DeepSeek's V4 Flash. Who built a
 # listed model is decided by scripts/attribution.py, never by the page
 # (MODEL-82); the page's own organisation is only one candidate.
-PROVIDER_MAP: dict[str, dict] = {
-    "openai": {
-        "slug": "openai",
-        "display": "OpenAI",
-        "country": "US",
-        "org_type": "private",
-    },
-    "anthropic": {
-        "slug": "anthropic",
-        "display": "Anthropic",
-        "country": "US",
-        "org_type": "private",
-    },
-    "google": {
-        "slug": "google",
-        "display": "Google DeepMind",
-        "country": "US",
-        "org_type": "private",
-    },
-    "llama": {
-        "slug": "meta",
-        "display": "Meta",
-        "country": "US",
-        "org_type": "private",
-    },
-    "mistral": {
-        "slug": "mistral",
-        "display": "Mistral AI",
-        "country": "FR",
-        "org_type": "private",
-    },
-    "deepseek": {
-        "slug": "deepseek",
-        "display": "DeepSeek",
-        "country": "CN",
-        "org_type": "private",
-    },
-    "alibaba": {
-        "slug": "qwen",
-        "display": "Alibaba / Qwen Team",
-        "country": "CN",
-        "org_type": "private",
-    },
-    "xai": {
-        "slug": "xai",
-        "display": "xAI",
-        "country": "US",
-        "org_type": "private",
-    },
-    "cohere": {
-        "slug": "cohere",
-        "display": "Cohere",
-        "country": "CA",
-        "org_type": "private",
-    },
-    "minimax": {
-        "slug": "minimax",
-        "display": "MiniMax",
-        "country": "CN",
-        "org_type": "private",
-    },
-    "perplexity": {
-        "slug": "perplexity",
-        "display": "Perplexity AI",
-        "country": "US",
-        "org_type": "private",
-    },
-    "moonshotai": {
-        "slug": "moonshot",
-        "display": "Moonshot AI",
-        "country": "CN",
-        "org_type": "private",
-    },
-    "inception": {
-        "slug": "inception",
-        "display": "Inception (Mercury)",
-        "country": "AE",
-        "org_type": "private",
-    },
-    "stepfun": {
-        "slug": "stepfun",
-        "display": "StepFun",
-        "country": "CN",
-        "org_type": "private",
-    },
-    "cerebras": {
-        "slug": "cerebras",
-        "display": "Cerebras",
-        "country": "US",
-        "org_type": "private",
-    },
-    # NOTE: perplexity-agent excluded -- it lists proxy entries for other
-    # providers' models (openai/*, anthropic/*, etc.), not original Perplexity models.
-    # The "perplexity" provider already covers Sonar models.
-    "upstage": {
-        "slug": "upstage",
-        "display": "Upstage",
-        "country": "KR",
-        "org_type": "private",
-    },
-}
 
 
 MODELS_DEV_URL = "https://models.dev/api.json"
@@ -252,38 +154,7 @@ def slugify(name: str) -> str:
 
 
 def load_known_identities(path: Path | None = None) -> dict[str, str]:
-    """Load the explicit models.dev → canonical catalogue mapping.
-
-    Keys are models.dev ``provider/id`` strings and, when present, the seeder's
-    ``slug/file-slug`` identity. Values are catalogue ``model_id``s. Display
-    names never appear here.
-    """
-    path = path or KNOWN_IDENTITIES_PATH
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    rows = raw.get("identities")
-    if not isinstance(rows, list):
-        raise ValueError(f"{path} has no identities list")
-    mapping: dict[str, str] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            raise ValueError(f"{path} identity row is not a mapping: {row!r}")
-        try:
-            models_dev_id = row["models_dev"]
-            canonical = row["canonical"]
-        except KeyError as exc:
-            raise ValueError(f"{path} identity row missing {exc}: {row!r}") from exc
-        keys = [models_dev_id]
-        seeder_id = row.get("seeder")
-        if seeder_id:
-            keys.append(seeder_id)
-        for key in keys:
-            previous = mapping.get(key)
-            if previous and previous != canonical:
-                raise ValueError(
-                    f"conflicting identity {key}: {previous} vs {canonical}"
-                )
-            mapping[key] = canonical
-    return mapping
+    return _load_known_identities(path or KNOWN_IDENTITIES_PATH)
 
 
 def load_skipped_listings(path: Path | None = None) -> dict[str, str]:
@@ -474,6 +345,81 @@ def load_catalogue_identities(models_dir: Path) -> list[CatalogueIdentity]:
             )
         )
     return identities
+
+
+class LabIndex:
+    """Card slugs and display names per lab directory (MODEL-604).
+
+    Read from disk once, then extended with every card the run proposes, so a
+    dry run and a write run hold the same cards at each step.
+    """
+
+    def __init__(self) -> None:
+        self.slugs: dict[str, set[str]] = {}
+        self.names: dict[str, dict[str, set[str]]] = {}
+        self._name_of: dict[tuple[str, str], str] = {}
+
+    @classmethod
+    def from_disk(cls, models_dir: Path) -> "LabIndex":
+        index = cls()
+        if not models_dir.is_dir():
+            return index
+        for path in sorted(models_dir.glob("*/*.md")):
+            data = _front_matter(path.read_text(encoding="utf-8"))
+            index.add(path.parent.name, path.stem, str(data.get("display_name") or ""))
+        return index
+
+    def add(self, lab: str, slug: str, display_name: str) -> None:
+        """Record a card; a rewritten card's old display name is forgotten."""
+        self.slugs.setdefault(lab, set()).add(slug)
+        old = self._name_of.pop((lab, slug), None)
+        if old:
+            self.names[lab][old].discard(slug)
+        name = normalize_display_name(display_name)
+        if name:
+            self.names.setdefault(lab, {}).setdefault(name, set()).add(slug)
+            self._name_of[(lab, slug)] = name
+
+
+def held_by_lab(
+    *,
+    lab: str,
+    file_slug: str,
+    display_name: str,
+    index: LabIndex,
+    strip_only: bool = False,
+) -> str | None:
+    """The other card in ``lab`` this listing already is, or None (MODEL-604).
+
+    Two matches, both exact and both inside one lab:
+
+    - the slug and a card slug there differ only by one leading ``<lab>-``
+      (``zhipu-glm-5-3`` is ``zhipu/glm-5-3``, and the other way round). Only
+      the lab prefix is removed and only an exact slug matches, so
+      ``zhipu-glm-5-3-air`` never maps to ``glm-5-3``;
+    - the normalised display name equals a card's there.
+
+    ``strip_only`` (used before the creator is settled) keeps only the first
+    direction, where the listing's own id carries ``<lab>-``, and no names.
+
+    The listing's own path never counts: rewriting a card is not a duplicate.
+    """
+    slugs = index.slugs.get(lab, set())
+    head = f"{lab}-"
+    twins = []
+    if file_slug.startswith(head) and len(file_slug) > len(head):
+        twins.append(file_slug[len(head):])
+    if not strip_only:
+        twins.append(head + file_slug)
+    for twin in twins:
+        if twin != file_slug and twin in slugs:
+            return f"{lab}/{twin}"
+    name = normalize_display_name(display_name)
+    if not strip_only and name:
+        others = sorted(index.names.get(lab, {}).get(name, set()) - {file_slug})
+        if others:
+            return f"{lab}/{others[0]}"
+    return None
 
 
 def catalogue_duplicate_warning(
@@ -669,6 +615,11 @@ def listing_availability(provider_id: str, raw: dict, model_key: str) -> Availab
     return availability
 
 
+def utc_today() -> date:
+    """Return today's calendar date in UTC (MODEL-666)."""
+    return datetime.now(timezone.utc).date()
+
+
 def build_model_card(
     raw: dict,
     provider_id: str,
@@ -707,7 +658,7 @@ def build_model_card(
 
     # Cost
     raw_cost = raw.get("cost", {})
-    card_date = date.today().isoformat()
+    card_date = utc_today().isoformat()
 
     # Build the card
     card = ModelCard(
@@ -883,12 +834,14 @@ def main() -> None:
     total_skipped_known = 0
     total_skipped_non_models = 0
     total_skipped_creator_page = 0
+    total_skipped_lab = 0
     total_errors = 0
     created_ids: list[str] = []
     total_completeness = 0.0
     seen_model_ids: set[str] = set()
     stale_notices: list[StaleNotice] = []
     identities = load_catalogue_identities(models_dir)
+    lab_index = LabIndex.from_disk(models_dir)
     duplicate_findings: list[tuple[str, str]] = []
 
     def note_proposal(raw: dict, proposed_id: str) -> str | None:
@@ -945,7 +898,8 @@ def main() -> None:
 
                 # Held already? Look under every organisation the evidence
                 # names, not only the page's: qwen/kimi-k3 and moonshot/kimi-k3
-                # are the same model. Display names are never consulted.
+                # are the same model. Display names are not consulted here;
+                # held_by_lab below compares them inside one lab (MODEL-604).
                 orgs_to_check = [provider_cfg["slug"]] + [
                     o for o in evidence.candidates if o != provider_cfg["slug"]
                 ]
@@ -975,6 +929,25 @@ def main() -> None:
                 if held == "exists":
                     total_skipped_existing += 1
                     continue
+                # MODEL-604: an id that itself starts with "<lab>-"
+                # (zhipu-glm-5-3) is the card that lab holds. Everything else
+                # waits for the resolved creator: a name shared with another
+                # lab is not an identity. The name is the one the card would get.
+                listing_name = str(
+                    raw_model.get("name", raw_model.get("id", "Unknown")) or ""
+                )
+                lab_held = None
+                for org in orgs_to_check:
+                    lab_held = held_by_lab(
+                        lab=org, file_slug=file_slug,
+                        display_name=listing_name, index=lab_index, strip_only=True,
+                    )
+                    if lab_held:
+                        break
+                if lab_held:
+                    total_skipped_lab += 1
+                    print(f"    SKIP {attribution.safe(md_id)} (already {lab_held})")
+                    continue
 
                 result = attributor.decide(evidence, deterministic_only=args.dry_run)
                 attributor.results.append(result)
@@ -995,6 +968,14 @@ def main() -> None:
                     continue
 
                 creator = result.creator
+                lab_held = held_by_lab(
+                    lab=creator, file_slug=file_slug,
+                    display_name=listing_name, index=lab_index,
+                )
+                if lab_held:
+                    total_skipped_lab += 1
+                    print(f"    SKIP {attribution.safe(md_id)} (already {lab_held})")
+                    continue
                 listed_by_other = creator != provider_cfg["slug"]
                 if listed_by_other:
                     # The creator's own page lists it too: card it from there.
@@ -1025,6 +1006,7 @@ def main() -> None:
 
                 if args.dry_run:
                     print(mark_possible_duplicate(f"    NEW {card.identity.model_id}", warning))
+                    lab_index.add(creator, file_slug, card.identity.display_name)
                     created_ids.append(card.identity.model_id)
                     total_created += 1
                     continue
@@ -1042,6 +1024,7 @@ def main() -> None:
                 loaded = ModelCard.from_yaml_string(content)
                 file_path.parent.mkdir(parents=True, exist_ok=True)
                 write_card_atomically(file_path, content)
+                lab_index.add(creator, file_slug, card.identity.display_name)
                 created_ids.append(card.identity.model_id)
                 completeness = loaded.card_completeness
                 total_completeness += completeness
@@ -1090,6 +1073,7 @@ def main() -> None:
     print(f"  Skipped, known identity: {total_skipped_known}")
     print(f"  Skipped, not a model:    {total_skipped_non_models}")
     print(f"  Skipped, creator's page: {total_skipped_creator_page}")
+    print(f"  Skipped, held by lab:    {total_skipped_lab}")
     queued = [r for r in attributor.results if not r.writes_creator]
     print(f"  Creator not established: {len(queued)}")
     print(f"  Possible duplicates:     {len(duplicate_findings)}")

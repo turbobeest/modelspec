@@ -1,8 +1,8 @@
 // Advanced-mode Pages Worker. `wrangler pages deploy dist/modelspec`
 // looks for functions/ in process cwd (empty in the deploy job: artifact
 // only, no repo checkout). _worker.js inside the output directory is the
-// path that is actually uploaded. Same Accept: text/markdown rule as
-// functions/_middleware.js.
+// path that is actually uploaded. Serves the page's index.md twin when
+// Accept includes text/markdown.
 
 const SKIP_EXT =
   /\.(json|xml|txt|png|jpe?g|gif|svg|webp|ico|css|js|mjs|woff2?|ya?ml|map|html)$/i;

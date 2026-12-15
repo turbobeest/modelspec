@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
-from math import inf, isfinite, sqrt
+from math import inf, isfinite, ldexp, sqrt
 
 from decision import bands as bands_module
 from decision import estate as estate_module
@@ -18,6 +18,7 @@ from decision.computed import with_computed
 from decision.contract import (
     CITE_ONLY_NOTICE,
     CITE_ONLY_WARNING,
+    NOT_COLLECTED_WARNING,
     DEFAULT_TASK_TOKENS,
     Decision,
     Estimate,
@@ -37,10 +38,17 @@ from decision.contract import (
     Truncated,
     spec_hash,
 )
-from decision.filter import FilterResult, apply
+from decision.fact_state import has_value
+from decision.filter import NO_INVENTORY_CANDIDATE, FilterResult, apply
+from decision.not_applicable import (
+    applies_to_none,
+    objective_cannot_rank,
+    set_aside_unrankable,
+)
 from decision.optimise import (
+    NO_APPLICABLE_OBJECTIVE,
+    NO_COMPLETE_OBJECTIVE_VALUES,
     OBJECTIVE_GAP_PREFIX,
-    OPTIMISER_DIAGNOSTICS,
     SPAN_EPSILON,
     EvidenceSelector,
     OptimisedResult,
@@ -50,6 +58,7 @@ from decision.refinements import RANKABLE, is_refinement_key, split_dimension
 from decision.refinements import evidence_state as refinement_evidence_state
 from decision.refinements import lineup as refinement_lineup
 from decision.relax import (
+    admits_rankable,
     binding_constraint,
     fewest,
     single_gates,
@@ -57,13 +66,46 @@ from decision.relax import (
     task_tokens_hint,
 )
 from decision.resolve import Resolved, resolve
-from decision.snapshot import ExplanationIndex
+from decision.snapshot_loader import ExplanationIndex
 
 
-def _objective_gap(spec: Spec) -> str:
+def _objective_gap(spec: Spec, snapshot, rows: Iterable[str]) -> str:
+    """``relax`` for ``rows``, which passed every hard condition and lack an objective value.
+
+    A fact of the objective that applies to none of them is not a value they lack, so it
+    is not named; ``gap_facts`` gives a reader the facts that are.
+    """
+    rows = frozenset(rows)
     names = [name.removeprefix("-") for name in _objective_names(spec)]
+    names = [name for name in names if not applies_to_none(snapshot, name, rows)]
     named = ", ".join(names) if names else "the objective"
     return OBJECTIVE_GAP_PREFIX + named
+
+
+def shared_unknowns(rows: list[set[str]]) -> list[str]:
+    """The facets every row lacks, or, when none is shared, any row lacks."""
+    if not rows:
+        return []
+    shared = set.intersection(*rows)
+    return sorted(shared or set.union(*rows))
+
+
+def _uncollected(status: str, filtered: FilterResult,
+                 objective_unknown: Mapping[str, list[str]]) -> list[str]:
+    """Facets whose missing values alone left nothing to rank (MODEL-628).
+
+    Only for ``no_feasible``. When the gates left candidates, the objective
+    values they lack; otherwise the facets that moved candidates to
+    ``may_qualify``, when none passed. Nothing is inferred for an unknown, and
+    nothing is ranked on one: this only names what ModelSpec has not recorded.
+    """
+    if status != "no_feasible":
+        return []
+    if filtered.feasible:
+        rows = [set(names) for names in objective_unknown.values()]
+    else:
+        rows = [set(row.unknown) for row in filtered.may_qualify]
+    return shared_unknowns(rows)
 
 
 def _objective_names(spec: Spec) -> list[str]:
@@ -82,13 +124,17 @@ def _objective_names(spec: Spec) -> list[str]:
 def offering_ref(snapshot, cid: str) -> OfferingRef:
     if snapshot.kind(cid) == "model":
         return OfferingRef(model=cid)
-    return OfferingRef(
-        model=snapshot.model_of(cid),
-        **{
-            key: snapshot.fact(cid, "offering." + key).value
-            for key in ("provider", "region", "tier", "api_model_id", "router_slug")
-        },
-    )
+    ref = {
+        key: snapshot.fact(cid, "offering." + key).value
+        for key in ("provider", "region", "tier", "api_model_id", "router_slug")
+    }
+    if not isinstance(ref["region"], str | None):
+        # A stored country set (MODEL-326) is not a name; the reference keeps the
+        # region name from the offering's identity (MODEL-671).
+        from decision.regions import identity_region
+
+        ref["region"] = identity_region(cid)
+    return OfferingRef(model=snapshot.model_of(cid), **ref)
 
 
 def split_missing(ordered):
@@ -111,7 +157,7 @@ def split_missing(ordered):
 def run_optimise(snapshot, filtered, spec, selectors, domains):
     penalties = {}
     for penalty in filtered.penalties:
-        for cid in penalty.failing + penalty.unknown:
+        for cid in penalty.failing + penalty.unknown + penalty.not_applicable:
             penalties.setdefault(cid, {})[penalty.condition] = penalty.penalty
     return optimise(
         snapshot,
@@ -255,7 +301,7 @@ _INDEPENDENT_MEASURERS = frozenset({
 def _known_number(snapshot, cid: str, facet: str) -> float | None:
     value = snapshot.fact(cid, facet)
     if (
-        value.state != "known"
+        not has_value(value.state)
         or isinstance(value.value, bool)
         or not isinstance(value.value, int | float)
         or not isfinite(value.value)
@@ -406,8 +452,12 @@ def _answer(rows: list[OptimisedResult], banded, snapshot, cost=_candidate_cost)
     )
 
 
-def _score_distribution(row: OptimisedResult):
-    """The weighted score posterior, with exact facets contributing zero variance."""
+def _score_distribution(row: OptimisedResult, shift: int = 0):
+    """The weighted score posterior, with exact facets contributing zero variance.
+
+    Its value, interval and spread are the score's divided by ``2**shift``
+    (``bands.spread_shift``), which leaves every probability unchanged.
+    """
     if row.score is None or row.score_interval is None:
         return None
     variance = 0.0
@@ -424,15 +474,16 @@ def _score_distribution(row: OptimisedResult):
             low, high = normalisation.minimum, normalisation.maximum
             span = None if low is None or high is None else high - low
         if span is not None and span >= SPAN_EPSILON:
-            variance += (contribution.weight * estimate.sd / span) ** 2
+            weight = bands_module.scaled_weight(row, contribution.weight, shift)
+            variance += (weight * estimate.sd / span) ** 2
     if not has_capability:
         return None
     from decision.capability import CapabilityEstimate
 
     return CapabilityEstimate(
-        row.score,
-        row.score_interval[0],
-        row.score_interval[1],
+        ldexp(row.score, -shift),
+        ldexp(row.score_interval[0], -shift),
+        ldexp(row.score_interval[1], -shift),
         sqrt(variance),
     )
 
@@ -692,7 +743,7 @@ def decide(
     unrestricted = estate_module.Ran(
         decision, capture["models"], capture["rows"], capture["computed"])
     decision.with_estate = estate_module.with_estate(
-        spec.estate, snapshot, unrestricted, run, spec.limit, spec.access, catalogue)
+        spec.estate, snapshot, unrestricted, run, spec.limit, spec.access, catalogue, spec)
     reading_inputs = capture["reading_inputs"]
     if spec.estate.devices and (spec.access is None or spec.access.kind == "own_hardware"):
         reading_inputs["hardware_fit"] = True
@@ -762,9 +813,20 @@ def _decide(
                      evidence_used=citation_use.observe_evidence)
     if _filter_trace is not None:
         _filter_trace(filtered)
+    # A row a hard condition or the reach set aside goes too when the objective cannot rank it.
+    # With no row set aside there is nothing to remove, and the seam is not run.
+    unrankable = set_aside_unrankable(
+        snapshot, spec.optimize, (row.candidate for row in filtered.may_qualify),
+    ) if filtered.may_qualify else ()
+    if unrankable:
+        removed_aside = {cid for cid, _ in unrankable}
+        filtered = replace(filtered, may_qualify=tuple(
+            row for row in filtered.may_qualify if row.candidate not in removed_aside))
     ordered, objective_unknown = split_missing(
         run_optimise(citation_use, filtered, spec, selectors, domains)
     )
+    if unrankable:
+        ordered = replace(ordered, not_applicable=ordered.not_applicable + unrankable)
     digest = spec_hash(spec)
     identity = digest if _identity is None else spec_hash(_identity)
     objective_domains = [name.removeprefix("-") for name in names
@@ -787,30 +849,36 @@ def _decide(
         if {directness for _, directness in snapshot.refinement_benchmarks(key)} == {"proxy"}
     }
     probabilities = {}
+    unrounded = {}
     model_estimates = {}
     representative_rows = _representative_rows(ordered.results, citation_use, tie_cost)
     banded = None
     blend = []
     scalar = spec.optimize.lexicographic is None and spec.optimize.pareto is None
+    # Scaled to stay finite; zero for ordinary weights (MODEL-661).
+    spread_shift = bands_module.spread_shift(representative_rows)
     if scalar:
-        from decision.capability import deterministic_probabilities
+        from decision.capability import deterministic_probabilities, unrounded_probabilities
 
         for row in representative_rows:
-            distribution = _score_distribution(row)
+            distribution = _score_distribution(row, spread_shift)
             if distribution is not None:
                 model_estimates[snapshot.model_of(row.candidate_id)] = distribution
         probabilities = deterministic_probabilities(model_estimates)
+        unrounded = unrounded_probabilities(model_estimates)
     if scalar and representative_rows and representative_rows[0].score_interval is not None:
         from decision.capability import deterministic_probabilities
 
-        p_best = {model_id: pair[0] for model_id, pair in probabilities.items()}
+        # Order the best band on the unrounded P(best); entries report it rounded (MODEL-624).
+        p_best = {model_id: pair[0] for model_id, pair in unrounded.items()}
         banded = bands_module.band(
             representative_rows,
             {
                 snapshot.model_of(row.candidate_id): bands_module.Distribution(
-                    row.score,
+                    row.score if row.score is None else ldexp(row.score, -spread_shift),
                     sqrt(getattr(model_estimates.get(snapshot.model_of(row.candidate_id)),
-                                 "sd", 0.0) ** 2 + bands_module.published_variance(row)),
+                                 "sd", 0.0) ** 2
+                         + bands_module.published_variance(row, spread_shift)),
                 )
                 for row in representative_rows
             },
@@ -918,28 +986,54 @@ def _decide(
     relax, relax_to, relax_task_tokens = [], [], None
     relax_single = None
     if ordered.status == "no_feasible":
+        # An inventory profile that leaves no candidate is the cause: no
+        # condition's removal admits a row it does not hold (MODEL-662).
+        if filtered.inventory_holds_no_candidate:
+            relax = [NO_INVENTORY_CANDIDATE]
         # Never the class or a requested domain: that would change the question.
         # fewest() reruns the filter without the reach, so a reach keeps the
         # condition that actually emptied this lineup.
-        if not filtered.feasible and _reach is None:
+        elif not filtered.feasible and _reach is None:
             relax = fewest(resolved, snapshot, requested)
             relax_to = smallest_changes(resolved, snapshot, requested)
             relax_task_tokens = task_tokens_hint(resolved, relax, relax_to, spec.task_tokens)
         # fewest() drops conditions and reruns without the reach, so it cannot
         # see the reach condition that emptied this lineup. Name that condition
         # only then. On the no-reach path, a condition whose removal does not
-        # make an answer feasible is not relax.
+        # make an answer feasible is not relax. On the reach path it is named
+        # unless all of these hold: its removal admits rows, none of which the
+        # objective can rank; no row the objective can rank is left listed; and
+        # no other removal admits one, of one relaxable condition or of all of
+        # them. One whose removal admits no row is named.
+        single = None
         if not relax and not filtered.feasible and _reach is not None:
             binding = binding_constraint(filtered.funnel, requested)
-            if binding:
+            cannot_rank = (objective_cannot_rank(snapshot, spec.optimize)
+                           if binding and not filtered.may_qualify else frozenset())
+            if cannot_rank and not binding_constraint(
+                filtered.funnel, requested,
+                admits=lambda condition: admits_rankable(
+                    resolved, snapshot, _reach, cannot_rank, condition),
+            ):
+                single = single_gates(resolved, snapshot, requested, _reach)
+                if not single.gates and not single.together_admits:
+                    relax = [NO_APPLICABLE_OBJECTIVE]
+            if not relax and binding:
                 relax = [binding]
-        if not relax and filtered.feasible and ordered.reason in OPTIMISER_DIAGNOSTICS:
-            relax = [_objective_gap(spec)]
+        # Only a missing value is a gap to name; NO_APPLICABLE_OBJECTIVE says itself.
+        if not relax and filtered.feasible and ordered.reason == NO_COMPLETE_OBJECTIVE_VALUES:
+            relax = [_objective_gap(spec, snapshot, ordered.missing)]
+        # The hard conditions kept nothing and the objective removed every row they had
+        # set aside, none left listed: no condition names a change that admits a row it
+        # can rank.
+        if not relax and not filtered.feasible and unrankable and not filtered.may_qualify:
+            relax = [NO_APPLICABLE_OBJECTIVE]
         if not relax:
             relax = [ordered.reason or "no candidates in the snapshot"]
         # with_estate's probes read only status and answer: skip the extra passes.
         if not filtered.feasible and _relax_single:
-            relax_single = single_gates(resolved, snapshot, requested, _reach)
+            relax_single = (single if single is not None
+                            else single_gates(resolved, snapshot, requested, _reach))
     decision = Decision(
         decision_id="dec_"
         + hashlib.sha256((identity + snapshot.snapshot_id).encode()).hexdigest()[:24],
@@ -978,10 +1072,22 @@ def _decide(
         out_of_lineup=getattr(snapshot, "out_of_lineup", 0),
         coverage=coverage_for_spec(spec, snapshot, conditions=resolved.conditions),
     )
+    uncollected = _uncollected(ordered.status, filtered, objective_unknown)
+    if uncollected:
+        decision.warnings.append(NOT_COLLECTED_WARNING)
+    decision._uncollected = tuple(uncollected)
+    from decision.explain import (
+        eliminated_condition,
+        named_facets,
+        not_applicable_facets,
+        objective_eliminations,
+    )
+
+    removed = objective_eliminations(spec.optimize, ordered)
+    gone = {reason.candidate for reason in removed}
     decision._feasible_models = tuple(sorted({
-        snapshot.model_of(cid) for cid in filtered.feasible
+        snapshot.model_of(cid) for cid in filtered.feasible if cid not in gone
     }))
-    from decision.explain import named_facets
 
     quality_dimensions = domains | set(snapshot.benchmark_ids()) | {"any"}
     quality_objective = all(split_dimension(name.removeprefix("-"))[0]
@@ -991,6 +1097,7 @@ def _decide(
                          or (spec.access is not None and spec.access.kind == "own_hardware")),
         "quality_objective": quality_objective,
         "not_applied": sorted(requested - domains),
+        "uncollected": uncollected,
         "hardware_estimates": bool(devices) and (
             spec.explain == "full" or bool(set(HARDWARE_FACETS) & named_facets(resolved))),
     }
@@ -998,8 +1105,13 @@ def _decide(
         _capture["reading_inputs"] = reading_inputs
     decision.reading = reading_module.for_decision(decision, **reading_inputs)
     cost_of = _offering_costs(snapshot)
+    named = named_facets(resolved)
+
+    def not_applicable_of(ref: OfferingRef, also=()):
+        return not_applicable_facets(snapshot, ref.model, sorted(named | set(also)))
+
     if spec.explain != "full":
-        decision.by_model = build_by_model(decision, cost_of)
+        decision.by_model = build_by_model(decision, cost_of, not_applicable_of)
     if spec.explain != "none":
         from decision.explain import explain
 
@@ -1008,7 +1120,7 @@ def _decide(
             comparison=comparison, reach=_reach,
         )
         if spec.explain == "full":
-            decision.by_model = build_by_model(decision, cost_of)
+            decision.by_model = build_by_model(decision, cost_of, not_applicable_of)
     decision._cited_record_kinds = citation_use.shown(decision, ordered)
     if decision._cited_record_kinds:
         decision.warnings.append(CITE_ONLY_WARNING)
@@ -1024,6 +1136,10 @@ def _decide(
         cid = row.candidate_id if row is not None else candidates[0]
         unknown = sorted({facet for item in decision.may_qualify if item.model == model_id
                           for facet in item.unknown})
+        reasons = [eliminated_condition(snapshot, item, item.condition)
+                   for item in (*filtered.eliminated, *removed)
+                   if snapshot.model_of(item.candidate) == model_id]
+        inapplicable = named | {facet for _, facets in reasons for facet in facets}
         groups = domain_evidence(snapshot, cid, requested | set(objective_domains))
         sink(ModelEvidence(
             model=model_id, status="ranked" if ranked else "may_qualify" if unknown else "eliminated",
@@ -1033,8 +1149,8 @@ def _decide(
                 row_warnings(row, model_id) if row is not None else
                 [CITE_ONLY_WARNING] if _has_cited_records(snapshot, cid, _reach) else []
             ),
-            reasons=sorted({item.condition for item in filtered.eliminated
-                            if snapshot.model_of(item.candidate) == model_id}),
+            reasons=sorted({condition for condition, _ in reasons}),
+            not_applicable_facets=not_applicable_facets(snapshot, cid, sorted(inapplicable)),
         ))
     # Counts feed the estimate caveat on every bounded summary, including
     # explain none. A snapshot that did not retain records cannot be counted;

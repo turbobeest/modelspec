@@ -1034,15 +1034,19 @@ def test_the_loader_prints_its_wrangler_commands_without_touching_cloudflare(tmp
 # ── the Worker wires it up ───────────────────────────────────────────────────
 
 def test_the_worker_routes_policy_check_and_holds_no_determinations():
-    entry = (WORKER_ROOT / "src" / "entry.py").read_text()
+    src = WORKER_ROOT / "src"
+    entry = (src / "entry.py").read_text()
+    combined = "\n".join(
+        (src / name).read_text() for name in ("entry.py", "entry_exports.py", "routes_rank.py")
+    )
     assert "/v1/policy-check" in entry
-    assert "policy_service.check(" in entry
+    assert "policy_service.check(" in combined
     # The entitlement decision is one function, and it is the only place a
     # request is granted the private store, by the tier MODEL-69's gate resolved.
     assert "def _entitlement(" in entry
     # The Worker verifies the KV bundle against its manifest rather than
     # trusting whatever is in the namespace.
-    assert "does not match the manifest" in entry
+    assert "does not match the manifest" in combined
 
 
 def test_the_service_imports_nothing_from_the_workers_runtime():

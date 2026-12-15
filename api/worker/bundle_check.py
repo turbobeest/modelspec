@@ -12,19 +12,6 @@ from pathlib import Path
 
 RUNTIME_MODULES = {"_pyodide", "js", "pyodide"}
 
-# Lexical scopes the Worker does not execute. The path includes every enclosing
-# class and function, so a nested function does not inherit a builder's exclusion.
-NON_WORKER_SCOPES = {
-    ("decision.snapshot", ("_Compiler",)),
-    ("decision.snapshot", ("collect_repo",)),
-    ("decision.snapshot", ("build_from_repo",)),
-    ("decision.snapshot", ("_load_ed25519_private_key",)),
-    ("decision.snapshot", ("env_ed25519_signer",)),
-    ("decision.snapshot", ("verify_vocabulary",)),
-    ("decision.normalise", ("normalise_document",)),
-    ("pipeline.ranking", ("main",)),
-}
-
 # Imported only when load_snapshot_bytes is given a nonempty Ed25519 public-key
 # set. Preload passes public_keys={} and a request load passes an HMAC key.
 HMAC_ONLY_IMPORTS = {
@@ -87,7 +74,7 @@ def _imports(path: Path, module: str, known: set[str]) -> set[str]:
             elif isinstance(node, ast.ImportFrom):
                 base = _absolute_from_import(module, path, node)
                 if (
-                    module == "decision.snapshot"
+                    module == "decision.snapshot_loader"
                     and scope == ("load_snapshot_bytes",)
                     and base in HMAC_ONLY_IMPORTS
                 ):
@@ -120,9 +107,7 @@ def _imports(path: Path, module: str, known: set[str]) -> set[str]:
                 for case in node.cases:
                     visit(case.body, scope)
             elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                nested = (*scope, node.name)
-                if (module, nested) not in NON_WORKER_SCOPES:
-                    visit(node.body, nested)
+                visit(node.body, (*scope, node.name))
 
     visit(tree.body)
 

@@ -16,7 +16,13 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from release_signals.contract import SIGNAL_ID, WATCH_PREFIX, ReleaseSignal, SignalError
+from release_signals.contract import (
+    SIGNAL_ID,
+    SIGNAL_ONLY_HOSTS,
+    WATCH_PREFIX,
+    ReleaseSignal,
+    SignalError,
+)
 
 SCHEMA_VERSION = "1"
 #: The pending queue's own version. 2 since MODEL-216: a queued row can now be a
@@ -100,6 +106,11 @@ def _valid_uri(value: object) -> bool:
     return bool(parsed.scheme and (parsed.netloc or parsed.path))
 
 
+def _signal_only(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").casefold().removeprefix("www.")
+    return any(host == blocked or host.endswith("." + blocked) for blocked in SIGNAL_ONLY_HOSTS)
+
+
 def _acknowledgement_error(payload: object) -> str | None:
     if not isinstance(payload, dict):
         return "the body must be a JSON object"
@@ -120,6 +131,9 @@ def _acknowledgement_error(payload: object) -> str | None:
     pr_url = payload.get("pr_url")
     if pr_url is not None and not _valid_uri(pr_url):
         return "pr_url must be a URI or null"
+    if pr_url is not None and _signal_only(pr_url):
+        # A6: an X post is a trigger. It is never stored as the work a signal produced.
+        return "pr_url cannot be an X URL; X posts are triggers, not results"
     if "recheck_due" in payload:
         recheck_due = payload["recheck_due"]
         if not isinstance(recheck_due, str) or RFC3339_FULL_DATE.fullmatch(recheck_due) is None:
@@ -141,7 +155,7 @@ def _acknowledgement_error(payload: object) -> str | None:
 
 async def intake(
     *,
-    raw: bytes,
+    raw: bytes | None,
     signature: str | None,
     secret: bytes,
     enabled: bool,
@@ -154,7 +168,8 @@ async def intake(
         return _error(503, "store_unavailable", "the release-signal store is not bound")
     if not secret:
         return _error(503, "secret_unavailable", "the release-signal secret is not configured")
-    if len(raw) > MAX_BODY_BYTES:
+    # None: the runtime refused to buffer the body; it is over the limit.
+    if raw is None or len(raw) > MAX_BODY_BYTES:
         return _error(413, "payload_too_large", f"the body must be at most {MAX_BODY_BYTES} bytes")
     try:
         signal = ReleaseSignal.from_signed_body(raw, signature, secret)
@@ -191,7 +206,7 @@ async def intake(
 
 async def discovered(
     *,
-    raw: bytes,
+    raw: bytes | None,
     authorization: str | None,
     read_key: str | None,
     kv: Any,
@@ -202,7 +217,8 @@ async def discovered(
         return _error(401, "unauthorised", "a valid signals read key is required")
     if kv is None:
         return _error(503, "store_unavailable", "the release-signal store is not bound")
-    if len(raw) > MAX_BODY_BYTES:
+    # None: the runtime refused to buffer the body; it is over the limit.
+    if raw is None or len(raw) > MAX_BODY_BYTES:
         return _error(413, "payload_too_large", f"the body must be at most {MAX_BODY_BYTES} bytes")
     try:
         payload = json.loads(raw)

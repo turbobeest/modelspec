@@ -268,7 +268,7 @@ def snapshot_bytes(name: str, cache: Path | None = None) -> bytes:
 
 
 def load(raw: bytes):
-    from decision.snapshot import load_snapshot_bytes
+    from decision.snapshot_loader import load_snapshot_bytes
 
     return load_snapshot_bytes(raw, key=KEY, include_archive=True, source="corpus snapshot")
 
@@ -357,7 +357,7 @@ def run_cli(case: Case, snapshot_path: Path, workdir: Path) -> tuple[int, bytes,
     """``modelspec decide SPEC --snapshot-file SNAPSHOT --json``: exit code, stdout, stderr."""
     from typer.testing import CliRunner
 
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
 
     spec_path = workdir / f"{case.id}.yaml"
     text = case.spec if isinstance(case.spec, str) else json.dumps(case.spec)

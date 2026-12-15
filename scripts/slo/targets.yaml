@@ -106,6 +106,15 @@ targets:
     max_open_days: 3
     branches: [data/weekly-leaderboard-refresh]
 
+  # MODEL-676. The production Worker reads its policy determinations bundle from
+  # Workers KV and exposes its public metadata on `/v1/health`. Surface
+  # staleness past 30 days or a bundle that failed to load.
+  - id: determinations-freshness
+    title: Production policy determinations bundle was generated within 30 days
+    in_force: true
+    max_age_days: 30
+    health_url: https://api.modelspec.dev/v1/health
+
 # Premier-list domain names (premier/slice-1.yaml) to registry/domains.yaml
 # ids. Evidence in any listed registry domain satisfies the premier domain.
 domain_map:

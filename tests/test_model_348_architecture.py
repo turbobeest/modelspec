@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from decision.log_segments import read_log_bytes
 from decision.model import Verification, VerificationActor, VerificationTarget, value_hash
 from decision.sources import CopyStore, FetchResult, load_sources
 from decision.verify import Queue, StoredRegions, VerificationLog, deterministic_extractors, verify
@@ -180,7 +181,7 @@ def test_gated_config_uses_public_api_and_readme_and_reports_checked_sources(tmp
 def test_collection_files_facts_and_legacy_values_but_only_verifier_writes_outcomes(tmp_path):
     tree(tmp_path)
     logfile = tmp_path / "verification" / "log.jsonl"
-    before_log = logfile.read_bytes()
+    before_log = read_log_bytes(logfile)  # the whole log, legacy file and segments (MODEL-599)
     store = CopyStore(tmp_path / "copies")
     payload = collect(
         tmp_path,
@@ -196,7 +197,7 @@ def test_collection_files_facts_and_legacy_values_but_only_verifier_writes_outco
         ),
         store=store,
     )
-    assert logfile.read_bytes() == before_log
+    assert read_log_bytes(logfile) == before_log
     front = yaml.safe_load(
         (tmp_path / "models" / "lab" / "alpha.md").read_text().split("---", 2)[1]
     )

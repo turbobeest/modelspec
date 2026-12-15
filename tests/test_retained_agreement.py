@@ -6,6 +6,7 @@ retaining host and the verified path winning. Every fixture is synthetic.
 """
 
 import json
+from datetime import UTC, datetime
 import socket
 
 import pytest
@@ -339,7 +340,7 @@ def test_the_rolling_reread_requests_a_retained_agreement_whose_page_text_change
         script.cited_change_rereads(data.root, script.load_terms(data.root), report,
                                     request=serve({URL: body}),
                                     pacer=script.Pacer(0, sleep=lambda s: None),
-                                    observed_at=date.today() + timedelta(days=8))
+                                    observed_at=datetime.now(UTC).date() + timedelta(days=8))
         return report
 
     assert sweep(PAGE).cited_change_rereads == []
@@ -509,7 +510,7 @@ def test_the_rolling_reread_lists_a_retained_agreement_whose_origin_is_now_cite_
     report = script.Report("x", True)
     script.cited_change_rereads(data.root, script.load_terms(data.root), report, request=request,
                                 pacer=script.Pacer(0, sleep=lambda s: None),
-                                observed_at=date.today() + timedelta(days=8))
+                                observed_at=datetime.now(UTC).date() + timedelta(days=8))
     assert request.calls == [] and report.cited_change_rereads == []
     assert report.retained_now_cite_only == [f"{SUBJECT}#{FACET}"]
     assert report.to_dict()["retained_agreements_now_cite_only"] == [f"{SUBJECT}#{FACET}"]

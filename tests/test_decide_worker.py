@@ -20,8 +20,8 @@ WORKER_ROOT = REPO_ROOT / "api" / "worker"
 WORKER_SRC = WORKER_ROOT / "src"
 sys.path.insert(0, str(REPO_ROOT))
 
-from cli.modelspec import legacy as cli_mod  # noqa: E402
-from decision.contract import CONTRACT_VERSION  # noqa: E402
+from ops_cli import legacy as cli_mod  # noqa: E402
+from decision.contract import CONTRACT_VERSION, MAX_CONDITIONS  # noqa: E402
 from decision.excluded import excluded_sources  # noqa: E402
 from decision.registry import default as default_registry  # noqa: E402
 from decision.snapshot import (  # noqa: E402
@@ -37,7 +37,10 @@ from tests.snapshot_records import (  # noqa: E402
     SOURCES,
     evidence,
     fact,
+    loaded_inputs,
     model,
+    not_applicable_inputs,
+    not_applicable_registry,
     offering,
     thirty_models,
 )
@@ -412,13 +415,14 @@ def test_recovery_path_preserves_a_signed_weight_key(service, snapshot):
     assert body["error"]["recovery"][0]["path"] == 'optimize.weights["-model.weights_openness"]'
 
 
-def test_recovery_work_and_size_are_bounded_for_2000_unknown_facets(
+def test_recovery_work_and_size_are_bounded_for_many_unknown_facets(
     monkeypatch, service, snapshot,
 ):
     from unittest.mock import patch
     from decision import recovery
 
-    payload = _payload() | {"where": [{"known": f"bad_{i}"} for i in range(2000)]}
+    # As many unknown facets as the size limit admits (MODEL-661), each its own issue.
+    payload = _payload() | {"where": [{"known": f"bad_{i}"} for i in range(MAX_CONDITIONS)]}
     assert len(json.dumps(payload).encode()) < 64 * 1024
 
     def measured_hints(*args, **kwargs):
@@ -437,9 +441,9 @@ def test_recovery_work_and_size_are_bounded_for_2000_unknown_facets(
     status, body = service.decide(payload, snapshot)
     assert status == 400
     error = body["error"]
-    assert len(error["issues"]) == 2000
+    assert len(error["issues"]) == MAX_CONDITIONS
     assert len(error["recovery"]) == 5
-    assert error["recovery_omitted"] == 1995
+    assert error["recovery_omitted"] == MAX_CONDITIONS - 5
     assert [hint["path"] for hint in error["recovery"]] == [f"where[{i}]" for i in range(5)]
     assert len(json.dumps(error["recovery"]).encode()) < 8 * 1024
 
@@ -797,7 +801,7 @@ def test_vendor_copies_the_shared_decision_engine_and_registry(tmp_path: Path) -
         Path("decision/contract.py"),
         Path("decision/engine.py"),
         Path("decision/explain.py"),
-        Path("decision/snapshot.py"),
+        Path("decision/snapshot_loader.py"),
         Path("decision/vocabulary.py"),
         Path("registry/facets.yaml"),
         Path("registry/domains.yaml"),
@@ -810,18 +814,20 @@ def test_vendor_copies_the_shared_decision_engine_and_registry(tmp_path: Path) -
 
 def test_entry_routes_decide_through_the_existing_access_gate() -> None:
     source = (WORKER_SRC / "entry.py").read_text(encoding="utf-8")
+    post_source = (WORKER_SRC / "routes_post.py").read_text(encoding="utf-8")
     assert '"POST /v1/decide"' in source
     assert '"/v1/decide"' in source
     assert "await access.gate(" in source
-    assert "await self._decide(" in source
+    assert "await self._decide(" in source or "await worker._decide(" in post_source
 
 
 def test_entry_routes_compare_through_the_existing_access_gate() -> None:
     source = (WORKER_SRC / "entry.py").read_text(encoding="utf-8")
+    post_source = (WORKER_SRC / "routes_post.py").read_text(encoding="utf-8")
     assert '"POST /v1/compare"' in source
     assert '"/v1/compare"' in source
     assert "await access.gate(" in source
-    assert "await self._compare(" in source
+    assert "await self._compare(" in source or "await worker._compare(" in post_source
 
 
 def test_entry_prepares_bundle_before_the_first_request(monkeypatch, snapshot_bytes):
@@ -862,6 +868,86 @@ def test_real_decide_body_is_identical_cold_and_warm(entry, monkeypatch, snapsho
     assert cold.body.encode("utf-8") == warm.body.encode("utf-8")
     assert 'isolate;desc="cold"' in cold.headers["Server-Timing"]
     assert 'isolate;desc="warm"' in warm.headers["Server-Timing"]
+
+
+def _cold_worker(entry, monkeypatch, snapshot_bytes, name):  # noqa: F811
+    bundle = SimpleNamespace(read=lambda path: snapshot_bytes
+                             if path == "/api/decision/snapshot.json.gz" else None)
+    monkeypatch.setitem(sys.modules, "bundled_data", bundle)
+    spec = importlib.util.spec_from_file_location(name, entry.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    worker = module.Default()
+    worker.env = _entry_env(MODELSPEC_SNAPSHOT_KEY=KEY.decode(), X402_ENABLED="false")
+    return worker
+
+
+def _region_payload(condition: str) -> dict:
+    return _payload("none") | {"where": ["model.max_output_tokens >= 8000", condition]}
+
+
+def test_worker_region_membership_ranks_what_equality_ranks(
+    entry, monkeypatch, snapshot_bytes,  # noqa: F811
+):
+    """MODEL-659: the offering's region name is `global`; `in {global}` ranks it."""
+    worker = _cold_worker(entry, monkeypatch, snapshot_bytes, "region_member_entry")
+    bodies = {}
+    for condition in ("offering.region in {global}", "offering.region = global",
+                      "offering.region not in {global}", "offering.region != global"):
+        response = asyncio.run(worker.fetch(_Req("/v1/decide", _region_payload(condition))))
+        assert response.status == 200, response.body
+        body = response.json()
+        bodies[condition] = (body["status"],
+                             [row["offering"]["model"] for row in body["results"]])
+    assert bodies["offering.region in {global}"] == bodies["offering.region = global"]
+    assert bodies["offering.region in {global}"][1] == ["lab/b"]
+    assert bodies["offering.region not in {global}"] == bodies["offering.region != global"]
+    assert bodies["offering.region not in {global}"] == ("no_feasible", [])
+
+
+@pytest.mark.parametrize("value", ["us", "USA", "Singapore"])
+def test_worker_refuses_a_region_value_the_vocabulary_does_not_know(
+    entry, monkeypatch, snapshot_bytes, value,  # noqa: F811
+):
+    worker = _cold_worker(entry, monkeypatch, snapshot_bytes, "region_refusal_entry")
+    condition = f"offering.region in {{{value}}}"
+    response = asyncio.run(worker.fetch(_Req("/v1/decide", _region_payload(condition))))
+    assert response.status == 400, response.body
+    error = response.json()["error"]
+    assert error["code"] == "invalid_spec"
+    [issue] = error["issues"]
+    assert issue["field"] == "offering.region"
+    assert issue["path"] == "where[1]"
+    assert issue["value"] == value
+    assert issue["value_type"] == "set"
+    assert "allowed_values" not in issue
+    assert issue["next"].endswith("?section=facets&id=offering.region")
+    assert repr(value) in issue["reason"]
+
+
+@pytest.mark.parametrize("facet_id", [
+    "origin.lab_jurisdiction", "origin.base_lineage", "origin.weights_hosting"])
+def test_worker_refuses_an_origin_value_that_is_not_a_country_code(
+    entry, monkeypatch, snapshot_bytes, facet_id,  # noqa: F811
+):
+    """MODEL-663: `{us}` is refused with a hint, not answered no_feasible; `{US}` is answered."""
+    worker = _cold_worker(entry, monkeypatch, snapshot_bytes, "origin_refusal_entry")
+    response = asyncio.run(worker.fetch(_Req("/v1/decide",
+                                             _region_payload(f"{facet_id} in {{us}}"))))
+    assert response.status == 400, response.body
+    error = response.json()["error"]
+    assert error["code"] == "invalid_spec"
+    [issue] = error["issues"]
+    assert issue["field"] == facet_id
+    assert issue["path"] == "where[1]"
+    assert issue["value"] == "us"
+    assert issue["value_type"] == "set"
+    assert "allowed_values" not in issue
+    assert issue["next"].endswith(f"?section=facets&id={facet_id}")
+    assert issue["reason"].endswith("did you mean 'US'?")
+    known = asyncio.run(worker.fetch(_Req("/v1/decide",
+                                          _region_payload(f"{facet_id} in {{US}}"))))
+    assert known.status == 200, known.body
 
 
 @pytest.mark.parametrize("key", [None, "", b"", "wrong-key"])
@@ -1033,3 +1119,42 @@ def test_timed_bytes_are_never_served_for_a_rewritten_body(entry, service, monke
     assert json.loads(response.body)["credits"] == {"exhausted": True}
     same = entry._decision_response(service.HTTP_OK, original, None, transport)
     assert json.loads(same.body) == original
+
+
+# ── a fact that does not apply changes nothing it is not named in (MODEL-639) ──
+
+
+_NAMES_NONE = {
+    "spec_version": 1,
+    "capabilities": {"software_engineering": "required"},
+    "where": ["model.context_window >= 1000", "licence.user_cap = unbounded soft(0.1)"],
+    "optimize": {"weights": {"swe_bench_pro": 0.6, "-offering.price.input": 0.4}},
+    "limit": 10,
+}
+
+
+@pytest.mark.parametrize("controls", [
+    {"explain": "none"}, {"explain": "summary"}, {"explain": "full"},
+    {"explain": "summary", "fields": ["model", "contributions", "evidence"]},
+    {"explain": "full", "evidence_for": "lab/embed"},
+], ids=["none", "summary", "full", "bounded", "drill-down"])
+def test_a_request_that_names_none_of_the_facts_is_unchanged_by_their_state(
+        service, tmp_path, monkeypatch, controls) -> None:
+    from decision import registry as registry_module
+
+    registry = not_applicable_registry(tmp_path)
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    inapplicable = loaded_inputs(not_applicable_inputs(), registry=registry)
+    plain = loaded_inputs(not_applicable_inputs())
+    assert inapplicable.fact("lab/embed", "feature.tool_calling").state == "not_applicable"
+    assert plain.fact("lab/embed", "feature.tool_calling").state == "unknown"
+
+    bodies = []
+    for snapshot in (inapplicable, plain):
+        status, body = service.decide({**_NAMES_NONE, **controls}, snapshot)
+        assert status == 200, body
+        text = service.serialise(body).decode("utf-8")
+        bodies.append(text.replace(snapshot.snapshot_id, "SNAPSHOT").replace(
+            body["decision_id"], "DECISION"))
+    assert bodies[0] == bodies[1]
+    assert "not_applicable" not in bodies[0]

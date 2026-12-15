@@ -28,6 +28,9 @@ AT = datetime(2026, 11, 27, 9, tzinfo=UTC)
 VALUE = 262144
 
 
+pytestmark = pytest.mark.usefixtures("private_mode_register")
+
+
 def attempt(*, facet=FACET, kind="split", values=(VALUE, 131072), filed=VALUE,
             families=("openai", "anthropic")):
     from decision.cited_change import fact_epoch
@@ -249,10 +252,10 @@ def test_the_latest_listing_decides():
     assert listed == {(MID, FACET)} and problems == []
 
 
-def test_the_site_loader_withholds_a_standing_listing(tmp_path):
+def held_data_root(tmp_path, register=True):
+    """A synthetic data root with one held listing; ``register`` adds the terms register."""
     import yaml
     from decision.cited_reader import ATTEMPTS_FILE
-    from pipeline.load import load_models
 
     from tests.test_retained_agreement import source
 
@@ -269,11 +272,99 @@ def test_the_site_loader_withholds_a_standing_listing(tmp_path):
     split = attempt()
     (root / ATTEMPTS_FILE).write_text(raw(split) + "\n")
     (root / HELD_FILE).write_text(json.dumps(listing(split), sort_keys=True) + "\n")
+    if register:
+        (root / "registry/source-terms.json").write_text("{}")
+    return root, split
+
+
+def test_the_site_loader_withholds_a_standing_listing(tmp_path, monkeypatch):
+    from pipeline.load import load_models
+
+    root, split = held_data_root(tmp_path)
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(root))
     (card_,) = load_models(root, private=True)
     assert card_.cited_facts == [] and card_.withheld_facets == (FACET,)
     (public,) = load_models(root)  # with the flag off, held.jsonl is not read at all
     assert public.withheld_facets == ()
     assert line_hash(raw(split)) == listing(split)["line"]
+
+
+def test_a_private_load_without_the_terms_register_refuses(tmp_path, monkeypatch):
+    """MODEL-669: no register is a refusal naming the variable and path, not a problem count."""
+    from pipeline.load import LoadError, load_models
+
+    root, _ = held_data_root(tmp_path, register=False)
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(root))  # an overlay root without the register
+    with pytest.raises(LoadError) as caught:
+        load_models(root, private=True)
+    assert "MODELSPEC_DATA_DIR" in str(caught.value)
+    assert str(root / "registry" / "source-terms.json") in str(caught.value)
+    assert "do not resolve" not in str(caught.value)
+    monkeypatch.delenv("MODELSPEC_DATA_DIR")
+    with pytest.raises(LoadError, match="MODELSPEC_DATA_DIR is not set"):
+        load_models(root, private=True)
+    (public,) = load_models(root)  # a public load is as before
+    assert public.withheld_facets == ()
+
+
+def test_the_private_export_refuses_without_the_register_and_passes_with_it(tmp_path, monkeypatch):
+    """MODEL-669 at the entry point: ``vendor.export_data(private=True)`` on a synthetic root."""
+    import importlib.util
+    from pathlib import Path
+
+    from decision import retention
+    from pipeline.load import LoadError
+
+    path = Path(__file__).resolve().parents[1] / "api/worker/vendor.py"
+    spec = importlib.util.spec_from_file_location("vendor_under_test", path)
+    vendor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vendor)
+
+    class Reached(Exception):
+        pass
+
+    def stop(*_a, **_k):
+        raise Reached  # past the loader: the register check passed
+
+    from decision import registry
+
+    monkeypatch.setattr(registry, "REPO_ROOT", registry.REPO_ROOT)  # restored after use_root
+    monkeypatch.setattr(registry, "REGISTRY_DIR", registry.REGISTRY_DIR)
+    monkeypatch.setattr("schema.card.ModelCard.from_yaml_file", stop)  # the step after the load
+    monkeypatch.setattr(vendor, "_show_coverage_log", lambda: None)
+    root, _ = held_data_root(tmp_path / "bare", register=False)
+    (root / "benchmarks").mkdir()
+    (root / "registry/sources.yaml").write_text("schema_version: 1\nsources: []\n")
+    monkeypatch.setattr("decision.held_list.standing", lambda *a, **k: (set(), []))
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(root))
+    with pytest.raises(LoadError, match="MODELSPEC_DATA_DIR"):
+        vendor.export_data(tmp_path / "out", root, private=True)
+    (root / "registry/source-terms.json").write_text("{}")
+    retention.cite_only_hosts.cache_clear()
+    try:
+        with pytest.raises(Reached):
+            vendor.export_data(tmp_path / "out", root, private=True)
+    finally:
+        registry.default.cache_clear()
+
+
+def test_the_snapshot_refuses_a_private_build_without_the_terms_register(tmp_path, monkeypatch):
+    from decision import retention
+    from decision.snapshot import SnapshotBuildError, _Compiler
+
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(tmp_path))
+    retention.cite_only_hosts.cache_clear()
+    held = [{"subject": MID, "facet": FACET}]
+    compiler = _Compiler.__new__(_Compiler)
+    compiler._held_listed = None
+    compiler.inputs = type("I", (), {"held": held})()
+    with pytest.raises(SnapshotBuildError, match="MODELSPEC_DATA_DIR"):
+        compiler.held_listed()
+    (tmp_path / "registry").mkdir()
+    (tmp_path / "registry/source-terms.json").write_text("{}")
+    retention.cite_only_hosts.cache_clear()
+    with pytest.raises(AttributeError):  # past the register check, on to the (stubbed) inputs
+        compiler.held_listed()
 
 
 # --- #1206: a legacy read, a refusal before any read, the fact's epoch ---------------------------
@@ -452,3 +543,93 @@ def test_a_dated_price_split_is_compared_through_the_gates_logged_value(filed, o
     else:
         assert listed == set() and problems == ["the attempt was read against another value of "
                                                 "the fact"]
+
+
+# --- MODEL-601: a narrowed build (the admission drafter's one-model audit) ------------------------
+
+
+def _narrowed(models, kept, held, attempts, *, bare=False):
+    """Compile the build narrowed to ``kept`` (by ``narrow``, or by a bare ``replace``) and
+    resolve its held list; a listing that does not resolve raises."""
+    from dataclasses import replace
+
+    from decision.registry import default
+    from decision.snapshot import narrow
+
+    inputs = SnapshotInputs(models=models, sources={**SOURCES, **CITE}, verifications=[MISMATCH],
+                            cited_attempt_lines=[raw(a) for a in attempts], held=list(held))
+    narrowed = replace(inputs, models=kept) if bare else narrow(inputs, models=kept)
+    return _compile(narrowed, default(), None, AT.date(), False).held_listed()
+
+
+def test_a_listing_on_a_card_a_one_model_draft_leaves_out_still_resolves():
+    split = attempt()
+    alpha, beta = model(MID, facts=[held_fact()]), model("lab/beta")
+    assert (MID, FACET) in _narrowed([alpha, beta], [beta], [listing(split)], [split])
+    # A bare replace loses the card: the drafter's failure.
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _narrowed([alpha, beta], [beta], [listing(split)], [split], bare=True)
+
+
+def test_narrowing_resolves_no_listing_a_whole_build_would_refuse():
+    split = attempt()
+    beta = model("lab/beta")
+    # The listed card is not in the data at all: refused, narrowed or not.
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _narrowed([beta], [beta], [listing(split)], [split])
+    # A drafted version of the listed card that drops the fact: the kept version decides, not
+    # the dropped original.
+    alpha, drafted = model(MID, facts=[held_fact()]), model(MID)
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _narrowed([alpha, beta], [drafted, beta], [listing(split)], [split])
+
+
+def _whole(models, held, attempts):
+    from decision.registry import default
+
+    inputs = SnapshotInputs(models=models, sources={**SOURCES, **CITE}, verifications=[MISMATCH],
+                            cited_attempt_lines=[raw(a) for a in attempts], held=list(held))
+    return _compile(inputs, default(), None, AT.date(), False).held_listed()
+
+
+def test_a_drafted_card_with_no_facts_never_falls_back_to_its_original():
+    split = attempt()
+    alpha, empty, beta = model(MID, facts=[held_fact()]), {**model(MID), "facts": []}, model(
+        "lab/beta")
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _whole([empty, beta], [listing(split)], [split])  # control: the whole build refuses
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _narrowed([alpha, beta], [empty, beta], [listing(split)], [split])
+
+
+def test_a_later_narrowing_does_not_bring_back_a_superseded_version():
+    from dataclasses import replace
+
+    from decision.registry import default
+    from decision.snapshot import narrow
+
+    split = attempt()
+    alpha, beta = model(MID, facts=[held_fact()]), model("lab/beta")
+    drafted = model(MID, facts=[fact("model", MID, OTHER, 8192)])
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _whole([drafted, beta], [listing(split)], [split])  # control
+    inputs = SnapshotInputs(models=[alpha, beta], sources={**SOURCES, **CITE},
+                            verifications=[MISMATCH], cited_attempt_lines=[raw(split)],
+                            held=[listing(split)])
+    once = narrow(inputs, models=[drafted, beta])
+    twice = narrow(once, models=[beta])
+    assert twice.narrowed_rows["models"] == (drafted,)
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _compile(replace(twice), default(), None, AT.date(), False).held_listed()
+
+
+def test_a_dropped_fact_counts_only_on_its_own_card():
+    """A listed fact filed on another card is refused by a whole build; narrowing that card
+    away does not let the listing resolve."""
+    split = attempt()
+    wrong = model("lab/wrong", facts=[held_fact()])  # the fact names lab/alpha as its subject
+    beta = model("lab/beta")
+    with pytest.raises(SnapshotBuildError):
+        _whole([wrong, beta], [listing(split)], [split])  # control
+    with pytest.raises(SnapshotBuildError, match="held list"):
+        _narrowed([wrong, beta], [beta], [listing(split)], [split])

@@ -108,6 +108,29 @@ def test_a_body_outside_the_schema_is_refused_with_the_reason(body, fragment) ->
     assert fragment in outcome.body["error"]["message"]
 
 
+
+@pytest.mark.parametrize("call", ["submit", "withdraw"])
+def test_an_unreadable_body_is_a_413_after_the_origin_check(call) -> None:
+    handler = getattr(fb, call)
+    over = asyncio.run(handler(raw=None, address=ADDRESS, origin=None,
+                               allowed_origins=SITE, store=_on(), now=NOW))
+    assert over.status == 413
+    assert over.body["error"]["code"] == "payload_too_large"
+    foreign = asyncio.run(handler(raw=None, address=ADDRESS, origin="https://elsewhere.test",
+                                  allowed_origins=SITE, store=_on(), now=NOW))
+    assert foreign.body["error"]["code"] == "origin_not_allowed"
+
+
+@pytest.mark.parametrize("call", ["submit", "withdraw"])
+@pytest.mark.parametrize("depth", [100, 1500])
+def test_a_malformed_body_is_a_400_before_the_store(call, depth) -> None:
+    raw = ('{"note":' + "[" * depth + "]" * depth + "}").encode()
+    outcome = asyncio.run(getattr(fb, call)(
+        raw=raw, address=ADDRESS, origin=None, allowed_origins=SITE,
+        store=_on(), now=NOW))
+    assert outcome.status == 400
+    assert outcome.body["error"]["code"] == "invalid_request"
+
 def test_a_page_keeps_its_path_and_loses_its_query() -> None:
     parsed = fb.parse({**MINIMAL, "client": "page", "page": "/decide/?spec=abc#answer"})
     assert parsed.page == "/decide/"
@@ -534,9 +557,7 @@ def test_the_feedback_path_reads_no_key_and_no_header_but_origin_and_address() -
     service = (WORKER_SRC / "feedback_service.py").read_text(encoding="utf-8")
     # The service is handed an address and an origin, never the request.
     assert "request.headers" not in service and not re.search(r"^from js |^import js$", service, re.M)
-    entry_source = (WORKER_SRC / "entry.py").read_text(encoding="utf-8")
-    handler = entry_source[entry_source.index("async def _feedback"):
-                           entry_source.index("def _x402_wrap")]
+    handler = (WORKER_SRC / "routes_feedback.py").read_text(encoding="utf-8")
     read = set(re.findall(r'request\.headers\.get\("([^"]+)"\)', handler))
     assert read == {"origin", "CF-Connecting-IP", "x-modelspec-client-ip"}
     assert "access.gate" not in handler and "api_key" not in handler
@@ -628,7 +649,7 @@ def test_an_agent_with_only_openapi_finds_and_uses_the_endpoint(entry) -> None:
 def cli_against_worker(entry, monkeypatch):
     """`modelspec feedback` wired to the Worker's entry point instead of the network."""
     import httpx
-    from cli.modelspec import feedback_cmd
+    from ops_cli import feedback_cmd
 
     seen: list[httpx.Request] = []
     env: dict[str, Any] = {}
@@ -649,7 +670,7 @@ def cli_against_worker(entry, monkeypatch):
 
 def _cli(*args: str):
     from typer.testing import CliRunner
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
     return CliRunner().invoke(cli_mod.app, ["feedback", *args])
 
 
@@ -702,7 +723,7 @@ def test_the_cli_passes_the_workers_refusal_through(cli_against_worker, monkeypa
 
 def test_the_root_help_tells_an_agent_about_feedback() -> None:
     from typer.testing import CliRunner
-    from cli.modelspec import legacy as cli_mod
+    from ops_cli import legacy as cli_mod
     import re
     raw = CliRunner().invoke(cli_mod.app, ["--help"], env={"COLUMNS": "200"}).stdout
     # CI forces colour and may wrap; compare the words, not the rendering.

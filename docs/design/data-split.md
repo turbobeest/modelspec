@@ -43,6 +43,17 @@ or vocabulary and stays public.
 | `registry/harnesses.yaml` | harness records | humans |
 | `registry/labs.yaml` | lab jurisdiction, one row per lab | humans |
 | `registry/release-watch-baseline.json` | last-seen release state | release-signals |
+| `registry/source-terms.json` | per-host terms rulings (private only) | humans |
+| `registry/source-redirects.json` | source URL redirects (private only) | humans; re-probed by `scripts/evidence_reread.py` |
+| `registry/rendered-reread-state.json` | rendered re-read state (private only) | rendered-reread |
+| `registry/derived-copies.json` | derived-copy records (private only) | not written from this repository |
+
+The four rows marked private only (MODEL-677) are
+`pipeline/data_source.PRIVATE_ONLY`. They exist only in the private checkout:
+the overlay links them like any data path, and the data freeze refuses them
+here, but the nine-month lag copies `LAGGED_PATHS` (every data path except
+these) and never publishes them. Before MODEL-677 they were not data paths,
+so a job run from the overlay root could not read them.
 
 Kept public on purpose:
 
@@ -51,6 +62,14 @@ Kept public on purpose:
   `refinements.yaml`, `release-watch.yaml`. An audit on 2026-09-30 found
   the data files above among them and declared them data. They are
   declared, not moved: the public copies stay where they are, frozen.
+- `registry/lifecycle-notices.yaml` (MODEL-629): providers' public shutdown
+  and reroute announcements, one row per provider and model, with the
+  provider's own page as source. The frozen image cannot know that an
+  endpoint stopped serving after its date, and the site must not offer one.
+  The public build drops a metered offering once its notice is in effect on
+  the build day. The file holds lifecycle facts only: `decision/lifecycle_notices.py`
+  refuses any other key, so no price, score or other card value can ride
+  along, and nothing in it is copied from the private data.
 - `decision/` is code.
 - `scripts/*.jsonl.gz` and `attribution.yaml` are historical evaluation
   evidence, already public, and not refreshed.
@@ -121,12 +140,16 @@ before, which is what public pull requests and forks get.
 `deploy-sites.yml` and `rank-api.yml` gain a checkout step for
 `turbobeest/modelspec-data` into `modelspec-data/`, using
 `secrets.MODELSPEC_DATA_TOKEN`, then build with `--data-dir modelspec-data`.
-The build fails, and does not deploy, if the secret is empty. Only the
-`main`-branch deploy jobs get the token. Pull-request builds and fork builds
+The build fails, and does not deploy, if the secret is empty. Of the site and Worker
+builds, only the `main`-branch deploy jobs get the token. Pull-request builds and fork builds
 do not; they build from the frozen public image.
 
-`MODELSPEC_DATA_TOKEN` is a fine-grained token with **read-only Contents access
-to `turbobeest/modelspec-data` and nothing else**. It is created by Jamie. The
+`MODELSPEC_DATA_TOKEN` is a fine-grained token with **read-only Contents and
+Actions access to `turbobeest/modelspec-data` and nothing else** (Metadata is
+read-only too, as GitHub requires). Actions is needed by the daily coverage
+check (`docs/method/coverage-slo.md`): its `private-health` job reads the
+private workflow files (Contents) and their states and runs (Actions), and its
+`release-counts` job reads the private release-counts artifact (Actions). The coverage report job holds no private-data token. It is created by Jamie. The
 lag job and the writers need a *write* path to the private repository; that is
 a separate credential (or the private repository's own `GITHUB_TOKEN`, once the
 writers run there).
@@ -538,12 +561,31 @@ full tracebacks. Site filtering only moves graph assets and removes bulk
 routes. It never rewrites file contents; discovery links change at their source,
 and policy JSON and neutrality strings remain intact.
 
-`rank-api.yml` schedules an enabled main deployment every six hours, at minute
-17. Each scheduled deployment checks out the latest modelspec-data revision.
-Private writer merges therefore reach production within six hours without
-publishing a bundle artifact. Jamie must leave scheduled Actions enabled in
-this repository and configure `MODELSPEC_DATA_TOKEN`; no dispatch token is
-needed in the private writers under `.github/private-writers/`.
+`rank-api.yml` deploys an enabled main build on a `repository_dispatch` of
+type `data-merged` (MODEL-690), and on its six-hour cron at minute 17 as the
+safety net. Each such deployment checks out the latest modelspec-data
+revision, so a private merge reaches production within minutes, without
+publishing a bundle artifact. The dispatch comes from
+`.github/private-writers/notify-engine-deploy.yml` on every push to the private
+main that touches more than `.engine-pin`, `.github/` or the README. It sends
+the event type alone: no payload, so no private SHA or path reaches a public
+run, and `rank-api.yml` reads none. The event joins the same concurrency group
+as push and the cron, so a burst of merges coalesces into one running and one
+pending deploy and never cancels one. Jamie must leave scheduled Actions
+enabled in this repository, configure `MODELSPEC_DATA_TOKEN`, and store a
+fine-grained token scoped to `turbobeest/modelspec` as
+`MODELSPEC_ENGINE_DISPATCH_TOKEN` in the private repository. Without that
+token the notifier fails loudly and the cron still ships the data within six
+hours.
+
+The writers compose the engine and the data one way: the verified engine
+checkout, with the `DATA_PATHS` symlinked in from the data checkout and only
+the engine on the import path (MODEL-363). `scripts/prepare_data_writer.py`
+copies engine code into the data checkout instead, and only the recall check
+and local writer checkouts use it; `tests/test_writer_isolation.py` refuses it
+in a writer. The two split the tree by the same `is_data_path` rule and keep
+the same scratch files out of a pull request, and `tests/test_ci_workflows.py`
+holds them equal (MODEL-690).
 
 The sentinel tests inject a non-retired private model into the premier lineup
 with a unique price and score, complete admitted facts and verification records. They crawl full, holding and live outputs, decompress gzip files, and

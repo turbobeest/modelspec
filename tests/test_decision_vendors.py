@@ -8,11 +8,13 @@ refuses it.
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 
 import pytest
 
+import schema
 from decision import contract as c
 from decision.contract import SpecError, parse_spec
 from decision.engine import decide
@@ -21,6 +23,8 @@ from decision.snapshot import build_snapshot, load_snapshot_bytes
 from tests.plan_records import CONTEXT, CURSOR_COVERS, CURSOR_PRO, MAX, OPUS, vendor_inputs
 
 ROOT = Path(__file__).parents[1]
+# Read before the autouse fixture below pins private_data to False for registry errors.
+CURATED_DATA = schema.private_data(ROOT)
 KEY = b"model-205-test-key"
 CURSOR = {"kind": "coding_tool", "harness": "cursor"}
 
@@ -78,6 +82,19 @@ def _registry_copy(tmp_path: Path, vendors: str) -> Path:
     text = text[: text.index("subscription_vendors:")] + vendors
     (root / "providers.yaml").write_text(text, encoding="utf-8")
     return root
+
+
+def _without_provider_labs(root: Path) -> str:
+    """Drop every provider's ``lab`` so a test names the only lab in play (MODEL-600).
+
+    The public image names none; curated data names one per lab API. The copy
+    must not depend on which of the two the test runs against.
+    """
+    path = root / "providers.yaml"
+    text = re.sub(r"(?m)^[ \t]+lab:[^\n]*\n", "", path.read_text(encoding="utf-8"))
+    path.write_text(text, encoding="utf-8")
+    assert all(p.lab is None for p in load(root).providers()), "a provider still names a lab"
+    return text
 
 
 def test_a_vendor_may_not_reuse_a_provider_id(tmp_path) -> None:
@@ -240,10 +257,19 @@ def test_the_repository_records_each_vendors_plans_through_its_own_tool() -> Non
     pro = plans["cursor/subscription/pro"]
     assert pro["offering.subscription.price"].value == 20
     assert "anthropic/claude-opus-5-5" in pro["offering.subscription.models_covered"].value
+    # The Premium seat is relative to the Standard seat, 5x. The public image holds
+    # both known. Curated data may hold the pair unknown when its reader cannot
+    # return the sentence (MODEL-600): then both unknown with no value, never one
+    # without the other, never another plan.
     premium = plans["cursor/subscription/teams-premium"]
-    assert premium["offering.subscription.allowance.relative_to"].value == (
-        "cursor/subscription/teams-standard")
-    assert premium["offering.subscription.allowance.multiplier"].value == 5
+    relative = premium["offering.subscription.allowance.relative_to"]
+    multiplier = premium["offering.subscription.allowance.multiplier"]
+    if not CURATED_DATA or relative.state == "known" or multiplier.state == "known":
+        assert relative.value == "cursor/subscription/teams-standard"
+        assert multiplier.value == 5
+    else:
+        assert (relative.state, relative.value) == ("unknown", None)
+        assert (multiplier.state, multiplier.value) == ("unknown", None)
     copilot_pro = plans["github-copilot/subscription/pro"]["offering.subscription.models_covered"]
     assert "anthropic/claude-sonnet-4-6" in copilot_pro.value
     assert "anthropic/claude-opus-5-5" not in copilot_pro.value  # "Not included" on Pro
@@ -261,7 +287,7 @@ def test_a_provider_may_name_the_lab_it_is_the_own_api_of(tmp_path) -> None:
     """MODEL-530: ``lab`` is optional on a provider and must be a kebab-case id."""
     root = _registry_copy(tmp_path, "")
     path = root / "providers.yaml"
-    text = path.read_text(encoding="utf-8")
+    text = _without_provider_labs(root)
     assert load(root).provider("openai").lab is None
     path.write_text(text.replace("  - id: openai\n", "  - id: openai\n    lab: openai\n", 1),
                     encoding="utf-8")
@@ -275,7 +301,7 @@ def test_a_provider_may_name_the_lab_it_is_the_own_api_of(tmp_path) -> None:
 def _with_lab(tmp_path, provider: str, lab: str) -> Path:
     root = _registry_copy(tmp_path, "")
     path = root / "providers.yaml"
-    text = path.read_text(encoding="utf-8")
+    text = _without_provider_labs(root)
     path.write_text(text.replace(f"  - id: {provider}\n", f"  - id: {provider}\n    lab: {lab}\n", 1),
                     encoding="utf-8")
     return root

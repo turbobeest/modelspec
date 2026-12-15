@@ -17,7 +17,8 @@ file. MODEL-436 added `www.anthropic.com`, `developers.openai.com`,
 `support.claude.com` stay off the list. MODEL-473 adds Jamie's 2026-11-25
 rulings: `aistudio.google.com`, `thinkingmachines.ai`, `arena.ai`, `gemma.ai`
 and `grok.com`. `lmarena.ai` is not under `arena.ai` and stays off the list.
-`deepmind.google` is cite-only.
+`deepmind.google` is cite-only. `spacexsi.com` is cite-only (Jamie,
+2026-12-04 19:34 EST).
 
 A shared, standard-library retention module loads this file. Hosts are
 case-insensitive, ignore a terminal dot and port, and match the named host or
@@ -162,6 +163,25 @@ MODEL-437 extends this exception to benchmark scores, following Jamie's
 cited under the same origin rules as a fact. Latest mismatch and unreachable
 outcomes still exclude scores. Admitted scores retain `verification: null`
 and `citation.status: cited`; they contribute to ranking and capability fits.
+
+MODEL-673 lets lineup clause 5 count a cited `offering.price.input` or
+`offering.price.output` only while the verification log's latest counting
+`verified` reading of that fact has the same value, and no later counting
+verdict on that value overturns it. Equal numbers are one value however they
+are spelled (an integer and an exactly equal float, and every zero); a boolean
+never counts. A cited price the log never verified, or whose latest verified
+reading differs, does not count. Clause 5 ranks verified and cited-matching
+prices together, in the approved build and the live proposal alike. Such a
+candidate carries `prices_verified: false` and `prices_cited: true`, and its
+`read_date` is that reading's date. Its seat says "Within the cheapest priced,
+benchmarked candidates in its class (price cited; matches its last verified
+reading)", and the clause-5 rule then reads "Among the cheapest candidates in
+its class with admitted benchmark evidence whose prices are verified, or cited
+and matching their last verified reading". A seat with verified prices keeps
+the approved wording. The switch is `CITE_ONLY_PRICES_COUNT_AS_VERIFIED` in
+`scripts/premier_live.py`. It only adds: every price the approved rule
+admitted still counts with it on, and with it off every clause-5 path is the
+approved rule, except that a boolean is never a price.
 The legacy rank path continues to exclude them from verified counts and
 discloses their citation status. Ranking floors, class boundaries, and
 cost-to-correct policy do not change.

@@ -37,7 +37,8 @@ GOVERNANCE_DOMAINS = {
     "moonshot": ("kimi.ai",),
     "openai": ("openai.com",),
     "typesafe": ("typesafe.ai",),
-    "xai": ("x.ai",),
+    # xAI's legal pages on x.ai redirect to spacexsi.com, where it now publishes its terms.
+    "xai": ("x.ai", "spacexsi.com"),
     "azure-ai-foundry": ("microsoft.com",),
     "zai": ("z.ai",),
 }
@@ -128,6 +129,21 @@ def test_moonshot_governance_accepts_kimi_documents(tmp_path, monkeypatch, host)
 ])
 def test_moonshot_governance_rejects_other_domains(tmp_path, monkeypatch, host):
     _write_governance_documents(tmp_path, "moonshot", host)
+    monkeypatch.setattr(f"{__name__}.ROOT", tmp_path)
+    with pytest.raises(AssertionError):
+        test_governance_facts_only_use_the_serving_providers_own_documents()
+
+
+@pytest.mark.parametrize("host", ["x.ai", "docs.x.ai", "spacexsi.com"])
+def test_xai_governance_accepts_its_own_documents(tmp_path, monkeypatch, host):
+    _write_governance_documents(tmp_path, "xai", host)
+    monkeypatch.setattr(f"{__name__}.ROOT", tmp_path)
+    test_governance_facts_only_use_the_serving_providers_own_documents()
+
+
+@pytest.mark.parametrize("host", ["notspacexsi.com", "spacexsi.com.example.test", "spacex.com"])
+def test_xai_governance_rejects_other_domains(tmp_path, monkeypatch, host):
+    _write_governance_documents(tmp_path, "xai", host)
     monkeypatch.setattr(f"{__name__}.ROOT", tmp_path)
     with pytest.raises(AssertionError):
         test_governance_facts_only_use_the_serving_providers_own_documents()

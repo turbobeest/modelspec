@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 import yaml
 
+from decision.log_segments import segment_month
 from decision.model import (
     SourceRef,
     TargetRef,
@@ -182,7 +183,9 @@ def assert_claims_nothing(report: price_reread.Report, fact: price_reread.FactRe
     assert report.counts()["not_disclosed_no_value"] >= 1
     after = untouched(root)
     changed = {p.name for p in before if after[p] != before[p]}
-    assert changed <= {"log.jsonl"}  # only another fact's dated reconfirmation
+    # Only another fact's dated reconfirmation: the verification log, legacy file or a monthly
+    # segment (MODEL-599).
+    assert all(name == "log.jsonl" or segment_month("log.jsonl", name) for name in changed)
     latest = VerificationLog(root / "verification").latest()[("fact", fact.fact_id)]
     assert latest.date == date(2026, 11, 6)
 

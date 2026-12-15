@@ -21,6 +21,7 @@ Two key shapes:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import secrets
@@ -29,6 +30,7 @@ from datetime import datetime
 from typing import Any
 
 from access_config import AccessPolicy
+from access_kv import StoreNotConfigured
 
 #: How much of the fingerprint identifies a key in a log line or a support
 #: conversation. 12 hex characters of SHA-256; it identifies, it does not
@@ -43,6 +45,14 @@ _STORE_PREFIX = "key:"
 
 class StoredKeyError(ValueError):
     """Something is wrong with a stored record, not with the caller."""
+
+
+class KeyStateUnavailable(StoreNotConfigured):
+    """The authoritative key state could not be read, so the key is refused.
+
+    A subclass of `StoreNotConfigured` so every caller that already refuses a
+    key it cannot check (503, never served) refuses this one the same way.
+    """
 
 
 @dataclass(frozen=True)
@@ -143,9 +153,101 @@ def mint(policy: AccessPolicy) -> str:
     return f"{policy.live_prefix}{secrets.token_urlsafe(SECRET_BYTES)}"
 
 
+#: What the authoritative row keeps: enough to refuse or serve a key. Not who
+#: it was issued to, and not its label; those stay in the KV record.
+AUTHORITATIVE_FIELDS = ("key_id", "tier", "created_at", "active")
+
+
+def authoritative_fields(record: KeyRecord) -> dict[str, Any]:
+    """The part of a key record the authoritative store holds."""
+    data = record.to_json()
+    return {name: data[name] for name in AUTHORITATIVE_FIELDS}
+
+
+async def store(kv: Any, fingerprint_hex: str, record: KeyRecord, *,
+                authority: Any = None) -> None:
+    """Write a key record: the authoritative store first, then the KV cache.
+
+    `authority` is the ledger Durable Object (or a stand-in with the same
+    `save_key_state`). Writing it first means a failure between the two writes
+    leaves the authoritative state correct and only the cache behind.
+    """
+    if authority is not None:
+        await authority.save_key_state(fingerprint_hex, authoritative_fields(record))
+    await kv.put(storage_name_from_fingerprint(fingerprint_hex),
+                 json.dumps(record.to_json()))
+
+
+async def authoritative(authority: Any, fingerprint_hex: str) -> dict[str, Any] | None:
+    """The authoritative row for a key, or `None` when it has none.
+
+    Any failure to read it is `KeyStateUnavailable`: the caller refuses the
+    key rather than fall back to a cache that may be behind.
+    """
+    try:
+        row = await authority.key_state(fingerprint_hex)
+    except Exception as exc:  # the store is down, slow past its limit, or unbound
+        raise KeyStateUnavailable(
+            "the key state could not be read") from exc
+    if not row:
+        return None
+    if not isinstance(row, dict):
+        raise KeyStateUnavailable("the key state is not readable")
+    return row
+
+
+def _merge(cached: KeyRecord | None, row: dict[str, Any] | None) -> KeyRecord | None:
+    """Combine the KV cache and the authoritative row. Revocation always wins."""
+    if row is None:
+        return cached
+    if row.get("active") is False:
+        if cached is not None:
+            return replace(cached, active=False)
+        # A tombstone may carry no tier: a revoked key needs none.
+        return KeyRecord(key_id=str(row.get("key_id") or ""),
+                         tier=str(row.get("tier") or "revoked"), owner="",
+                         created_at=str(row.get("created_at") or ""), active=False)
+    try:
+        held = KeyRecord.from_json(json.dumps(row))
+    except StoredKeyError:
+        raise KeyStateUnavailable("the key state is not readable") from None
+    if cached is None:
+        return held
+    if not held.active:
+        return replace(cached, active=False)
+    # Tier changes are written to the row as well, so the row's tier is current.
+    return replace(cached, tier=held.tier)
+
+
+async def resolve(kv: Any, key: str, *, authority: Any = None) -> KeyRecord | None:
+    """The record behind a presented key, with the authoritative state applied.
+
+    With no `authority` this is `lookup`. With one, the KV read and the
+    authoritative read run together: a key revoked in either is revoked, and a
+    key the cache has not seen yet is served from the authoritative record.
+    """
+    if authority is None:
+        return await lookup(kv, key)
+    cached, row = await asyncio.gather(
+        lookup(kv, key), authoritative(authority, fingerprint(key)))
+    return _merge(cached, row)
+
+
+async def resolve_fingerprint(kv: Any, fingerprint_hex: str, *,
+                              authority: Any = None) -> KeyRecord | None:
+    """`resolve`, given the fingerprint already stored."""
+    if authority is None:
+        return await lookup_fingerprint(kv, fingerprint_hex)
+    cached, row = await asyncio.gather(
+        lookup_fingerprint(kv, fingerprint_hex),
+        authoritative(authority, fingerprint_hex))
+    return _merge(cached, row)
+
+
 async def issue(kv: Any, *, tier: str, owner: str, now: datetime,
                 policy: AccessPolicy, label: str = "",
-                secret: str | None = None) -> tuple[str, KeyRecord]:
+                secret: str | None = None,
+                authority: Any = None) -> tuple[str, KeyRecord]:
     """Create and store a key. Returns `(secret, record)`.
 
     The secret is returned to the caller once and never again: the store holds
@@ -158,7 +260,7 @@ async def issue(kv: Any, *, tier: str, owner: str, now: datetime,
         key_id=key_id(key), tier=tier, owner=owner,
         created_at=now.isoformat().replace("+00:00", "Z"), active=True, label=label,
     )
-    await kv.put(storage_name(key), json.dumps(record.to_json()))
+    await store(kv, fingerprint(key), record, authority=authority)
     return key, record
 
 
@@ -170,13 +272,29 @@ async def lookup(kv: Any, key: str) -> KeyRecord | None:
     return KeyRecord.from_json(stored)
 
 
-async def revoke(kv: Any, key: str) -> bool:
+async def revoke(kv: Any, key: str, *, authority: Any = None) -> bool:
     """Mark a key inactive, keeping the record so the refusal can say why."""
-    record = await lookup(kv, key)
-    if record is None:
+    return await revoke_fingerprint(kv, fingerprint(key), authority=authority)
+
+
+async def revoke_fingerprint(kv: Any, fingerprint_hex: str, *,
+                             authority: Any = None) -> bool:
+    """Revoke a stored key in both places. False when neither holds it.
+
+    Writes again while either copy still says active, so a revocation that
+    reached the authoritative store but not the cache is finished on retry.
+    """
+    cached = await lookup_fingerprint(kv, fingerprint_hex)
+    row = (await authoritative(authority, fingerprint_hex)
+           if authority is not None else None)
+    held = _merge(None, row)
+    if cached is None and held is None:
         return False
-    disabled = replace(record, active=False)
-    await kv.put(storage_name(key), json.dumps(disabled.to_json()))
+    if not (cached is not None and cached.active) and not (held is not None and held.active):
+        return True
+    base = cached if cached is not None else held
+    assert base is not None
+    await store(kv, fingerprint_hex, replace(base, active=False), authority=authority)
     return True
 
 
@@ -189,18 +307,40 @@ async def lookup_fingerprint(kv: Any, fingerprint_hex: str) -> KeyRecord | None:
 
 
 async def set_tier(kv: Any, fingerprint_hex: str, tier: str, *,
-                   policy: AccessPolicy) -> KeyRecord | None:
+                   policy: AccessPolicy, authority: Any = None) -> KeyRecord | None:
     """Move an issued key onto another row of the tier table.
 
     Used to downgrade a cancelled or failed subscription to free limits, and to
     restore the mapped tier after a later successful invoice. The key value
     does not change; only the record's `tier` does.
+
+    Never revives a revoked key. The authoritative store changes the tier in
+    one step of its own (`set_key_tier`) and never touches `active`; the cache
+    is then written from the row that step returns, never from an earlier
+    read here, and stays revoked if either copy says revoked. With no row
+    there (a key from before the authoritative store), only the cache holds
+    the key, as before.
     """
     policy.tier(tier)
-    record = await lookup_fingerprint(kv, fingerprint_hex)
-    if record is None:
-        return None
-    updated = replace(record, tier=tier)
+    cached = await lookup_fingerprint(kv, fingerprint_hex)
+    row = None
+    if authority is not None:
+        try:
+            row = await authority.set_key_tier(fingerprint_hex, tier)
+        except Exception as exc:
+            raise KeyStateUnavailable("the key state could not be written") from exc
+    if row:
+        held = _merge(None, row)
+        assert held is not None
+        if cached is None:
+            # The cache has no record here yet; the row alone is updated.
+            return held
+        updated = replace(cached, tier=held.tier,
+                          active=held.active and cached.active)
+    else:
+        if cached is None:
+            return None
+        updated = replace(cached, tier=tier)
     await kv.put(storage_name_from_fingerprint(fingerprint_hex),
                  json.dumps(updated.to_json()))
     return updated

@@ -104,3 +104,30 @@ site. Publishing a post is ticket 2's `pipeline/blog.py`, which renders only
 6. **Plans** use a `coding_tool` decision for break-even, the only access the
    contract computes it for. Every tracked plan is listed: covering, not
    covering, or coverage not yet verified.
+
+## Takeaway draft and social reply packet
+
+Both are drafts for a person. Neither publishes or posts anything.
+
+```
+python -m release_blog takeaway --model lab/model --after S1.json.gz \
+    --accuracy report.json [--prior lab/earlier-model]
+python -m release_blog.social_reply --breakdown breakdown.json \
+    --target-url https://x.com/lab/status/1 --out packet.json
+python -m release_blog.social_reply --lint packet.json
+```
+
+`takeaway` writes `blog/takeaways/<slug>/takeaway.md`: independent readings
+apart from provisional lab figures, a thin-evidence banner, cost per task and
+the frontier against class peers. Automerge skips `blog/*`, and the site renders
+`blog/posts/` only. It refuses to write unless `blog/snapshots/` already holds
+that exact signed snapshot. Read [the pipeline page](release-blog-pipeline.md)
+before committing any snapshot: a full one discloses the catalogue.
+
+`social_reply` writes a packet with `requires_human_publish: true`. The rules in
+`release_blog/policy.py` refuse router product names, router, knowledge-graph or
+per-prompt wording, tie-goes-to-cheapest claims, commit SHAs, catalogue dumps,
+links other than a public snapshot and `/decide/`, and over-long posts. Run
+`--lint` again after editing. The SHA rule needs a letter and a digit, or a
+word such as "commit" or "fixed in" before the hex, so it is a backstop, not a
+proof.

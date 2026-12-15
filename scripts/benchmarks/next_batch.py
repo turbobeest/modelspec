@@ -15,7 +15,7 @@ import collections
 import json
 import re
 import sys
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
@@ -87,7 +87,7 @@ def main() -> None:
         parser.error("output must be separate from queue, evidence and reference inputs")
     # Re-evaluate source records today. A saved report's active_ids can expire.
     try:
-        eligibility = build_report(args.evidence, args.reference_set, date.today())
+        eligibility = build_report(args.evidence, args.reference_set, datetime.now(UTC).date())
     except (OSError, ValueError) as exc:
         if args.output.exists():
             args.output.unlink()

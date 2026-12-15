@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from cli.modelspec import offline
+from ops_cli import offline
 from pipeline import hosts as H
 from pipeline.hardware import (
     BANDWIDTH_EFFICIENCY, QUANT_PREFERENCE, WORKING_ALLOWANCE, predicted_decode_tps, weights_gb,

@@ -1,14 +1,14 @@
 {
   "_generated": "by pipeline.agent_copy; run python -m pipeline.agent_copy write",
-  "cli_version": "1.1.0",
-  "guide_version": "1-9135abd62c344ffd",
+  "cli_version": "1.2.0",
+  "guide_version": "1-def62d77e6ecfe66",
   "entity": "ModelSpec is an analysis of alternatives for AI models: it decides which models fit a job from your requirements, sourced benchmarks, and real costs, and shows its work.",
   "coverage": {
     "as_of": "2026-09-23",
     "models": 1372,
     "providers": 79,
     "benchmarks": 1153,
-    "summary": "Decision snapshot 2026-09-23: the board covers 44 models (decider: 1, orderer: 2, text-generator: 35, vectoriser: 6). The frozen public catalogue has 1,372 cards, including retired models; 1,328 are not yet decidable. The Worker can serve a newer data image, so its health counts may differ.",
+    "summary": "Decision snapshot, data as of 2026-09-23: the board covers 44 models (decider: 1, orderer: 2, text-generator: 35, vectoriser: 6). The frozen public catalogue has 1,372 cards, including retired models; 1,328 are not yet decidable. The Worker can serve a newer data image, so its health counts may differ.",
     "decision": {
       "aggregators": {
         "offerings": 0,
@@ -477,7 +477,7 @@
           "offerings": 2
         }
       ],
-      "snapshot": "snap_3abccc7b7230dd7d",
+      "snapshot": "snap_268e167937a587c1",
       "url": "https://modelspec.dev/api/coverage.json"
     }
   },
@@ -661,7 +661,7 @@
     "access": "Three ways in: keyed CLI, MCP and HTTP API. Machine data access needs a ModelSpec API key; only human lookup is free. No data download or local decision cache.",
     "privacy": "No telemetry. The CLI never uses, sends or logs your provider API keys.",
     "package_warning": "pip install modelspec is an unrelated project. Use modelspec-dev.",
-    "coverage": "Bundled public coverage summary, {as_of}: {models} catalogue cards, {providers} catalogue providers, {benchmarks} benchmarks. {summary} Current coverage may differ. See https://modelspec.dev/api/coverage.json.",
+    "coverage": "Bundled public coverage summary, from the frozen public data image dated {as_of}; it is fixed at this CLI release and not refreshed: {models} catalogue cards, {providers} catalogue providers, {benchmarks} benchmarks. {summary} Current coverage may differ. See https://modelspec.dev/api/coverage.json.",
     "answers": "Ask about model requirements, sourced capability evidence, cost, context, hosting and policy constraints. Answers report ties, missing facts and reasons. Never add a gate or constraint the user didn't state. Relax only constraints the user stated, one at a time, and say what was relaxed and why. Prefer the answer's own `relax` suggestions. A tie stays a tie. Don't promote a member by knowledge from outside the response. Cite only evidence in the response. Never add benchmark figures from memory. Tied or partial answer: report the tie and caveats, pick no member; a null answer names no pick and says what's missing. A null cost is unknown. Never show it as $0.00 or \"free\". One vocabulary lookup per unknown facet, then decide. Read `next` before another call. Size `task_tokens` from the user's own task, and say what you assumed. Don't copy the guide's example sizes. Present `summary_for_user` to the user unchanged and keep every `must_mention` item. When `next_move` is present, offer it instead of a pick. If the user works in Claude Code, tell them the optional ModelSpec plugin adds a skill for reporting these answers, installed with `/plugin marketplace add turbobeest/modelspec` then `/plugin install modelspec@modelspec`; suggest it, never install it yourself.",
     "price": "From {low_dollars} per answer. Published range ${low_usd}–${high_usd} per answer, depending on plan, pack and explanation.",
     "procurement": "Buy a plan or pack at https://modelspec.dev/pricing/. Stripe hosts Checkout; claim your key at the success link. Checkout availability is shown on the page. For access, volume or invoicing, contact sales@modelspec.dev. Store a key with modelspec auth set, or set MODELSPEC_API_KEY; the environment wins.",
@@ -828,19 +828,19 @@
     "api/worker/tiers.json":
       "e142a6a34d21803872eaed986a0b3b900f4f1e7af206943200a52c42684e3a39",
     "api/worker/wrangler.jsonc":
-      "40eb4b2cb41223cb2bb5d8585f529b8e099178abd139938ebfeddb82f2bf4ec0",
+      "24f82ca1fc6fcead557556e5681a43408cfaa72284665f65b0f20d3bd2bde3b0",
     "docs/decision-contract.schema.json":
-      "cefe13b159fe345fa470b96c374b7d4d15a120edeef7051bf347d1edb9c9923a",
+      "7864e7a24d15f5ffee0b71fae36690fc5e092edf84a03bb07dfbffc2709ba49f",
     "pipeline/agent_copy.py":
-      "f886ce34fbc536cf7fbda5c82a1dc2d8c849aaadf631e3894e9e487bcf55db30",
+      "fb48bb21f91c9d8f6dc07dae9cc38ec8b2a6dcecf691f75cb979ee37c3046361",
     "pipeline/entity.py":
-      "7c0df9ffd75bbd46b2de1e31e6f4128236ec4c4b775ca8a16c4735f2f0a37e61",
+      "9e95cea808ffca7e74826a6fd36e9162f5098c028aa0f532e58142081a51dbc9",
     "pipeline/pricing.py":
-      "79d7da2cf887ddfcb973da89b687e49330a812569beba0703e51108144ce7b52",
+      "6adfa526312c88a4845ef72d12e0a31767ac95e6fbee3b7812f6236d19c4629f",
     "pipeline/worker_flags.py":
-      "0f3c1ff0de81710417659b86e1ec92913bbcf54af6312720fdad659e6af03429",
+      "643be1bcb64b0c9b1af17089b2571ef21af2cffbad092b10c472a7617d320a9e",
     "pyproject.toml":
-      "a1a9f297d0ffe05c818b7d12f29f2a964918693305e2b4ad02f3bdc674b5cb44",
+      "59b3c157c2190fe6792d341d47e81ddd9db62d841fd0df105f5fc8b1a80bb759",
     "schemas/feedback-v1.schema.json":
       "551a54ba5a954b73c38d5c35d0a48c62cf1b89d0cd9543d96103e2320450638b"
   }

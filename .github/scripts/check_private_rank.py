@@ -14,9 +14,12 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from pipeline.worker_flags import enabled, production_vars
 from qa.access_smoke import missing_key_problem
+from pipeline.transport_retry import open_with_retry
 
 
-def probe(host, path, payload=None, *, api_key=None):
+def probe(host, path, payload=None, *, api_key=None, retry=True):
+    """One request. With `retry`, a request that got no HTTP response is tried
+    again (MODEL-597); any HTTP response, right or wrong, is final."""
     headers = {"user-agent": "ModelSpec-private-deploy-probe", "content-type": "application/json"}
     if api_key:
         headers["authorization"] = f"Bearer {api_key}"
@@ -26,10 +29,16 @@ def probe(host, path, payload=None, *, api_key=None):
         headers=headers,
     )
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        opener = lambda: urllib.request.urlopen(request, timeout=60)  # noqa: E731
+        response = open_with_retry(opener, f"path={path}") if retry else opener()
+        with response:
             status, raw = response.status, response.read()
     except urllib.error.HTTPError as error:
-        status, raw = error.code, error.read()
+        status = error.code
+        try:
+            raw = error.read()
+        except Exception:  # an unreadable error body is still this status
+            raw = b""
     except Exception as error:
         print(f"probe path={path}; category={type(error).__name__}")
         return 0, None
@@ -51,7 +60,8 @@ def main(argv=None):
     key = os.environ.get("MODELSPEC_SMOKE_API_KEY") or None
     deadline = time.monotonic() + 300
     while True:
-        status, body = probe(args.host, "/v1/health")
+        # The health poll is its own retry loop with a deadline.
+        status, body = probe(args.host, "/v1/health", retry=False)
         if status == 200 and isinstance(body, dict) and body.get("service_commit") == args.commit and body.get("export_loaded") is True:
             break
         if time.monotonic() >= deadline:

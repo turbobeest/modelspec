@@ -28,7 +28,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from cli.modelspec import offline, snapshot  # noqa: E402
+from ops_cli import offline, snapshot  # noqa: E402
 from decision import snapshot as decision_snapshot  # noqa: E402
 from tests.test_cli_snapshot import (  # noqa: E402
     _TEST_PUBLIC_KEYS,
