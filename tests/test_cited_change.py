@@ -30,7 +30,11 @@ PAGE = b"<html><body>Grok X token limit 262144 SECRET-PAGE-MARKER</body></html>"
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
+    from tests.test_reader_template_v2 import close_facet
+
     monkeypatch.setattr(socket.socket, "connect", lambda *a: pytest.fail("Network attempted"))
+    # These tests exercise the @1 cite-only gate (MODEL-531); keep FACET on @1 after 2026-12-18.
+    close_facet(monkeypatch, FACET)
 
 
 def reader(rid, family, value=262144, version="1.0"):

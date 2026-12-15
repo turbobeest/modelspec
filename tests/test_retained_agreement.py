@@ -271,7 +271,10 @@ def test_a_quarantined_fact_is_refused_before_any_read(data):
     assert request.calls == [] and data.attempts() == []
 
 
-def test_a_page_an_engine_reader_reads_takes_the_verified_path(data):
+def test_a_page_an_engine_reader_reads_takes_the_verified_path(data, monkeypatch):
+    from tests.test_reader_template_v2 import close_facet
+
+    close_facet(monkeypatch, "model.context_window")
     data.fact.update(facet="model.context_window", value=32768,
                      id=f"{SUBJECT}#model.context_window")
     data.write()
@@ -286,7 +289,10 @@ def test_a_page_an_engine_reader_reads_takes_the_verified_path(data):
             request=serve({URL: table}))
 
 
-def test_a_page_every_engine_reader_abstains_on_is_left_to_the_readers(data):
+def test_a_page_every_engine_reader_abstains_on_is_left_to_the_readers(data, monkeypatch):
+    from tests.test_reader_template_v2 import close_facet
+
+    close_facet(monkeypatch, "model.context_window")
     data.fact.update(facet="model.context_window", value=262144,
                      id=f"{SUBJECT}#model.context_window")
     data.write()
@@ -418,7 +424,10 @@ def test_a_direct_agreement_reads_in_the_filed_facts_epoch(data):
     assert all(e["epoch"] in {"initial", epoch} for e in data.attempts())
 
 
-def test_the_engine_veto_reads_every_retaining_source_the_fact_cites(data):
+def test_the_engine_veto_reads_every_retaining_source_the_fact_cites(data, monkeypatch):
+    from tests.test_reader_template_v2 import close_facet
+
+    close_facet(monkeypatch, "model.context_window")
     spec = "https://huggingface.co/acme/Widget-7B/raw/main/README.md"
     data.sources.append(source("spec", spec))
     data.fact.update(facet="model.context_window", value=32768,
@@ -478,7 +487,10 @@ def test_the_origin_class_is_checked_before_any_reread_fetch(data):
 # --- review round 2 -------------------------------------------------------------------------------
 
 
-def test_the_veto_reads_each_source_in_the_context_of_the_full_cited_set(data):
+def test_the_veto_reads_each_source_in_the_context_of_the_full_cited_set(data, monkeypatch):
+    from tests.test_reader_template_v2 import close_facet
+
+    close_facet(monkeypatch, "model.context_window")
     # The config reader needs the README in its bindings; read alone it abstains, read with the
     # fact's full cited set it finds 131072, which disagrees with the filed 262144.
     cfg = "https://huggingface.co/acme/Widget-7B/resolve/0123abc/config.json"
