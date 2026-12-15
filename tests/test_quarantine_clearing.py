@@ -1526,3 +1526,238 @@ def test_adding_a_check_for_another_value_changes_nothing():
                               history={FID: [other_check, *base]})) \
             == admitted(build(cleared_row(attempt), [clearing(attempt)], [attempt],
                               history={FID: base}))
+
+
+def _zdr_snapshot(zdr_fact, verifications):
+    """Build a snapshot containing one cite-only offering ZDR fact and the given log rows."""
+    from datetime import date as _date
+
+    from decision.registry import default
+    from decision.snapshot import SnapshotInputs, build_snapshot, load_built_snapshot
+    from tests.snapshot_records import model, offering
+
+    oid = "openai/openai/test-model/global/standard"
+    row = offering("openai/test-model", "openai", facts=[zdr_fact])
+    snap = build_snapshot(
+        SnapshotInputs(
+            models=(model("openai/test-model", facts=[]),),
+            offerings=(row,),
+            sources={"openai-data": "https://developers.openai.com/api/docs/guides/your-data"},
+            verifications=tuple(verifications),
+        ),
+        registry=default(),
+        as_of=_date(2026, 12, 15),
+        gate=False,
+    )
+    return load_built_snapshot(snap).fact(oid, "offering.data.zero_retention")
+
+
+def _zdr_fact(value, *, state="known"):
+    oid = "openai/openai/test-model/global/standard"
+    return {
+        "id": f"{oid}#offering.data.zero_retention",
+        "subject": {"kind": "offering", "id": oid},
+        "facet": "offering.data.zero_retention",
+        "value": value,
+        "state": state,
+        "sources": [{
+            "source_id": "openai-data",
+            "snapshot_ref": "sha256:" + "a" * 64,
+            "cited_regions": ["page"],
+            "retrieved_at": "2026-12-15T10:00:00Z",
+        }],
+    }
+
+
+def _zdr_verdict(outcome, value, *, day, collector_family="gpt-5", verifier_family="deterministic",
+                 method="key-value-match@1"):
+    from decision.model import value_hash
+
+    fid = "openai/openai/test-model/global/standard#offering.data.zero_retention"
+    return {
+        "target": {"kind": "fact", "id": fid, "value_hash": value_hash(value)},
+        "collector": {"agent": "collector", "model_family": collector_family, "method": "read@1"},
+        "verifier": {"agent": "verifier", "model_family": verifier_family, "method": method},
+        "method": method,
+        "outcome": outcome,
+        "date": day,
+        "diff": '[{"field": "value", "expected": true, "found": null}]' if outcome == "mismatch" else None,
+    }
+
+
+@pytest.mark.parametrize("verified_day", ["2026-09-25", "2026-09-26"])
+def test_superseded_mismatch_is_retired_by_later_independent_verified(verified_day):
+    """MODEL-667 (J11): t1 mismatch(V1=True) -> t2 independent verified(V2=None) retires V1's
+    mismatch for cited V3=False (both later-day and same-day later-line in log order)."""
+    from decision.cited_change import held_rows
+    from decision.snapshot import _Compiler
+
+    verdicts = [
+        _zdr_verdict("mismatch", True, day="2026-09-25"),
+        _zdr_verdict("verified", None, day=verified_day),
+    ]
+    fact_false = _zdr_fact(False, state="known")
+    ranked = _Compiler._verification_log(verdicts, retire=True)
+    assert held_rows(ranked, [fact_false["id"]], fact_false) == []
+
+    served = _zdr_snapshot(fact_false, verdicts)
+    assert served.state == "known" and served.value is False
+
+
+def test_superseded_mismatch_negative_cases_stay_quarantined():
+    """MODEL-667 (J11): every negative condition fails closed and keeps the fact quarantined."""
+    from decision.cited_change import held_rows
+    from decision.snapshot import _Compiler
+
+    fact_false = _zdr_fact(False, state="known")
+    fact_true = _zdr_fact(True, state="known")
+
+    # Negative 1: Reverting to V1=True remains quarantined even after t2 verified(V2=None).
+    reverted_verdicts = [
+        _zdr_verdict("mismatch", True, day="2026-09-25"),
+        _zdr_verdict("verified", None, day="2026-09-26"),
+    ]
+    ranked = _Compiler._verification_log(reverted_verdicts, retire=True)
+    assert len(held_rows(ranked, [fact_true["id"]], fact_true)) == 1
+    assert _zdr_snapshot(fact_true, reverted_verdicts).state == "unknown"
+
+    # Negative 2: Same-family (non-independent) verified(V2=None) does NOT retire t1 mismatch.
+    same_family_verdicts = [
+        _zdr_verdict("mismatch", True, day="2026-09-25"),
+        _zdr_verdict("verified", None, day="2026-09-26",
+                     collector_family="openai", verifier_family="openai"),
+    ]
+    ranked = _Compiler._verification_log(same_family_verdicts, retire=True)
+    assert len(held_rows(ranked, [fact_false["id"]], fact_false)) == 1
+    assert _zdr_snapshot(fact_false, same_family_verdicts).state == "unknown"
+
+    # Negative 3: A newer mismatch at or after t2 verified STILL quarantines, and M2 specifically
+    # remains active alongside M1 (since M2 is at or after t2 verified).
+    from decision.model import value_hash
+
+    for newer_day in ("2026-09-26", "2026-09-27"):
+        newer_mismatch = [
+            _zdr_verdict("mismatch", True, day="2026-09-25"),
+            _zdr_verdict("verified", None, day="2026-09-26"),
+            _zdr_verdict("mismatch", False, day=newer_day),
+        ]
+        ranked = _Compiler._verification_log(newer_mismatch, retire=True)
+        kept = {key[2] for key, _ in held_rows(ranked, [fact_false["id"]], fact_false)}
+        assert kept == {value_hash(True), value_hash(False)}
+        assert _zdr_snapshot(fact_false, newer_mismatch).state == "unknown"
+
+        # Even a newer mismatch on another value V4 != V3 after t2 verified still quarantines.
+        newer_other = [
+            _zdr_verdict("mismatch", True, day="2026-09-25"),
+            _zdr_verdict("verified", None, day="2026-09-26"),
+            _zdr_verdict("mismatch", "other", day=newer_day),
+        ]
+        ranked = _Compiler._verification_log(newer_other, retire=True)
+        kept_other = {key[2] for key, _ in held_rows(ranked, [fact_false["id"]], fact_false)}
+        assert kept_other == {value_hash(True), value_hash("other")}
+        assert _zdr_snapshot(fact_false, newer_other).state == "unknown"
+
+    # Negative 4: t1 unreachable(V1) is NEVER retired by t2 independent verified(V2).
+    unreachable_verdicts = [
+        _zdr_verdict("unreachable", True, day="2026-09-25"),
+        _zdr_verdict("verified", None, day="2026-09-26"),
+    ]
+    ranked = _Compiler._verification_log(unreachable_verdicts, retire=True)
+    assert len(held_rows(ranked, [fact_false["id"]], fact_false)) == 1
+    assert _zdr_snapshot(fact_false, unreachable_verdicts).state == "unknown"
+
+    # Negative 5: No t2 verified after t1 mismatch (or verified strictly before t1 mismatch)
+    # remains quarantined.
+    no_later_verified = [
+        _zdr_verdict("mismatch", True, day="2026-09-25"),
+    ]
+    ranked = _Compiler._verification_log(no_later_verified, retire=True)
+    assert len(held_rows(ranked, [fact_false["id"]], fact_false)) == 1
+    assert _zdr_snapshot(fact_false, no_later_verified).state == "unknown"
+
+    earlier_verified = [
+        _zdr_verdict("verified", None, day="2026-09-24"),
+        _zdr_verdict("mismatch", True, day="2026-09-25"),
+    ]
+    ranked = _Compiler._verification_log(earlier_verified, retire=True)
+    assert len(held_rows(ranked, [fact_false["id"]], fact_false)) == 1
+    assert _zdr_snapshot(fact_false, earlier_verified).state == "unknown"
+
+    # Non-verdict release/end rows never count as a superseding verified verdict.
+    for synthetic_method in ("stale-hold-release@1", "held-listing-end@1"):
+        synthetic_verdicts = [
+            _zdr_verdict("mismatch", True, day="2026-09-25"),
+            _zdr_verdict("verified", None, day="2026-09-26", method=synthetic_method),
+        ]
+        ranked = _Compiler._verification_log(synthetic_verdicts, retire=True)
+        assert len(held_rows(ranked, [fact_false["id"]], fact_false)) == 1
+        assert _zdr_snapshot(fact_false, synthetic_verdicts).state == "unknown"
+
+
+def test_superseded_mismatch_fails_closed_for_unordered_set_facet():
+    """Codex P1 #1: unordered-set facets fail closed because distinct legacy hashes can represent
+    different orderings of the same semantic set."""
+    from decision.cited_change import held_rows
+    from decision.model import value_hash
+    from decision.snapshot import _Compiler
+
+    fid = "openai/test-model#model.input_modalities"
+    vh_ab = value_hash(["image", "text"])
+    vh_ba = value_hash(["text", "image"])
+    assert vh_ab != vh_ba
+
+    verdicts = [
+        {
+            "target": {"kind": "fact", "id": fid, "value_hash": vh_ab},
+            "collector": {"agent": "collector", "model_family": "gpt-5", "method": "read@1"},
+            "verifier": {"agent": "verifier", "model_family": "deterministic", "method": "key-value-match@1"},
+            "method": "key-value-match@1",
+            "outcome": "mismatch",
+            "date": "2026-09-25",
+            "diff": '[{"field": "value", "expected": ["image", "text"], "found": null}]',
+        },
+        {
+            "target": {"kind": "fact", "id": fid, "value_hash": vh_ba},
+            "collector": {"agent": "collector", "model_family": "gpt-5", "method": "read@1"},
+            "verifier": {"agent": "verifier", "model_family": "deterministic", "method": "key-value-match@1"},
+            "method": "key-value-match@1",
+            "outcome": "verified",
+            "date": "2026-09-26",
+            "diff": None,
+        },
+    ]
+    fact_audio = {
+        "id": fid,
+        "subject": {"kind": "model", "id": "openai/test-model"},
+        "facet": "model.input_modalities",
+        "value": ["audio"],
+        "state": "known",
+    }
+    ranked = _Compiler._verification_log(verdicts, retire=True)
+    kept = {key[2] for key, _ in held_rows(ranked, [fid], fact_audio)}
+    assert kept == {vh_ab}
+
+
+def test_superseded_mismatch_inline_same_date_stays_quarantined():
+    """Codex P1 #2: an inline mismatch (line_no == 0) on date D is NOT retired by a log verified
+    row (line_no >= 1) on the same date D, because their intra-day order is unknown."""
+    from decision.cited_change import held_rows
+    from decision.model import value_hash
+    from decision.snapshot import _Compiler
+
+    inline_mismatch = _zdr_verdict("mismatch", True, day="2026-09-25")
+    fact_with_inline = {**_zdr_fact(False, state="known"), "verification": inline_mismatch}
+
+    # Same-day log verified (line_no = 1) must NOT retire the inline mismatch (line_no = 0).
+    same_day_verified = [_zdr_verdict("verified", None, day="2026-09-25")]
+    ranked_same = _Compiler._verification_log(same_day_verified, retire=True)
+    kept = {key[2] for key, _ in held_rows(ranked_same, [fact_with_inline["id"]], fact_with_inline)}
+    assert kept == {value_hash(True)}
+    assert _zdr_snapshot(fact_with_inline, same_day_verified).state == "unknown"
+
+    # A strictly later date (D+1) log verified DOES retire the earlier inline mismatch.
+    next_day_verified = [_zdr_verdict("verified", None, day="2026-09-26")]
+    ranked_next = _Compiler._verification_log(next_day_verified, retire=True)
+    assert held_rows(ranked_next, [fact_with_inline["id"]], fact_with_inline) == []
+    served = _zdr_snapshot(fact_with_inline, next_day_verified)
+    assert served.state == "known" and served.value is False

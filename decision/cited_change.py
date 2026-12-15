@@ -698,6 +698,103 @@ def held_verdicts(latest: Mapping[tuple[str, str, str], Any], fact_ids: Sequence
     return [key[1:] for key, _ in held_rows(latest, fact_ids, fact, kind=kind, owns=owns)]
 
 
+def _verdict_rank(entry: Any) -> tuple[date, int] | None:
+    """Parse a ranked log entry ``(date_str, line_index, row)`` into ``(date, line_index)``."""
+    if not isinstance(entry, tuple) or len(entry) < 3:
+        return None
+    raw_day, line_no = entry[0], entry[1]
+    if not isinstance(line_no, int) or isinstance(line_no, bool):
+        return None
+    try:
+        day = date.fromisoformat(str(raw_day))
+    except ValueError:
+        return None
+    return (day, line_no)
+
+
+def _strictly_later(later: tuple[date, int], earlier: tuple[date, int]) -> bool:
+    """Whether ``later`` is provably strictly after ``earlier``.
+
+    ``Verification.date`` is date-only (``YYYY-MM-DD``). Append-only log rows carry
+    ``line_no >= 1`` and are ordered within a day by log line; inline records carry
+    ``line_no == 0`` whose intra-day order relative to log lines is unknown, so an inline
+    record requires a strictly later date (``v_day > m_day``) to compare strictly later.
+    """
+    v_day, v_line = later
+    m_day, m_line = earlier
+    return v_day > m_day or (v_day == m_day and m_line >= 1 and v_line > m_line)
+
+
+def _mismatch_superseded_by_verified(
+    latest: Mapping[tuple[str, str, str], Any],
+    key: tuple[str, str, str],
+    fact: Mapping[str, Any],
+    ids: set[str],
+    *,
+    retire: bool,
+) -> bool:
+    """Whether a historical ``mismatch`` on an earlier value ``V1`` is retired by a strictly later
+    independent ``verified`` verdict on the same fact id for a replacement value ``V2 != V1``
+    (MODEL-667, orchestrator ruling J11, 2026-12-15).
+
+    ``Verification.date`` is date-only (``YYYY-MM-DD``): append-only log rows (``line >= 1``) are
+    ordered by ``(date, log_line)``, while inline records (``line == 0``) have unknown intra-day
+    order relative to log lines and therefore require a strictly later date (``v_day > m_day``).
+    Unordered-set facets fail closed because distinct legacy hashes can encode the same set.
+
+    Fails closed unless ALL four conditions hold:
+    1. Strictly later independent ``verified`` verdict on the same fact id for ``V2 != V1``;
+    2. ``V1`` is not the fact's current filed value (reverting to ``V1`` remains quarantined);
+    3. The held verdict is ``mismatch`` (never ``unreachable``);
+    4. No ``mismatch`` or ``unreachable`` (any non-``verified`` verdict) on the fact's ids is
+       logged at or after that later independent ``verified`` verdict (or on the same date as an
+       inline record).
+    """
+    from decision.model import fact_verification_value, matching_value_hashes
+    from decision.retained_correction import _unordered
+    from decision.snapshot import _counts
+
+    kind, fact_id, vh1 = key
+    if kind != "fact" or not isinstance(vh1, str) or not vh1:
+        return False
+    entry = latest.get(key)
+    m_rank = _verdict_rank(entry)
+    if m_rank is None or not isinstance(entry[2], Mapping):
+        return False
+    if entry[2].get("outcome") != "mismatch":
+        return False
+    if "value" not in fact and "state" not in fact:
+        return False
+    # Fail closed for unordered-set facets: raw hash inequality cannot distinguish two legacy
+    # hashes encoding different orderings of the same member set.
+    if _unordered(fact.get("facet")):
+        return False
+    current_value = fact_verification_value(fact)
+    if matching_value_hashes(current_value, [vh1], unordered=False):
+        return False
+
+    bad_ranks: list[tuple[date, int]] = []
+    verified_ranks: list[tuple[date, int]] = []
+    for k2, e2 in latest.items():
+        if k2[0] != "fact" or k2[1] not in ids:
+            continue
+        r2 = _verdict_rank(e2)
+        if r2 is None or not isinstance(e2[2], Mapping):
+            return False  # fail closed on unreadable entry for this fact
+        row2 = e2[2]
+        if row2.get("outcome") != "verified":
+            bad_ranks.append(r2)
+        elif k2[1] == fact_id and isinstance(k2[2], str) and k2[2] and k2[2] != vh1 \
+                and _counts(row2, retire=retire):
+            verified_ranks.append(r2)
+
+    return any(
+        _strictly_later(v_rank, m_rank)
+        and all(_strictly_later(v_rank, b_rank) for b_rank in bad_ranks)
+        for v_rank in verified_ranks
+    )
+
+
 def held_rows(latest: Mapping[tuple[str, str, str], Any], fact_ids: Sequence[str],
               fact: Mapping[str, Any], *, kind: str = "fact",
               owns: Callable[[str], bool] | None = None
@@ -722,6 +819,11 @@ def held_rows(latest: Mapping[tuple[str, str, str], Any], fact_ids: Sequence[str
     held = sorted(((key, dict(row)) for key, (_, _, row) in latest.items()
                    if key[0] == kind and (key[1] in ids or (owns is not None and owns(key[1])))
                    and row.get("outcome") != "verified"), key=lambda item: item[0])
+    if kind == "fact" and held:
+        held = [
+            (key, row) for key, row in held
+            if not _mismatch_superseded_by_verified(latest, key, fact, ids, retire=retire)
+        ]
     if kind == "fact" and getattr(ranked, "release_inputs", None) is not None:
         # MODEL-603: a stale mismatch a new two-family agreement released, by the one test the
         # gate and the build ask (``stale_hold_release.release_problem``), holds the fact no
