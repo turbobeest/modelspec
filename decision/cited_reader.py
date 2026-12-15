@@ -135,6 +135,29 @@ def epoch_root(facet_id: str, at: object = None) -> str:
     return root
 
 
+def next_epoch_root(facet_id: str, at: object = None) -> str | None:
+    """The earliest scheduled future ``epoch_versions`` entry for ``facet_id`` after the UTC day
+    of ``at`` (today when ``None``), as ``def<version>``, or ``None`` when no future entry exists.
+    Used by ``decision.held_list._allowed_epochs`` so historical ``as_of`` builds and pre-opening
+    transition windows resolve both the epoch in force on ``at`` and the next scheduled epoch,
+    while builds on or after ``since`` enforce only the opened epoch."""
+    from decision.registry import default
+
+    try:
+        versions = default().facet(facet_id).epoch_versions
+    except KeyError:
+        return None
+    if not versions:
+        return None
+    day = _utc_day(at)
+    if day is None:
+        return None
+    for version, since in versions:
+        if since > day:
+            return f"def{version}"
+    return None
+
+
 def upcoming_epoch_root(facet_id: str, at: object = None) -> str | None:
     """MODEL-646 (section 9.11 transition rule): when ``facet_id`` has a proof block whose
     opening epoch is already registered in ``registry/facets.yaml`` (``Registry.proof_open``)

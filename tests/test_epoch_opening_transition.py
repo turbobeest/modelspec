@@ -22,8 +22,14 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from decision import cited_change as gate
-from decision import held_list, hold_evidence, proof_gate, registry
-from decision.cited_reader import ATTEMPTS_FILE, Reader, epoch_root, upcoming_epoch_root
+from decision import held_list, hold_evidence, proof_gate, registry, repo_load
+from decision.cited_reader import (
+    ATTEMPTS_FILE,
+    Reader,
+    epoch_root,
+    next_epoch_root,
+    upcoming_epoch_root,
+)
 from decision.model import fact_verification_value, value_hash
 from decision.proof_record import proof_problem
 from decision.quarantine_clearing import AttemptLog
@@ -252,3 +258,76 @@ def test_check_held_listings_names_unresolved_and_supports_as_of_and_open_facet(
         "--data-dir", str(data.root), "--open-facet", "not.a.proof.facet"
     ])
     assert rc_bad == 2
+
+
+def test_historical_as_of_build_resolves_pre_opening_listing_after_epoch_opens(
+    tmp_path, monkeypatch
+) -> None:
+    """After def3 opens on OPEN_DAY (<= today), both snapshot_compiler and repo_load
+    still resolve an old def2 listing when building a historical as_of=BEFORE snapshot,
+    while rejecting it for as_of=OPEN_DAY and as_of=None."""
+    data = Acme(tmp_path, monkeypatch)
+    open_facet(monkeypatch, FACET, since=OPEN_DAY)
+    assert next_epoch_root(FACET, BEFORE) == "def3"
+    assert next_epoch_root(FACET, OPEN_DAY) is None
+
+    old_listing, _ = _refusal_entry(
+        data, epoch="def2", at=datetime(2026, 12, 8, 12, tzinfo=UTC)
+    )
+    _write_held(data, [old_listing])
+    refusals = hold_evidence.read_refusals(data.root / hold_evidence.REFUSALS_FILE)
+
+    with using_data_dir(data.root):
+        # 1. repo_load._held_standing at historical as_of=BEFORE resolves; at OPEN_DAY fails.
+        stood_before = repo_load._held_standing(
+            data.root, data.root / "models", private=True, as_of=BEFORE
+        )
+        assert (SUBJECT, FACET) in stood_before
+
+        with pytest.raises(repo_load.LoadError) as load_exc:
+            repo_load._held_standing(
+                data.root, data.root / "models", private=True, as_of=OPEN_DAY
+            )
+        assert "1 listing(s) do not resolve" in str(load_exc.value)
+        assert SUBJECT not in str(load_exc.value)
+
+        # 2. _Compiler.held_listed at historical as_of=BEFORE resolves; at OPEN_DAY fails.
+        inputs = collect_repo(data.root, private=False)
+        inputs = inputs.__class__(
+            **{**inputs.__dict__, "held": (old_listing,),
+               "cited_refusal_lines": tuple(refusals)}
+        )
+        comp_before = _Compiler(inputs, registry.default(), None, as_of=BEFORE)
+        assert (SUBJECT, FACET) in comp_before.held_listed()
+
+        comp_open = _Compiler(inputs, registry.default(), None, as_of=OPEN_DAY)
+        with pytest.raises(SnapshotBuildError) as snap_exc:
+            comp_open.held_listed()
+        assert "1 listing(s) do not resolve" in str(snap_exc.value)
+        assert SUBJECT not in str(snap_exc.value)
+
+
+def test_check_held_listings_refuses_public_checkout_and_missing_private_markers(
+    tmp_path, capsys
+) -> None:
+    from schema.data_source import REPO_ROOT
+
+    # Public modelspec checkout must be refused with non-zero exit and empty stdout.
+    rc_pub = check_held_listings.main(["--data-dir", str(REPO_ROOT)])
+    captured = capsys.readouterr()
+    assert rc_pub == 2
+    assert captured.out == ""
+    assert "refusing" in captured.err
+
+    # Even a directory with verification/held.jsonl but no private source-terms.json is refused.
+    fake = tmp_path / "not-private"
+    (fake / "verification").mkdir(parents=True)
+    (fake / held_list.HELD_FILE).write_text(
+        json.dumps({"subject": SUBJECT, "facet": FACET, "line": "sha256:" + "0" * 64}) + "\n",
+        encoding="utf-8",
+    )
+    rc_missing = check_held_listings.main(["--data-dir", str(fake)])
+    captured2 = capsys.readouterr()
+    assert rc_missing == 2
+    assert captured2.out == ""
+    assert SUBJECT not in captured2.err and "0" * 64 not in captured2.err

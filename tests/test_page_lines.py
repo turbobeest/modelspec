@@ -285,9 +285,51 @@ def test_markdown_headings_tables_frontmatter_and_fences() -> None:
                 cells=("Model", "Context Length", "Links")) in got.lines
     assert Line("Widget 7B | 128K | Hub | Docs", "row", table=0,
                 cells=("Widget 7B", "128K", "Hub | Docs")) in got.lines
-    # Comments inside front matter and fenced code blocks are plain text, never headings.
+    # YAML front matter is metadata only and never appears in visible body lines.
+    all_text = "\n".join(ln.text for ln in got.lines)
+    assert "apache-2.0" not in all_text
+    assert "yaml comment" not in all_text
+    # Comments inside fenced code blocks are plain text, never headings.
     headings = [ln.text for ln in got.lines if ln.kind == "heading"]
     assert headings == ["Widget 7B Model Card", "Specs"]
+
+
+def test_markdown_excludes_front_matter_comments_and_multiline_hidden_html() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    md = (
+        b"---\n"
+        b"title: Fake Frontmatter Title\n"
+        b"context_window: 128K\n"
+        b"notes: Context window: 128K\n"
+        b"---\n\n"
+        b"# Widget 7B\n\n"
+        b"<!--\nContext window: 128K\n-->\n"
+        b"<script>\nconst limit = 'Context window: 128K';\n</script>\n"
+        b"<style>\n/* Context window: 128K */\n</style>\n"
+        b"<template>\nContext window: 128K\n</template>\n"
+        b"<noscript>\nContext window: 128K\n</noscript>\n"
+        b"<div hidden>\n| Model | Context window |\n|---|---|\n| Widget 7B | 128K |\n</div>\n"
+        b"<div aria-hidden=\"true\">\nContext window: 128K\n</div>\n"
+        b"<div style=\"display: none\">\nContext window: 128K\n</div>\n"
+        b"<section style=\"visibility: hidden\">\nContext window: 128K\n</section>\n"
+        b"Visible line mentioning `<script>` tag and <!-- inline hidden 128K --> ok.\n"
+    )
+    got = page_lines(md)
+    assert got.title == ""
+    shown = "\n".join(ln.text for ln in got.lines)
+    assert "128K" not in shown
+    assert "Fake Frontmatter" not in shown
+    assert "Visible line mentioning <script> tag and ok." in shown
+    assert [ln.text for ln in got.lines if ln.kind == "heading"] == ["Widget 7B"]
+
+    ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                  others=(), lab_source=True, related={},
+                  today=date(2026, 12, 14), keeps_copies=True)
+    res = check_answer(Answer("Context window: 128K", (), 128000), got, ctx)
+    assert res.status == "failed" and res.check == "on_page"
 
 
 def test_markdown_empty_header_row_becomes_headerless_table_and_inline_html_keeps_g1() -> None:

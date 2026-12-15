@@ -285,6 +285,115 @@ _MD_BOLD_UNDER = re.compile(r"(?<!\w)__([^_\n]+?)__(?!\w)")
 _MD_ITALIC_STAR = re.compile(r"(?<!\*)\*([^*\s][^*\n]*?[^*\s]|[^*\s])\*(?!\*)")
 _MD_HTML_TABLE_OPEN = re.compile(r"(?i)<table\b")
 _MD_HTML_TABLE_CLOSE = re.compile(r"(?i)</table\s*>")
+_MD_HTML_TOKEN = re.compile(
+    r"<!--|`[^`\n]+`|<(?P<close>/?)(?P<tag>[a-zA-Z][a-zA-Z0-9-]*)"
+    r"(?P<attrs>(?:\s+(?:[^<>\"']|\"[^\"]*\"|'[^']*')*)?)\s*(?P<self>/?)>"
+)
+_MD_HTML_ATTR = re.compile(
+    r"([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?"
+)
+
+
+def _parse_attrs(raw: str) -> list[tuple[str, str]]:
+    attrs: list[tuple[str, str]] = []
+    for match in _MD_HTML_ATTR.finditer(raw):
+        val = next((g for g in match.groups()[1:] if g is not None), "")
+        attrs.append((match.group(1).lower(), val))
+    return attrs
+
+
+def _strip_md_nonvisible(raw_lines: list[str]) -> list[str]:
+    """Strip multiline HTML comments (``<!-- ... -->``), raw text elements
+    (``<script>``, ``<style>``), and hidden HTML blocks (``SKIP_TAGS`` or
+    ``hidden`` / ``aria-hidden="true"`` / ``display:none`` / ``visibility:hidden``)
+    across Markdown lines while preserving visible inline HTML and fenced code."""
+    out: list[str] = []
+    in_fence: str | None = None
+    in_comment = False
+    raw_tag: str | None = None
+    stack: list[tuple[str, bool]] = []
+
+    for line in raw_lines:
+        hidden_now = bool(stack and stack[-1][1])
+        if not in_comment and raw_tag is None:
+            fence = _MD_FENCE.match(line)
+            if fence:
+                marker = fence.group(1)[0]
+                if in_fence is None:
+                    in_fence = marker
+                elif in_fence == marker:
+                    in_fence = None
+                out.append("" if hidden_now else line)
+                continue
+            if in_fence is not None:
+                out.append("" if hidden_now else line)
+                continue
+
+        parts: list[str] = []
+        pos = 0
+        length = len(line)
+        while pos < length:
+            if in_comment:
+                end = line.find("-->", pos)
+                if end == -1:
+                    pos = length
+                else:
+                    in_comment = False
+                    pos = end + 3
+                continue
+            if raw_tag is not None:
+                close_m = re.search(rf"(?i)</{re.escape(raw_tag)}\b[^>]*>", line[pos:])
+                if close_m is None:
+                    pos = length
+                else:
+                    raw_tag = None
+                    pos += close_m.end()
+                continue
+
+            match = _MD_HTML_TOKEN.search(line, pos)
+            is_hidden_ctx = bool(stack and stack[-1][1])
+            if match is None:
+                if not is_hidden_ctx:
+                    parts.append(line[pos:])
+                break
+            if not is_hidden_ctx and match.start() > pos:
+                parts.append(line[pos:match.start()])
+            tok = match.group(0)
+            pos = match.end()
+
+            if tok == "<!--":
+                in_comment = True
+                continue
+            if tok.startswith("`"):
+                if not is_hidden_ctx:
+                    parts.append(tok)
+                continue
+
+            tag = match.group("tag").lower()
+            is_close = bool(match.group("close"))
+            is_self = bool(match.group("self"))
+            if is_close:
+                was_hidden = is_hidden_ctx
+                for idx in range(len(stack) - 1, -1, -1):
+                    if stack[idx][0] == tag:
+                        del stack[idx:]
+                        break
+                if not was_hidden and tag not in SKIP_TAGS:
+                    parts.append(tok)
+                continue
+
+            attrs = _parse_attrs(match.group("attrs") or "")
+            tag_hidden = is_hidden_ctx or is_hidden(tag, attrs)
+            if tag in ("script", "style") and not is_self:
+                raw_tag = tag
+                continue
+            if not is_self and tag not in VOID_TAGS:
+                stack.append((tag, tag_hidden))
+            if not tag_hidden:
+                parts.append(tok)
+
+        out.append("".join(parts))
+    return out
 
 
 def _is_markdown(text: str) -> bool:
@@ -297,7 +406,8 @@ def _is_markdown(text: str) -> bool:
 
 def _md_inline(raw: str) -> tuple[str, bool]:
     """Clean one Markdown line or table cell to plain visible text, keeping inline HTML semantics
-    (G1 digit separation, hidden tags, struck tags) via ``_Lines``."""
+    (G1 digit separation, hidden tags, struck tags) via ``_Lines`` while keeping inline code spans
+    literal."""
     struck = False
     text = raw
     if "~~" in text:
@@ -308,13 +418,23 @@ def _md_inline(raw: str) -> tuple[str, bool]:
             return match.group(1)
         text = _MD_STRIKE.sub(_strike, text)
     if "<" in text and ">" in text:
-        parser = _Lines()
-        parser.feed(text)
-        parser.close()
-        parsed = parser.finish()
-        if any(line.struck for line in parsed):
-            struck = True
-        text = " ".join(line.text for line in parsed)
+        # Protect inline code spans so literal tags like `<script>` stay visible text.
+        code_spans: list[str] = []
+        if "`" in text:
+            def _save_code(match: re.Match[str]) -> str:
+                code_spans.append(match.group(1))
+                return f"\x00CODE{len(code_spans) - 1}\x00"
+            text = _MD_CODE.sub(_save_code, text)
+        if "<" in text and ">" in text:
+            parser = _Lines()
+            parser.feed(text)
+            parser.close()
+            parsed = parser.finish()
+            if any(line.struck for line in parsed):
+                struck = True
+            text = " ".join(line.text for line in parsed)
+        for idx, code in enumerate(code_spans):
+            text = text.replace(f"\x00CODE{idx}\x00", code)
     text = _MD_IMAGE.sub(r"\1", text)
     text = _MD_LINK.sub(r"\1", text)
     text = _MD_CODE.sub(r"\1", text)
@@ -336,22 +456,21 @@ def _split_md_row(raw: str) -> list[str]:
 
 def _parse_markdown(text: str) -> PageLines:
     """Parse a raw Markdown document into ``PageLines`` with ATX headings, GFM pipe tables,
-    embedded HTML tables and newline-delimited text lines."""
+    embedded HTML tables and newline-delimited text lines. YAML front matter, HTML comments,
+    and multiline non-visible HTML blocks are excluded."""
     raw_lines = text.splitlines()
+    start = 0
+    # Optional YAML front matter at top of file: metadata only, never visible body lines.
+    if len(raw_lines) >= 2 and raw_lines[0].strip() == "---":
+        close = next((j for j in range(1, len(raw_lines)) if raw_lines[j].strip() == "---"), None)
+        if close is not None:
+            start = close + 1
+
+    raw_lines = _strip_md_nonvisible(raw_lines[start:])
     lines: list[Line] = []
     table_count = 0
     i = 0
     n = len(raw_lines)
-
-    # Optional YAML front matter at top of file.
-    if n >= 2 and raw_lines[0].strip() == "---":
-        close = next((j for j in range(1, min(n, 200)) if raw_lines[j].strip() == "---"), None)
-        if close is not None:
-            for j in range(1, close):
-                cleaned = _squash(raw_lines[j])
-                if cleaned:
-                    lines.append(Line(cleaned, "text"))
-            i = close + 1
 
     in_fence: str | None = None
     while i < n:

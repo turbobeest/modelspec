@@ -12,14 +12,15 @@ import types
 
 from decision import repo_load as _impl
 from decision.repo_load import (  # noqa: F401
-    FROZEN_DUPLICATE_PAGES,
     FRONT_MATTER,
+    FROZEN_DUPLICATE_PAGES,
     NOT_CONTENT,
     REPO_ROOT,
     Benchmark,
     Catalogue,
     LoadError,
     Model,
+    _correction_inputs,
     load_benchmarks,
     load_catalogue,
     load_models,

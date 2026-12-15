@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -35,10 +37,42 @@ from decision.owner_ruling import read_json_log, read_ruling_inputs
 from decision.quarantine_clearing import AttemptLog, line_hash
 from decision.repo_load import NOT_CONTENT, split_front_matter
 from decision.retained_correction import clearing_inputs
-from decision.retention import using_data_dir
+from decision.retention import TermsRegisterUnreadable, require_terms_register, using_data_dir
 from decision.snapshot_compiler import _Compiler, _fact_yaml, _offering_id
 from decision.sources import load_sources
 from decision.stale_hold_release import attach, gate_inputs
+from schema.data_source import REPO_ROOT
+
+_PUBLIC_ORIGIN = re.compile(r"[/:]modelspec(?:\.git)?/?$", re.I)
+
+
+def _require_private_data_dir(data_dir: Path) -> Path:
+    """Refuse any public ``modelspec`` checkout or directory lacking private-data markers
+    (``registry/source-terms.json`` and ``verification/held.jsonl``). Raises ``ValueError``
+    without printing or returning any subject IDs or hashes."""
+    resolved = data_dir.resolve()
+    if not resolved.is_dir():
+        raise ValueError(f"not a directory: {data_dir}")
+    if resolved == REPO_ROOT.resolve():
+        raise ValueError("refusing public modelspec repository checkout; pass private data dir")
+    if (resolved / ".git").exists():
+        proc = subprocess.run(
+            ["git", "-C", str(resolved), "config", "--get", "remote.origin.url"],
+            capture_output=True, text=True, check=False,
+        )
+        origin = proc.stdout.strip()
+        if proc.returncode == 0 and _PUBLIC_ORIGIN.search(origin):
+            raise ValueError("refusing public modelspec git checkout; pass private modelspec-data")
+    if not (resolved / "registry" / "source-terms.json").is_file():
+        raise ValueError("refusing data dir without private registry/source-terms.json")
+    if not (resolved / held_list.HELD_FILE).is_file():
+        raise ValueError(f"refusing data dir without private {held_list.HELD_FILE}")
+    with using_data_dir(resolved):
+        try:
+            require_terms_register()
+        except TermsRegisterUnreadable as error:
+            raise ValueError(f"private terms register unreadable: {error}") from None
+    return resolved
 
 
 def _parse_date(raw: str) -> date:
@@ -171,6 +205,7 @@ def inspect(data_dir: Path, *, as_of: date | None = None,
             open_facets: list[str] | None = None) -> dict[str, Any]:
     """Evaluate every latest listing in ``verification/held.jsonl`` against ``data_dir`` on
     ``as_of`` (today UTC when ``None``), returning counts and the exact unresolved listings."""
+    data_dir = _require_private_data_dir(data_dir)
     day = as_of or datetime.now(UTC).date()
     reg = _simulated_registry(list(open_facets or ()), day)
     orig_default = registry.default
