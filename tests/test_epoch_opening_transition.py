@@ -27,6 +27,7 @@ from decision.cited_reader import (
     ATTEMPTS_FILE,
     Reader,
     epoch_root,
+    future_epoch_roots,
     next_epoch_root,
     upcoming_epoch_root,
 )
@@ -334,3 +335,86 @@ def test_check_held_listings_refuses_public_checkout_and_missing_private_markers
     assert rc_missing == 2
     assert captured2.out == ""
     assert SUBJECT not in captured2.err and "0" * 64 not in captured2.err
+
+
+def test_future_epoch_roots_and_multi_epoch_historical_as_of_resolution(
+    tmp_path, monkeypatch
+) -> None:
+    """A facet with multiple epoch_versions (model.context_window: def2 on 2026-11-27, def3 on
+    2026-12-18) allows all scheduled future epochs on historical as_of builds (e.g. 2026-10-14),
+    so a def3 held listing resolves under historical builds, today, and on opening day, while an
+    old def2 listing still fails on opening day and an unregistered epoch (def99) fails always."""
+    historical = date(2026, 10, 14)
+    pre_open = date(2026, 12, 15)
+    open_day = date(2026, 12, 18)
+
+    # 1. future_epoch_roots & next_epoch_root on the shipped multi-epoch facet.
+    assert future_epoch_roots(FACET, historical) == ("def2", "def3")
+    assert future_epoch_roots(FACET, pre_open) == ("def3",)
+    assert future_epoch_roots(FACET, open_day) == ()
+    assert future_epoch_roots(FACET, "not-a-date") == ()
+    assert future_epoch_roots("no.such.facet", historical) == ()
+    assert next_epoch_root(FACET, historical) == "def2"
+    assert next_epoch_root(FACET, pre_open) == "def3"
+    assert next_epoch_root(FACET, open_day) is None
+
+    # 2. _allowed_epochs on a plain fact across all three dates.
+    plain = {"facet": FACET, "value": 131072, "state": "known"}
+    assert held_list._allowed_epochs(plain, at=historical) == ("initial", "def2", "def3")
+    assert held_list._allowed_epochs(plain, at=pre_open) == ("def2", "def3")
+    assert held_list._allowed_epochs(plain, at=open_day) == ("def3",)
+
+    # 3. def3 listing resolves on historical, pre_open, and open_day; def2 fails on open_day;
+    #    bogus def99 fails on ALL three dates.
+    data = Acme(tmp_path, monkeypatch)
+    def3_listing, _ = _refusal_entry(
+        data, epoch="def3", at=datetime(2026, 12, 15, 12, tzinfo=UTC)
+    )
+    def2_listing, _ = _refusal_entry(
+        data, epoch="def2", at=datetime(2026, 12, 8, 12, tzinfo=UTC)
+    )
+    bogus_listing, _ = _refusal_entry(
+        data, epoch="def99", at=datetime(2026, 12, 15, 12, tzinfo=UTC)
+    )
+
+    with using_data_dir(data.root):
+        fact = gate.lookup(SUBJECT, FACET, data.root).fact
+        log = AttemptLog.read(data.root / ATTEMPTS_FILE)
+        refusals = hold_evidence.read_refusals(data.root / hold_evidence.REFUSALS_FILE)
+
+        # def3 listing resolves across all three dates (held_list, repo_load, and _Compiler).
+        _write_held(data, [def3_listing])
+        inputs = collect_repo(data.root, private=False)
+        inputs = inputs.__class__(
+            **{**inputs.__dict__, "held": (def3_listing,),
+               "cited_refusal_lines": tuple(refusals)}
+        )
+        for day in (historical, pre_open, open_day):
+            listed, probs = held_list.standing(
+                [def3_listing],
+                fact_at=lambda s, f: fact if (s, f) == (SUBJECT, FACET) else None,
+                log=log, verdicts={}, cutoff=day, refusals=refusals, at=day,
+            )
+            assert probs == [] and (SUBJECT, FACET) in listed, day
+            assert (SUBJECT, FACET) in repo_load._held_standing(
+                data.root, data.root / "models", private=True, as_of=day
+            ), day
+            comp = _Compiler(inputs, registry.default(), None, as_of=day)
+            assert (SUBJECT, FACET) in comp.held_listed(), day
+
+        # Old def2 listing still fails on open_day (strictly fail-closed).
+        listed_old, probs_old = held_list.standing(
+            [def2_listing],
+            fact_at=lambda s, f: fact if (s, f) == (SUBJECT, FACET) else None,
+            log=log, verdicts={}, cutoff=open_day, refusals=refusals, at=open_day,
+        )
+        assert len(probs_old) == 1 and listed_old == set()
+
+        # Bogus epoch def99 fails on ALL three dates.
+        for day in (historical, pre_open, open_day):
+            listed_bad, probs_bad = held_list.standing(
+                [bogus_listing],
+                fact_at=lambda s, f: fact if (s, f) == (SUBJECT, FACET) else None,
+                log=log, verdicts={}, cutoff=day, refusals=refusals, at=day,
+            )
+            assert len(probs_bad) == 1 and listed_bad == set(), day
