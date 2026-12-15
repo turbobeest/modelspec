@@ -105,20 +105,24 @@ def _spelled(attempt: Mapping[str, Any], value: Any, facet: str) -> str:
 
 def _allowed_epochs(fact: Mapping[str, Any], *, at: object = None) -> tuple[str, ...]:
     """The epoch(s) a held listing on ``fact`` resolves in on ``at`` (today when ``None``):
-    normally the fact's epoch on ``at`` (``cited_change.fact_epoch``). Before a scheduled
-    ``epoch_versions`` transition day (``next_epoch_root`` is non-None on ``at``), a plain fact's
-    listing resolves in either the epoch in force on ``at`` or that next scheduled epoch, so
-    historical ``as_of`` builds and pre-opening data PRs (MODEL-646 section 9.11) both resolve
-    cleanly while builds on or after ``since`` enforce only the opened epoch."""
+    normally the fact's epoch on ``at`` (``cited_change.fact_epoch``). Before any scheduled
+    ``epoch_versions`` transition day (``future_epoch_roots`` is non-empty on ``at``), a plain
+    fact's listing resolves in either the epoch in force on ``at`` or any scheduled future epoch,
+    so historical ``as_of`` builds spanning multiple epochs and pre-opening data PRs (MODEL-646
+    section 9.11) both resolve cleanly while builds on or after the latest ``since`` enforce only
+    the opened epoch."""
     from decision.cited_change import cited_change_block, fact_epoch
-    from decision.cited_reader import next_epoch_root
+    from decision.cited_reader import future_epoch_roots
     from decision.owner_ruling import ruling_block
 
     current = fact_epoch(fact, at=at)
     if cited_change_block(fact) is None and ruling_block(fact) is None:
-        nxt = next_epoch_root(str(fact.get("facet")), at)
-        if nxt is not None and nxt != current:
-            return (current, nxt)
+        future = tuple(
+            root for root in future_epoch_roots(str(fact.get("facet")), at)
+            if root != current
+        )
+        if future:
+            return (current, *future)
     return (current,)
 
 

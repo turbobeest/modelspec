@@ -135,27 +135,32 @@ def epoch_root(facet_id: str, at: object = None) -> str:
     return root
 
 
-def next_epoch_root(facet_id: str, at: object = None) -> str | None:
-    """The earliest scheduled future ``epoch_versions`` entry for ``facet_id`` after the UTC day
-    of ``at`` (today when ``None``), as ``def<version>``, or ``None`` when no future entry exists.
-    Used by ``decision.held_list._allowed_epochs`` so historical ``as_of`` builds and pre-opening
-    transition windows resolve both the epoch in force on ``at`` and the next scheduled epoch,
-    while builds on or after ``since`` enforce only the opened epoch."""
+def future_epoch_roots(facet_id: str, at: object = None) -> tuple[str, ...]:
+    """All scheduled future ``epoch_versions`` entries for ``facet_id`` after the UTC day of
+    ``at`` (today when ``None``), in registry order as ``def<version>`` strings. Returns ``()``
+    for an unknown facet, a facet with no future entries, or an unparseable ``at``. Used by
+    ``decision.held_list._allowed_epochs`` so historical ``as_of`` builds spanning multiple epochs
+    and pre-opening transition windows both resolve cleanly, while builds on or after the latest
+    ``since`` day enforce only the opened epoch."""
     from decision.registry import default
 
     try:
         versions = default().facet(facet_id).epoch_versions
     except KeyError:
-        return None
+        return ()
     if not versions:
-        return None
+        return ()
     day = _utc_day(at)
     if day is None:
-        return None
-    for version, since in versions:
-        if since > day:
-            return f"def{version}"
-    return None
+        return ()
+    return tuple(f"def{version}" for version, since in versions if since > day)
+
+
+def next_epoch_root(facet_id: str, at: object = None) -> str | None:
+    """The earliest scheduled future ``epoch_versions`` entry for ``facet_id`` after the UTC day
+    of ``at`` (today when ``None``), as ``def<version>``, or ``None`` when no future entry exists."""
+    future = future_epoch_roots(facet_id, at)
+    return future[0] if future else None
 
 
 def upcoming_epoch_root(facet_id: str, at: object = None) -> str | None:
