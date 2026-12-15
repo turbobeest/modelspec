@@ -52,6 +52,7 @@ from tests.test_reader_template_v2 import (
     SILENT,
     answering,
     assert_no_words,
+    close_facet,
     ctx,
     failing,
     fake_check,
@@ -626,7 +627,8 @@ def test_the_at1_gate_refuses_proof_required_where_the_epoch_holds_an_at2_line(d
     assert out.reason == "proof_required"
 
 
-def test_the_at1_gate_reads_as_before_while_no_fact_is_open(data):
+def test_the_at1_gate_reads_as_before_while_no_fact_is_open(data, monkeypatch):
+    close_facet(monkeypatch, FACET)
     out = cited_change(subject=SUBJECT, facet=FACET, source_id="s1",
                        readers=v1_pair(128000),
                        request=serve())
@@ -785,7 +787,9 @@ def test_each_cause_read_page_v2_refuses_is_refused_by_prove_with_no_read(
         data, monkeypatch, cause, reason):
     calls: list[str] = []
     readers = pair(calls=calls)
-    if cause.get("epoch") != "closed":
+    if cause.get("epoch") == "closed":
+        close_facet(monkeypatch, FACET)
+    else:
         open_facet(monkeypatch, FACET)
     if cause.get("epoch") == "an at1 line":
         _seed(data, epoch=EPOCH)
@@ -870,13 +874,14 @@ def test_a_context_read_page_v2_refuses_keeps_registry_lookup_failed(data, opene
     no_read(data, [], "registry_lookup_failed")
 
 
-def test_every_refusal_is_a_named_reason(data, opened):
+def test_every_refusal_is_a_named_reason(data, opened, monkeypatch):
     new = ("proof_required", "template_not_open", "conflict", "found_by_one", "not_found",
            "silent", "page_reads_exhausted", "pages_exhausted", "proof_not_admitted",
            "proof_record_refused")
     assert set(new) <= set(REFUSALS) and len(set(REFUSALS)) == len(REFUSALS)
     refused("registry_lookup_failed", source_id="nope")
     refused("unknown_facet", facet="no.such.facet")
+    close_facet(monkeypatch, "model.max_output_tokens")
     refused("template_not_open", facet="model.max_output_tokens")
     data.source("s1", url="https://")
     refused("host_unreadable")

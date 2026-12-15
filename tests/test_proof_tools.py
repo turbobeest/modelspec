@@ -51,7 +51,7 @@ from tests.test_proof_gate import (
     serve,
     v1_pair,
 )
-from tests.test_reader_template_v2 import answering, assert_no_words, open_facet
+from tests.test_reader_template_v2 import answering, assert_no_words, close_facet, open_facet
 
 #: The page with other shipping notes: its visible text changed, its value did not.
 CHANGED = page(note="FIG-KETTLE-7")
@@ -248,6 +248,7 @@ def test_another_fact_the_proof_gate_does_not_admit_keeps_its_own_detail(data, o
 
 
 def test_an_at1_epoch_is_reread_by_the_at1_gate_as_before(data, monkeypatch):
+    close_facet(monkeypatch, FACET)
     monkeypatch.setattr(proof_gate, "prove", lambda **kw: pytest.fail("prove was called"))
     v1_block(data)
     out = reread(FACT, source_id="s1", readers=v1_pair(128000), request=serve())

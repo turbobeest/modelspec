@@ -46,7 +46,7 @@ from tests.test_proof_gate import (
     pair,
     serve,
 )
-from tests.test_reader_template_v2 import GUESS, PROVED, answering, open_facet
+from tests.test_reader_template_v2 import GUESS, PROVED, answering, close_facet, open_facet
 
 CARD = "models/acme/widget-7b.md"
 FACT_ID = f"{SUBJECT}#{FACET}"
@@ -193,6 +193,7 @@ def test_a_card_changed_since_the_read_is_refused(data, opened, capsys, monkeypa
 
 
 def test_a_refusal_writes_nothing_but_its_log_line(data, capsys, monkeypatch):
+    close_facet(monkeypatch, FACET)
     before = files(data)
     code, line, _ = run(data, capsys)  # the facet's proof block is not open
     assert code == 0 and (line["outcome"], line["reason"]) == ("refused", "template_not_open")
