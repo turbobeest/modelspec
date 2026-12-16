@@ -444,6 +444,7 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
                verdicts: Mapping[tuple[str, str, str], Any], sources: Mapping[str, str],
                cutoff: Any, clearings: Sequence[Mapping[str, Any]] = (),
                history: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+               refusals: Sequence[str] = (),
                ) -> datetime | None:
     """When the fact, as filed now, was filed through an admitted record (MODEL-603): the time of
     the logged two-reader agreement its ``cited_change`` block rests on, by the test the build
@@ -498,9 +499,15 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
     try:
         hold = release_block(fact)
         if claims_proof(fact):
-            if proof_problem(fact, subject, **common) is not None:
+            if proof_problem(fact, subject, **common, refusals=refusals) is not None:
                 return None
-            index = _first_index(log, block.get("confirm") or block.get("agreement"))
+            silences = block.get("silences")
+            if isinstance(silences, list) and silences:
+                found_indices = [_first_index(log, item.get("agreement")) for item in silences
+                                 if isinstance(item, Mapping)]
+                index = max((i for i in found_indices if i is not None), default=None)
+            else:
+                index = _first_index(log, block.get("confirm") or block.get("agreement"))
         elif hold is not None:
             inputs = getattr(verdicts, "release_inputs", None)
             if not isinstance(inputs, ReleaseInputs):
@@ -713,7 +720,7 @@ def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
     if listed_at is None:
         return False
     at = refiled_at(fact, subject, log=log, verdicts=verdicts, sources=sources, cutoff=cutoff,
-                    clearings=clearings, history=history)
+                    clearings=clearings, history=history, refusals=refusals)
     if at is None or at <= listed_at:
         return False
     from datetime import date
@@ -847,7 +854,7 @@ def end_after_refile(data_dir: str | Path, subject: str, facet: str, *, write: b
     if ended(entry, fact, **common):
         return done("ended")
     at = refiled_at(fact, subject, **{k: v for k, v in common.items()
-                                      if k not in ("refusals", "legacy")})
+                                      if k != "legacy"})
     if at is None:
         return done("refused", "the fact as filed rests on no admitted record")
     listed_at = _at(entry.get("recorded_at"))

@@ -366,9 +366,10 @@ def prove(*, subject: str, facet: str, source_id: str, readers: Sequence[Reader]
                      upcoming_epoch=upcoming_epoch)
     finally:
         gate._CALL.reset(token)
-    if out.outcome == "refused" and not call["read"]:
+    if out.outcome == "refused" and (not call["read"] or out.reason in gate.SILENCE_PAGE_REFUSALS):
         gate._log_refusal(out.reason or "", subject=subject, facet=facet, source_id=source_id,
-                          fetched=call["fetched"], now=now, epoch=call["epoch"])
+                          fetched=call["fetched"], now=call.get("refusal_at") or now,
+                          epoch=call["epoch"])
     return out
 
 
@@ -587,6 +588,12 @@ class _Reading:
 
     def silence(self, answers: list[ProofAnswer], line: str,
                 entries: Sequence[Mapping[str, Any]]) -> CitedChange:
+        page_refusal = gate._silence_page_refusal(self.page_bytes, v2=True)
+        if page_refusal is not None:
+            call = gate._CALL.get()
+            if call is not None:
+                call["refusal_at"] = datetime.fromisoformat(str(json.loads(line)["at"]))
+            return page_refusal
         fact = self.found.fact
         if not self.accept_not_disclosed:
             return _refuse("silent", "both readers found the page silent; that is not a change")
@@ -652,3 +659,173 @@ class _Reading:
             return _refuse("proof_record_refused", f"the record: {error}")
         record["read_against"] = fact_sha256(fact)
         return CitedChange("cited_change", None, "", record)
+
+
+@gate._states_private
+def prove_not_disclosed(*, subject: str, facet: str, source_ids: Sequence[str],
+                        now: datetime | None = None, private: bool = False,
+                        upcoming_epoch: bool = False) -> CitedChange:
+    """Record ``not_disclosed`` for one fact from logged template @2 agreed silences on two or
+    more distinct registered first-party permitted pages in the fact's epoch (MODEL-646 /
+    MODEL-645 §8.6). Reads no pages and writes no card; returns a ``CitedChange`` whose record
+    cites all named silent pages and passes ``proof_record.proof_problem``."""
+    call: dict[str, Any] = {"fetched": False, "read": False, "epoch": None}
+    token = gate._CALL.set(call)
+    try:
+        out = _prove_not_disclosed(subject=subject, facet=facet, source_ids=source_ids,
+                                   now=now or datetime.now(UTC), upcoming_epoch=upcoming_epoch)
+    finally:
+        gate._CALL.reset(token)
+    if out.outcome == "refused":
+        first_sid = (source_ids[0] if not isinstance(source_ids, (str, bytes))
+                     and isinstance(source_ids, Sequence) and source_ids
+                     and isinstance(source_ids[0], str) else "")
+        if first_sid:
+            gate._log_refusal(out.reason or "", subject=subject, facet=facet, source_id=first_sid,
+                              fetched=False, now=now, epoch=call["epoch"])
+    return out
+
+
+def _prove_not_disclosed(*, subject: str, facet: str, source_ids: Sequence[str], now: datetime,
+                         upcoming_epoch: bool) -> CitedChange:
+    from decision.hold_evidence import read_refusals, refusals_path
+    from decision.proof import _counted, stale_lines
+    from decision.proof_record import (
+        _next_url_read_at,
+        proof_not_disclosed_record,
+        silence_refusal_reason,
+    )
+    from decision.quarantine_clearing import AttemptLog, _at, line_hash
+    from decision.reconfirmation import fact_sha256
+    from decision.registry import default
+
+    got = gate._preamble(subject=subject, facet=facet)
+    if isinstance(got, CitedChange):
+        return got
+    facet_def, found = got
+    if facet_def.proof is None or not default().proof_open(facet):
+        return _refuse("template_not_open", f"{facet} has no open proof block")
+    refusal = _admitted(found)
+    if refusal is not None:
+        return refusal
+    if upcoming_epoch:
+        upcoming = upcoming_epoch_root(facet, now)
+        if upcoming is None or gate.cited_change_block(found.fact) is not None:
+            return _refuse("template_not_open",
+                           f"no upcoming proof epoch is scheduled for {facet}")
+        epoch = upcoming
+    else:
+        epoch = gate.fact_epoch(found.fact, at=now)
+    call = gate._CALL.get()
+    if call is not None:
+        call["epoch"] = epoch
+    if has_value(found.fact.get("state")) or found.fact.get("value") is not None:
+        return _refuse("silent",
+                       "the fact is filed with a value; silences do not overwrite a filed value")
+    try:
+        held = gate.quarantine_rows(found.fact_ids or (f"{subject}#{facet}",), found.fact)
+    except gate.LookupFailed as error:
+        return _refuse("registry_lookup_failed", str(error))
+    if held:
+        released = gate._unreleased(held, found.fact, subject, now=now, sources=found.sources)
+        if isinstance(released, CitedChange):
+            return released
+        held, chains = released
+        if held:
+            return _refuse("quarantined", f"{len(held)} value(s) of this fact hold an unresolved "
+                           f"mismatch or unreachable verdict; {gate.QUARANTINED}")
+        if chains:
+            return _refuse("proof_not_admitted", "a clearing released a verdict on this fact")
+    if isinstance(source_ids, (str, bytes)) or not isinstance(source_ids, Sequence) \
+            or len(source_ids) < 2 or not all(isinstance(s, str) and s for s in source_ids):
+        return _refuse("silent", "multi-page not_disclosed requires at least two source ids")
+    if len(set(source_ids)) != len(source_ids):
+        return _refuse("silent", "source ids must be distinct")
+
+    rows: list[tuple[str, Mapping[str, Any], str]] = []
+    seen_urls: set[str] = set()
+    for sid in source_ids:
+        row = found.sources.get(sid)
+        if row is None or not row.get("url"):
+            return _refuse("registry_lookup_failed", f"source {sid} is not in the source registry")
+        url = str(row["url"])
+        if url in seen_urls:
+            return _refuse("silent", "multi-page not_disclosed requires distinct page addresses")
+        seen_urls.add(url)
+        status = cite_only_status(url)
+        if status is None:
+            return _refuse("host_unreadable", f"source {sid} has an unreadable or unclassed URL")
+        refusal = gate._check_source(row, facet_def, subject, now, retaining=(status is False))
+        if refusal is not None:
+            return refusal
+        rows.append((sid, row, url))
+
+    logged = attempts(subject, facet, epoch)
+    if template_for(facet, epoch, logged, at=now) != TEMPLATE_V2 \
+            or template_for(facet, epoch, logged) != TEMPLATE_V2:
+        return _refuse("template_not_open", f"epoch {epoch} of {facet} reads under template @1")
+    scope = _scope(found.fact, epoch)
+    epoch_data = _epoch_log(subject, facet, *scope)
+    if isinstance(epoch_data, CitedChange):
+        return epoch_data
+    raws, entries = epoch_data
+    named = _conflict(raws, entries, facet)
+    if isinstance(named, CitedChange):
+        return named
+    if named:
+        return _refuse("conflict", f"{len(named)} lines of this fact's epochs prove values "
+                       "that differ")
+    named_stale = stale_lines(entries)
+    for raw, entry in zip(raws, entries, strict=True):
+        if line_hash(raw) in named_stale or not _counted(entry):
+            continue
+        outcome = entry.get("outcome")
+        if outcome == "found_by_one":
+            return _refuse("found_by_one", "a value found by one reader is waiting in this epoch")
+        if any(isinstance(r, Mapping) and r.get("proof") == "proved"
+               for r in (entry.get("readers") or ())):
+            return _refuse("prior_attempt_disagreed",
+                           "a proved value is already logged in this epoch")
+
+    try:
+        full_log = AttemptLog.read(_attempts_path(None))
+    except (OSError, ValueError, ReaderError) as error:
+        return _refuse("registry_lookup_failed", f"attempt log: {type(error).__name__}")
+    rpath = refusals_path(None)
+    refusals = read_refusals(rpath) if rpath is not None else []
+    selected: list[dict[str, Any]] = []
+    for sid, row, url in rows:
+        matches = [
+            (idx, raw, entry)
+            for idx, (raw, entry) in enumerate(zip(full_log.lines, full_log.entries, strict=True))
+            if (entry.get("subject"), entry.get("facet"), entry.get("epoch"), entry.get("url"))
+            == (subject, facet, epoch, url)
+            and line_hash(raw) not in named_stale
+            and _counted(entry)
+            and entry.get("outcome") == "silence"
+            and entry.get("agreed") is True
+            and entry.get("kind") == "silent"
+        ]
+        if not matches:
+            return _refuse("silent",
+                           f"no agreed silence is logged for {sid} in epoch {epoch}")
+        idx, raw, entry = matches[-1]
+        read_at = _at(entry.get("at"))
+        if read_at is None:
+            return _refuse("proof_record_refused", f"{sid}: silence line has no zoned timestamp")
+        next_at = _next_url_read_at(full_log, idx, subject=subject, facet=facet,
+                                    epoch=epoch, url=url)
+        ref_reason = silence_refusal_reason(refusals, subject=subject, facet=facet,
+                                            epoch=epoch, source_id=sid,
+                                            read_at=read_at, next_read_at=next_at)
+        if ref_reason is not None:
+            return _refuse(ref_reason, f"{sid}: silence was refused as {ref_reason}")
+        selected.append({"source_id": sid, "row": row, "line": raw, "entry": entry})
+    try:
+        record = proof_not_disclosed_record(
+            subject=subject, facet_id=facet, epoch=epoch, entries=selected,
+            previous=found.fact.get("value"), previous_sources=list(found.registered_ids))
+    except ValueError as error:
+        return _refuse("proof_record_refused", f"the record: {error}")
+    record["read_against"] = fact_sha256(found.fact)
+    return CitedChange("cited_change", None, "", record)

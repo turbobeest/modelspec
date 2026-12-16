@@ -50,7 +50,7 @@ from decision.cited_reader import (
     upcoming_epoch_root,
 )
 from decision.proof import STALE_KIND
-from decision.proof_gate import MAX_PAGE_READS, counted_reads, prove
+from decision.proof_gate import MAX_PAGE_READS, counted_reads, prove, prove_not_disclosed
 from decision.retention import using_data_dir
 from scripts import cited_offering
 from scripts.fresh_cited_read import _Parser as _QuietParser
@@ -81,7 +81,11 @@ def _parser() -> _Parser:
     ap.add_argument("--data-dir", required=True, type=Path)
     ap.add_argument("--subject", required=True, help="the model id")
     ap.add_argument("--facet", required=True)
-    ap.add_argument("--source", required=True, help="the registered source id to read")
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--source", help="the registered source id to read")
+    mode.add_argument("--not-disclosed-sources", nargs="+", metavar="SOURCE_ID",
+                      help="two or more registered source ids with logged agreed silences "
+                           "to record not_disclosed (MODEL-646 / MODEL-645 §8.6)")
     ap.add_argument("--accept-not-disclosed", action="store_true",
                     help="two readers finding the page silent confirm a fact filed "
                          "not_disclosed (otherwise silent)")
@@ -165,10 +169,15 @@ def _last_read_left(found: Lookup | None, *, subject: str, facet: str, source_id
 
 def _record_of(fact: Mapping[str, Any], subject: str, facet: str) -> dict[str, Any]:
     """The record a filed proof fact was written from, as far as its claim reads it."""
-    (source,) = fact["sources"]
-    return {"subject": subject, "facet": facet, "value": fact.get("value"),
-            "state": fact.get("state"), "source": dict(source),
-            "derivation": json.loads(json.dumps(fact["derivation"]))}
+    sources = [dict(s) for s in fact["sources"]]
+    if not sources:
+        raise ValueError("no sources")
+    out: dict[str, Any] = {"subject": subject, "facet": facet, "value": fact.get("value"),
+                           "state": fact.get("state"), "source": sources[0],
+                           "derivation": json.loads(json.dumps(fact["derivation"]))}
+    if len(sources) > 1:
+        out["sources"] = sources
+    return out
 
 
 def _target_at(queue: Any, target: tuple[str, str]) -> datetime | None:
@@ -240,7 +249,8 @@ def file_missing_claim(data_dir: Path, subject: str, facet: str, *,
     cited_offering.proof_stands(fact, subject, found, data_dir, private=private)
     # The queue orders events by instant: a claim filed at the read time would sort before an
     # event logged after it (a ``retired``) and would never stand. Equal instants keep line order.
-    at = datetime.fromisoformat(record["source"]["retrieved_at"])
+    at = max(datetime.fromisoformat(s["retrieved_at"])
+             for s in (record.get("sources") or [record["source"]]))
     try:
         logged = _target_at(queue, target)
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -262,21 +272,27 @@ def _run(args: Any, readers: Sequence[Reader] | None, request: Any) -> int:
         return code
 
     found = _found(subject, facet, data_dir)
-    if args.no_write and _last_read_left(found, subject=subject, facet=facet,
-                                         source_id=args.source, data_dir=data_dir,
-                                         upcoming_epoch=args.upcoming_epoch):
-        line.update(outcome="refused", reason="last_read_kept")
-        return done(0)
-    epoch = _target_epoch(found, facet=facet, upcoming_epoch=args.upcoming_epoch)
-    before = _log_length(data_dir)
-    outcome: CitedChange = prove(
-        subject=subject, facet=facet, source_id=args.source,
-        readers=default_readers() if readers is None else readers, request=request,
-        accept_not_disclosed=args.accept_not_disclosed, private=args.private_data,
-        upcoming_epoch=args.upcoming_epoch)
-    line.update(outcome=outcome.outcome, reason=outcome.reason,
-                readers=_readers_read(data_dir, before, subject=subject, facet=facet,
-                                      epoch=epoch))
+    if args.not_disclosed_sources:
+        outcome: CitedChange = prove_not_disclosed(
+            subject=subject, facet=facet, source_ids=args.not_disclosed_sources,
+            private=args.private_data, upcoming_epoch=args.upcoming_epoch)
+        line.update(outcome=outcome.outcome, reason=outcome.reason, readers=[])
+    else:
+        if args.no_write and _last_read_left(found, subject=subject, facet=facet,
+                                             source_id=args.source, data_dir=data_dir,
+                                             upcoming_epoch=args.upcoming_epoch):
+            line.update(outcome="refused", reason="last_read_kept")
+            return done(0)
+        epoch = _target_epoch(found, facet=facet, upcoming_epoch=args.upcoming_epoch)
+        before = _log_length(data_dir)
+        outcome = prove(
+            subject=subject, facet=facet, source_id=args.source,
+            readers=default_readers() if readers is None else readers, request=request,
+            accept_not_disclosed=args.accept_not_disclosed, private=args.private_data,
+            upcoming_epoch=args.upcoming_epoch)
+        line.update(outcome=outcome.outcome, reason=outcome.reason,
+                    readers=_readers_read(data_dir, before, subject=subject, facet=facet,
+                                          epoch=epoch))
     if args.no_write:
         return done(0)
     report: dict[str, Any] = {}

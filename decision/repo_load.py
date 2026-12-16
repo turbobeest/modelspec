@@ -352,7 +352,7 @@ def load_models(root: Path | None = None, *, as_of: date | None = None,
                 # its block to its logged line, on both kinds of page; otherwise it is withheld.
                 if corrections is None:
                     corrections = _correction_inputs(root, as_of, private)
-                citation = _proof_citation(fact, str(model_id), corrections, sources)
+                citation = _proof_citation(fact, str(model_id), corrections, sources, root=root)
                 if citation is None:
                     logger.warning("%s: a fact's proof does not stand; withheld", model_id)
                     withheld.append(str(fact.get("facet")))
@@ -523,15 +523,17 @@ def _corrected_citation(fact: dict[str, Any], model_id: str, inputs: tuple[Any, 
 
 
 def _proof_citation(fact: dict[str, Any], model_id: str, inputs: tuple[Any, Any, date],
-                    sources: dict[str, str]) -> dict[str, Any] | None:
+                    sources: dict[str, str], *, root: Path | None = None) -> dict[str, Any] | None:
     """The snapshot's citation for a proof its test admits (``proof_record.proof_problem``), or
     ``None``."""
     from decision.citation import citation_of
+    from decision.hold_evidence import REFUSALS_FILE, read_refusals
     from decision.proof_record import proof_problem
 
     log, verdicts, cutoff = inputs
+    refusals = read_refusals(root / REFUSALS_FILE) if root is not None else ()
     if proof_problem(fact, model_id, log=log, verdicts=verdicts, sources=sources,
-                     cutoff=cutoff) is not None:
+                     cutoff=cutoff, refusals=refusals) is not None:
         return None
     try:
         return citation_of(fact, sources)

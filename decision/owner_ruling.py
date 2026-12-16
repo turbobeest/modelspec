@@ -564,6 +564,29 @@ def _proof_logged(block: Mapping[str, Any], subject: str, facet: Any,
         return False
     outcome = line.get("outcome")
     confirmed = "confirm" in block or "found_by_one_confirmed" in block
+    if outcome == "silence" and "silences" in block:
+        if confirmed:
+            return False
+        silences = block.get("silences")
+        if not isinstance(silences, list) or len(silences) < 2:
+            return False
+        for item in silences:
+            if not isinstance(item, Mapping):
+                return False
+            sline = by_id.get(str(item.get("agreement")))
+            sreaders = item.get("readers")
+            if sline is None or not _counted(sline) or sline.get("outcome") != "silence" \
+                    or not isinstance(sreaders, list) or not sreaders \
+                    or not all(isinstance(r, Mapping) for r in sreaders):
+                return False
+            if (sline.get("subject"), sline.get("facet")) != (subject, facet) \
+                    or (sline.get("url"), sline.get("page_sha256"), sline.get("text_sha256"),
+                        sline.get("epoch")) \
+                    != (item.get("url"), item.get("sha256"), item.get("text_sha256"),
+                        block.get("epoch")) \
+                    or {r.get("prompt_sha256") for r in sreaders} != {sline.get("prompt_sha256")}:
+                return False
+        return True
     if outcome in ("filed", "silence"):
         return not confirmed
     if outcome != "found_by_one" or block.get("found_by_one_confirmed") is not True:

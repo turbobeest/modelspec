@@ -180,6 +180,9 @@ VERIFICATION_LOG = "verification/log.jsonl"
 #: A page the readers find silent must show at least this much visible text: a script shell
 #: or a bot wall reads as silence, and silence there proves nothing.
 MIN_SILENT_TEXT = 400
+#: Refusal reasons logged even after a read when a silent page was cut short or too short
+#: (MODEL-646 / MODEL-645 §8.6, so condition 3 of multi-page not_disclosed can be checked).
+SILENCE_PAGE_REFUSALS = frozenset({"page_truncated", "page_too_short"})
 #: What the readers were told about an offering subject (MODEL-544). It names no value.
 OFFERING_CLAUSE = (
     " The subject is an offering: the model as this provider serves it, or a subscription plan."
@@ -838,18 +841,33 @@ def held_rows(latest: Mapping[tuple[str, str, str], Any], fact_ids: Sequence[str
     return held
 
 
-def _check_silence(found: Lookup, facet: Any, source_id: str, page_bytes: bytes,
-                   history: Sequence[Mapping[str, Any]]) -> CitedChange | None:
-    """Both readers found the page silent. That is ``not_disclosed`` only when the page can
-    show it: the readers saw all of its visible text, there is enough of it, the fact cites
-    no other page of a permitted kind, and no earlier attempt agreed on a value."""
+def _silence_page_refusal(page_bytes: bytes, *, v2: bool = False) -> CitedChange | None:
+    """Refuse a silent page that was cut short (``page_truncated``) or holds too little visible
+    text (``page_too_short``). Under template @2 (``v2=True``), ``page_lines(page_bytes).truncated``
+    also counts as truncated so a line-rendered cut cannot pass as a full-page silence."""
     text = normalised_text(page_bytes)
-    if len(text) > MAX_PAGE_CHARS:
+    cut = len(text) > MAX_PAGE_CHARS
+    if v2 and not cut:
+        from decision.page_lines import page_lines
+
+        cut = page_lines(page_bytes).truncated
+    if cut:
         return _refuse("page_truncated",
                        "the readers saw part of the page; silence there is not the page's")
     if len(text) < MIN_SILENT_TEXT:
         return _refuse("page_too_short",
                        "too little visible text to show the page is silent")
+    return None
+
+
+def _check_silence(found: Lookup, facet: Any, source_id: str, page_bytes: bytes,
+                   history: Sequence[Mapping[str, Any]]) -> CitedChange | None:
+    """Both readers found the page silent. That is ``not_disclosed`` only when the page can
+    show it: the readers saw all of its visible text, there is enough of it, the fact cites
+    no other page of a permitted kind, and no earlier attempt agreed on a value."""
+    refusal = _silence_page_refusal(page_bytes)
+    if refusal is not None:
+        return refusal
     others = [i for i in found.registered_ids if i != source_id
               and (found.sources.get(i) or {}).get("kind") in facet.permitted_source_kinds]
     if others:
@@ -1287,7 +1305,7 @@ def _gate(*, subject: str, facet: str, source_id: str, **kw: Any) -> CitedChange
         out = _gate_read(subject=subject, facet=facet, source_id=source_id, **kw)
     finally:
         _CALL.reset(token)
-    if out.outcome == "refused" and not call["read"]:
+    if out.outcome == "refused" and (not call["read"] or out.reason in SILENCE_PAGE_REFUSALS):
         _log_refusal(out.reason or "", subject=subject, facet=facet, source_id=source_id,
                      fetched=call["fetched"], now=kw.get("now"))
     return out

@@ -1426,7 +1426,8 @@ class _Compiler:
                 continue
             if claims_proof(f) and proof_problem(
                     f, sid, log=self._clearing_log(), verdicts=self.log, sources=self.sources,
-                    cutoff=self._clearing_cutoff()) is not None:
+                    cutoff=self._clearing_cutoff(),
+                    refusals=self.inputs.cited_refusal_lines) is not None:
                 # A proof block (MODEL-646) stands only on its logged line: one that names no
                 # logged read, or whose words, values or spans are not the line's, keeps the
                 # fact out, on both kinds of page.
@@ -2671,10 +2672,15 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
         raise SnapshotBuildError(f"{HELD_FILE}: {type(exc).__name__}") from exc
     held_legacy: tuple[str, ...] = ()
     held_refusals: list[str] = []
-    if held:
+    has_proofs = any(
+        claims_proof(f)
+        for row in [*models, *offerings, *subscriptions]
+        for f in row.get("facts") or [] if isinstance(f, Mapping))
+    if held or has_proofs:
         from decision.hold_evidence import REFUSALS_FILE, read_legacy, read_refusals
 
-        held_legacy = read_legacy(root)
+        if held:
+            held_legacy = read_legacy(root)
         held_refusals = read_refusals(root / REFUSALS_FILE)
     from decision.stale_hold_release import release_block
 
