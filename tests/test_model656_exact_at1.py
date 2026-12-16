@@ -201,7 +201,11 @@ def test_a_reconfirmation_binds_exactly_the_agreed_value(data, monkeypatch):  # 
     assert reconfirmation.problem(data, {**fact, "value": _near(fact["value"])}) is not None
 
 
-def test_a_set_reconfirmation_binds_its_members_in_any_order(data):  # noqa: F811
+def test_a_set_reconfirmation_binds_its_members_in_any_order(data, monkeypatch):  # noqa: F811
+    from tests.test_reader_template_v2 import close_facet
+
+    # Exercises @1 set reconfirmation (MODEL-656); keep SET_FACET on @1 after 2026-12-21.
+    close_facet(monkeypatch, SET_FACET)
     data.fact.update(facet=SET_FACET, value=["text", "image"])
     data.write()
     out = reconfirmation.run(facet=SET_FACET, readers=reconfirmation.pair(["image", "text"]))

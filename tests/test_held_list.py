@@ -446,11 +446,15 @@ def gate_data(tmp_path, monkeypatch):
     import socket
 
     from tests import test_retained_agreement as gate
+    from tests.test_reader_template_v2 import close_facet
 
     def blocked(*_a, **_k):
         raise AssertionError("no network in tests")
 
     monkeypatch.setattr(socket, "create_connection", blocked)
+    # These tests exercise @1 gate tagging on gate.FACET (MODEL-491); keep it on @1 after
+    # 2026-12-21.
+    close_facet(monkeypatch, gate.FACET)
     return gate, gate.Data(tmp_path / "data", monkeypatch)
 
 
