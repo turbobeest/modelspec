@@ -326,6 +326,7 @@ def _confirmation_problem(confirm_line: str, agreement_line: str, *, subject: st
     from decision.cited_reader import (
         CONFIRM_TEMPLATE,
         _dumped,
+        bound_support,
         build_confirm_prompt,
         sha256,
         text_sha256,
@@ -343,7 +344,7 @@ def _confirmation_problem(confirm_line: str, agreement_line: str, *, subject: st
     missed = next(a for a in answers if a.checked.status != "proved")
     prompt = build_confirm_prompt(url=url, facet_id=facet_id, subject_name=subject_name,
                                   page_bytes=page_bytes, quote=proved.answer.quote,
-                                  support=proved.answer.support)
+                                  support=bound_support(proved, page_bytes))
     expected: dict[str, Any] = {
         "template": CONFIRM_TEMPLATE, "kind": "confirm", "subject": subject, "facet": facet_id,
         "url": url, "epoch": epoch, "page_sha256": sha256(page_bytes),

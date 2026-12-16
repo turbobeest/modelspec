@@ -897,3 +897,31 @@ def test_prove_takes_no_answers_pages_or_hashes():
     names = set(inspect.signature(prove).parameters)
     assert not names & {"answers", "page_bytes", "manifest", "prompt_sha256", "read_at", "ctx"}
     assert "reads are not run in parallel" in (prove.__doc__ or "").casefold()
+
+
+@pytest.mark.parametrize("extra", ["Widget 7B", "Widget 7B | 128K tokens"])
+@pytest.mark.parametrize("source_id, url", [("s1", URL), ("kb", KEPT_URL)])
+def test_found_by_one_confirmation_with_redundant_ancestor_or_echo_support(
+        data, opened, monkeypatch, source_id, url, extra):
+    """A proved answer with a safely-ignored redundant support line confirms cleanly."""
+    if source_id == "kb":
+        monkeypatch.setattr(gate, "_engine_reads", lambda *a: None)
+    nested = (b"<html><body><h1>Widget 7B</h1><h2>Limits</h2>"
+              b"<table><tr><th>Model</th><th>Context window</th></tr>"
+              b"<tr><td>Widget 7B</td><td>128K tokens</td></tr></table></body></html>")
+    with_redundant = {**PROVED, "support": [HEADER, extra]}
+    res = run(
+        source_id=source_id,
+        readers=[answering("reader-a", with_redundant), missing("reader-b", says=True)],
+        request=serve({url: nested}),
+    )
+    assert res.outcome == "cited_change", (source_id, extra, res.reason, res.detail)
+    assert res.record["value"] == 128000
+    block = res.record["derivation"]["cited_change"]
+    assert block["found_by_one_confirmed"] is True
+    assert [s["role"] for s in block["readers"][0]["spans"]] == ["quote", "header"]
+    if source_id == "kb":
+        assert block["readers"][0]["words"] == [
+            {"role": "quote", "text": QUOTE},
+            {"role": "header", "text": HEADER},
+        ]
