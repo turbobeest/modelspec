@@ -257,10 +257,12 @@ def test_embedding_only_next_move_advises_changing_objective(image):
     ({"access": "own_hardware"}, CAP),
     ({}, "model.context_window <= 10000"),
 ])
-def test_kept_rows_relax_names_condition_that_admits_rankable_models(image, extra, cap):
+@pytest.mark.parametrize("explain", ["full", "none"])
+def test_kept_rows_relax_names_condition_that_admits_rankable_models(image, extra, cap, explain):
     # MODEL-652 item 2: hard conditions kept only embedding models, but dropping the
-    # context cap admits rankable text generators.
-    decision, body = _bounded(image[1], where=[cap], optimize=OUTPUT, **extra)
+    # context cap admits rankable text generators. Summary states the objective does not
+    # apply to the kept rows (never "exclude every model") and offers dropping the cap.
+    decision, body = _bounded(image[1], where=[cap], optimize=OUTPUT, explain=explain, **extra)
     assert decision.status == "no_feasible"
     assert decision.relax == [cap]
     assert decision.relax_single is not None
@@ -269,6 +271,11 @@ def test_kept_rows_relax_names_condition_that_admits_rankable_models(image, extr
     (option,) = body["next_move"]["options"]
     assert option.startswith(f"Drop {cap}: ")
     assert "data_not_collected" not in decision.warnings
+    summary = body["summary_for_user"]
+    assert "exclude every model" not in summary
+    assert ("The objective applies to none of the remaining models (model.max_output_tokens), "
+            "so ModelSpec cannot order them.") in summary
+    assert f"Removing only {cap} would let " in summary
 
 
 def test_kept_rows_falls_back_to_objective_when_no_relaxable_removal_helps(image):
@@ -327,12 +334,18 @@ def test_the_reach_path_names_the_condition_when_only_every_removal_together_adm
     where = [CAP + " unknown(fail)", FLOOR, "model.parameters_total <= 20000000000"]
     decision, body = _bounded(image[1], access="own_hardware", where=where, optimize=OUTPUT)
     assert decision.status == "no_feasible"
-    assert decision.relax == [FLOOR]
+    # Dropping FLOOR alone admits only unrankable models; only relaxing all three together
+    # admits rankable models (MODEL-652).
+    assert decision.relax == where
     assert not decision.may_qualify
     single = decision.relax_single
     assert (single.status, single.gates) == ("none", [])
     assert single.together_admits > 0
     assert body["next_move"]["kind"] == "ask_user"
+    summary = body["summary_for_user"]
+    assert f"Relaxing {FLOOR} would admit a model" not in summary
+    assert "together would admit a model; that is an option, not an answer." in summary
+    assert "No single requirement is the blocker" in summary
 
 
 def test_the_reach_path_names_the_condition_while_a_rankable_row_is_left_listed(image):

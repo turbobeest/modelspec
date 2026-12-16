@@ -2193,8 +2193,11 @@ def test_the_engines_decision_says_the_objective_applies_to_none(tmp_path, monke
 
 def test_multiple_single_gates_in_relax_never_claim_together_removal() -> None:
     """MODEL-652: when relax lists multiple single gates, summary emits only single-gate options."""
+    from decision.summary import _relaxation_options
+
     first = "model.context_window <= 130000"
     second = "offering.price.input <= 1"
+    third = "model.parameters_total >= 30000000000"
     decision = _decision(
         status="no_feasible",
         results=[],
@@ -2212,6 +2215,63 @@ def test_multiple_single_gates_in_relax_never_claim_together_removal() -> None:
     assert "together would admit" not in text
     assert f"Removing only {first} would let 6 models qualify;" in text
     assert f"Removing only {second} would let 2 models qualify;" in text
+
+    # When budget trimming prints only the first single gate, the trimmed second gate
+    # stays as a one-condition option rather than being silently dropped or claiming "together".
+    trimmed = _relaxation_options(decision, tuple(spec.where), limit=12, named=frozenset({first}))
+    assert trimmed == [f"Relaxing {second} would admit a model; that is an option, not an answer."]
+
+    # When two or more single gates were trimmed out of named, never emit a false "together" claim.
+    three = _decision(
+        status="no_feasible",
+        results=[],
+        answer=None,
+        relax=[first, second, third],
+        relax_single={
+            "status": "found",
+            "gates": [
+                {"condition": first, "admits": 6},
+                {"condition": second, "admits": 2},
+                {"condition": third, "admits": 1},
+            ],
+            "together_admits": 8,
+            "question_admits": False,
+        },
+    )
+    spec3 = _spec(where=[first, second, third], optimize={"max": "model.max_output_tokens"})
+    assert _relaxation_options(three, tuple(spec3.where), limit=12, named=frozenset({first})) == []
+
+
+@pytest.mark.parametrize("level", ["none", "summary", "full"])
+def test_kept_rows_with_relaxable_gate_states_objective_then_offers_drop(tmp_path, monkeypatch, level):
+    """MODEL-652: when hard conditions kept unrankable rows and a drop admits rankable ones,
+    summary_for_user never falsely claims the requirements excluded every model (including at none)."""
+    from decision import registry as registry_module
+    from decision.bounded import project
+    from decision.contract import ResponseOptions
+    from decision.engine import decide
+    from decision.registry import facet as facets
+    from tests.snapshot_records import (
+        loaded_inputs,
+        not_applicable_inputs,
+        not_applicable_registry,
+    )
+
+    registry = not_applicable_registry(tmp_path)
+    index = loaded_inputs(not_applicable_inputs(), registry=registry)
+    monkeypatch.setattr(registry_module, "default", lambda: registry)
+    cap = "offering.price.input <= 1"
+    spec = parse_spec({"spec_version": 1, "where": [cap],
+                       "optimize": {"max": "model.max_output_tokens"}, "explain": level},
+                      facets=facets)
+    decision = decide(spec, index, facets=facets)
+    assert decision.relax == [cap]
+    text, _mentions = summarize(decision, spec)
+    body = project(decision, ResponseOptions(fields=["model"]), spec=spec, not_applied=[])
+    for rendered in (text, body["summary_for_user"]):
+        assert "exclude every model" not in rendered
+        assert f"{NO_APPLICABLE} (model.max_output_tokens), so ModelSpec cannot order them." in rendered
+        assert f"Removing only {cap} would let " in rendered
 
 
 def test_the_conditions_keep_nothing_and_the_objective_removes_the_rest(tmp_path, monkeypatch):

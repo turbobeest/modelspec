@@ -1004,12 +1004,17 @@ def _decide(
         # On the reach path, unify kept-rows and empty-lineup handling when the
         # objective cannot rank some models (MODEL-652): whenever removing a
         # single relaxable condition admits a rankable row, name those single
-        # removals; fall back to NO_APPLICABLE_OBJECTIVE only when no removal of
-        # one relaxable condition or of all relaxable conditions together admits
-        # a rankable row (and no rankable row is left in may_qualify). A binding
-        # condition whose removal admits no row at all is still named.
+        # removals; when only removing all relaxable conditions together admits
+        # one, name those relaxable conditions; fall back to
+        # NO_APPLICABLE_OBJECTIVE only when no removal of one relaxable
+        # condition or of all relaxable conditions together admits a rankable
+        # row (and, when the hard conditions kept no row on the reach path, no
+        # rankable row is left in may_qualify). A binding condition whose
+        # removal admits a rankable row or no row at all is still named.
+        # with_estate's probes (_relax_single=False) read only status, answer
+        # and warnings, so skip the extra single_gates passes there.
         single = None
-        if not relax and _reach is not None:
+        if not relax and _reach is not None and _relax_single:
             if filtered.feasible and ordered.reason == NO_APPLICABLE_OBJECTIVE:
                 single = single_gates(resolved, snapshot, requested, _reach)
                 if single.gates:
@@ -1032,11 +1037,11 @@ def _decide(
                     single = single_gates(resolved, snapshot, requested, _reach)
                     if single.gates:
                         relax = [gate.condition for gate in single.gates]
-                    elif binding and (single.together_admits or filtered.may_qualify):
-                        relax = [binding]
                     elif single.together_admits:
                         relax = relaxable_conditions(resolved, requested)
-                    elif binding and not filtered.may_qualify:
+                    elif binding and filtered.may_qualify:
+                        relax = [binding]
+                    elif binding:
                         relax = [NO_APPLICABLE_OBJECTIVE]
                 if not relax and binding:
                     relax = [binding]
@@ -1099,6 +1104,11 @@ def _decide(
     if uncollected:
         decision.warnings.append(NOT_COLLECTED_WARNING)
     decision._uncollected = tuple(uncollected)
+    decision._objective_not_applicable = (
+        ordered.status == "no_feasible"
+        and bool(filtered.feasible)
+        and ordered.reason == NO_APPLICABLE_OBJECTIVE
+    )
     from decision.explain import (
         eliminated_condition,
         named_facets,

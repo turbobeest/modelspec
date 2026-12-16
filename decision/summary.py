@@ -395,13 +395,19 @@ def _why(
             objective = _objective_name(decision, spec)
             if objective:
                 return [_MISSING_OBJECTIVE.format(objective=objective), *uncollected]
-        gates, _dont = _gates(spec, set(unapplied), conditions)
-        if gates:
-            listed = _bounded(gates, limits["hard"])
-            exclude = f"These requirements together exclude every model: {listed}."
+        if _kept_rows_objective_inapplicable(decision):
+            objective = _objective_phrase(spec) if spec is not None else ""
+            lead = _NO_APPLICABLE_OBJECTIVE.format(
+                objective=f" ({objective})" if objective else "")
+            sentences = [lead, *uncollected]
         else:
-            exclude = "These requirements together exclude every model."
-        sentences = [*uncollected, exclude]
+            gates, _dont = _gates(spec, set(unapplied), conditions)
+            if gates:
+                listed = _bounded(gates, limits["hard"])
+                exclude = f"These requirements together exclude every model: {listed}."
+            else:
+                exclude = "These requirements together exclude every model."
+            sentences = [*uncollected, exclude]
         named: frozenset[str] = frozenset()
         single = decision.relax_single
         if single is not None and single.status != "none":
@@ -502,6 +508,24 @@ def _optimiser_diagnostic(decision: Decision) -> bool:
     )
 
 
+def _kept_rows_objective_inapplicable(decision: Decision) -> bool:
+    """True when hard conditions kept rows and the objective applies to none of them (MODEL-652).
+
+    In process the engine records ``_objective_not_applicable`` so ``explain: none``
+    (whose funnel is empty) is still distinguished from an empty lineup. A decision
+    read back from JSON recovers it from the funnel's objective step (``before > 0``,
+    ``after == 0``).
+    """
+    if decision._objective_not_applicable:
+        return True
+    funnel = decision.eliminated.funnel
+    if funnel:
+        last = funnel[-1]
+        if is_objective_condition(last.condition) and last.before > 0 and last.after == 0:
+            return True
+    return False
+
+
 def _gates_left_candidates(decision: Decision, feasible: int | None = None) -> bool:
     """Whether the optimiser received any candidate.
 
@@ -597,17 +621,22 @@ def _relaxation_options(
     items = list(decision.relax_to)
     uncovered = [] if omit_joint else _joint_conditions(decision, conditions)
     joint = _joint_option(uncovered, joint_limit) if uncovered else None
-    # Drop the one-condition option an emitted gate already names (MODEL-356, Jamie 2026-10-09),
-    # and never emit a "together" sentence when every entry in relax is already a single gate
-    # that alone admits a model (MODEL-652).
+    # Drop options already printed as single-gate sentences (MODEL-356, Jamie 2026-10-09),
+    # and when every entry in relax is a single gate, compare against the actually printed
+    # ``named`` gates so a trimmed single gate is kept as a one-condition option while
+    # never emitting a false "together" sentence for multiple single gates (MODEL-652).
     single_gate_conditions = (
         frozenset(gate.condition for gate in decision.relax_single.gates)
         if decision.relax_single is not None else frozenset()
     )
-    if (len(uncovered) == 1 and uncovered[0] in named) or (
-        len(uncovered) > 1 and set(uncovered) <= single_gate_conditions
-    ):
+    if len(uncovered) == 1 and uncovered[0] in named:
         joint = None
+    elif len(uncovered) > 1 and set(uncovered) <= single_gate_conditions:
+        remaining = [condition for condition in uncovered if condition not in named]
+        if len(remaining) == 1:
+            joint = _OPTION.format(condition=remaining[0])
+        else:
+            joint = None
     if not items and joint is None:
         return []
     budget = max(limit, 1)

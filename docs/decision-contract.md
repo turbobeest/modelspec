@@ -928,7 +928,7 @@ best-band tie (`answer.members`). A `do_not_claim` line also names a tied
 | `truncated` | Qualifying candidates omitted only because of `limit`. `offerings` counts omitted offering rows. `models` counts models with no row in `results`; a model with one returned offering and another omitted offering is not counted as an omitted model. Both counts are always present and are zero when the complete qualifying result set was returned. |
 | `constraint_costs` | For each condition: the `condition`, how many models relaxing it `admits`, and the `gain` on each objective dimension. Gains on refinement dimensions are in `refinement_gains`, each a `dimension`, `refinement` and `gain`; absent when there are none (2.4). |
 | `tipping_points` | The objective changes that would change the top result: a `description`, and where they apply, the `dimension`, the `threshold` and the `new_top` model. A refinement weight's point also names its `refinement` (2.4). |
-| `relax` | For `no_feasible` only: the fewest conditions whose removal gives a feasible answer. Never the model class or a condition on a requested capability domain, which would change the question; among equally few, numeric caps and floors first. When a reach is already in force (`access`, or an estate), this is the condition that emptied that lineup, not a relaxation computed as if the reach were absent. When models passed every hard condition and none has an objective value, it names that objective, leaving out a fact of it that applies to none of those models. The text does not name an internal ticket. |
+| `relax` | For `no_feasible` only: the fewest conditions whose removal gives a feasible answer. Never the model class or a condition on a requested capability domain, which would change the question; among equally few, numeric caps and floors first. When a reach is already in force (`access`, or an estate), this is the condition that emptied that lineup rather than a relaxation computed as if the reach were absent, except when the objective's ranking fact does not apply to some models and that condition is non-relaxable or admits only unrankable rows (MODEL-652): it then names the single relaxable condition(s) whose removal each alone admits a rankable model, every relaxable condition together when only their combined removal admits one, or `the objective applies to none of the remaining models` when no relaxable removal helps and no rankable row stays in `may_qualify`. When models passed every hard condition and the objective applies to none of them, it names relaxable removal(s) that admit a rankable model (without a reach, the fewest; with a reach, the single relaxable removals or all relaxable conditions together), falling back to `the objective applies to none of the remaining models` only when none does (MODEL-652). When models passed every hard condition and none has an objective value, it names that objective, leaving out a fact of it that applies to none of those models. The text does not name an internal ticket. |
 | `relax_to` | For `no_feasible` only (1.5): for each numeric cap or floor, the smallest change that admits a model. Each names the spec's `condition`, the `relaxed` condition (same facet and direction, at the nearest value an excluded candidate has), the `facet`, that `value`, its `unit`, and how many models it `admits`. |
 | `relax_task_tokens` | For `no_feasible` only, and absent otherwise (2.14): the spec gave no `task_tokens`, `relax` is a single `offering.cost_per_task` cap, and that cap fails only at the default task size. Names the cap as `condition`, the `default` task size cost was priced at (40,000 input, 4,000 output tokens), `admits_at` (the largest task at the default's input-to-output ratio that a model meets the cap at, strictly under a strict cap) and a `message`. Set `task_tokens` to the real task's size rather than copying `admits_at`. Kept in bounded answers. |
 | `relax_single` | For `no_feasible` only, and absent otherwise (2.15). Present when no candidate passed the hard conditions, and when models passed every hard condition, the objective applies to none of them, and removing relaxable condition(s) admits a rankable model (MODEL-652). Absent when models passed every hard condition and the objective has no values, when `relax` is `the objective applies to none of the remaining models` after hard conditions kept rows, and from an answered decision, including the example above. `status` is `found` when `gates` is non-empty and `none` when no relaxable hard condition, removed alone, admits a model. `none` lists only relaxable gates. Each gate names the rendered `condition` and `admits`, the number of distinct models that then qualify (at least 1). Every other condition and the same reach stay in force. Gates are ordered by `admits` descending, then spec order. The model class and a condition on a requested capability domain are never gates. `together_admits` counts the distinct models that qualify when every relaxable gate is removed at once, with the same reach kept. It is `0` when there is no relaxable gate. `none` with `together_admits` `0` means the stated gates are not the blocker: the model class, a requested capability domain, or the access reach is. `question_admits` reports whether the class or a requested-domain condition alone would admit a model. Kept in bounded answers. |
@@ -1324,20 +1324,22 @@ relaxable hard condition admits a row the objective can rank, `relax` names
 those relaxable condition(s): without a reach, the fewest relaxable conditions;
 with a reach (`access`, or an estate), the single relaxable conditions that
 admit a rankable row, or all relaxable conditions when only their combined
-removal admits one and no relaxable condition emptied the lineup. Otherwise,
-with a reach in force, `relax` keeps the relaxable condition that emptied the
-lineup whenever its removal admits a rankable row or no row at all, or when a
-rankable row is left in `may_qualify`, or when removing all relaxable conditions
-together admits a rankable row. `relax` is the one entry
+removal admits one. On the kept-rows path, `summary_for_user` still states that
+the objective applies to none of the remaining models before listing those
+relaxation options. Otherwise, with a reach in force and no row kept by the
+hard conditions, `relax` keeps the relaxable condition that emptied the lineup
+whenever its removal admits a rankable row or no row at all, or when a rankable
+row is left in `may_qualify`. `relax` is the one entry
 `the objective applies to none of the remaining models` only when no removal of
 one relaxable condition or of all relaxable conditions together admits a row the
-objective can rank (and no rankable row is left in `may_qualify` on the reach
-path). When `relax` is that one entry, the bounded `next_move` is an `ask_user`
-move advising to change the objective
-(`Next step: rank by a fact that applies to these models.`) rather than calling
-for testing. The same holds when the hard conditions keep no row and the
-objective removes every row they had set aside, unless removing hard conditions
-admits a row the objective can rank: `relax` then names those conditions.
+objective can rank (and, when the hard conditions kept no row on the reach
+path, no rankable row is left in `may_qualify`). When `relax` is that one
+entry, the bounded `next_move` is an `ask_user` move advising to change the
+objective (`Next step: rank by a fact that applies to these models.`) rather
+than calling for testing. The same holds when the hard conditions keep no row
+and the objective removes every row they had set aside, unless removing hard
+conditions admits a row the objective can rank: `relax` then names those
+conditions.
 
 Later `lexicographic` steps place such a model last on that step, and `pareto`
 places it worst on that dimension. A `weights` term on such a fact contributes
@@ -2431,15 +2433,18 @@ that used to be accepted is a major change; accepting more is not.
   across the kept-rows and reach paths when the objective's ranking fact does
   not apply to some models: whenever removing a relaxable condition admits a
   rankable model, `relax` names those relaxable condition(s) (and `relax_single`
-  is populated on the kept-rows path too), falling back to
+  is populated on the kept-rows path too, while `summary_for_user` states that
+  the objective applies to none of the remaining models before offering those
+  relaxations), falling back to
   `the objective applies to none of the remaining models` only when no removal
   of one relaxable condition or of all relaxable conditions together admits a
-  rankable model (and no rankable row is left in `may_qualify` on the reach
-  path), including when the class or a requested domain emptied the lineup on
-  the reach path. When `relax` is that one entry, the bounded `next_move` is an
-  `ask_user` move advising to change the objective
-  (`Next step: rank by a fact that applies to these models.`) instead of calling
-  for testing. No field, enum value or range changes. Bounded stays 2.0.
+  rankable model (and, when the hard conditions kept no row on the reach path,
+  no rankable row is left in `may_qualify`), including when the class or a
+  requested domain emptied the lineup on the reach path. When `relax` is that
+  one entry, the bounded `next_move` is an `ask_user` move advising to change
+  the objective (`Next step: rank by a fact that applies to these models.`)
+  instead of calling for testing. No field, enum value or range changes. Bounded
+  stays 2.0.
 - **MODEL-671, under 3.0 without a version change:** On `offering.region`, a
   stored country set (a list of ISO 3166-1 alpha-2 codes, the empty list
   included) used to crash the region filters. It is now read as the Regions
