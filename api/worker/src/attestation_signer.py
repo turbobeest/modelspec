@@ -8,6 +8,7 @@ snapshot, and never commits or logs any private key material.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -31,6 +32,11 @@ SAVINGS_RECEIPT_FLAG = "SAVINGS_RECEIPT_ENABLED"
 
 AsyncSignFn = Callable[[bytes, bytes], Awaitable[bytes]]
 
+#: Per-isolate cache of parsed Ed25519 seed, public key, default key_id, and PKCS#8 DER.
+#: Keyed by SHA-256 of the raw env string so scalar multiplication runs once per isolate.
+_KEY_CACHE: dict[bytes, tuple[bytes, bytes, str, bytes]] = {}
+_MAX_KEY_CACHE = 4
+
 
 def savings_receipt_enabled(env: Any) -> bool:
     """Whether ``SAVINGS_RECEIPT_ENABLED`` is switched on in this environment."""
@@ -39,6 +45,22 @@ def savings_receipt_enabled(env: Any) -> bool:
 
 def _env_str(env: Any, name: str) -> str:
     return str(getattr(env, name, "") or "").strip()
+
+
+def _cached_key_material(raw_key: str) -> tuple[bytes, bytes, str, bytes]:
+    digest = hashlib.sha256(raw_key.encode("utf-8")).digest()
+    cached = _KEY_CACHE.get(digest)
+    if cached is not None:
+        return cached
+    seed = parse_ed25519_seed(raw_key)
+    pub = ed25519_public_key_from_seed(seed)
+    default_key_id = attestation_key_id(pub)
+    pkcs8 = ed25519_pkcs8(seed)
+    material = (seed, pub, default_key_id, pkcs8)
+    if len(_KEY_CACHE) >= _MAX_KEY_CACHE:
+        _KEY_CACHE.clear()
+    _KEY_CACHE[digest] = material
+    return material
 
 
 def _u8(data: bytes):
@@ -83,26 +105,34 @@ async def sign_envelope(
     *,
     sign: AsyncSignFn | None = None,
 ) -> dict[str, Any]:
-    """Return a signed REV-8 envelope when live & configured, else unsigned.
+    """Return a signed REV-8 envelope on live verified snapshots, or unsigned on sandbox.
 
     Hard sandbox/unsigned guard (MODEL-695 §7.8): whenever
     ``snapshot_signature_verified`` is False (for example on ``test_`` sandbox
     keys or unsigned local runs), ``signature`` is unconditionally omitted even
     if ``MODELSPEC_ATTESTATION_ED25519_KEY`` is present in ``env``.
+
+    Fail-closed live signing guard (MODEL-695 §7.1(a)): whenever
+    ``snapshot_signature_verified`` is True, a missing/malformed signing key or
+    signing failure raises ``AttestationError`` instead of emitting an unsigned
+    live receipt.
     """
     unsigned = {k: v for k, v in payload.items() if k != "signature"}
     if not unsigned.get("snapshot_signature_verified"):
         return unsigned
     raw_key = _env_str(env, ATTESTATION_KEY_ENV)
     if not raw_key:
-        return unsigned
-    seed = parse_ed25519_seed(raw_key)
-    pub = ed25519_public_key_from_seed(seed)
-    key_id = _env_str(env, ATTESTATION_KEY_ID_ENV) or attestation_key_id(pub)
+        raise AttestationError("MODELSPEC_ATTESTATION_ED25519_KEY is not configured")
+    seed, _pub, default_key_id, pkcs8 = _cached_key_material(raw_key)
+    key_id = _env_str(env, ATTESTATION_KEY_ID_ENV) or default_key_id
     message = signing_message(unsigned)
-    pkcs8 = ed25519_pkcs8(seed)
     if sign is not None:
-        sig_bytes = await sign(pkcs8, message)
+        try:
+            sig_bytes = await sign(pkcs8, message)
+        except AttestationError:
+            raise
+        except Exception as exc:
+            raise AttestationError("failed to sign decision attestation") from exc
     else:
         try:
             sig_bytes = await webcrypto_ed25519_sign(pkcs8, message)

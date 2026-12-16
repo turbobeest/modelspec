@@ -1535,19 +1535,28 @@ def test_savings_receipt_stays_off_until_legal_docs_cover_it() -> None:
     worker = REPO_ROOT / "api" / "worker"
     wrangler_text = (worker / "wrangler.jsonc").read_text(encoding="utf-8")
     config = parse_jsonc(wrangler_text)
-    prod_flag = str(config["vars"].get("SAVINGS_RECEIPT_ENABLED", "false")).strip().lower()
+    prod_vars = config.get("vars") or {}
+    env_blocks = config.get("env") or {}
+    prod_flag = str(prod_vars.get("SAVINGS_RECEIPT_ENABLED", "false")).strip().lower()
     staging_flag = str(
-        config.get("env", {}).get("staging", {}).get("vars", {}).get("SAVINGS_RECEIPT_ENABLED", "false")
+        (env_blocks.get("staging") or {}).get("vars", {}).get("SAVINGS_RECEIPT_ENABLED", "false")
     ).strip().lower()
     prod_on = prod_flag not in OFF_VALUES
     staging_on = staging_flag not in OFF_VALUES
     _assert_savings_receipt_legal_coupling(prod_on or staging_on, TERMS, PRIVACY)
-    # Prove the guard fails if someone flips SAVINGS_RECEIPT_ENABLED="true" without updating docs/legal/.
+    # Self-test with synthetic empty legal docs (stable even after future docs/legal/ updates).
     with pytest.raises(AssertionError):
-        _assert_savings_receipt_legal_coupling(True, TERMS, PRIVACY)
-    # A deploy-time `--var SAVINGS_RECEIPT_ENABLED:true` must not bypass the check.
+        _assert_savings_receipt_legal_coupling(True, "", "")
+    with pytest.raises(AssertionError):
+        _assert_savings_receipt_legal_coupling(True, "savings receipt only", "")
+    # A deploy-time `--var SAVINGS_RECEIPT_ENABLED` or `--var MODELSPEC_ATTESTATION_ED25519_KEY`
+    # must not bypass wrangler.jsonc or expose the signing key in workflow files.
     for workflow in (REPO_ROOT / ".github" / "workflows").glob("*.y*ml"):
-        assert "SAVINGS_RECEIPT_ENABLED" not in workflow.read_text(encoding="utf-8"), workflow.name
-    # The Ed25519 attestation signing key is a Wrangler secret, never a var.
+        wf_text = workflow.read_text(encoding="utf-8")
+        assert "SAVINGS_RECEIPT_ENABLED" not in wf_text, workflow.name
+        assert "MODELSPEC_ATTESTATION_ED25519_KEY" not in wf_text, workflow.name
+    # The Ed25519 attestation signing key is a Wrangler secret, never in any parsed vars block.
     assert "wrangler secret put MODELSPEC_ATTESTATION_ED25519_KEY" in wrangler_text
-    assert '"MODELSPEC_ATTESTATION_ED25519_KEY":' not in wrangler_text
+    assert "MODELSPEC_ATTESTATION_ED25519_KEY" not in prod_vars
+    for env_name, env_cfg in env_blocks.items():
+        assert "MODELSPEC_ATTESTATION_ED25519_KEY" not in (env_cfg.get("vars") or {}), env_name

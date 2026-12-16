@@ -601,7 +601,8 @@ def test_freshness_45_day_boundary_and_dated_schedule() -> None:
     [
         ({"held": True}, "stale_or_disputed_price"),
         ({"disputed": True}, "stale_or_disputed_price"),
-        ({"same_family": True}, "missing_recommended_price"),  # snapshot compiler itself refuses admission
+        ({"same_family": True}, "stale_or_disputed_price"),  # mapped via snapshot.held_back
+        ({"outcome": "mismatch"}, "stale_or_disputed_price"),  # mapped via snapshot.held_back
         ({"same_agent": True}, "stale_or_disputed_price"),
     ],
 )
@@ -615,6 +616,17 @@ def test_unverified_held_disputed_or_weak_verification_fails_closed(
     )
     assert rec["status"] == "unavailable"
     assert rec["unavailable_reason"] == expected_reason
+
+
+def test_future_verified_at_negative_age_fails_closed() -> None:
+    snap, _ = _build_receipt_snapshot(rec_day="2026-10-20", base_day="2026-10-05")
+    decision = engine_decide(Spec.model_validate(_base_spec_payload()), snap)
+    rec = compute_savings_receipt(
+        decision, snap, _receipt_request(), decision_date=date(2026, 10, 15)
+    )
+    assert rec["status"] == "unavailable"
+    assert rec["unavailable_reason"] == "stale_or_disputed_price"
+    assert "after decision_date" in (rec["unavailable_detail"] or "")
 
 
 def test_same_family_verification_in_record_defense_in_depth() -> None:
@@ -718,6 +730,60 @@ def test_prompt_length_price_band_fail_closed_and_monthly_warning() -> None:
     )
     assert warn_monthly["status"] == "available"
     assert WARNING_LOWEST_PROMPT_BAND_RATE in warn_monthly["warnings"]
+
+
+def test_prompt_band_precedence_and_non_token_phrase_guard() -> None:
+    # (a) Band ceiling exceeded on baseline + missing recommended price -> non_comparable_billing_mode (Priority 5 beats Priority 6)
+    snap_missing_rec, _ = _build_receipt_snapshot(
+        rec_price=("not_offered", 1.5),
+        base_per_facet={
+            "offering.price.input": {"qualifiers": {"prompt_band": "<= 128k tokens"}},
+        },
+    )
+    dec_a = engine_decide(Spec.model_validate(_base_spec_payload()), snap_missing_rec)
+    res_a = compute_savings_receipt(
+        dec_a,
+        snap_missing_rec,
+        _receipt_request(period="per_call", input_tokens=200_000, output_tokens=1_000),
+        decision_date=date(2026, 10, 15),
+    )
+    assert res_a["status"] == "unavailable"
+    assert res_a["unavailable_reason"] == "non_comparable_billing_mode"
+
+    # (b) Band ceiling exceeded on recommended + unit mismatch on baseline -> non_comparable_billing_mode (Priority 5 beats Priority 8)
+    snap_unit_base, _ = _build_receipt_snapshot(
+        rec_per_facet={
+            "offering.price.input": {"qualifiers": {"prompt_band": "<= 128,000 tokens"}},
+        },
+        base_per_facet={
+            "offering.price.input": {"unit": "usd_per_1k_tokens"},
+        },
+    )
+    dec_b = engine_decide(Spec.model_validate(_base_spec_payload()), snap_unit_base)
+    res_b = compute_savings_receipt(
+        dec_b,
+        snap_unit_base,
+        _receipt_request(period="monthly", max_call_input_tokens=200_000),
+        decision_date=date(2026, 10, 15),
+    )
+    assert res_b["status"] == "unavailable"
+    assert res_b["unavailable_reason"] == "non_comparable_billing_mode"
+
+    # (c) Non-token phrase like "up to 5 minutes" must NEVER parse as 5M tokens
+    snap_minutes, _ = _build_receipt_snapshot(
+        rec_per_facet={
+            "offering.price.input": {"qualifiers": {"prompt_band": "up to 5 minutes"}},
+        },
+    )
+    dec_c = engine_decide(Spec.model_validate(_base_spec_payload()), snap_minutes)
+    res_c = compute_savings_receipt(
+        dec_c,
+        snap_minutes,
+        _receipt_request(period="per_call", input_tokens=6_000_000, output_tokens=1_000),
+        decision_date=date(2026, 10, 15),
+    )
+    assert res_c["status"] == "available"
+    assert WARNING_LOWEST_PROMPT_BAND_RATE in res_c["warnings"]
 
 
 # ── All 8 unavailable_reason codes & precedence order ───────────────────────
@@ -824,13 +890,14 @@ def test_zero_ranking_side_effects_and_complete_3_0_preserved() -> None:
         },
     }
 
-    # Flag OFF -> byte-identical to base_payload, no receipt, no attestation
+    # Flag OFF -> request WITHOUT savings_receipt is 200; request WITH savings_receipt fails closed 400 invalid_spec
     s_base, b_base = svc.decide(base_payload, snap, savings_receipt_enabled=False)
     s_off, b_off = svc.decide(with_receipt_payload, snap, savings_receipt_enabled=False)
-    assert s_base == 200 and s_off == 200
-    assert svc.serialise(b_off) == svc.serialise(b_base)
-    assert "savings_receipt" not in b_off
-    assert "attestation" not in b_off
+    assert s_base == 200
+    assert s_off == 400
+    assert b_off["error"]["code"] == "invalid_spec"
+    assert "savings_receipt" not in b_base
+    assert "attestation" not in b_base
 
     # Flag ON -> Decision stays 3.0 (NOT BoundedDecision), base decision fields identical
     s_on, b_on = svc.decide(
@@ -852,6 +919,58 @@ def test_zero_ranking_side_effects_and_complete_3_0_preserved() -> None:
     assert b_on["attestation"]["savings_receipt"] == b_on["savings_receipt"]
     stripped = {k: v for k, v in b_on.items() if k not in ("attestation", "savings_receipt")}
     assert stripped == b_base
+
+    # Flag-on complete 3.0 and bounded 2.0 responses validate strictly against decision-contract.schema.json
+    import jsonschema
+
+    schema_doc = json.loads((REPO_ROOT / "docs" / "decision-contract.schema.json").read_text(encoding="utf-8"))
+    validator = jsonschema.Draft202012Validator(
+        {"$defs": schema_doc["$defs"], "$ref": "#/$defs/Decision"}
+    )
+    validator.validate(b_on)
+
+    s_bnd, b_bnd = svc.decide(
+        {**with_receipt_payload, "fields": ["model_rank", "estimates"]},
+        snap,
+        savings_receipt_enabled=True,
+        decision_date=date(2026, 10, 15),
+        issued_at=datetime(2026, 10, 15, 12, 0, 0, tzinfo=UTC),
+        service_commit="abc1234",
+    )
+    assert s_bnd == 200
+    bounded_validator = jsonschema.Draft202012Validator(
+        {"$defs": schema_doc["$defs"], "$ref": "#/$defs/BoundedDecision"}
+    )
+    bounded_validator.validate(b_bnd)
+
+
+def test_decision_link_excludes_savings_receipt_as_private_input() -> None:
+    if str(WORKER_SRC) not in sys.path:
+        sys.path.insert(0, str(WORKER_SRC))
+    import decision_link
+
+    assert "savings_receipt" in decision_link.PRIVATE_INPUTS
+    snap, _ = _build_receipt_snapshot()
+    env = _entry_env(
+        DECISION_LINK_ENABLED="true",
+        DECISION_LINK_HMAC_KEY="k" * 40,
+        VISIT_GATE_ENABLED="true",
+        VISIT_TOKEN_HMAC_KEY="v" * 40,
+        TURNSTILE_SECRET="t-secret",
+        HUMAN_GATE=object(),
+        BUILD_COMMIT="abc1234",
+    )
+    body = {"representation": "bounded", "decision_id": "dec_123"}
+    inputs = {
+        **_base_spec_payload(),
+        "fields": ["model_rank"],
+        "savings_receipt": {
+            "baseline_offering_id": "prov-b/lab/base/global/standard",
+            "volume": {"input_tokens": 1000, "output_tokens": 500, "period": "per_call"},
+        },
+    }
+    decision_link.attach(body, inputs, snap, env)
+    assert "decision_url" not in body
 
 
 def test_bounded_budget_refusal_never_strips_provenance(
@@ -950,10 +1069,12 @@ def test_worker_http_flag_off_keyed_gating_and_signed_live_response(
 
     snap_key_kw = {entry.SNAPSHOT_KEY_VAR: SNAPSHOT_KEY.decode()}
 
-    # 1. Unkeyed request with savings_receipt -> 401 (keyed /v1/decide only)
+    # 1. Flag ON + unkeyed request with savings_receipt -> 401 (keyed /v1/decide only)
     env_unkeyed = _entry_env(
         ACCESS_ENFORCED="true",
         X402_ENABLED="false",
+        SAVINGS_RECEIPT_ENABLED="true",
+        MODELSPEC_ATTESTATION_ED25519_KEY=TEST_SEED_B64,
         **snap_key_kw,
     )
     worker = entry.Default()
@@ -969,7 +1090,21 @@ def test_worker_http_flag_off_keyed_gating_and_signed_live_response(
     )
     assert resp_unkeyed.status == 401
 
-    # 2. Flag OFF + valid key -> 200 without receipt or attestation (byte-identical to baseline)
+    # 2. Flag OFF -> unkeyed request with savings_receipt fails closed 400 (does NOT force 401 when ACCESS_ENFORCED=false)
+    env_off_anon = _entry_env(
+        ACCESS_ENFORCED="false",
+        X402_ENABLED="false",
+        SAVINGS_RECEIPT_ENABLED="false",
+        **snap_key_kw,
+    )
+    worker.env = env_off_anon
+    r_off_anon = asyncio.run(
+        worker.fetch(_Req("/v1/decide", req_body, headers={"CF-Connecting-IP": "203.0.113.8"}))
+    )
+    assert r_off_anon.status == 400
+    assert json.loads(r_off_anon.body)["error"]["code"] == "invalid_spec"
+
+    # 2b. Flag OFF + valid key -> plain request 200, request with savings_receipt 400 invalid_spec
     env_off = _entry_env(
         ACCESS_ENFORCED="true",
         X402_ENABLED="false",
@@ -989,10 +1124,38 @@ def test_worker_http_flag_off_keyed_gating_and_signed_live_response(
         worker.fetch(_Req("/v1/decide", req_body, headers=auth_headers_off))
     )
     assert r_plain.status == 200, r_plain.body
-    assert r_with.status == 200, r_with.body
-    assert r_plain.body == r_with.body
+    assert "savings_receipt" not in json.loads(r_plain.body)
+    assert "attestation" not in json.loads(r_plain.body)
+    assert r_with.status == 400, r_with.body
+    assert json.loads(r_with.body)["error"]["code"] == "invalid_spec"
 
-    # 3. Flag ON + valid key + Ed25519 signing key -> 200 with signed attestation + mirrored receipt
+    # 3. Flag ON + missing/malformed signing key on live snapshot -> fail closed 503 attestation_unavailable
+    for bad_key_overrides in (
+        {},
+        {"MODELSPEC_ATTESTATION_ED25519_KEY": "not-valid-base64!!!"},
+    ):
+        env_bad_key = _entry_env(
+            ACCESS_ENFORCED="true",
+            X402_ENABLED="false",
+            SAVINGS_RECEIPT_ENABLED="true",
+            **bad_key_overrides,
+            **snap_key_kw,
+        )
+        lk = asyncio.run(_register_key(env_bad_key))
+        worker.env = env_bad_key
+        r_fail = asyncio.run(
+            worker.fetch(
+                _Req(
+                    "/v1/decide",
+                    req_body,
+                    headers={"CF-Connecting-IP": "203.0.113.8", "Authorization": f"Bearer {lk}"},
+                )
+            )
+        )
+        assert r_fail.status == 503, r_fail.body
+        assert json.loads(r_fail.body)["error"]["code"] == "attestation_unavailable"
+
+    # 4. Flag ON + valid key + Ed25519 signing key -> 200 with signed attestation + mirrored receipt
     env_on = _entry_env(
         ACCESS_ENFORCED="true",
         X402_ENABLED="false",

@@ -506,27 +506,56 @@ def verify(
                 recovery="usage",
             ) from None
     try:
-        keys = verify_mod.load_pinned_keys(keys_file)
+        pinned_keys = verify_mod.load_pinned_keys(None)
+        if keys_file is None:
+            keys = dict(pinned_keys)
+            key_sources = {kid: "pinned" for kid in pinned_keys}
+        else:
+            keys = verify_mod.load_pinned_keys(keys_file)
+            key_sources = {kid: "supplied" for kid in keys}
         for entry in public_key or ():
             if "=" not in entry:
                 raise ValueError(f"invalid --public-key {entry!r}; expected KEY_ID=BASE64")
             kid, b64 = entry.split("=", 1)
+            kid = kid.strip()
             raw_pub = base64.b64decode(b64.strip(), validate=True)
-            if not kid.strip() or len(raw_pub) != 32:
+            if not kid or len(raw_pub) != 32:
                 raise ValueError(f"invalid Ed25519 public key for {kid!r}")
-            keys[kid.strip()] = raw_pub
+            if kid in pinned_keys:
+                raise ClientError(
+                    "pinned_key_override_refused",
+                    body={
+                        "error": {
+                            "code": "pinned_key_override_refused",
+                            "message": f"--public-key cannot override pinned key_id {kid!r}.",
+                        }
+                    },
+                    recovery="usage",
+                )
+            keys[kid] = raw_pub
+            key_sources[kid] = "supplied"
+    except ClientError:
+        raise
     except (OSError, ValueError) as exc:
         raise ClientError(
             "invalid_public_key",
             body={"error": {"code": "invalid_public_key", "message": str(exc)}},
             recovery="usage",
         ) from None
-    report = verify_mod.verify_document(doc, public_keys=keys, decision=decision_doc)
+    report = verify_mod.verify_document(
+        doc, public_keys=keys, decision=decision_doc, key_sources=key_sources
+    )
     if _json_mode(ctx, as_json):
         typer.echo(json.dumps(report, ensure_ascii=False))
     else:
         status_label = "VERIFIED" if report["ok"] else "FAILED"
         lines = [f"Attestation verification: {status_label}"]
+        if report.get("key_source") == "pinned":
+            lines.append(f"  Key source: pinned ({report.get('key_id')})")
+        elif report.get("key_source") == "supplied":
+            lines.append(
+                f"  Key source: supplied ({report.get('key_id')}; NOT pinned in modelspec CLI)"
+            )
         for check in report["checks"]:
             mark = "PASS" if check["passed"] else "FAIL"
             lines.append(f"  [{mark}] {check['name']}: {check['detail']}")

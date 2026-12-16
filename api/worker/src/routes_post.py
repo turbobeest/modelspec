@@ -320,10 +320,35 @@ async def admit_browser_decide(worker, entry_mod, request, path: str, require_ke
     return None
 
 
-async def reseal_post_outcome(outcome, env):
+async def reseal_post_outcome(outcome, env, decider=None):
     """Ensure ``attestation.decision_digest`` matches the final HTTP response body."""
     if outcome.status == 200 and isinstance(outcome.body, dict) and "attestation" in outcome.body:
-        resealed = await attestation_signer.reseal_if_mutated(outcome.body, env)
+        try:
+            resealed = await attestation_signer.reseal_if_mutated(outcome.body, env)
+        except attestation_signer.AttestationError as exc:
+            telemetry.log_error(
+                event="attestation_unavailable",
+                where="routes_post.reseal_post_outcome",
+                exc=exc,
+                error_code="attestation_unavailable",
+            )
+            snap_id = outcome.body.get("snapshot") if isinstance(outcome.body, dict) else None
+            if decider is not None:
+                status, err_body = decider.error_response(
+                    "attestation_unavailable",
+                    "decision attestation signing is unavailable; retry without savings_receipt or later",
+                    status=decider.HTTP_SERVICE_UNAVAILABLE,
+                    snapshot_id=snap_id,
+                )
+            else:
+                status = 503
+                err_body = {
+                    "error": {
+                        "code": "attestation_unavailable",
+                        "message": "decision attestation signing is unavailable",
+                    }
+                }
+            return dataclasses.replace(outcome, status=status, body=err_body)
         if resealed is not outcome.body:
             return dataclasses.replace(outcome, body=resealed)
     return outcome

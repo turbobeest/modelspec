@@ -15,7 +15,7 @@ import math
 import re
 from collections.abc import Mapping
 from datetime import date
-from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -100,9 +100,11 @@ _TEXT_BAND_KEYS = (
     "tier_band",
 )
 _BAND_CEILING_RE = re.compile(
-    r"(?:<=|≤|up\s+to)\s*([0-9]+(?:\.[0-9]+)?)\s*([kKmM])?(?:\s*(?:input\s+)?tokens?)?",
+    r"(?:<=|≤|up\s+to)\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*"
+    r"(?:([kKmM])\b(?:\s*(?:input\s+)?tokens?\b)?|\s+(?:input\s+)?tokens?\b)",
     re.IGNORECASE,
 )
+_RECEIPT_DECIMAL_PREC = 50
 
 
 # ── canonical decimal formatting ────────────────────────────────────────────
@@ -259,7 +261,7 @@ def _extract_prompt_band(qualifiers: Mapping[str, Any] | None) -> tuple[bool, in
             if isinstance(raw, str) and raw.strip():
                 match = _BAND_CEILING_RE.search(raw)
                 if match:
-                    num = Decimal(match.group(1))
+                    num = Decimal(match.group(1).replace(",", ""))
                     suffix = (match.group(2) or "").lower()
                     mult = Decimal(1_000) if suffix == "k" else Decimal(1_000_000) if suffix == "m" else Decimal(1)
                     return True, int(num * mult)
@@ -368,6 +370,12 @@ def _check_provenance_and_freshness(
     if verified_day is None:
         return None, f"{cid}: {facet_id} ({rid}) lacks a valid verified_at ISO date"
     age_days = (decision_date - verified_day).days
+    if age_days < 0:
+        return (
+            None,
+            f"{cid}: {facet_id} verified_at {verified_day.isoformat()} is after "
+            f"decision_date {decision_date.isoformat()}",
+        )
     if age_days > max_price_age_days:
         return (
             None,
@@ -477,14 +485,37 @@ def compute_exact_costs(
     baseline_rates: Mapping[str, Decimal],
 ) -> tuple[str, str, str, str | None, dict[str, str]]:
     """Compute canonical 6-dp USD strings, 2-dp savings percent, and formula strings."""
-    n_in = Decimal(input_tokens)
-    n_out = Decimal(output_tokens)
-    n_cache = Decimal(cached_input_tokens)
+    with localcontext() as ctx:
+        ctx.prec = _RECEIPT_DECIMAL_PREC
+        ctx.rounding = ROUND_HALF_EVEN
 
-    def side_cost(rates: Mapping[str, Decimal]) -> tuple[Decimal, str]:
-        if billing_mode == "batch":
-            p_in = rates["offering.price.batch_input"]
-            p_out = rates["offering.price.batch_output"]
+        n_in = Decimal(input_tokens)
+        n_out = Decimal(output_tokens)
+        n_cache = Decimal(cached_input_tokens)
+
+        def side_cost(rates: Mapping[str, Decimal]) -> tuple[Decimal, str]:
+            if billing_mode == "batch":
+                p_in = rates["offering.price.batch_input"]
+                p_out = rates["offering.price.batch_output"]
+                exact = (p_in * n_in + p_out * n_out) / _ONE_MILLION
+                cost_str = format_usd_6dp(exact)
+                expr = (
+                    f"({format_rate_decimal(p_in)} * {input_tokens:,} + "
+                    f"{format_rate_decimal(p_out)} * {output_tokens:,}) / 1,000,000 = {cost_str} USD"
+                )
+                return exact, expr
+            p_in = rates["offering.price.input"]
+            p_out = rates["offering.price.output"]
+            if cached_input_tokens > 0:
+                p_cache = rates["offering.price.cached_input"]
+                exact = (p_in * n_in + p_out * n_out + p_cache * n_cache) / _ONE_MILLION
+                cost_str = format_usd_6dp(exact)
+                expr = (
+                    f"({format_rate_decimal(p_in)} * {input_tokens:,} + "
+                    f"{format_rate_decimal(p_out)} * {output_tokens:,} + "
+                    f"{format_rate_decimal(p_cache)} * {cached_input_tokens:,}) / 1,000,000 = {cost_str} USD"
+                )
+                return exact, expr
             exact = (p_in * n_in + p_out * n_out) / _ONE_MILLION
             cost_str = format_usd_6dp(exact)
             expr = (
@@ -492,47 +523,28 @@ def compute_exact_costs(
                 f"{format_rate_decimal(p_out)} * {output_tokens:,}) / 1,000,000 = {cost_str} USD"
             )
             return exact, expr
-        p_in = rates["offering.price.input"]
-        p_out = rates["offering.price.output"]
-        if cached_input_tokens > 0:
-            p_cache = rates["offering.price.cached_input"]
-            exact = (p_in * n_in + p_out * n_out + p_cache * n_cache) / _ONE_MILLION
-            cost_str = format_usd_6dp(exact)
-            expr = (
-                f"({format_rate_decimal(p_in)} * {input_tokens:,} + "
-                f"{format_rate_decimal(p_out)} * {output_tokens:,} + "
-                f"{format_rate_decimal(p_cache)} * {cached_input_tokens:,}) / 1,000,000 = {cost_str} USD"
-            )
-            return exact, expr
-        exact = (p_in * n_in + p_out * n_out) / _ONE_MILLION
-        cost_str = format_usd_6dp(exact)
-        expr = (
-            f"({format_rate_decimal(p_in)} * {input_tokens:,} + "
-            f"{format_rate_decimal(p_out)} * {output_tokens:,}) / 1,000,000 = {cost_str} USD"
-        )
-        return exact, expr
 
-    rec_exact, rec_formula = side_cost(recommended_rates)
-    base_exact, base_formula = side_cost(baseline_rates)
-    sav_exact = base_exact - rec_exact
+        rec_exact, rec_formula = side_cost(recommended_rates)
+        base_exact, base_formula = side_cost(baseline_rates)
+        sav_exact = base_exact - rec_exact
 
-    rec_str = format_usd_6dp(rec_exact)
-    base_str = format_usd_6dp(base_exact)
-    sav_str = format_usd_6dp(sav_exact)
+        rec_str = format_usd_6dp(rec_exact)
+        base_str = format_usd_6dp(base_exact)
+        sav_str = format_usd_6dp(sav_exact)
 
-    if base_exact > 0:
-        pct_exact = (sav_exact / base_exact) * Decimal(100)
-        pct_str: str | None = format_percent_2dp(pct_exact)
-        sav_formula = f"{base_str} - {rec_str} = {sav_str} USD ({pct_str}%)"
-    else:
-        pct_str = None
-        sav_formula = f"{base_str} - {rec_str} = {sav_str} USD"
+        if base_exact > 0:
+            pct_exact = (sav_exact / base_exact) * Decimal(100)
+            pct_str: str | None = format_percent_2dp(pct_exact)
+            sav_formula = f"{base_str} - {rec_str} = {sav_str} USD ({pct_str}%)"
+        else:
+            pct_str = None
+            sav_formula = f"{base_str} - {rec_str} = {sav_str} USD"
 
-    return rec_str, base_str, sav_str, pct_str, {
-        "recommended": rec_formula,
-        "baseline": base_formula,
-        "savings": sav_formula,
-    }
+        return rec_str, base_str, sav_str, pct_str, {
+            "recommended": rec_formula,
+            "baseline": base_formula,
+            "savings": sav_formula,
+        }
 
 
 def compute_savings_receipt(
@@ -675,41 +687,13 @@ def compute_savings_receipt(
 
     required = _required_facets(request.batch, request.volume.cached_input_tokens)
 
-    # Priority 6: missing_recommended_price
-    rec_values: dict[str, tuple[Decimal, Any]] = {}
-    for facet_id in required:
-        val, fv, err = _check_rate_value(snapshot, recommended_cid, facet_id)
-        if err is not None or val is None:
-            return fail("missing_recommended_price", err or f"{recommended_cid}: {facet_id} missing")
-        rec_values[facet_id] = (val, fv)
-
-    # Priority 7: missing_baseline_price (rate)
-    base_values: dict[str, tuple[Decimal, Any]] = {}
-    for facet_id in required:
-        val, fv, err = _check_rate_value(snapshot, baseline_id, facet_id)
-        if err is not None or val is None:
-            return fail("missing_baseline_price", err or f"{baseline_id}: {facet_id} missing")
-        base_values[facet_id] = (val, fv)
-
-    # Priority 8: unit_mismatch
-    for cid, values in ((recommended_cid, rec_values), (baseline_id, base_values)):
-        for facet_id, (_val, fv) in values.items():
-            rec = _load_record_optional(snapshot, getattr(fv, "record_id", None))
-            unit = _facet_unit(facet_id, rec)
-            if unit != PRICE_UNIT:
-                return fail(
-                    "unit_mismatch",
-                    f"{cid}: {facet_id} has unit {unit!r}, expected {PRICE_UNIT!r}",
-                )
-
-    # Prompt-length band ceiling check (Decision #6 option (a) -> Priority 5 non_comparable_billing_mode)
-    warnings: list[str] = []
-    if request.volume.cached_input_tokens > 0:
-        warnings.append(WARNING_CACHE_WRITE_FEES_EXCLUDED)
-
+    # Priority 5 (continued): Prompt-length band ceiling check (Decision #6 option (a))
+    # Runs BEFORE priorities 6-8 so band-ceiling overflow maps to non_comparable_billing_mode
+    # per §3's precedence table even if another facet is missing or has a unit mismatch.
     band_warning_needed = False
-    for cid, values in ((recommended_cid, rec_values), (baseline_id, base_values)):
-        for facet_id, (_val, fv) in values.items():
+    for cid in (recommended_cid, baseline_id):
+        for facet_id in required:
+            fv = snapshot.fact(cid, facet_id)
             rec = _load_record_optional(snapshot, getattr(fv, "record_id", None))
             qualifiers = rec.get("qualifiers") if isinstance(rec, Mapping) else None
             has_band, ceiling = _extract_prompt_band(qualifiers)
@@ -737,10 +721,68 @@ def compute_savings_receipt(
             else:
                 band_warning_needed = True
 
+    def _held_back_detail(cid: str, facet_id: str, fv: Any) -> str | None:
+        if has_value(fv.state):
+            return None
+        held_fn = getattr(snapshot, "held_back", None)
+        if not callable(held_fn):
+            return None
+        counts = held_fn(cid)
+        if isinstance(counts, Mapping):
+            active = {k: v for k, v in counts.items() if isinstance(v, int) and v > 0}
+            if active:
+                summary = ", ".join(f"{k}={v}" for k, v in sorted(active.items()))
+                return f"{cid}: {facet_id} is held back in snapshot ({summary})"
+        return None
+
+    deferred_disputed: str | None = None
+
+    # Priority 6: missing_recommended_price
+    rec_values: dict[str, tuple[Decimal, Any]] = {}
+    for facet_id in required:
+        val, fv, err = _check_rate_value(snapshot, recommended_cid, facet_id)
+        if err is not None or val is None:
+            held_msg = _held_back_detail(recommended_cid, facet_id, fv)
+            if held_msg is not None:
+                if deferred_disputed is None:
+                    deferred_disputed = held_msg
+                continue
+            return fail("missing_recommended_price", err or f"{recommended_cid}: {facet_id} missing")
+        rec_values[facet_id] = (val, fv)
+
+    # Priority 7: missing_baseline_price (rate)
+    base_values: dict[str, tuple[Decimal, Any]] = {}
+    for facet_id in required:
+        val, fv, err = _check_rate_value(snapshot, baseline_id, facet_id)
+        if err is not None or val is None:
+            held_msg = _held_back_detail(baseline_id, facet_id, fv)
+            if held_msg is not None:
+                if deferred_disputed is None:
+                    deferred_disputed = held_msg
+                continue
+            return fail("missing_baseline_price", err or f"{baseline_id}: {facet_id} missing")
+        base_values[facet_id] = (val, fv)
+
+    # Priority 8: unit_mismatch
+    for cid, values in ((recommended_cid, rec_values), (baseline_id, base_values)):
+        for facet_id, (_val, fv) in values.items():
+            rec = _load_record_optional(snapshot, getattr(fv, "record_id", None))
+            unit = _facet_unit(facet_id, rec)
+            if unit != PRICE_UNIT:
+                return fail(
+                    "unit_mismatch",
+                    f"{cid}: {facet_id} has unit {unit!r}, expected {PRICE_UNIT!r}",
+                )
+
+    warnings: list[str] = []
+    if request.volume.cached_input_tokens > 0:
+        warnings.append(WARNING_CACHE_WRITE_FEES_EXCLUDED)
     if band_warning_needed:
         warnings.append(WARNING_LOWEST_PROMPT_BAND_RATE)
 
-    # Priority 9: stale_or_disputed_price
+    # Priority 9: stale_or_disputed_price (including snapshot held_back prices)
+    if deferred_disputed is not None:
+        return fail("stale_or_disputed_price", deferred_disputed)
     rec_rate_entries: list[dict[str, Any]] = []
     base_rate_entries: list[dict[str, Any]] = []
     verified_dates: list[date] = []

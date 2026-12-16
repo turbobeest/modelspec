@@ -165,6 +165,15 @@ def test_rfc8032_vector_1_and_cryptography_interoperability() -> None:
     assert ed25519_verify(pub, b"", malleable_sig) is False
     assert cli_verify.ed25519_verify(pub, b"", malleable_sig) is False
 
+    # Reject small-order Ed25519 public keys (identity, order-2, order-4) even with forged R=O, S=0
+    identity_pt = b"\x01" + b"\x00" * 31
+    order2_pt = ((1 << 255) - 20).to_bytes(32, "little")
+    all_zero_pt = b"\x00" * 32
+    forged_sig = identity_pt + b"\x00" * 32
+    for bad_pub in (identity_pt, order2_pt, all_zero_pt):
+        assert ed25519_verify(bad_pub, b"anything", forged_sig) is False
+        assert cli_verify.ed25519_verify(bad_pub, b"anything", forged_sig) is False
+
 
 def test_domain_separation_and_decision_digest_exclusion() -> None:
     response, _ = _make_signed_response()
@@ -214,6 +223,27 @@ def test_worker_attestation_signer_webcrypto_hook_and_sandbox_guard() -> None:
     out_sandbox = asyncio.run(signer_mod.sign_envelope(sandbox_unsigned, env, sign=fake_webcrypto))
     assert "signature" not in out_sandbox
     assert len(called) == 1
+
+    # Fail-closed live signing guard (§7.1(a)): missing key, malformed key, or WebCrypto error raises AttestationError
+    with pytest.raises(AttestationError):
+        asyncio.run(signer_mod.sign_envelope(unsigned, SimpleNamespace()))
+    with pytest.raises(AttestationError):
+        asyncio.run(
+            signer_mod.sign_envelope(
+                unsigned, SimpleNamespace(MODELSPEC_ATTESTATION_ED25519_KEY="bad-key!!!")
+            )
+        )
+
+    async def failing_webcrypto(_pkcs8: bytes, _msg: bytes) -> bytes:
+        raise RuntimeError("SubtleCrypto failure")
+
+    with pytest.raises(AttestationError):
+        asyncio.run(signer_mod.sign_envelope(unsigned, env, sign=failing_webcrypto))
+
+    # Per-isolate key cache avoids recomputing Ed25519 public key on repeat calls
+    m1 = signer_mod._cached_key_material(TEST_SEED_B64)
+    m2 = signer_mod._cached_key_material(TEST_SEED_B64)
+    assert m1 is m2
 
     with pytest.raises(AttestationError):
         sign_attestation_payload(sandbox_unsigned, seed=TEST_SEED, key_id="worker-key-1")
@@ -292,6 +322,17 @@ def test_offline_verify_passes_and_rejects_every_tamper_class() -> None:
     assert not r_stale.ok
     assert _check_map(r_stale)["provenance_freshness"] is False
 
+    # Tamper 7: future verified_at (negative age) inside a re-signed receipt is rejected
+    future_env = copy.deepcopy(response["attestation"])
+    future_env["savings_receipt"]["rates"]["recommended"][0]["verified_at"] = "2026-10-20"
+    future_env = sign_attestation_payload(future_env, seed=TEST_SEED, key_id="att-test-1")
+    r_future = verify_attestation(future_env, public_keys=keys)
+    assert not r_future.ok
+    assert _check_map(r_future)["provenance_freshness"] is False
+    r_cli_future = cli_verify.verify_document(future_env, public_keys=keys)
+    assert r_cli_future["ok"] is False
+    assert _check_map(r_cli_future)["provenance_freshness"] is False
+
 
 # ── CLI `modelspec verify` & `modelspec decide --savings-*` ─────────────────
 
@@ -321,7 +362,7 @@ def test_cli_modelspec_verify_offline_zero_key_and_json_output(tmp_path: Path) -
     runner = CliRunner()
     clean_env = {"MODELSPEC_API_KEY": ""}
 
-    # 1. Combined response file with --public-key
+    # 1. Combined response file with --public-key -> reports key_source="supplied"
     r1 = runner.invoke(
         modelspec_cli.app,
         ["verify", str(bundle_path), "--public-key", f"att-cli-1={TEST_PUB_B64}", "--json"],
@@ -330,6 +371,7 @@ def test_cli_modelspec_verify_offline_zero_key_and_json_output(tmp_path: Path) -
     assert r1.exit_code == 0, r1.output
     data1 = json.loads(r1.stdout)
     assert data1["ok"] is True
+    assert data1["key_source"] == "supplied"
     assert _check_map(data1) == {
         "signature": True,
         "decision_binding": True,
@@ -337,7 +379,7 @@ def test_cli_modelspec_verify_offline_zero_key_and_json_output(tmp_path: Path) -
         "provenance_freshness": True,
     }
 
-    # 2. Separate attestation + --decision + --keys-file (human text output)
+    # 2. Separate attestation + --decision + --keys-file (human text output names supplied key source)
     r2 = runner.invoke(
         modelspec_cli.app,
         ["verify", str(att_path), "--decision", str(bundle_path), "--keys-file", str(keys_path)],
@@ -345,6 +387,38 @@ def test_cli_modelspec_verify_offline_zero_key_and_json_output(tmp_path: Path) -
     )
     assert r2.exit_code == 0, r2.output
     assert "VERIFIED" in r2.output
+    assert "Key source: supplied" in r2.output
+
+    # 2b. --public-key refuses to override an already-pinned key_id
+    other_pub_b64 = cli_verify.base64.b64encode(
+        ed25519_public_key_from_seed(bytes(range(33, 65)))
+    ).decode("ascii")
+    orig_loader = modelspec_cli.verify_mod.load_pinned_keys
+
+    def _pinned_with_att(path=None):
+        if path is None:
+            return {"att-cli-1": TEST_PUB_BYTES}
+        return orig_loader(path)
+
+    modelspec_cli.verify_mod.load_pinned_keys = _pinned_with_att
+    try:
+        r_override = runner.invoke(
+            modelspec_cli.app,
+            ["verify", str(bundle_path), "--public-key", f"att-cli-1={other_pub_b64}", "--json"],
+            env=clean_env,
+        )
+        assert r_override.exit_code != 0
+        assert "pinned_key_override_refused" in r_override.output
+
+        r_pinned = runner.invoke(
+            modelspec_cli.app,
+            ["verify", str(bundle_path), "--json"],
+            env=clean_env,
+        )
+        assert r_pinned.exit_code == 0, r_pinned.output
+        assert json.loads(r_pinned.stdout)["key_source"] == "pinned"
+    finally:
+        modelspec_cli.verify_mod.load_pinned_keys = orig_loader
 
     # 3. Tampered file exits non-zero
     tampered = copy.deepcopy(response)

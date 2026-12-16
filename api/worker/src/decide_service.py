@@ -506,17 +506,35 @@ def decide(payload: Any, snapshot, *,
     facets = _facets(snapshot)
     raw_spec = payload
     try:
+        receipt_request: contract.SavingsReceiptRequest | None = None
         if isinstance(payload, dict):
             controls = {
                 key: payload[key]
-                for key in ("fields", "evidence_for", "router_config", "savings_receipt")
+                for key in ("fields", "evidence_for", "router_config")
                 if key in payload
             }
+            raw_receipt = payload.get("savings_receipt")
+            if raw_receipt is not None:
+                if not savings_receipt_enabled:
+                    raise contract.SpecError([contract.Issue(
+                        None,
+                        "savings_receipt",
+                        "savings_receipt is not enabled on this endpoint",
+                        "extra_forbidden",
+                    )])
+                try:
+                    receipt_request = contract.SavingsReceiptRequest.model_validate(raw_receipt)
+                except ValidationError as exc:
+                    raise contract.SpecError(contract._issues(exc)) from None
             try:
                 options = contract.ResponseOptions.model_validate(controls)
             except ValidationError as exc:
                 raise contract.SpecError(contract._issues(exc)) from None
-            raw_spec = {key: value for key, value in payload.items() if key not in controls}
+            raw_spec = {
+                key: value
+                for key, value in payload.items()
+                if key not in controls and key != "savings_receipt"
+            }
         else:
             options = contract.ResponseOptions()
             raw_spec = payload
@@ -606,7 +624,7 @@ def decide(payload: Any, snapshot, *,
             )
         else:
             body = decision.model_dump(mode="json")
-        if savings_receipt_enabled and options.savings_receipt is not None:
+        if savings_receipt_enabled and receipt_request is not None:
             now_utc = (
                 issued_at.astimezone(UTC)
                 if issued_at is not None and issued_at.tzinfo is not None
@@ -618,7 +636,7 @@ def decide(payload: Any, snapshot, *,
             receipt = compute_savings_receipt(
                 decision,
                 snapshot,
-                options.savings_receipt,
+                receipt_request,
                 decision_date=today_utc,
             )
             envelope = build_attestation_payload(

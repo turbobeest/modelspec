@@ -19,7 +19,7 @@ SECRET = "DECISION_LINK_HMAC_KEY"
 LIFETIME_SECONDS = 30 * 24 * 60 * 60
 MAX_CAPSULE_BYTES = 4096
 MAX_TOKEN_CHARS = 5600
-PRIVATE_INPUTS = ("estate", "profile", "save_as")
+PRIVATE_INPUTS = ("estate", "profile", "save_as", "savings_receipt")
 
 
 class LinkRefusal(ValueError):

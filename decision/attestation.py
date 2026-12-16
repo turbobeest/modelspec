@@ -178,8 +178,16 @@ def ed25519_sign(seed: bytes, message: bytes) -> bytes:
     return r_bytes + s.to_bytes(32, "little")
 
 
+def _is_small_order(pt: tuple[int, int, int, int]) -> bool:
+    """Return True iff ``pt`` is one of the 8 Ed25519 torsion points (``8 * pt == O``)."""
+    p2 = _point_add(pt, pt)
+    p4 = _point_add(p2, p2)
+    p8 = _point_add(p4, p4)
+    return _point_equal(p8, _IDENTITY)
+
+
 def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
-    """Verify an RFC 8032 Ed25519 signature strictly (rejecting malleable S >= L)."""
+    """Verify an RFC 8032 Ed25519 signature strictly (rejecting malleable S >= L and small-order keys)."""
     if len(public_key) != 32 or len(signature) != 64:
         return False
     r_bytes = signature[:32]
@@ -188,7 +196,7 @@ def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
         return False
     a_pt = _decode_point(public_key)
     r_pt = _decode_point(r_bytes)
-    if a_pt is None or r_pt is None:
+    if a_pt is None or r_pt is None or _is_small_order(a_pt):
         return False
     k = int.from_bytes(hashlib.sha512(r_bytes + public_key + message).digest(), "little") % _L
     lhs = _point_mul(_B, s)
@@ -345,20 +353,8 @@ def _evidence_basis(decision: Decision, snapshot: Any) -> dict[str, Any]:
                 verified_benches.add(bench_id)
                 if direct_fn is not None and direct_fn(bench_id):
                     direct_benches.add(bench_id)
-    if entry.estimates:
-        direct_count = max(
-            len(direct_benches),
-            sum(int(est.direct_benchmarks) for est in entry.estimates),
-        )
-        verified_count = max(
-            len(verified_benches),
-            sum(int(est.benchmarks) for est in entry.estimates)
-            if CITE_ONLY_WARNING not in entry.warnings
-            else len(verified_benches),
-        )
-    else:
-        verified_count = len(verified_benches)
-        direct_count = len(direct_benches)
+    verified_count = len(verified_benches)
+    direct_count = len(direct_benches)
     cite_only = (
         CITE_ONLY_WARNING in decision.warnings or CITE_ONLY_WARNING in entry.warnings
     )
@@ -842,7 +838,15 @@ def _check_provenance_and_freshness(
                     False,
                     f"rate {entry.get('facet')} lacks valid verified_at date",
                 )
-            if (decision_day - v_day).days > max_age:
+            age_days = (decision_day - v_day).days
+            if age_days < 0:
+                return CheckResult(
+                    "provenance_freshness",
+                    False,
+                    f"rate {entry.get('facet')} verified_at {v_day.isoformat()} is after "
+                    f"decision_date {decision_day.isoformat()}",
+                )
+            if age_days > max_age:
                 return CheckResult(
                     "provenance_freshness",
                     False,

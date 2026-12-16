@@ -598,6 +598,7 @@ _ENTRY_ONLY = {
     "snapshot_refused", "snapshot_unavailable",
 }
 _DECIDE_ONLY = {
+    "attestation_unavailable",
     "comparison_snapshot_changed", "comparison_snapshot_unavailable", "explanation_unavailable",
     "invalid_spec", "no_snapshot", "snapshot_changed", "snapshot_not_loaded",
 }
@@ -2339,7 +2340,8 @@ def _decision_schemas() -> dict[str, Any]:
     schemas["DecisionRequestRefused"] = refused(
         "decide",
         shared_refusals | {
-            "invalid_request", "invalid_spec", "snapshot_changed", "snapshot_not_loaded",
+            "attestation_unavailable", "invalid_request", "invalid_spec",
+            "snapshot_changed", "snapshot_not_loaded",
         },
     )
     schemas["DecisionRequestRefused"]["properties"]["error"]["properties"].update({
@@ -3834,6 +3836,36 @@ def compact_schemas(spec: dict[str, Any]) -> dict[str, Any]:
     # deserialize the fingerprint to retain the exact original definition.
     for key, name in names.items():
         spec["components"]["schemas"][name] = replace(json.loads(key), root=True)
+    # Share identical path response, headers, and content objects via YAML aliases
+    # (same parsed OpenAPI document, compact wire representation).
+    shared_responses: dict[str, dict[str, Any]] = {}
+    shared_headers: dict[str, dict[str, Any]] = {}
+    shared_content: dict[str, dict[str, Any]] = {}
+    for operations in spec["paths"].values():
+        for operation in operations.values():
+            responses = operation.get("responses")
+            if not isinstance(responses, dict):
+                continue
+            for code, response in list(responses.items()):
+                if not isinstance(response, dict):
+                    continue
+                if isinstance(response.get("headers"), dict):
+                    hkey = fingerprint(response["headers"])
+                    if hkey in shared_headers:
+                        response["headers"] = shared_headers[hkey]
+                    else:
+                        shared_headers[hkey] = response["headers"]
+                if isinstance(response.get("content"), dict):
+                    ckey = fingerprint(response["content"])
+                    if ckey in shared_content:
+                        response["content"] = shared_content[ckey]
+                    else:
+                        shared_content[ckey] = response["content"]
+                rkey = fingerprint(response)
+                if rkey in shared_responses:
+                    responses[code] = shared_responses[rkey]
+                else:
+                    shared_responses[rkey] = response
     return spec
 
 

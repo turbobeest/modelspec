@@ -13,7 +13,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
-from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -128,7 +128,16 @@ def _point_equal(p1: tuple[int, int, int, int], p2: tuple[int, int, int, int]) -
     return (x1 * z2 - x2 * z1) % _P == 0 and (y1 * z2 - y2 * z1) % _P == 0
 
 
+def _is_small_order(pt: tuple[int, int, int, int]) -> bool:
+    """Return True iff ``pt`` is one of the 8 Ed25519 torsion points (``8 * pt == O``)."""
+    p2 = _point_add(pt, pt)
+    p4 = _point_add(p2, p2)
+    p8 = _point_add(p4, p4)
+    return _point_equal(p8, _IDENTITY)
+
+
 def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
+    """Verify an RFC 8032 Ed25519 signature strictly (rejecting malleable S >= L and small-order keys)."""
     if len(public_key) != 32 or len(signature) != 64:
         return False
     r_bytes = signature[:32]
@@ -137,10 +146,12 @@ def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
         return False
     a_pt = _decode_point(public_key)
     r_pt = _decode_point(r_bytes)
-    if a_pt is None or r_pt is None:
+    if a_pt is None or r_pt is None or _is_small_order(a_pt):
         return False
     k = int.from_bytes(hashlib.sha512(r_bytes + public_key + message).digest(), "little") % _L
-    return _point_equal(_point_mul(_B, s), _point_add(r_pt, _point_mul(a_pt, k)))
+    lhs = _point_mul(_B, s)
+    rhs = _point_add(r_pt, _point_mul(a_pt, k))
+    return _point_equal(lhs, rhs)
 
 
 # ── Formatting & canonical serialization ────────────────────────────────────
@@ -313,51 +324,55 @@ def _recompute_costs(
     rec_rates: Mapping[str, Decimal],
     base_rates: Mapping[str, Decimal],
 ) -> tuple[str, str, str, str | None, dict[str, str]]:
-    def side(rates: Mapping[str, Decimal]) -> tuple[Decimal, str]:
-        if billing_mode == "batch":
-            p_in, p_out = rates["offering.price.batch_input"], rates["offering.price.batch_output"]
+    with localcontext() as ctx:
+        ctx.prec = 50
+        ctx.rounding = ROUND_HALF_EVEN
+
+        def side(rates: Mapping[str, Decimal]) -> tuple[Decimal, str]:
+            if billing_mode == "batch":
+                p_in, p_out = rates["offering.price.batch_input"], rates["offering.price.batch_output"]
+                exact = (p_in * Decimal(n_in) + p_out * Decimal(n_out)) / _ONE_MILLION
+                cost_str = format_usd_6dp(exact)
+                return exact, (
+                    f"({format_rate_decimal(p_in)} * {n_in:,} + "
+                    f"{format_rate_decimal(p_out)} * {n_out:,}) / 1,000,000 = {cost_str} USD"
+                )
+            p_in, p_out = rates["offering.price.input"], rates["offering.price.output"]
+            if n_cache > 0:
+                p_cache = rates["offering.price.cached_input"]
+                exact = (
+                    p_in * Decimal(n_in) + p_out * Decimal(n_out) + p_cache * Decimal(n_cache)
+                ) / _ONE_MILLION
+                cost_str = format_usd_6dp(exact)
+                return exact, (
+                    f"({format_rate_decimal(p_in)} * {n_in:,} + "
+                    f"{format_rate_decimal(p_out)} * {n_out:,} + "
+                    f"{format_rate_decimal(p_cache)} * {n_cache:,}) / 1,000,000 = {cost_str} USD"
+                )
             exact = (p_in * Decimal(n_in) + p_out * Decimal(n_out)) / _ONE_MILLION
             cost_str = format_usd_6dp(exact)
             return exact, (
                 f"({format_rate_decimal(p_in)} * {n_in:,} + "
                 f"{format_rate_decimal(p_out)} * {n_out:,}) / 1,000,000 = {cost_str} USD"
             )
-        p_in, p_out = rates["offering.price.input"], rates["offering.price.output"]
-        if n_cache > 0:
-            p_cache = rates["offering.price.cached_input"]
-            exact = (
-                p_in * Decimal(n_in) + p_out * Decimal(n_out) + p_cache * Decimal(n_cache)
-            ) / _ONE_MILLION
-            cost_str = format_usd_6dp(exact)
-            return exact, (
-                f"({format_rate_decimal(p_in)} * {n_in:,} + "
-                f"{format_rate_decimal(p_out)} * {n_out:,} + "
-                f"{format_rate_decimal(p_cache)} * {n_cache:,}) / 1,000,000 = {cost_str} USD"
-            )
-        exact = (p_in * Decimal(n_in) + p_out * Decimal(n_out)) / _ONE_MILLION
-        cost_str = format_usd_6dp(exact)
-        return exact, (
-            f"({format_rate_decimal(p_in)} * {n_in:,} + "
-            f"{format_rate_decimal(p_out)} * {n_out:,}) / 1,000,000 = {cost_str} USD"
-        )
 
-    rec_exact, rec_expr = side(rec_rates)
-    base_exact, base_expr = side(base_rates)
-    sav_exact = base_exact - rec_exact
-    rec_str = format_usd_6dp(rec_exact)
-    base_str = format_usd_6dp(base_exact)
-    sav_str = format_usd_6dp(sav_exact)
-    if base_exact > 0:
-        pct_str: str | None = format_percent_2dp((sav_exact / base_exact) * Decimal(100))
-        sav_expr = f"{base_str} - {rec_str} = {sav_str} USD ({pct_str}%)"
-    else:
-        pct_str = None
-        sav_expr = f"{base_str} - {rec_str} = {sav_str} USD"
-    return rec_str, base_str, sav_str, pct_str, {
-        "recommended": rec_expr,
-        "baseline": base_expr,
-        "savings": sav_expr,
-    }
+        rec_exact, rec_expr = side(rec_rates)
+        base_exact, base_expr = side(base_rates)
+        sav_exact = base_exact - rec_exact
+        rec_str = format_usd_6dp(rec_exact)
+        base_str = format_usd_6dp(base_exact)
+        sav_str = format_usd_6dp(sav_exact)
+        if base_exact > 0:
+            pct_str: str | None = format_percent_2dp((sav_exact / base_exact) * Decimal(100))
+            sav_expr = f"{base_str} - {rec_str} = {sav_str} USD ({pct_str}%)"
+        else:
+            pct_str = None
+            sav_expr = f"{base_str} - {rec_str} = {sav_str} USD"
+        return rec_str, base_str, sav_str, pct_str, {
+            "recommended": rec_expr,
+            "baseline": base_expr,
+            "savings": sav_expr,
+        }
 
 
 def verify_document(
@@ -365,6 +380,7 @@ def verify_document(
     *,
     public_keys: Mapping[str, bytes],
     decision: Any = None,
+    key_sources: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run all 4 offline verification checks and return a structured result dict."""
     if not isinstance(document, Mapping):
@@ -372,6 +388,7 @@ def verify_document(
         return {
             "ok": False,
             "key_id": None,
+            "key_source": None,
             "decision_id": None,
             "receipt_status": None,
             "checks": [{"name": "signature", "passed": False, "detail": err}],
@@ -636,7 +653,11 @@ def verify_document(
                             if v_day is None:
                                 prov_err = f"rate {entry.get('facet')} lacks valid verified_at date"
                                 break
-                            if (decision_day - v_day).days > max_age:
+                            age_days = (decision_day - v_day).days
+                            if age_days < 0:
+                                prov_err = f"rate {entry.get('facet')} verified_at {v_day.isoformat()} is after decision_date {decision_day.isoformat()}"
+                                break
+                            if age_days > max_age:
                                 prov_err = f"rate {entry.get('facet')} verified_at {v_day.isoformat()} exceeds max_price_age_days ({max_age})"
                                 break
                             eff_from = entry.get("effective_from")
@@ -663,9 +684,16 @@ def verify_document(
     })
 
     errors = [c["detail"] for c in checks if not c["passed"]]
+    resolved_key_source: str | None = None
+    if key_id is not None and key_id in public_keys:
+        if key_sources is not None:
+            resolved_key_source = key_sources.get(key_id, "supplied")
+        else:
+            resolved_key_source = "supplied"
     return {
         "ok": not errors,
         "key_id": key_id,
+        "key_source": resolved_key_source,
         "decision_id": attestation.get("decision_id") if isinstance(attestation.get("decision_id"), str) else None,
         "receipt_status": receipt.get("status") if isinstance(receipt, Mapping) and isinstance(receipt.get("status"), str) else None,
         "checks": checks,

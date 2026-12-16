@@ -378,28 +378,43 @@ async def handle_decide(worker, entry_mod, payload, origin: str, expected: str |
             status, body = decider.decide(payload, snapshot, expected_snapshot=expected)
     if status == decider.HTTP_OK and not compare_models:
         if isinstance(body, dict) and "attestation" in body:
-            body["attestation"] = await attestation_signer.sign_envelope(
-                body["attestation"], worker.env
-            )
-            if body.get("representation") == "bounded":
-                from decision import bounded as _bounded
-                from decision import contract as _contract
+            try:
+                body["attestation"] = await attestation_signer.sign_envelope(
+                    body["attestation"], worker.env
+                )
+            except attestation_signer.AttestationError as exc:
+                telemetry.log_error(
+                    event="attestation_unavailable",
+                    where="routes_decision.handle_decide",
+                    exc=exc,
+                    error_code="attestation_unavailable",
+                )
+                status, body = decider.error_response(
+                    "attestation_unavailable",
+                    "decision attestation signing is unavailable; retry without savings_receipt or later",
+                    status=decider.HTTP_SERVICE_UNAVAILABLE,
+                    snapshot_id=snapshot.snapshot_id,
+                )
+            else:
+                if body.get("representation") == "bounded":
+                    from decision import bounded as _bounded
+                    from decision import contract as _contract
 
-                try:
-                    _bounded.check_savings_receipt_budget(
-                        body,
-                        evidence_for=bool(
-                            isinstance(payload, dict) and payload.get("evidence_for") is not None
-                        ),
-                    )
-                except _contract.SpecError as exc:
-                    status, body = decider.error_response(
-                        "invalid_spec",
-                        "the request body is not a valid decision spec",
-                        status=decider.HTTP_BAD_REQUEST,
-                        snapshot_id=snapshot.snapshot_id,
-                        issues=decider._issues(exc),
-                    )
+                    try:
+                        _bounded.check_savings_receipt_budget(
+                            body,
+                            evidence_for=bool(
+                                isinstance(payload, dict) and payload.get("evidence_for") is not None
+                            ),
+                        )
+                    except _contract.SpecError as exc:
+                        status, body = decider.error_response(
+                            "invalid_spec",
+                            "the request body is not a valid decision spec",
+                            status=decider.HTTP_BAD_REQUEST,
+                            snapshot_id=snapshot.snapshot_id,
+                            issues=decider._issues(exc),
+                        )
         else:
             decision_link.attach(body, payload, snapshot, worker.env)
     if status == decider.HTTP_OK and transport is not None:

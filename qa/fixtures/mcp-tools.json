@@ -1,11 +1,11 @@
 {
   "source_hashes": {
     "api/worker/openapi.yaml":
-      "426e6b1fee145e5297cbfa2bc2d26d02e5030f1fee2f7c174daeb72a04350c7c",
+      "cd8107daa19b30a20b0069e37ef2e4cf1946f2a81472c2dccbbfa35e601be61a",
     "docs/agents.md":
       "c04761518dd8779d4d59a164e7cee4ca14af302b13f658c517fc9e63b7e2f486",
     "docs/decision-contract.schema.json":
-      "9daa155cdae75db4d78776ed5d5bd0fad29132802a83298608d316f7752b3124",
+      "17502f950e08b429a505f3d45490990afcefc78d372605090a6c5e00ebc71ac1",
     "mcp/src/agent-copy.json":
       "6dc17a9f3bc28cf784215994ad5cffd1c064ede8dcec7502f12405071e38cd0e",
     "mcp/src/server.ts":
@@ -516,16 +516,6 @@
                   {
                     "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
                     "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "savings_receipt": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/SavingsReceiptRequest"
                   },
                   {
                     "type": "null"
@@ -1153,74 +1143,6 @@
             "required": [
               "input",
               "output"
-            ],
-            "type": "object"
-          },
-          "SavingsReceiptRequest": {
-            "additionalProperties": false,
-            "properties": {
-              "baseline_offering_id": {
-                "maxLength": 256,
-                "minLength": 1,
-                "type": "string"
-              },
-              "batch": {
-                "default": false,
-                "type": "boolean"
-              },
-              "volume": {
-                "$ref": "#/$defs/SavingsReceiptVolume"
-              }
-            },
-            "required": [
-              "baseline_offering_id",
-              "volume"
-            ],
-            "type": "object"
-          },
-          "SavingsReceiptVolume": {
-            "additionalProperties": false,
-            "properties": {
-              "cached_input_tokens": {
-                "default": 0,
-                "maximum": 1000000000000000,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "input_tokens": {
-                "maximum": 1000000000000000,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "max_call_input_tokens": {
-                "anyOf": [
-                  {
-                    "maximum": 1000000000000000,
-                    "minimum": 0,
-                    "type": "integer"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "output_tokens": {
-                "maximum": 1000000000000000,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "period": {
-                "enum": [
-                  "per_call",
-                  "monthly"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "period",
-              "input_tokens",
-              "output_tokens"
             ],
             "type": "object"
           },
