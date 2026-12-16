@@ -688,6 +688,10 @@ facets:
     label: Tool calling
     subject: model
     value_type: {kind: boolean}
+    # Version 2 (MODEL-646, 2026-12-19): opens the yes_no@1 proof epoch (template @2, convention R2).
+    definition_version: 2
+    epoch_versions:
+    - {version: 2, since: 2026-12-19}
     definition: >-
       True when the lab documents that the model emits structured function or
       tool calls against caller-supplied tool definitions through at least one
@@ -707,6 +711,10 @@ facets:
     label: Structured output
     subject: model
     value_type: {kind: boolean}
+    # Version 2 (MODEL-646, 2026-12-19): opens the yes_no@1 proof epoch (template @2, convention R2).
+    definition_version: 2
+    epoch_versions:
+    - {version: 2, since: 2026-12-19}
     definition: >-
       True when the lab documents constrained output that conforms to a
       caller-supplied JSON schema. A prompt-only "JSON mode" without a schema
@@ -726,6 +734,10 @@ facets:
     label: Effort controls
     subject: model
     value_type: {kind: boolean}
+    # Version 2 (MODEL-646, 2026-12-19): opens the yes_no@1 proof epoch (template @2, conventions R2, R3).
+    definition_version: 2
+    epoch_versions:
+    - {version: 2, since: 2026-12-19}
     definition: >-
       True when the lab documents a request parameter that changes how much
       reasoning the model does (a reasoning effort level or thinking budget).
@@ -745,6 +757,10 @@ facets:
     label: Batch interface
     subject: model
     value_type: {kind: boolean}
+    # Version 2 (MODEL-646, 2026-12-19): opens the yes_no@1 proof epoch (template @2, convention R2).
+    definition_version: 2
+    epoch_versions:
+    - {version: 2, since: 2026-12-19}
     definition: >-
       True when the lab's first-party API offers an asynchronous batch interface
       for this model. Batch pricing is `offering.price.batch_*`.
@@ -760,6 +776,10 @@ facets:
     label: Streaming
     subject: model
     value_type: {kind: boolean}
+    # Version 2 (MODEL-646, 2026-12-19): opens the yes_no@1 proof epoch (template @2, convention R2).
+    definition_version: 2
+    epoch_versions:
+    - {version: 2, since: 2026-12-19}
     definition: >-
       True when the lab's first-party API can return the response incrementally
       as it is generated.
