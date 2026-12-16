@@ -40,6 +40,9 @@ NEEDS_BYTES = 600
 # Approved by Jamie 2026-10-10. A wording change is a one-line edit.
 ASK_USER = "Next step: which one of these requirements can change? ModelSpec will decide again with the rest kept as you set them."
 ASK_USER_MULTIPLE = "Next step: which of these requirements can change? No single change admits a model, so more than one has to give."
+# Approved by Jamie 2026-12-16 (MODEL-652).
+ASK_USER_OBJECTIVE = "Next step: rank by a fact that applies to these models."
+CHANGE_OBJECTIVE = "Change the objective to a fact that applies to these models."
 DROP_MANY = "Drop {condition}: {n} models qualify."
 DROP_ONE = "Drop {condition}: 1 model qualifies."
 CHANGE = "Change {condition}."
@@ -93,12 +96,23 @@ class NextMoveInput:
     feasible_models: tuple[str, ...] = ()
     objective_dimensions: tuple[str, ...] = ()
     cost_only: bool = False
+    objective_not_applicable: bool = False
 
 
 def build_next_move(inp: NextMoveInput) -> dict | None:
     """Select the first applicable move. Candidate order conveys no quality order."""
     if inp.status == "answered" and inp.answer_kind == "separated":
         return None
+
+    if inp.status == "no_feasible" and inp.objective_not_applicable:
+        return {
+            "kind": "ask_user",
+            "say": ASK_USER_OBJECTIVE,
+            "options": [CHANGE_OBJECTIVE],
+            "steps": [],
+            "candidates": [],
+            "candidates_total": 0,
+        }
 
     if inp.status == "no_feasible" and inp.relax_single is not None:
         options = [
@@ -270,9 +284,10 @@ def _input_from_fields(
     relax: Iterable[str] = (),
 ) -> NextMoveInput:
     relax = tuple(relax)
+    objective_not_applicable = NO_APPLICABLE_OBJECTIVE in relax
     # An objective that applies to none of the models leaves no condition whose change
-    # admits a row it can rank, so there is no condition to ask about.
-    if NO_APPLICABLE_OBJECTIVE in relax:
+    # admits a row it can rank, so advise changing the objective instead of asking about gates.
+    if objective_not_applicable:
         relax_single = None
     conditions = tuple(conditions) if conditions is not None else applied_conditions(spec, profiles)
     gates = tuple(render_condition(condition) for condition in conditions if condition.soft is None)
@@ -311,11 +326,12 @@ def _input_from_fields(
         feasible_models=tuple(sorted(set(feasible_models))),
         # An objective that applies to none of the models lacks no value: name none as missing.
         # One fact of it that applies to none of them is left out of relax's entry, and here.
-        objective_dimensions=() if spec is None or NO_APPLICABLE_OBJECTIVE in relax
+        objective_dimensions=() if spec is None or objective_not_applicable
         else _unknown_dimension_names(gap_facts(relax, objective_names(spec)), spec),
         cost_only=objective_is_cost_only(spec) if spec is not None else bool(
             reading and "Do not claim a quality rank from this objective." in reading.do_not_claim
         ),
+        objective_not_applicable=objective_not_applicable,
     )
 
 

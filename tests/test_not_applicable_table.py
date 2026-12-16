@@ -217,16 +217,110 @@ OUTPUT = {"max": "model.max_output_tokens"}
 ])
 def test_the_reach_path_names_the_condition_when_dropping_another_admits_a_rankable_row(
         image, cap, optimize):
-    # Dropping the floor admits only embedding models and rerankers; dropping the cap
-    # admits text generators.
+    # MODEL-652 item 3: dropping the floor admits only embedding models and rerankers;
+    # dropping the cap admits rankable text generators, so relax names the cap.
     decision, body = _bounded(image[1], access="own_hardware", where=[cap, FLOOR],
                               optimize=optimize)
     assert decision.status == "no_feasible"
-    assert decision.relax == [FLOOR]
+    assert decision.relax == [cap]
+    assert [gate.condition for gate in decision.relax_single.gates] == [cap]
+    assert f"Relaxing {FLOOR} would admit a model" not in body["summary_for_user"]
+    assert f"Removing only {cap} would let " in body["summary_for_user"]
+    assert body["next_move"]["kind"] == "ask_user"
+    (option,) = body["next_move"]["options"]
+    assert option.startswith(f"Drop {cap}: ")
+
+
+def test_embedding_only_next_move_advises_changing_objective(image):
+    # MODEL-652 item 1: when no relaxable removal admits a rankable model, next_move
+    # advises changing the objective rather than deciding by testing.
+    from decision.next_move import ASK_USER_OBJECTIVE, CHANGE_OBJECTIVE
+
+    for extra in ({}, {"access": "own_hardware"}):
+        decision, body = _bounded(image[1], where=["model.class = vectoriser"],
+                                  optimize=OUTPUT, **extra)
+        assert decision.status == "no_feasible"
+        assert decision.relax == [NO_APPLICABLE_OBJECTIVE]
+        assert decision.relax_single is None
+        assert body["next_move"] == {
+            "kind": "ask_user",
+            "say": ASK_USER_OBJECTIVE,
+            "options": [CHANGE_OBJECTIVE],
+            "steps": [],
+            "candidates": [],
+            "candidates_total": 0,
+        }
+        assert body["summary_for_user"].endswith(ASK_USER_OBJECTIVE)
+
+
+@pytest.mark.parametrize(("extra", "cap"), [
+    ({"access": "own_hardware"}, CAP),
+    ({}, "model.context_window <= 10000"),
+])
+def test_kept_rows_relax_names_condition_that_admits_rankable_models(image, extra, cap):
+    # MODEL-652 item 2: hard conditions kept only embedding models, but dropping the
+    # context cap admits rankable text generators.
+    decision, body = _bounded(image[1], where=[cap], optimize=OUTPUT, **extra)
+    assert decision.status == "no_feasible"
+    assert decision.relax == [cap]
+    assert decision.relax_single is not None
     assert [gate.condition for gate in decision.relax_single.gates] == [cap]
     assert body["next_move"]["kind"] == "ask_user"
     (option,) = body["next_move"]["options"]
     assert option.startswith(f"Drop {cap}: ")
+    assert "data_not_collected" not in decision.warnings
+
+
+def test_kept_rows_falls_back_to_objective_when_no_relaxable_removal_helps(image):
+    # MODEL-652 item 2 fallback: with vectorisers requested, dropping the cap still
+    # admits no rankable model, so relax falls back to NO_APPLICABLE_OBJECTIVE.
+    from decision.next_move import ASK_USER_OBJECTIVE
+
+    decision, body = _bounded(
+        image[1], access="own_hardware", where=[CAP, "model.class = vectoriser"], optimize=OUTPUT)
+    assert decision.status == "no_feasible"
+    assert decision.relax == [NO_APPLICABLE_OBJECTIVE]
+    assert decision.relax_single is None
+    assert body["next_move"]["kind"] == "ask_user"
+    assert body["next_move"]["say"] == ASK_USER_OBJECTIVE
+
+
+@pytest.mark.parametrize(("extra", "emptier"), [
+    ({"capabilities": {"software_engineering": "required"}}, "software_engineering >= 0.1"),
+    ({}, "model.class = text-generator"),
+])
+def test_class_or_domain_emptied_reach_path_names_relaxable_single_gate(image, extra, emptier):
+    # MODEL-652 item 4: when a requested domain or class emptied the lineup on the reach
+    # path, relax names the single relaxable removal that admits rankable models instead
+    # of falling back to NO_APPLICABLE_OBJECTIVE.
+    cap = CAP + " unknown(fail)"
+    decision, body = _bounded(
+        image[1], access="own_hardware", where=[cap, emptier], optimize=OUTPUT, **extra)
+    assert decision.status == "no_feasible"
+    assert decision.relax == [cap]
+    assert decision.relax_single is not None
+    assert [gate.condition for gate in decision.relax_single.gates] == [cap]
+    assert body["next_move"]["kind"] == "ask_user"
+    (option,) = body["next_move"]["options"]
+    assert option.startswith(f"Drop {cap}: ")
+
+
+def test_domain_emptied_reach_path_falls_back_when_no_relaxable_removal_helps(image):
+    # MODEL-652 item 4 fallback: when a requested domain emptied the lineup and no
+    # relaxable condition exists to admit a rankable model, fall back to NO_APPLICABLE_OBJECTIVE.
+    from decision.next_move import ASK_USER_OBJECTIVE
+
+    decision, body = _bounded(
+        image[1],
+        access="own_hardware",
+        capabilities={"software_engineering": "required"},
+        where=["model.class = vectoriser", "software_engineering >= 0.1"],
+        optimize=OUTPUT,
+    )
+    assert decision.status == "no_feasible"
+    assert decision.relax == [NO_APPLICABLE_OBJECTIVE]
+    assert body["next_move"]["kind"] == "ask_user"
+    assert body["next_move"]["say"] == ASK_USER_OBJECTIVE
 
 
 def test_the_reach_path_names_the_condition_when_only_every_removal_together_admits_one(image):

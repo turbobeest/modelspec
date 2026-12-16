@@ -99,6 +99,11 @@ def _relaxable(resolved, domains: frozenset[str]) -> list[int]:
     ]
 
 
+def relaxable_conditions(resolved, domains: frozenset[str]) -> list[str]:
+    """Rendered hard conditions whose removal would not change the question."""
+    return [render_condition(resolved.conditions[i]) for i in _relaxable(resolved, domains)]
+
+
 def binding_constraint(funnel, domains: frozenset[str],
                        admits: Callable[[Any], bool] | None = None) -> str | None:
     """The condition that first emptied the lineup, when dropping it would not

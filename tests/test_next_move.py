@@ -383,25 +383,33 @@ def test_oversized_decision_preserves_reporting_fields_and_counts_removed_record
     assert omitted["results.evidence"] == removed_evidence
 
 
-# ── an objective that applies to none of the remaining models (MODEL-639) ───
+# ── an objective that applies to none of the remaining models (MODEL-639 / MODEL-652) ───
 
-NO_ANSWER = ("Next step: ModelSpec has no answer here, so decide by testing the models that meet "
-             "your requirements on your own work.")
+CHANGE_OBJECTIVE_MOVE = {
+    "kind": "ask_user",
+    "say": "Next step: rank by a fact that applies to these models.",
+    "options": ["Change the objective to a fact that applies to these models."],
+    "steps": [],
+    "candidates": [],
+    "candidates_total": 0,
+}
 
 
-def test_an_objective_that_applies_to_none_names_no_value_as_missing():
+def test_an_objective_that_applies_to_none_advises_changing_the_objective():
     decision = _decision(status="no_feasible", results=[], answer=None,
                          relax=["the objective applies to none of the remaining models"])
-    spec = _spec(where=["offering.price.input <= 1"], optimize={"max": "model.max_output_tokens"})
+    spec = _spec(where=["model.class = vectoriser"], optimize={"max": "model.max_output_tokens"})
     inp = next_move_input_from_decision(decision, spec)
     assert inp.objective_dimensions == ()
+    assert inp.objective_not_applicable is True
     move = build_next_move(inp)
-    assert move == {"kind": "decide_by_testing", "say": NO_ANSWER, "options": [],
-                    "steps": STEPS, "candidates": [], "candidates_total": 0}
+    assert move == CHANGE_OBJECTIVE_MOVE
     assert "model.max_output_tokens" not in move["say"]
+    assert "decide by testing" not in move["say"]
     body = project(decision, ResponseOptions(fields=["model"]), spec=spec, not_applied=[])
     assert next_move_input_from_bounded(spec.model_dump(mode="json"), body) == inp
     assert body["next_move"] == move
+    assert body["summary_for_user"].endswith(move["say"])
 
 
 def test_a_missing_objective_value_is_still_named():
@@ -445,8 +453,8 @@ def test_the_conditions_keep_nothing_and_the_objective_removes_the_rest(tmp_path
     decision = decide(spec, index, facets=facet)
     inp = next_move_input_from_decision(decision, spec)
     move = build_next_move(inp)
-    assert move == {"kind": "decide_by_testing", "say": NO_ANSWER, "options": [],
-                    "steps": STEPS, "candidates": [], "candidates_total": 0}
+    assert move == CHANGE_OBJECTIVE_MOVE
     body = project(decision, ResponseOptions(fields=["model"]), spec=spec, not_applied=[])
     assert next_move_input_from_bounded(request, body) == inp
     assert body["next_move"] == move
+    assert body["summary_for_user"].endswith(move["say"])

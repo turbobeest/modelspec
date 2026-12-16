@@ -61,6 +61,7 @@ from decision.relax import (
     admits_rankable,
     binding_constraint,
     fewest,
+    relaxable_conditions,
     single_gates,
     smallest_changes,
     task_tokens_hint,
@@ -992,34 +993,53 @@ def _decide(
             relax = [NO_INVENTORY_CANDIDATE]
         # Never the class or a requested domain: that would change the question.
         # fewest() reruns the filter without the reach, so a reach keeps the
-        # condition that actually emptied this lineup.
-        elif not filtered.feasible and _reach is None:
+        # condition that actually emptied this lineup. When the hard conditions
+        # kept only rows the objective cannot rank, search relaxable removals
+        # before falling back to NO_APPLICABLE_OBJECTIVE (MODEL-652).
+        elif (not filtered.feasible or ordered.reason == NO_APPLICABLE_OBJECTIVE) and _reach is None:
             relax = fewest(resolved, snapshot, requested)
-            relax_to = smallest_changes(resolved, snapshot, requested)
-            relax_task_tokens = task_tokens_hint(resolved, relax, relax_to, spec.task_tokens)
-        # fewest() drops conditions and reruns without the reach, so it cannot
-        # see the reach condition that emptied this lineup. Name that condition
-        # only then. On the no-reach path, a condition whose removal does not
-        # make an answer feasible is not relax. On the reach path it is named
-        # unless all of these hold: its removal admits rows, none of which the
-        # objective can rank; no row the objective can rank is left listed; and
-        # no other removal admits one, of one relaxable condition or of all of
-        # them. One whose removal admits no row is named.
+            if relax or not filtered.feasible:
+                relax_to = smallest_changes(resolved, snapshot, requested)
+                relax_task_tokens = task_tokens_hint(resolved, relax, relax_to, spec.task_tokens)
+        # On the reach path, unify kept-rows and empty-lineup handling when the
+        # objective cannot rank some models (MODEL-652): whenever removing a
+        # single relaxable condition admits a rankable row, name those single
+        # removals; fall back to NO_APPLICABLE_OBJECTIVE only when no removal of
+        # one relaxable condition or of all relaxable conditions together admits
+        # a rankable row (and no rankable row is left in may_qualify). A binding
+        # condition whose removal admits no row at all is still named.
         single = None
-        if not relax and not filtered.feasible and _reach is not None:
-            binding = binding_constraint(filtered.funnel, requested)
-            cannot_rank = (objective_cannot_rank(snapshot, spec.optimize)
-                           if binding and not filtered.may_qualify else frozenset())
-            if cannot_rank and not binding_constraint(
-                filtered.funnel, requested,
-                admits=lambda condition: admits_rankable(
-                    resolved, snapshot, _reach, cannot_rank, condition),
-            ):
+        if not relax and _reach is not None:
+            if filtered.feasible and ordered.reason == NO_APPLICABLE_OBJECTIVE:
                 single = single_gates(resolved, snapshot, requested, _reach)
-                if not single.gates and not single.together_admits:
+                if single.gates:
+                    relax = [gate.condition for gate in single.gates]
+                elif single.together_admits:
+                    relax = relaxable_conditions(resolved, requested)
+                else:
                     relax = [NO_APPLICABLE_OBJECTIVE]
-            if not relax and binding:
-                relax = [binding]
+            elif not filtered.feasible:
+                binding = binding_constraint(filtered.funnel, requested)
+                cannot_rank = objective_cannot_rank(snapshot, spec.optimize)
+                if cannot_rank and (
+                    not binding
+                    or not binding_constraint(
+                        filtered.funnel, requested,
+                        admits=lambda condition: admits_rankable(
+                            resolved, snapshot, _reach, cannot_rank, condition),
+                    )
+                ):
+                    single = single_gates(resolved, snapshot, requested, _reach)
+                    if single.gates:
+                        relax = [gate.condition for gate in single.gates]
+                    elif binding and (single.together_admits or filtered.may_qualify):
+                        relax = [binding]
+                    elif single.together_admits:
+                        relax = relaxable_conditions(resolved, requested)
+                    elif binding and not filtered.may_qualify:
+                        relax = [NO_APPLICABLE_OBJECTIVE]
+                if not relax and binding:
+                    relax = [binding]
         # Only a missing value is a gap to name; NO_APPLICABLE_OBJECTIVE says itself.
         if not relax and filtered.feasible and ordered.reason == NO_COMPLETE_OBJECTIVE_VALUES:
             relax = [_objective_gap(spec, snapshot, ordered.missing)]
@@ -1031,7 +1051,10 @@ def _decide(
         if not relax:
             relax = [ordered.reason or "no candidates in the snapshot"]
         # with_estate's probes read only status and answer: skip the extra passes.
-        if not filtered.feasible and _relax_single:
+        if _relax_single and (
+            not filtered.feasible
+            or (ordered.reason == NO_APPLICABLE_OBJECTIVE and relax != [NO_APPLICABLE_OBJECTIVE])
+        ):
             relax_single = (single if single is not None
                             else single_gates(resolved, snapshot, requested, _reach))
     decision = Decision(

@@ -597,8 +597,16 @@ def _relaxation_options(
     items = list(decision.relax_to)
     uncovered = [] if omit_joint else _joint_conditions(decision, conditions)
     joint = _joint_option(uncovered, joint_limit) if uncovered else None
-    # Drop the one-condition option an emitted gate already names (MODEL-356, Jamie 2026-10-09).
-    if len(uncovered) == 1 and uncovered[0] in named:
+    # Drop the one-condition option an emitted gate already names (MODEL-356, Jamie 2026-10-09),
+    # and never emit a "together" sentence when every entry in relax is already a single gate
+    # that alone admits a model (MODEL-652).
+    single_gate_conditions = (
+        frozenset(gate.condition for gate in decision.relax_single.gates)
+        if decision.relax_single is not None else frozenset()
+    )
+    if (len(uncovered) == 1 and uncovered[0] in named) or (
+        len(uncovered) > 1 and set(uncovered) <= single_gate_conditions
+    ):
         joint = None
     if not items and joint is None:
         return []

@@ -2181,7 +2181,7 @@ def test_the_engines_decision_says_the_objective_applies_to_none(tmp_path, monke
     registry = not_applicable_registry(tmp_path)
     index = loaded_inputs(not_applicable_inputs(), registry=registry)
     monkeypatch.setattr(registry_module, "default", lambda: registry)
-    spec = parse_spec({"spec_version": 1, "where": ["offering.price.input <= 1"],
+    spec = parse_spec({"spec_version": 1, "where": ["model.class = vectoriser"],
                        "optimize": {"max": "model.max_output_tokens"}, "explain": level},
                       facets=facets)
     decision = decide(spec, index, facets=facets)
@@ -2189,6 +2189,29 @@ def test_the_engines_decision_says_the_objective_applies_to_none(tmp_path, monke
         text, _mentions = summarize(decision, given)
         assert NO_APPLICABLE in text
         assert "exclude every model" not in text
+
+
+def test_multiple_single_gates_in_relax_never_claim_together_removal() -> None:
+    """MODEL-652: when relax lists multiple single gates, summary emits only single-gate options."""
+    first = "model.context_window <= 130000"
+    second = "offering.price.input <= 1"
+    decision = _decision(
+        status="no_feasible",
+        results=[],
+        answer=None,
+        relax=[first, second],
+        relax_single={
+            "status": "found",
+            "gates": [{"condition": first, "admits": 6}, {"condition": second, "admits": 2}],
+            "together_admits": 8,
+            "question_admits": False,
+        },
+    )
+    spec = _spec(where=[first, second], optimize={"max": "model.max_output_tokens"})
+    text, _mentions = summarize(decision, spec)
+    assert "together would admit" not in text
+    assert f"Removing only {first} would let 6 models qualify;" in text
+    assert f"Removing only {second} would let 2 models qualify;" in text
 
 
 def test_the_conditions_keep_nothing_and_the_objective_removes_the_rest(tmp_path, monkeypatch):
