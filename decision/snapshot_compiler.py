@@ -156,6 +156,8 @@ class SnapshotInputs:
     evidence: Sequence[Any] = ()
     #: Registered source ID -> URL.
     sources: Mapping[str, str] = field(default_factory=dict)
+    #: Registered source ID -> source kind (from ``registry/sources.yaml``).
+    source_kinds: Mapping[str, str] = field(default_factory=dict)
     #: Benchmark ID -> ((domain ID, directness), ...), from the benchmark pages.
     benchmark_domains: Mapping[str, Sequence[Sequence[str]]] = field(default_factory=dict)
     #: Benchmark measurement metadata used by the build-time capability fit.
@@ -949,7 +951,8 @@ class _Compiler:
                     clearings=self.quarantine_clearings, sources=self.sources,
                     history=self.inputs.clearing_history, cutoff=cutoff,
                     refusals=self.inputs.cited_refusal_lines,
-                    legacy=self.inputs.cited_attempt_legacy, at=cutoff)
+                    legacy=self.inputs.cited_attempt_legacy, at=cutoff,
+                    source_kinds=self.inputs.source_kinds or None)
                 if problems:
                     raise SnapshotBuildError(
                         f"held list: {len(problems)} listing(s) do not resolve "
@@ -1426,7 +1429,9 @@ class _Compiler:
                 continue
             if claims_proof(f) and proof_problem(
                     f, sid, log=self._clearing_log(), verdicts=self.log, sources=self.sources,
-                    cutoff=self._clearing_cutoff()) is not None:
+                    cutoff=self._clearing_cutoff(),
+                    refusals=self.inputs.cited_refusal_lines,
+                    source_kinds=self.inputs.source_kinds or None) is not None:
                 # A proof block (MODEL-646) stands only on its logged line: one that names no
                 # logged read, or whose words, values or spans are not the line's, keeps the
                 # fact out, on both kinds of page.
@@ -2574,9 +2579,14 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
             subscriptions.append(subscription)
     from decision.sources import load_sources
 
+    loaded_sources = load_sources(root / "registry" / "sources.yaml")
     sources = {
         source_id: str(source.url)
-        for source_id, source in load_sources(root / "registry" / "sources.yaml").items()
+        for source_id, source in loaded_sources.items()
+    }
+    source_kinds = {
+        source_id: str(source.kind)
+        for source_id, source in loaded_sources.items()
     }
     domains = {}
     refinements = {}
@@ -2671,10 +2681,15 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
         raise SnapshotBuildError(f"{HELD_FILE}: {type(exc).__name__}") from exc
     held_legacy: tuple[str, ...] = ()
     held_refusals: list[str] = []
-    if held:
+    has_proofs = any(
+        claims_proof(f)
+        for row in [*models, *offerings, *subscriptions]
+        for f in row.get("facts") or [] if isinstance(f, Mapping))
+    if held or has_proofs:
         from decision.hold_evidence import REFUSALS_FILE, read_legacy, read_refusals
 
-        held_legacy = read_legacy(root)
+        if held:
+            held_legacy = read_legacy(root)
         held_refusals = read_refusals(root / REFUSALS_FILE)
     from decision.stale_hold_release import release_block
 
@@ -2747,7 +2762,7 @@ def collect_repo(root: Path, *, private: bool = False) -> SnapshotInputs:
     if not isinstance(fit_records, list) or any(not isinstance(row, dict) for row in fit_records):
         raise SnapshotBuildError(f"{fit_path}: hardware-fit records must be a list of objects")
     return SnapshotInputs(models=models, offerings=offerings, subscriptions=subscriptions,
-                          evidence=evidence, sources=sources,
+                          evidence=evidence, sources=sources, source_kinds=source_kinds,
                           benchmark_domains=domains, benchmark_metadata=metadata,
                           benchmark_refinements=refinements,
                           verifications=verifications,

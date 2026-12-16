@@ -129,12 +129,12 @@ def verdicts():
     return _Compiler._verification_log([])
 
 
-def problem(data, fact, *, raws=None, cutoff=None):
+def problem(data, fact, *, raws=None, cutoff=None, refusals=()):
     """The one test, with the attempt log and the source registry the build reads."""
     log = AttemptLog(data.raws() if raws is None else raws)
     return proof_problem(fact, SUBJECT, log=log, verdicts=verdicts(),
                          sources={s["id"]: s["url"] for s in data.sources},
-                         cutoff=cutoff or today())
+                         cutoff=cutoff or today(), refusals=refusals)
 
 
 def block(fact):
@@ -591,7 +591,7 @@ def test_a_held_fact_is_not_served(data, filed):
     ranked = _Compiler._verification_log(read_json_lines(path))
     assert proof_problem(filed, SUBJECT, log=AttemptLog(data.raws()), verdicts=ranked,
                          sources={s["id"]: s["url"] for s in data.sources},
-                         cutoff=today()) is not None
+                         cutoff=today(), refusals=()) is not None
     index, card = build(data)
     assert served(index).state != "known"
     assert FACET in card.withheld_facets and not [f for f in card.cited_facts
