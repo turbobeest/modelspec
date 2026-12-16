@@ -1698,6 +1698,18 @@ def test_d19_c2_prose_lead_multi_sentence_and_self_flagship() -> None:
         ("Widget 7B is a flagship model for complex professional work. "
          "Widget 7B is available on nimbus. "
          "Learn more in our Widget 7B model guidance."),
+        # Multi-model / multi-version sibling sentences & extra model/models in tails
+        ("Widget 7B is our flagship model for coding. "
+         "Widget 7B and our fast models for everyday tasks."),
+        ("Widget 7B is our flagship model for coding. "
+         "Widget 7B or our latest model for coding."),
+        ("Widget 7B is our flagship model for coding. "
+         "Widget 7B was our latest model for coding."),
+        ("Widget 7B is our flagship model for coding. "
+         "Widget 7B extends our new models for coding."),
+        ("Use Widget 7B for coding tasks. "
+         "Widget 7B and our new model for coding."),
+        "Widget 7B is our flagship model and our new model for coding.",
     ):
         got = checked(f"<h1>Widget 7B</h1><p>{bad_lead}</p><p>{WINDOW}</p>", WINDOW)
         assert outcome(got) == ABOUT_BOTH, bad_lead

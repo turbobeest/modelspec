@@ -275,6 +275,9 @@ _PROSE_FOR_WORDS = frozenset({
 _PROSE_TAIL_WORDS = _PROSE_FOR_WORDS | frozenset({
     "for", "well", "best", "our", "model", "models", "fastest", "latest", "new",
     "powerful", "capable", "efficient", "versatile", "built", "designed", "optimized"})
+#: Model-referring nouns refused in sibling-sentence and self-flagship tails once the bridge or
+#: self-predication phrase has already been consumed.
+_PROSE_MODEL_TAIL_WORDS = frozenset({"model", "models"})
 #: Channel, host, and location prepositions forbidden anywhere in a rescued prose tail.
 _PROSE_FORBIDDEN_PREPS = frozenset({
     "on", "in", "at", "via", "through", "by", "from", "inside", "within",
@@ -732,11 +735,11 @@ def _is_effort_levels_sentence(sent_folded: str) -> bool:
 
 
 def _is_clean_own_prose_sentence(folded: str, s_start: int, s_end: int,
-                                 own: frozenset[tuple[int, int]],
-                                 after: frozenset[str]) -> bool:
+                                 own: frozenset[tuple[int, int]]) -> bool:
     """Closed sibling-sentence allowlist (MODEL-707, C2): another single-model prose sentence
-    about this model whose prefix, continuation, optional self-predicating ``flagship``, and
-    tail all belong to the closed prose-lead vocabulary."""
+    about this model gated strictly to ``_LEAD_PROSE_AFTER_NAME``, ``for``,
+    ``model <doc_noun>`` (with ``_PROSE_DOC_PREFIXES``), or ``is`` strictly when
+    ``_SELF_FLAGSHIP_AFTER_IS`` matches, refusing ``model``/``models`` in the remaining tail."""
     sent = folded[s_start:s_end]
     if not _is_prose_sentence(sent):
         return False
@@ -751,58 +754,58 @@ def _is_clean_own_prose_sentence(folded: str, s_start: int, s_end: int,
     if word == "model":
         next_begin, next_word = _word_after(folded, begin + len(word))
         if not next_word or next_begin + len(next_word) > s_end:
-            return _prose_prefix_ok(sent, left - s_start) and _prose_tail_clean(
-                sent, begin + len(word) - s_start, sent_own_rel, for_object=False)
+            return False
         if next_word in _LEAD_MODEL_NOUNS:
             return _prose_prefix_ok(sent, left - s_start, doc_link=True) and _prose_tail_clean(
-                sent, next_begin + len(next_word) - s_start, sent_own_rel, for_object=False)
+                sent, next_begin + len(next_word) - s_start, sent_own_rel,
+                for_object=False, allow_model_words=False)
         if next_word == "for":
             return _prose_prefix_ok(sent, left - s_start) and _prose_tail_clean(
-                sent, next_begin + len(next_word) - s_start, sent_own_rel, for_object=True)
-        if next_word in after or next_word in _LEAD_PROSE_AFTER_NAME:
-            if not _prose_prefix_ok(sent, left - s_start):
-                return False
-            tail_at = next_begin + len(next_word)
-            if next_word == "is":
-                m = _SELF_FLAGSHIP_AFTER_IS.match(folded[tail_at:s_end])
-                if m is not None and tuple(
-                        sent[:left - s_start].strip().split()) in _SELF_FLAGSHIP_PREFIXES:
-                    tail_at += m.end()
-            return _prose_tail_clean(sent, tail_at - s_start, sent_own_rel, for_object=False)
+                sent, next_begin + len(next_word) - s_start, sent_own_rel,
+                for_object=True, allow_model_words=False)
+        if next_word in _LEAD_PROSE_AFTER_NAME:
+            return _prose_prefix_ok(sent, left - s_start) and _prose_tail_clean(
+                sent, next_begin + len(next_word) - s_start, sent_own_rel,
+                for_object=False, allow_model_words=False)
         return False
     if word == "for":
         return _prose_prefix_ok(sent, left - s_start) and _prose_tail_clean(
-            sent, begin + len(word) - s_start, sent_own_rel, for_object=True)
-    if word in after or word in _LEAD_PROSE_AFTER_NAME:
-        if not _prose_prefix_ok(sent, left - s_start):
+            sent, begin + len(word) - s_start, sent_own_rel,
+            for_object=True, allow_model_words=False)
+    if word in _LEAD_PROSE_AFTER_NAME:
+        return _prose_prefix_ok(sent, left - s_start) and _prose_tail_clean(
+            sent, begin + len(word) - s_start, sent_own_rel,
+            for_object=False, allow_model_words=False)
+    if word == "is":
+        if tuple(sent[:left - s_start].strip().split()) not in _SELF_FLAGSHIP_PREFIXES:
             return False
         tail_at = begin + len(word)
-        if word == "is":
-            m = _SELF_FLAGSHIP_AFTER_IS.match(folded[tail_at:s_end])
-            if m is not None and tuple(
-                    sent[:left - s_start].strip().split()) in _SELF_FLAGSHIP_PREFIXES:
-                tail_at += m.end()
-        return _prose_tail_clean(sent, tail_at - s_start, sent_own_rel, for_object=False)
+        match = _SELF_FLAGSHIP_AFTER_IS.match(folded[tail_at:s_end])
+        if match is None:
+            return False
+        return _prose_tail_clean(
+            sent, tail_at + match.end() - s_start, sent_own_rel,
+            for_object=False, allow_model_words=False)
     return False
 
 
 def _prose_sibling_sentence_ok(folded: str, s_start: int, s_end: int,
-                               own: frozenset[tuple[int, int]],
-                               after: frozenset[str]) -> bool:
+                               own: frozenset[tuple[int, int]]) -> bool:
     """Every sibling sentence in a rescued multi-sentence prose lead paragraph must itself pass
     either the closed single-model prose sentence allowlist or the closed effort-parameter level
     sentence allowlist."""
     if any(s_start < hi and lo < s_end for lo, hi in own):
-        return _is_clean_own_prose_sentence(folded, s_start, s_end, own, after)
+        return _is_clean_own_prose_sentence(folded, s_start, s_end, own)
     return _is_effort_levels_sentence(folded[s_start:s_end])
 
 
 def _prose_tail_clean(folded: str, start: int, own: frozenset[tuple[int, int]],
-                      for_object: bool) -> bool:
+                      for_object: bool, *, allow_model_words: bool = True) -> bool:
     """Tail check (MODEL-707): every word in the rest of a rescued prose lead sentence (split
     on ``-``) must belong to the closed ``_PROSE_TAIL_WORDS`` set (with no forbidden
-    channel/host/location preposition or narrowing word), and every word after ``for`` must
-    belong to the narrower closed ``_PROSE_FOR_WORDS`` set."""
+    channel/host/location preposition or narrowing word, and without ``model``/``models`` when
+    ``allow_model_words`` is false), and every word after ``for`` must belong to the narrower
+    closed ``_PROSE_FOR_WORDS`` set."""
     own_spans = _Overlap(tuple((left, right, None) for left, right in own))
     words: list[str] = []
     at = start
@@ -815,6 +818,8 @@ def _prose_tail_clean(folded: str, start: int, own: frozenset[tuple[int, int]],
         if not own_spans.any(begin, end):
             words.append(word)
         at = max(end, at + 1)
+    tail_words = _PROSE_TAIL_WORDS if allow_model_words \
+        else (_PROSE_TAIL_WORDS - _PROSE_MODEL_TAIL_WORDS)
     in_for = for_object
     for_count = 0
     for word in words:
@@ -828,13 +833,13 @@ def _prose_tail_clean(folded: str, start: int, own: frozenset[tuple[int, int]],
             for_count += 1
         elif word == "for":
             in_for = True
-        elif any(p not in _PROSE_TAIL_WORDS for p in parts):
+        elif any(p not in tail_words for p in parts):
             return False
     return not in_for or for_count > 0
 
 
 def _prose_after_allowed(text: str, folded: str, left: int, begin: int, word: str,
-                         own: frozenset[tuple[int, int]], after: frozenset[str], *,
+                         own: frozenset[tuple[int, int]], *,
                          after_bridge: bool) -> bool:
     """Whole-sentence closed fail-closed allowlist (MODEL-707, C2) for a lower-case word
     outside ``after`` directly after this model's name (or after ``model``) in a prose-sentence
@@ -866,7 +871,7 @@ def _prose_after_allowed(text: str, folded: str, left: int, begin: int, word: st
             return False
     else:
         return False
-    return all(_prose_sibling_sentence_ok(folded, s, e, own, after)
+    return all(_prose_sibling_sentence_ok(folded, s, e, own)
                for s, e in sentences if (s, e) != hit_sent)
 
 
@@ -892,7 +897,7 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
         if next_word and next_word not in after and not (
                 next_word == "at" and _GLANCE.match(folded, next_begin) is not None):
             if prose and word == "model" and _prose_after_allowed(
-                    text, folded, left, next_begin, next_word, own, after, after_bridge=True):
+                    text, folded, left, next_begin, next_word, own, after_bridge=True):
                 prose_matched = True
             else:
                 return False
@@ -920,7 +925,7 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
     if word and word not in after and not (
             word == "at" and _GLANCE.match(folded, begin) is not None):
         if not from_bracket and prose and _prose_after_allowed(
-                text, folded, left, begin, word, own, after, after_bridge=False):
+                text, folded, left, begin, word, own, after_bridge=False):
             prose_matched = True
         else:
             return False
@@ -1006,7 +1011,7 @@ def _referenced(text: str | None, words: tuple[str, ...] = REFERENCE_WORDS) -> b
     return any(_whole(tuple(phrase.split())).search(folded) for phrase in words)
 
 
-def _is_self_flagship_text(text: str, ctx: Context, after: frozenset[str]) -> bool:
+def _is_self_flagship_text(text: str, ctx: Context) -> bool:
     """Closed self-predication check (MODEL-707, C2): every occurrence of ``flagship`` in a
     prose ``text`` lead line predicates this model directly (``<Model> is a/our/the
     [new/latest] flagship [model] ...``), with clean casing and every sentence in the paragraph
@@ -1053,25 +1058,26 @@ def _is_self_flagship_text(text: str, ctx: Context, after: frozenset[str]) -> bo
         if model_after is not None:
             tail_at += model_after.end()
         sent_own_rel = frozenset({(left - s_start, right - s_start)})
-        if not _prose_tail_clean(sent, tail_at - s_start, sent_own_rel, for_object=False):
+        if not _prose_tail_clean(sent, tail_at - s_start, sent_own_rel,
+                                 for_object=False, allow_model_words=False):
             return False
-    return all(_prose_sibling_sentence_ok(folded, s, e, ours, after) for s, e in sentences)
+    return all(_prose_sibling_sentence_ok(folded, s, e, ours) for s, e in sentences)
 
 
-def _referenced_above(text: str | None, ctx: Context, words: tuple[str, ...],
-                      after: frozenset[str] | None, *, prose_lead: bool = False) -> bool:
+def _referenced_above(text: str | None, ctx: Context, words: tuple[str, ...], *,
+                      prose_lead: bool = False) -> bool:
     """``_referenced`` for a place above: on a prose ``text`` lead line (``prose_lead=True``),
     a clean self-predicating ``<Model> is a/our/the flagship [model]`` does not trigger D5."""
     if not text:
         return False
-    if not prose_lead or after is None or "flagship" not in words:
+    if not prose_lead or "flagship" not in words:
         return _referenced(text, words)
     other_words = tuple(w for w in words if w != "flagship")
     if other_words and _referenced(text, other_words):
         return True
     if not _referenced(text, ("flagship",)):
         return False
-    return not _is_self_flagship_text(text, ctx, after)
+    return not _is_self_flagship_text(text, ctx)
 
 
 _QUALIFIED = re.compile(r"(?<!\w)([^\W_]+)(?=(?:\s+|-)(?:" + "|".join(QUALIFIED_NOUNS)
@@ -1322,14 +1328,13 @@ def _note_refuses(below: str | None, ctx: Context, after: frozenset[str],
 
 def _points_away(text: str | None, ctx: Context, own_too: bool = True,
                  after: frozenset[str] | None = None, *,
-                 prose_lead: bool = False,
-                 prose_after: frozenset[str] | None = None) -> bool:
+                 prose_lead: bool = False) -> bool:
     """D8, D9: a place read only to refuse points at another model: a reference word (A19, D5),
     a qualifier (D7), or another model's name (a marker with its noun is one: A19, D6).
     ``own_too`` False: another model's name counts only where this model's is not (D9).
     ``after``: this model's name is read as step 4 reads it in a place above (D19, D20)."""
     own, other, _ = _naming(text, ctx, after)
-    referenced = _referenced_above(text, ctx, REFERENCE_WORDS, prose_after, prose_lead=prose_lead)
+    referenced = _referenced_above(text, ctx, REFERENCE_WORDS, prose_lead=prose_lead)
     return referenced or _qualifier(text) or (other and (own_too or not own))
 
 
@@ -4408,16 +4413,15 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
                     above.hazard
                     or _unlisted_name(above.naming, ctx)
                     or _unlisted_name(above.lead, ctx)
-                    or _referenced_above(above.lead, ctx, _D5_REFERENCES, after,
+                    or _referenced_above(above.lead, ctx, _D5_REFERENCES,
                                          prose_lead=above.lead_text)
                     or _referenced(above.naming, _D5_REFERENCES)
-                    or _referenced_above(above.far, ctx, _D5_REFERENCES, after,
+                    or _referenced_above(above.far, ctx, _D5_REFERENCES,
                                          prose_lead=above.far_text)
                     or any(_qualifier(t) for t in (above.lead, above.naming, above.far))
                     or (above.near is not None and _points_away(
                         above.near, ctx,
-                        prose_lead=(above.near_is_lead and above.lead_text),
-                        prose_after=after))
+                        prose_lead=(above.near_is_lead and above.lead_text)))
                     or any(_points_away(t, ctx) for t in above.headings)
                     or (above.far is not None
                         and _above_verdict(above.far, above.naming, ctx, after,
