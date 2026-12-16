@@ -573,3 +573,12 @@ def test_public_key_registries_match_and_contain_no_private_keys() -> None:
     assert isinstance(dec_keys["keys"], list)
     for entry in dec_keys["keys"]:
         assert "private_key" not in entry and "seed" not in entry
+
+
+def test_attestation_ranking_floors_match_engine_without_import_cycle() -> None:
+    """Keep decision/attestation.py free of api imports while pinning parity with engine floors."""
+    from api.ranking.engine import MIN_BENCHMARK_COUNT, MIN_BENCHMARK_COVERAGE
+    from decision import attestation as att
+
+    assert att._MIN_BENCHMARK_COUNT == MIN_BENCHMARK_COUNT
+    assert att._MIN_BENCHMARK_COVERAGE == MIN_BENCHMARK_COVERAGE

@@ -22,8 +22,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from api.ranking.engine import MIN_BENCHMARK_COUNT, MIN_BENCHMARK_COVERAGE
 from decision.bands import BAND_PROBABILITY, THIN_INTERVAL_WIDTH
+
+# Mirrors api.ranking.engine ranking floors without introducing a decision -> api import cycle
+# (verified equal in tests/test_attestation.py).
+_MIN_BENCHMARK_COUNT = 2
+_MIN_BENCHMARK_COVERAGE = 0.50
 from decision.contract import CITE_ONLY_WARNING, Decision
 from decision.savings_receipt import (
     BASELINE_SOURCES,
@@ -291,8 +295,8 @@ def floors_hash() -> str:
     """SHA-256 commitment over the immutable ranking and banding floors."""
     floors = {
         "band_probability": BAND_PROBABILITY,
-        "min_benchmark_count": MIN_BENCHMARK_COUNT,
-        "min_benchmark_coverage": MIN_BENCHMARK_COVERAGE,
+        "min_benchmark_count": _MIN_BENCHMARK_COUNT,
+        "min_benchmark_coverage": _MIN_BENCHMARK_COVERAGE,
         "thin_interval_width": THIN_INTERVAL_WIDTH,
     }
     return "sha256:" + hashlib.sha256(canonical_json(floors)).hexdigest()
