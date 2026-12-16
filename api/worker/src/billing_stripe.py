@@ -126,6 +126,11 @@ def checkout_form(*, price_id: str, success_url: str, cancel_url: str,
     }
     if mode == "subscription":
         fields["subscription_data[metadata][modelspec_price_id]"] = price_id
+        fields["custom_text[submit][message]"] = (
+            "Renews monthly until you cancel. Cancel any time at "
+            "https://modelspec.dev/pricing#cancel or by emailing sales@modelspec.dev; "
+            "access continues through the end of the paid billing period."
+        )
     if overage_price_id:
         # Metered Price: Stripe rejects a quantity on a metered line.
         fields["line_items[1][price]"] = overage_price_id

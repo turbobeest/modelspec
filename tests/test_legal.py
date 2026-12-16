@@ -265,9 +265,10 @@ def test_the_terms_state_the_plans_and_packs_that_are_configured() -> None:
             assert price["name"] in FLAT_TERMS
     tiers = json.loads((REPO_ROOT / "api" / "worker" / "tiers.json").read_text(encoding="utf-8"))
     assert tiers["credits"]["pack_expiry_days"] == 365
-    assert "Pack credits expire 12 months after purchase" in FLAT_TERMS
+    assert "Pack credits expire 365 days after purchase" in FLAT_TERMS
     assert "do not roll over" in FLAT_TERMS
-    assert "goes to zero at once" in FLAT_TERMS
+    assert "end of your current paid billing period" in FLAT_TERMS
+    assert "monthly allowance goes to zero" in FLAT_TERMS
 
 
 def test_the_terms_name_the_seller_processor_and_statement_descriptor() -> None:
@@ -294,8 +295,10 @@ def test_the_x402_legal_revision_is_effective_on_the_flip_date() -> None:
     variables = production_vars(REPO_ROOT)
     assert variables["X402_ENABLED"] == "true"
     assert variables["X402_MAINNET"] == "true"
-    assert "Version `1.7`, effective 2026-10-13." in FLAT_TERMS
-    assert "Version `1.14`, effective 2026-10-13." in FLAT_PRIVACY
+    assert IN_FORCE["terms"] in FLAT_TERMS
+    assert IN_FORCE["privacy"] in FLAT_PRIVACY
+    assert "Version 1.7 (2026-10-13)" in FLAT_TERMS
+    assert "1.14, 2026-10-13" in FLAT_PRIVACY
 
 
 @pytest.mark.parametrize("approved", [
@@ -322,8 +325,9 @@ def test_the_x402_legal_revision_is_effective_on_the_flip_date() -> None:
         "There are two ways to buy them. Packs can be paid for by card through Stripe or "
         "by x402, at the same dollar price, with one USDC counted as one US dollar:", id="T4"),
     pytest.param(
-        "Credits bought by x402 are refunded in USDC on Base to the address the payment "
-        "came from, or to another address you prove you control, less nothing.", id="T5"),
+        "Credits bought by x402 are refunded in USDC on Base to the originating paying "
+        "wallet address only, less nothing. We do not send x402 refunds to alternate "
+        "wallet addresses.", id="T5"),
     pytest.param(
         "**6.8 Taxes.** Prices are in US dollars. For pack purchases through x402, the "
         "published pack price includes any applicable tax. The price shown before you "
@@ -940,10 +944,11 @@ def test_the_decide_contract_refuses_its_free_text_task() -> None:
 #: commitment is a change to that; each gets a new version and date rather than
 #: a silent edit of the adopted one.
 IN_FORCE = {
-    "terms": "Version `1.7`, effective 2026-10-13.",
+    "terms": "Version `1.8`, effective 2026-12-16.",
     "dmca": "Version `1.0`, effective 2026-10-09.",
     "neutrality": "Version `1.3`, effective 2026-09-30.",
-    "privacy": "Version `1.14`, effective 2026-10-13.",
+    "privacy": "Version `1.15`, effective 2026-12-16.",
+    "tester-terms": "Version `1.1`, effective 2026-12-16.",
 }
 
 
@@ -951,7 +956,8 @@ def test_every_document_is_adopted_and_versioned() -> None:
     """Adopted by Sparks & Sawdust LLC on 2026-09-19 (v1.0). The version and
     date in force are at the top of each document, and no draft banner survives."""
     assert legal.DRAFT is False
-    for name, text in (("terms", TERMS), ("neutrality", NEUTRALITY), ("privacy", PRIVACY)):
+    for name, text in (("terms", TERMS), ("neutrality", NEUTRALITY), ("privacy", PRIVACY),
+                       ("tester-terms", _text("friends-tester-terms.md"))):
         head = flat(text[:400])
         assert IN_FORCE[name] in head, name
         assert "Adopted by Sparks & Sawdust LLC" in head, name
@@ -1296,13 +1302,15 @@ def test_the_dmca_page_renders_with_its_agent_fields(tmp_path: Path) -> None:
 
 
 APPROVED_TESTER_TERMS = """
-**1. Access.** ModelSpec grants you free access to the ModelSpec API and MCP server through a Friends & Family key. Your access does not expire. The ModelSpec Terms of Service also apply.
+**1. Access and assent.** Sparks & Sawdust LLC grants you free access to the ModelSpec API and MCP server through an issued Friends & Family API key. By accepting, claiming or using that key, you agree to these tester terms and the ModelSpec Terms of Service. Your access does not expire, subject to §3.
 
-**2. Feedback.** In exchange, you agree to tell us whenever you notice something wrong, or something performing below what you expect. Send it through the feedback button on modelspec.dev, the feedback API, or by email.
+**2. Feedback.** In exchange, you agree to tell us whenever you notice something wrong, or something performing below what you expect. While feedback storage on `/v1/feedback` is switched off, send feedback by email to **sales@modelspec.dev**.
 
-**3. Revocation.** ModelSpec may revoke your access at any time, for any reason.
+**3. Revocation.** Sparks & Sawdust LLC may revoke your access at any time, for any reason.
 
-**4. Use of material.** Access is granted on the condition that you do not copy, redistribute, resell or otherwise profit from re-using material you obtain through this access.
+**4. Use of material.** Access is granted on the condition that you do not copy, redistribute, resell or otherwise profit from re-using fresh live service outputs or non-public pre-release materials you obtain through this access. Nothing in this section restricts your rights under the MIT (`LICENSE`) or CC BY-SA 4.0 (`LICENSE-DATA`) licences for the public repository's code and delayed data image.
+
+Version 1.1 (2026-12-16) names Sparks & Sawdust LLC as grantor, records assent upon accepting, claiming or using an issued key, routes feedback to `sales@modelspec.dev` while `/v1/feedback` storage is off, and scopes §4 to fresh live outputs and non-public pre-release materials so it does not conflict with the public repository licences. Version 1.0 (2026-10-15) was the adoption.
 """
 
 
@@ -1310,7 +1318,7 @@ def test_the_tester_terms_use_only_the_exact_approved_text() -> None:
     text = _text("friends-tester-terms.md")
     header = (
         "# Friends & Family Tester Terms\n\n"
-        "Version `1.0`, effective 2026-10-15. Adopted by Sparks & Sawdust LLC. MODEL-282.\n\n"
+        "Version `1.1`, effective 2026-12-16. Adopted by Sparks & Sawdust LLC. MODEL-282 / MODEL-694.\n\n"
     )
     assert flat(text) == flat(header + APPROVED_TESTER_TERMS)
 
@@ -1327,8 +1335,170 @@ def test_the_tester_terms_render_at_their_published_url(tmp_path: Path) -> None:
     assert '<link rel="canonical" href="https://modelspec.dev/legal/tester-terms/">' in html
     assert '<meta name="robots" content="index, follow">' in html
     assert html.count("<h1>Friends &amp; Family Tester Terms</h1>") == 1
-    rendered_text = flat(unescape(re.sub(r"<[^>]+>", " ", html)))
-    assert flat(APPROVED_TESTER_TERMS.replace("**", "")) in rendered_text
+    inline_stripped = re.sub(r"</?(?:strong|code|em|a\b[^>]*)>", "", html)
+    rendered_text = flat(unescape(re.sub(r"<[^>]+>", " ", inline_stripped)))
+    assert flat(APPROVED_TESTER_TERMS.replace("**", "").replace("`", "")) in rendered_text
     assert "/legal/tester-terms/" in result["sitemap_paths"]
     assert "https://modelspec.dev/legal/tester-terms/" in live.sitemap()
     assert live.PAGE_SOURCES["/legal/tester-terms/"] == ("docs/legal/friends-tester-terms.md",)
+
+
+# ── MODEL-694 / MODEL-710 drift guards (A19, A20) ───────────────────────────
+
+def _assert_payer_storage_coupling(enforced: bool, privacy_body: str) -> None:
+    """A19: keyless x402 payments credit `payer:<wallet>`. If ACCESS_ENFORCED
+    is turned off, the privacy statement must disclose `payer:` storage and
+    must not claim we never keep the paying address."""
+    flattened = flat(privacy_body)
+    if not enforced:
+        assert "payer:" in flattened, (
+            "ACCESS_ENFORCED is off while x402.py stores keyless payers under "
+            "`payer:<wallet>`, and privacy.md does not disclose payer:<wallet> storage"
+        )
+        assert "We do not keep the paying address" not in flattened, (
+            "ACCESS_ENFORCED is off while privacy.md still claims "
+            "'We do not keep the paying address'"
+        )
+    else:
+        assert "Keys are enforced (`ACCESS_ENFORCED`)" in flattened
+        assert "Nothing is paid or recorded without a key." in flattened
+
+
+def test_x402_keyless_payer_storage_is_coupled_to_access_enforced() -> None:
+    """A19: couple ACCESS_ENFORCED to the dormant `payer:` path in x402.py."""
+    from pipeline import worker_flags
+
+    x402_source = (REPO_ROOT / "api" / "worker" / "src" / "x402.py").read_text(encoding="utf-8")
+    assert '"payer:"' in x402_source, "x402.py keyless payer path changed; review A19 guard"
+    enforced = worker_flags.enabled(worker_flags.production_vars(REPO_ROOT), "ACCESS_ENFORCED")
+    body = PRIVACY.split("## Changes", 1)[0]
+    _assert_payer_storage_coupling(enforced, body)
+    # Prove the guard catches a future flip to ACCESS_ENFORCED="false" without updating privacy.md.
+    undisclosed_body = "Keys are enforced (`ACCESS_ENFORCED`). We do not keep the paying address."
+    with pytest.raises(AssertionError):
+        _assert_payer_storage_coupling(False, undisclosed_body)
+
+
+def test_privacy_discloses_every_log_request_field() -> None:
+    """A20 (A2): every field emitted by telemetry.log_request() is named in privacy.md."""
+    import json
+    import sys
+
+    worker_src = str(REPO_ROOT / "api" / "worker" / "src")
+    added = worker_src not in sys.path
+    if added:
+        sys.path.insert(0, worker_src)
+    try:
+        import telemetry  # type: ignore[import-not-found]
+
+        line = telemetry.log_request(
+            cf_ray="abc123-BOS",
+            route="/v1/decide",
+            method="POST",
+            status=200,
+            latency_ms=12.5,
+            auth_mode="key",
+            error_code="rate_limited",
+        )
+    finally:
+        if added and worker_src in sys.path:
+            sys.path.remove(worker_src)
+
+    assert line is not None
+    payload = json.loads(line)
+    fields = sorted(k for k in payload if k not in {"event", "level"})
+    assert fields == sorted(["cf_ray", "route", "method", "status", "latency_ms", "auth_mode", "error_code"])
+    body = PRIVACY.split("## Changes", 1)[0]
+    assert "writes no log line" not in flat(body)
+    for field in fields:
+        assert f"`{field}`" in body, (
+            f"telemetry.log_request() emits {field!r} and privacy.md does not disclose it"
+        )
+
+
+def test_privacy_discloses_pushover_when_sale_alerts_use_it() -> None:
+    """A20 (A9): sale_alerts.py Pushover endpoint stays disclosed in privacy.md."""
+    from pipeline import worker_flags
+
+    sale_alerts_src = (REPO_ROOT / "api" / "worker" / "src" / "sale_alerts.py").read_text(encoding="utf-8")
+    assert "api.pushover.net" in sale_alerts_src, (
+        "sale_alerts.py notification host changed; update Pushover disclosure and A20 guard"
+    )
+    alerts_on = worker_flags.enabled(worker_flags.production_vars(REPO_ROOT), "SALE_ALERTS_ENABLED")
+    body = PRIVACY.split("## Changes", 1)[0]
+    if alerts_on:
+        assert "Pushover" in body
+        assert "api.pushover.net" in body
+        assert "`SALE_ALERTS_ENABLED`" in body
+
+
+def test_cancel_mailto_matches_between_pricing_and_billing_page() -> None:
+    """Pricing #cancel button and subscription claim page share the exact same mailto link."""
+    import sys
+    from pipeline import pricing
+
+    worker_src = str(REPO_ROOT / "api" / "worker" / "src")
+    added = worker_src not in sys.path
+    if added:
+        sys.path.insert(0, worker_src)
+    try:
+        import billing_page  # type: ignore[import-not-found]
+    finally:
+        if added and worker_src in sys.path:
+            sys.path.remove(worker_src)
+
+    assert pricing.CANCEL_MAILTO == billing_page.CANCEL_MAILTO
+
+
+def test_privacy_signals_status_matches_wrangler() -> None:
+    """A20 (A9): SIGNALS_ENABLED live status in wrangler.jsonc matches privacy.md."""
+    from pipeline import worker_flags
+
+    signals_on = worker_flags.enabled(worker_flags.production_vars(REPO_ROOT), "SIGNALS_ENABLED")
+    body = PRIVACY.split("## Changes", 1)[0]
+    section = flat(body.split("### The release-signal queue", 1)[1].split("\n### ", 1)[0])
+    if signals_on:
+        assert "ships off" not in section
+        assert "When Jamie enables it" not in section
+        assert '`SIGNALS_ENABLED` is on ("true")' in section or '`SIGNALS_ENABLED` is on (`"true"`)' in section
+    else:
+        assert "ships off" in section or "is off" in section
+
+
+def test_privacy_accounts_for_every_durable_object_binding() -> None:
+    """A20: every Durable Object binding in wrangler.jsonc is disclosed in privacy.md."""
+    from pipeline.worker_flags import parse_jsonc
+
+    parsed = parse_jsonc((REPO_ROOT / "api" / "worker" / "wrangler.jsonc").read_text(encoding="utf-8"))
+    bindings = list(parsed.get("durable_objects", {}).get("bindings", []))
+    for env in parsed.get("env", {}).values():
+        bindings.extend(env.get("durable_objects", {}).get("bindings", []))
+    names = {str(entry.get("name", "")) for entry in bindings}
+    assert names == {"CREDITS", "HUMAN_GATE"}, f"unexpected Durable Object bindings: {sorted(names)}"
+    body = PRIVACY.split("## Changes", 1)[0]
+    for name in sorted(names):
+        assert f"`{name}`" in body, (
+            f"wrangler.jsonc binds Durable Object {name!r} and privacy.md does not disclose it"
+        )
+
+
+def test_terms_v18_covers_all_endpoints_refunds_licensing_and_venue() -> None:
+    """Verify key MODEL-694 v1.8 additions in Terms of Service."""
+    for needle in (
+        "/v1/decide", "/v1/compare", "/v1/compare-models", "/v1/hardware-fit",
+        "/v1/vocabulary", "/v1/models/{model_id}", "/v1/feedback", "/v1/auth-check",
+        "https://modelspec.dev/pricing#cancel",
+        "cancel_at_period_end",
+        "For purchases made on or after 2026-12-16",
+        "originating paying wallet address only",
+        "Prospectively for output served on or after 2026-12-16",
+        "State of Rhode Island",
+        "Providence County, Rhode Island",
+        "United States District Court for the District of Rhode Island",
+        "CISG",
+        "30 days",
+        "small-claims court",
+        "MODEL-711",
+    ):
+        assert needle in FLAT_TERMS, needle
+    assert "to another address you prove you control" not in FLAT_TERMS

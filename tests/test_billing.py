@@ -1340,6 +1340,14 @@ def test_checkout_always_asks_stripe_tax_for_a_billing_address():
         fields = dict(urllib.parse.parse_qsl(form))
         assert fields["automatic_tax[enabled]"] == "true"
         assert fields["billing_address_collection"] == "required"
+        if mode == "subscription":
+            msg = fields["custom_text[submit][message]"]
+            assert len(msg) <= 500
+            assert "Renews monthly" in msg
+            assert "https://modelspec.dev/pricing#cancel" in msg
+            assert "sales@modelspec.dev" in msg
+        else:
+            assert "custom_text[submit][message]" not in fields
 
 
 # ── MODEL-105: the form post beside JSON ─────────────────────────────────────
@@ -1683,6 +1691,27 @@ def test_the_claim_page_escapes_everything():
         "code": "invalid_request", "message": "<img src=x onerror=alert(1)>"}})
     assert "<img" not in refusal
     _assert_static_page(refusal)
+
+
+def test_the_claim_page_shows_cancel_link_only_for_paid_plans():
+    import billing_page
+
+    base = {
+        "endpoint": "billing.claim", "key": "live_testkey123", "key_id": "abc123def456",
+        "plan": "Solo", "credits": 2500, "what_you_bought": "Solo plan",
+        "shown": "once", "message": "shown once", "applied_to": "new_key",
+    }
+    plan_page = billing_page.claim_page(200, {**base, "kind": "plan", "tier": "paid"})
+    _assert_static_page(plan_page)
+    assert "Cancel my plan" in plan_page
+    assert "mailto:sales@modelspec.dev?subject=Cancel%20my%20ModelSpec%20plan" in plan_page
+    assert "https://modelspec.dev/pricing#cancel" in plan_page
+
+    pack_page = billing_page.claim_page(200, {**base, "kind": "pack", "tier": "paid"})
+    assert "Cancel my plan" not in pack_page
+
+    friends_page = billing_page.claim_page(200, {**base, "kind": "plan", "tier": "friends"})
+    assert "Cancel my plan" not in friends_page
 
 
 @pytest.mark.parametrize(("accept", "html"), [

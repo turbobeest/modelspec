@@ -828,7 +828,7 @@
     "api/worker/tiers.json":
       "e142a6a34d21803872eaed986a0b3b900f4f1e7af206943200a52c42684e3a39",
     "api/worker/wrangler.jsonc":
-      "24f82ca1fc6fcead557556e5681a43408cfaa72284665f65b0f20d3bd2bde3b0",
+      "70705d01e3fa13782e003ba0b414ca446d59737f3d428d6903b23dca9d387d08",
     "docs/decision-contract.schema.json":
       "7864e7a24d15f5ffee0b71fae36690fc5e092edf84a03bb07dfbffc2709ba49f",
     "pipeline/agent_copy.py":
@@ -836,7 +836,7 @@
     "pipeline/entity.py":
       "9e95cea808ffca7e74826a6fd36e9162f5098c028aa0f532e58142081a51dbc9",
     "pipeline/pricing.py":
-      "6adfa526312c88a4845ef72d12e0a31767ac95e6fbee3b7812f6236d19c4629f",
+      "b8c308b7a23babcdafa351465203ed9a565fb9c4bece4da4721f84627c4b901e",
     "pipeline/worker_flags.py":
       "643be1bcb64b0c9b1af17089b2571ef21af2cffbad092b10c472a7617d320a9e",
     "pyproject.toml":
