@@ -317,12 +317,17 @@ def test_one_bad_record_rejects_entire_batch() -> None:
     ({"records": [_record(latency_ms=True)]}, 400, "latency_ms"),
     ({"records": [_record(latency_ms=-10)]}, 400, "latency_ms"),
     ({"records": [_record(latency_ms=oc.MAX_LATENCY_MS + 1)]}, 400, "latency_ms"),
+    ({"records": [_record(latency_ms=10**400)]}, 400, "latency_ms"),
     ({"records": [_record(cost_usd=0.0425)]}, 400, "2 significant figures"),
     ({"records": [_record(cost_usd=False)]}, 400, "cost_usd"),
     ({"records": [_record(cost_usd=-1.0)]}, 400, "cost_usd"),
     ({"records": [_record(cost_usd=oc.MAX_COST_USD + 1)]}, 400, "cost_usd"),
+    ({"records": [_record(cost_usd=10**400)]}, 400, "cost_usd"),
     ({"records": [_record(recorded_at="2026-12-16T15:30Z")]}, 400, "day precision"),
     ({"records": [_record(recorded_at="2026-02-30")]}, 400, "valid calendar date"),
+    ({"records": [_record(recorded_at="2026-06-18")]}, 400, "older than 180 days"),
+    ({"records": [_record(recorded_at="2026-12-18")]}, 400, "more than 1 day in the future"),
+    ({"records": [_record(recorded_at="2999-12-31")]}, 400, "more than 1 day in the future"),
     ({"records": [_record(cli_version="0.3.0+myhost.local")]}, 400, "cli_version"),
     ({"records": [_record(notes="free text")]}, 400, "unknown field"),
 ])
@@ -330,6 +335,15 @@ def test_invalid_batches_are_refused(payload: Any, expected_status: int, fragmen
     outcome = _submit(payload, store=OFF)
     assert outcome.status == expected_status
     assert fragment in outcome.body["error"]["message"]
+
+
+def test_recorded_at_boundary_dates_accepted() -> None:
+    # Exactly today - 180 days (2026-06-19) and today + 1 day (2026-12-17) are accepted.
+    assert _submit({"records": [_record(recorded_at="2026-06-19")]}, store=OFF, now=NOW).status == 200
+    assert _submit({"records": [_record(recorded_at="2026-12-17")]}, store=OFF, now=NOW).status == 200
+    # 181 days old and +2 days future are refused with 400.
+    assert _submit({"records": [_record(recorded_at="2026-06-18")]}, store=OFF, now=NOW).status == 400
+    assert _submit({"records": [_record(recorded_at="2026-12-18")]}, store=OFF, now=NOW).status == 400
 
 
 def test_oversized_and_malformed_bodies_are_refused() -> None:
@@ -552,31 +566,43 @@ def test_aggregates_enforce_20_records_and_5_distinct_batches() -> None:
         assert _submit({"records": batch}, store=store,
                        now=NOW + timedelta(minutes=10 + i)).status == 202
 
-    # Cell C: 20 success + 5 failure across 5 batches -> success (20, 5) INCLUDED with rate 0.8;
-    # failure (5, 5) SUPPRESSED (< 20).
-    cell_c_receipts = []
+    # Cell C: 20 success from 5 batches + 1 failure from 1 batch -> difference-attack
+    # prevention: because `failure` is below threshold, emit ZERO rows for the entire
+    # group so the 1 hidden failure cannot be inferred by subtracting 20 from 21.
+    for i in range(5):
+        batch = [_record(adopted_model="lab/mixed-leak", recorded_at="2026-12-15", result="success")
+                 for _ in range(4)]
+        if i == 0:
+            batch.append(_record(adopted_model="lab/mixed-leak", recorded_at="2026-12-15", result="failure"))
+        assert _submit({"records": batch}, store=store,
+                       now=NOW + timedelta(minutes=20 + i)).status == 202
+
+    # Cell D: BOTH success (20 records / 5 batches) AND failure (20 records / 5 batches)
+    # independently pass both thresholds -> both rows emitted with rate 0.5 each.
+    cell_d_receipts = []
     for i in range(5):
         batch = (
-            [_record(adopted_model="lab/passing", recorded_at="2026-12-15", result="success")
+            [_record(adopted_model="lab/passing-both", recorded_at="2026-12-15", result="success")
              for _ in range(4)]
-            + [_record(adopted_model="lab/passing", recorded_at="2026-12-15", result="failure")]
+            + [_record(adopted_model="lab/passing-both", recorded_at="2026-12-15", result="failure")
+               for _ in range(4)]
         )
-        resp = _submit({"records": batch}, store=store, now=NOW + timedelta(minutes=20 + i))
+        resp = _submit({"records": batch}, store=store, now=NOW + timedelta(minutes=30 + i))
         assert resp.status == 202
-        cell_c_receipts.append(resp.body["receipt"])
+        cell_d_receipts.append(resp.body["receipt"])
 
     aggs = asyncio.run(oc.recompute_aggregates(db, now=NOW))
-    assert len(aggs) == 1
-    row = aggs[0]
-    assert row["adopted_model"] == "lab/passing"
-    assert row["result"] == "success"
-    assert row["record_count"] == 20
-    assert row["distinct_batches"] == 5
-    assert row["total_cell_records"] == 25
-    assert row["rate"] == pytest.approx(0.8)
+    assert [row["adopted_model"] for row in aggs] == ["lab/passing-both", "lab/passing-both"]
+    by_result = {row["result"]: row for row in aggs}
+    assert set(by_result) == {"success", "failure"}
+    for res in ("success", "failure"):
+        assert by_result[res]["record_count"] == 20
+        assert by_result[res]["distinct_batches"] == 5
+        assert by_result[res]["total_cell_records"] == 40
+        assert by_result[res]["rate"] == pytest.approx(0.5)
 
-    # Withdrawing 1 batch drops Cell C to 16 records / 4 batches -> aggregate removed!
-    assert _withdraw({"receipts": [cell_c_receipts[0]]}, store=store,
+    # Withdrawing 1 batch drops Cell D to 16 records / 4 batches -> both aggregate rows removed!
+    assert _withdraw({"receipts": [cell_d_receipts[0]]}, store=store,
                      now=NOW + timedelta(minutes=40)).status == 200
     assert asyncio.run(oc.recompute_aggregates(db, now=NOW)) == []
 
@@ -674,9 +700,10 @@ def _call(entry, request, **env: Any) -> _Response:
 
 
 def test_worker_defaults_off_and_stores_when_enabled(entry) -> None:
+    today_iso = datetime.now(UTC).date().isoformat()
     off = _call(
         entry,
-        _Request("POST", {"records": [_record()]},
+        _Request("POST", {"records": [_record(recorded_at=today_iso)]},
                  {"CF-Connecting-IP": ADDRESS, "authorization": "Bearer live_ignored"}),
         OUTCOME_UPLOAD_ENABLED="false",
     )
@@ -687,7 +714,7 @@ def test_worker_defaults_off_and_stores_when_enabled(entry) -> None:
     d1 = SQLiteD1Binding()
     on = _call(
         entry,
-        _Request("POST", {"records": [_record()]},
+        _Request("POST", {"records": [_record(recorded_at=today_iso)]},
                  {"CF-Connecting-IP": ADDRESS, "origin": "https://modelspec.dev"}),
         OUTCOME_UPLOAD_ENABLED="true",
         OUTCOMES=d1,

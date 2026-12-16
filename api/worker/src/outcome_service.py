@@ -221,17 +221,7 @@ WITH base AS (
     FROM outcomes_raw
     WHERE {_WEEK_START_EXPR} >= ?
 ),
-cell_totals AS (
-    SELECT
-        week_start,
-        adopted_model,
-        adopted_offering,
-        task_kind,
-        COUNT(*) AS total_cell_records
-    FROM base
-    GROUP BY week_start, adopted_model, adopted_offering, task_kind
-),
-result_counts AS (
+all_results AS (
     SELECT
         week_start,
         adopted_model,
@@ -242,7 +232,21 @@ result_counts AS (
         COUNT(DISTINCT receipt_hash) AS distinct_batches
     FROM base
     GROUP BY week_start, adopted_model, adopted_offering, task_kind, result
-    HAVING COUNT(*) >= ? AND COUNT(DISTINCT receipt_hash) >= ?
+),
+eligible_cells AS (
+    -- Emit rows for a (week_start, model, offering, task_kind) group ONLY if
+    -- EVERY outcome value present in that group independently passes both
+    -- thresholds; otherwise emit zero rows so hidden counts cannot be inferred
+    -- by subtracting visible counts from total_cell_records.
+    SELECT
+        week_start,
+        adopted_model,
+        adopted_offering,
+        task_kind,
+        SUM(record_count) AS total_cell_records
+    FROM all_results
+    GROUP BY week_start, adopted_model, adopted_offering, task_kind
+    HAVING MIN(record_count) >= ? AND MIN(distinct_batches) >= ?
 )
 INSERT OR REPLACE INTO outcomes_aggregates (
     week_start,
@@ -257,22 +261,22 @@ INSERT OR REPLACE INTO outcomes_aggregates (
     updated_on
 )
 SELECT
-    rc.week_start,
-    rc.adopted_model,
-    rc.adopted_offering,
-    rc.task_kind,
-    rc.result,
-    rc.record_count,
-    rc.distinct_batches,
-    ct.total_cell_records,
-    CAST(rc.record_count AS REAL) / ct.total_cell_records,
+    ar.week_start,
+    ar.adopted_model,
+    ar.adopted_offering,
+    ar.task_kind,
+    ar.result,
+    ar.record_count,
+    ar.distinct_batches,
+    ec.total_cell_records,
+    CAST(ar.record_count AS REAL) / ec.total_cell_records,
     ?
-FROM result_counts rc
-JOIN cell_totals ct
-  ON rc.week_start = ct.week_start
- AND rc.adopted_model = ct.adopted_model
- AND rc.adopted_offering = ct.adopted_offering
- AND rc.task_kind = ct.task_kind
+FROM all_results ar
+JOIN eligible_cells ec
+  ON ar.week_start = ec.week_start
+ AND ar.adopted_model = ec.adopted_model
+ AND ar.adopted_offering = ec.adopted_offering
+ AND ar.task_kind = ec.task_kind
 """
 
 
@@ -429,11 +433,16 @@ def coarsen_record(local_record: dict[str, Any]) -> dict[str, Any]:
     if isinstance(recorded, str) and len(recorded) >= 10:
         out["recorded_at"] = recorded[:10]
     latency = out.get("latency_ms")
-    if isinstance(latency, int) and not isinstance(latency, bool) and latency >= 0:
+    if isinstance(latency, int) and not isinstance(latency, bool) and 0 <= latency <= MAX_LATENCY_MS:
         out["latency_ms"] = int(_round_sigfigs(float(latency)))
     cost = out.get("cost_usd")
-    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost >= 0:
-        out["cost_usd"] = float(_round_sigfigs(float(cost)))
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        try:
+            cost_f = float(cost)
+        except OverflowError:
+            cost_f = math.inf
+        if math.isfinite(cost_f) and 0.0 <= cost_f <= MAX_COST_USD:
+            out["cost_usd"] = float(_round_sigfigs(cost_f))
     return out
 
 
@@ -455,7 +464,7 @@ def hash_receipt(receipt: str) -> str:
 
 # ── strict validation ────────────────────────────────────────────────────────
 
-def _parse_record(raw: Any, index: int) -> UploadedRecord | Outcome:
+def _parse_record(raw: Any, index: int, *, today: date | None = None) -> UploadedRecord | Outcome:
     prefix = f"records[{index}]"
     if not isinstance(raw, dict):
         return error("invalid_request", f"{prefix} must be a JSON object")
@@ -545,7 +554,13 @@ def _parse_record(raw: Any, index: int) -> UploadedRecord | Outcome:
     if cost_usd_raw is not None:
         if not isinstance(cost_usd_raw, (int, float)) or isinstance(cost_usd_raw, bool):
             return error("invalid_request", f"{prefix}: cost_usd must be a number or null")
-        cost_usd = float(cost_usd_raw)
+        try:
+            cost_usd = float(cost_usd_raw)
+        except OverflowError:
+            return error(
+                "invalid_request",
+                f"{prefix}: cost_usd must be a finite number between 0 and {MAX_COST_USD}, or null",
+            )
         if not math.isfinite(cost_usd) or cost_usd < 0.0 or cost_usd > MAX_COST_USD:
             return error(
                 "invalid_request",
@@ -561,9 +576,22 @@ def _parse_record(raw: Any, index: int) -> UploadedRecord | Outcome:
     if not isinstance(recorded_at, str) or not RECORDED_AT_DAY_RE.fullmatch(recorded_at):
         return error("invalid_request", f"{prefix}: recorded_at must be day precision YYYY-MM-DD")
     try:
-        date.fromisoformat(recorded_at)
+        recorded_day = date.fromisoformat(recorded_at)
     except ValueError:
         return error("invalid_request", f"{prefix}: recorded_at must be a valid calendar date YYYY-MM-DD")
+    if today is not None:
+        min_day = today - timedelta(days=RETENTION_DAYS)
+        max_day = today + timedelta(days=1)
+        if recorded_day < min_day:
+            return error(
+                "invalid_request",
+                f"{prefix}: recorded_at cannot be older than {RETENTION_DAYS} days",
+            )
+        if recorded_day > max_day:
+            return error(
+                "invalid_request",
+                f"{prefix}: recorded_at cannot be more than 1 day in the future",
+            )
 
     cli_version = raw.get("cli_version")
     if cli_version is not None:
@@ -592,7 +620,7 @@ def _parse_record(raw: Any, index: int) -> UploadedRecord | Outcome:
     )
 
 
-def parse_batch(payload: Any) -> list[UploadedRecord] | Outcome:
+def parse_batch(payload: Any, *, today: date | None = None) -> list[UploadedRecord] | Outcome:
     """Validate `{"records": [...]}` strictly; refuse the whole batch if any record fails."""
     if not isinstance(payload, dict):
         return error("invalid_request", "the body must be a JSON object")
@@ -610,7 +638,7 @@ def parse_batch(payload: Any) -> list[UploadedRecord] | Outcome:
         return error("payload_too_large", f"at most {MAX_BATCH_RECORDS} records per batch")
     parsed: list[UploadedRecord] = []
     for index, item in enumerate(items):
-        record = _parse_record(item, index)
+        record = _parse_record(item, index, today=today)
         if isinstance(record, Outcome):
             return record
         parsed.append(record)
@@ -786,7 +814,7 @@ async def submit(
         payload = body_json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         return error("invalid_request", f"the body is not valid JSON: {type(exc).__name__}")
-    parsed = parse_batch(payload)
+    parsed = parse_batch(payload, today=now.date())
     if isinstance(parsed, Outcome):
         return parsed
     if not _burst_allowed(address, now):

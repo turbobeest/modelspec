@@ -1513,14 +1513,37 @@ def _d1_bindings(config: dict) -> set[str]:
     return {str(entry.get("binding", "")) for entry in entries}
 
 
+def _has_scheduled_maintenance_handler(entry_source: str) -> bool:
+    """True when entry.py defines a `scheduled` handler that calls `run_nightly_maintenance`."""
+    import ast
+
+    tree = ast.parse(entry_source)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "scheduled":
+            for call in ast.walk(node):
+                if isinstance(call, ast.Call):
+                    target = (
+                        call.func.id if isinstance(call.func, ast.Name)
+                        else call.func.attr if isinstance(call.func, ast.Attribute)
+                        else None
+                    )
+                    if target == "run_nightly_maintenance":
+                        return True
+    return False
+
+
 def _assert_outcome_upload_privacy_coupling(
     enabled: bool,
     bound: bool,
     privacy_doc: str,
     stored_fields: tuple[str, ...],
+    *,
+    wrangler_config: dict | None = None,
+    entry_source: str | None = None,
 ) -> None:
     """MODEL-695 (REV-9): fail if OUTCOME_UPLOAD_ENABLED is turned on or D1 OUTCOMES
-    is bound without updating docs/legal/privacy.md to disclose the live store."""
+    is bound without updating docs/legal/privacy.md AND wiring the nightly 180-day
+    Cron Trigger prune handler."""
     body = privacy_doc.split("## Changes", 1)[0]
     live, not_live = body.split("## Not yet live", 1)
     flat_live = flat(live)
@@ -1535,6 +1558,10 @@ def _assert_outcome_upload_privacy_coupling(
             "D1 OUTCOMES is enabled or bound while docs/legal/privacy.md still claims "
             "'No D1 database'"
         )
+        assert "`OUTCOME_UPLOAD_ENABLED` is not built" not in flat(body), (
+            "outcome upload is enabled or bound while privacy.md still says "
+            "'`OUTCOME_UPLOAD_ENABLED` is not built'"
+        )
         assert "OUTCOME_UPLOAD_ENABLED is not built" not in flat(body), (
             "outcome upload is enabled or bound while privacy.md still says "
             "'OUTCOME_UPLOAD_ENABLED is not built'"
@@ -1548,6 +1575,15 @@ def _assert_outcome_upload_privacy_coupling(
                 f"an uploaded outcome row holds {field_name!r} and docs/legal/privacy.md "
                 "does not disclose it"
             )
+        crons = (wrangler_config or {}).get("triggers", {}).get("crons", [])
+        assert isinstance(crons, list) and any(str(c).strip() for c in crons), (
+            "outcome upload is enabled or D1 OUTCOMES is bound without a `triggers.crons` "
+            "schedule in api/worker/wrangler.jsonc to run the nightly 180-day retention prune"
+        )
+        assert entry_source is not None and _has_scheduled_maintenance_handler(entry_source), (
+            "outcome upload is enabled or D1 OUTCOMES is bound without a `scheduled()` "
+            "handler in api/worker/src/entry.py calling `run_nightly_maintenance`"
+        )
     else:
         assert "Outcome logging by the service" in flat_not_live
         assert "No D1 database, queue or analytics dataset is bound." in flat_live
@@ -1555,13 +1591,15 @@ def _assert_outcome_upload_privacy_coupling(
 
 def test_outcome_upload_storage_is_unreachable_until_the_statement_covers_it() -> None:
     """MODEL-695 (REV-9): OUTCOME_UPLOAD_ENABLED ships off and OUTCOMES D1 stays
-    unbound until Jamie signs off on the rewritten privacy statement."""
+    unbound until Jamie signs off on the rewritten privacy statement and the
+    nightly 180-day deletion cron is wired."""
     import sys
 
     from pipeline.worker_flags import OFF_VALUES, parse_jsonc
 
     worker = REPO_ROOT / "api" / "worker"
     config = parse_jsonc((worker / "wrangler.jsonc").read_text(encoding="utf-8"))
+    entry_source = (worker / "src" / "entry.py").read_text(encoding="utf-8")
     flags = [config["vars"].get("OUTCOME_UPLOAD_ENABLED", "false")] + [
         env.get("vars", {}).get("OUTCOME_UPLOAD_ENABLED", "false")
         for env in config.get("env", {}).values()
@@ -1593,12 +1631,78 @@ def test_outcome_upload_storage_is_unreachable_until_the_statement_covers_it() -
     assert outcome_service.MIN_AGGREGATE_RECORDS == 20
     assert outcome_service.MIN_AGGREGATE_BATCHES == 5
 
-    _assert_outcome_upload_privacy_coupling(on, bound, PRIVACY, outcome_service.STORED_FIELDS)
+    _assert_outcome_upload_privacy_coupling(
+        on,
+        bound,
+        PRIVACY,
+        outcome_service.STORED_FIELDS,
+        wrangler_config=config,
+        entry_source=entry_source,
+    )
 
-    # Prove the guard fails if OUTCOME_UPLOAD_ENABLED is flipped on or OUTCOMES D1
-    # is bound without updating docs/legal/privacy.md.
+    # Self-tests using synthetic privacy bodies so a future legitimate privacy.md
+    # update never breaks these guard proofs.
+    synthetic_undisclosed = (
+        "No D1 database, queue or analytics dataset is bound.\n"
+        "## Not yet live\n"
+        "- **Outcome logging by the service.** Not built. "
+        "`OUTCOME_UPLOAD_ENABLED` is not built.\n"
+        "## Changes\n"
+    )
+    fields_prose = " ".join(f"`{name}`" for name in outcome_service.STORED_FIELDS)
+    synthetic_live_privacy = (
+        f"### The outcome store\nD1 `OUTCOMES` stores {fields_prose}.\n"
+        "## Not yet live\n"
+        "Nothing else.\n"
+        "## Changes\n"
+    )
+    synthetic_stale_not_built = (
+        f"### The outcome store\nD1 `OUTCOMES` stores {fields_prose}. "
+        "`OUTCOME_UPLOAD_ENABLED` is not built.\n"
+        "## Not yet live\n"
+        "Nothing else.\n"
+        "## Changes\n"
+    )
+    wired_wrangler = {"triggers": {"crons": ["0 3 * * *"]}}
+    wired_entry = (
+        "class Default:\n"
+        "    async def scheduled(self, controller, env, ctx):\n"
+        "        await outcome_service.run_nightly_maintenance(db)\n"
+    )
+    unwired_entry = "class Default:\n    async def fetch(self, request):\n        pass\n"
+
+    # Fails if enabled or bound with undisclosed privacy text.
     with pytest.raises(AssertionError):
-        _assert_outcome_upload_privacy_coupling(True, False, PRIVACY, outcome_service.STORED_FIELDS)
+        _assert_outcome_upload_privacy_coupling(
+            True, False, synthetic_undisclosed, outcome_service.STORED_FIELDS,
+            wrangler_config=wired_wrangler, entry_source=wired_entry,
+        )
     with pytest.raises(AssertionError):
-        _assert_outcome_upload_privacy_coupling(False, True, PRIVACY, outcome_service.STORED_FIELDS)
+        _assert_outcome_upload_privacy_coupling(
+            False, True, synthetic_undisclosed, outcome_service.STORED_FIELDS,
+            wrangler_config=wired_wrangler, entry_source=wired_entry,
+        )
+    # Fails if stale backticked "`OUTCOME_UPLOAD_ENABLED` is not built" remains.
+    with pytest.raises(AssertionError):
+        _assert_outcome_upload_privacy_coupling(
+            True, True, synthetic_stale_not_built, outcome_service.STORED_FIELDS,
+            wrangler_config=wired_wrangler, entry_source=wired_entry,
+        )
+    # Fails if enabled/bound without triggers.crons in wrangler.jsonc.
+    with pytest.raises(AssertionError):
+        _assert_outcome_upload_privacy_coupling(
+            True, True, synthetic_live_privacy, outcome_service.STORED_FIELDS,
+            wrangler_config={}, entry_source=wired_entry,
+        )
+    # Fails if enabled/bound without scheduled() calling run_nightly_maintenance in entry.py.
+    with pytest.raises(AssertionError):
+        _assert_outcome_upload_privacy_coupling(
+            True, True, synthetic_live_privacy, outcome_service.STORED_FIELDS,
+            wrangler_config=wired_wrangler, entry_source=unwired_entry,
+        )
+    # Passes only when privacy disclosure, triggers.crons, and scheduled() are all wired.
+    _assert_outcome_upload_privacy_coupling(
+        True, True, synthetic_live_privacy, outcome_service.STORED_FIELDS,
+        wrangler_config=wired_wrangler, entry_source=wired_entry,
+    )
 
