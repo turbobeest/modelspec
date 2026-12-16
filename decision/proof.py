@@ -3215,38 +3215,144 @@ def _is_adjacent_value_line(line: Line, spec: ProofSpec, ctx: Context) -> bool:
     return False
 
 
-def _continues_adjacent_value(line: Line, spec: ProofSpec, ctx: Context) -> bool:
-    """True when ``line`` directly below a bare value line looks like a second value line for
-    the same label (e.g. a multi-``<dd>`` modality list ``Input\\nText\\nImage`` or a flattened
-    multi-column grid ``Structured outputs\\nSupported\\nNot supported``), which must refuse."""
-    if line.kind != "text" or line.table is not None or line.sidebar:
+def _is_exact_sibling_label(line: Line, value_line: Line, spec: ProofSpec,
+                            ctx: Context) -> bool:
+    """Clean exact bare label for any registered proof rule (``yes_no@1``, ``set@1``,
+    ``tokens@1``, ``date@1``), used ONLY to recognize complete adjacent sibling pairs at
+    pair boundaries (never for primary pairing of ``tokens@1`` or ``date@1``)."""
+    if spec.rule in ("yes_no@1", "set@1"):
+        return _is_exact_adjacent_label(line, value_line, spec, ctx)
+    if spec.rule not in ("tokens@1", "date@1"):
+        return False
+    if line.kind != "text" or line.table is not None or line.struck or line.sidebar:
+        return False
+    raw = line.text.strip()
+    if not raw or len(raw) > _MAX_ADJACENT_LABEL_CHARS or "?" in raw or "!" in raw or "|" in raw:
+        return False
+    stem = _strip_label_colon(raw)
+    if not stem or ":" in stem or "\uff1a" in stem or ";" in stem:
+        return False
+    folded = fold(stem)
+    if _count_words(folded) > 4:
+        return False
+    own, other, contrast = _naming(raw, ctx)
+    if own or other or contrast or _copied(raw, ctx) or _unlisted_name(raw, ctx) \
+            or _referenced(raw) or _qualifier(raw):
+        return False
+    if _DENY.search(folded) or _FUTURE.search(folded) \
+            or _spans(folded, STATUS_WORDS) or _spans(folded, QUALIFIERS) \
+            or _spans(folded, _NARROWING_WORDS - _label_words(spec)):
+        return False
+    return _joined(folded) in {fold(label) for label in spec.labels}
+
+
+def _is_sibling_value_line(line: Line, spec: ProofSpec, ctx: Context) -> bool:
+    """Short, clean bare value ``text`` line for any registered proof rule."""
+    if spec.rule in ("yes_no@1", "set@1"):
+        return _is_adjacent_value_line(line, spec, ctx)
+    if spec.rule not in ("tokens@1", "date@1"):
+        return False
+    if line.kind != "text" or line.table is not None or line.struck or line.sidebar:
         return False
     raw = line.text.strip()
     if not raw or len(raw) > _MAX_ADJACENT_VALUE_CHARS \
             or _ADJACENT_VALUE_FORBIDDEN.search(raw) is not None:
         return False
-    folded = fold(raw)
-    if spec.rule == "yes_no@1":
-        if _names_feature(raw, spec):
-            return False
-        plain = folded.rstrip(".").strip()
-        return plain in (_YES | _NO | _UNKNOWN) or _cell_value(folded, spec) in (True, False)
-    if spec.rule == "set@1":
-        if _spans(folded, IO_WORDS):
-            return False
-        if _set_right(folded, spec):
-            return True
-        if _ARROW.search(folded) is not None:
-            parts = _ARROW.split(folded)
-            return len(parts) == 2 and bool(_set_hits(parts[0], spec) or _set_hits(parts[1], spec))
+    own, other, contrast = _naming(raw, ctx)
+    if own or other or contrast or _copied(raw, ctx) or _unlisted_name(raw, ctx) \
+            or _referenced(raw) or _qualifier(raw):
         return False
+    if spec.rule == "tokens@1":
+        return not _own_labels(fold(raw), spec)
+    return not has_label(raw, spec.labels)
+
+
+def _is_complete_sibling_pair(page: PageLines, label_at: int, reg: Registry,
+                              ctx: Context, shown: list[str]) -> bool:
+    """True when ``(label_at, label_at + 1)`` is a complete adjacent exact-label / short-value
+    ``text`` pair for any registered proof fact (``yes_no@1``, ``set@1``, ``tokens@1``,
+    ``date@1``) whose paired text reads cleanly as a value."""
+    value_at = label_at + 1
+    if label_at < 0 or value_at >= len(page.lines):
+        return False
+    label_line, value_line = page.lines[label_at], page.lines[value_at]
+    if not shown[label_at] or shown[label_at] != fold(label_line.text) \
+            or not shown[value_at] or shown[value_at] != fold(value_line.text):
+        return False
+    stem = _strip_label_colon(label_line.text)
+    paired_text = f"{stem}: {value_line.text}"
+    for facet in reg.facets():
+        other_spec = facet.proof
+        if other_spec is None:
+            continue
+        if not (_is_exact_sibling_label(label_line, value_line, other_spec, ctx)
+                and _is_sibling_value_line(value_line, other_spec, ctx)):
+            continue
+        other_rule = RULES.get(other_spec.rule)
+        if other_rule is None:
+            continue
+        other_ctx = dataclasses.replace(
+            ctx, facet=facet.id, lab_source=True, heading=None, other=False)
+        res, _ = other_rule.read(value_line, paired_text, None, other_spec, other_ctx)
+        if res == "value":
+            return True
+    return False
+
+
+def _adjacent_block_top(page: PageLines, label_at: int, reg: Registry,
+                        ctx: Context, shown: list[str]) -> int:
+    """Walk backward from ``label_at`` over contiguous complete sibling pairs ``(k - 2, k - 1)``
+    so boundary and row-aware D22/G2 checks inspect the line directly above the card block."""
+    top = label_at
+    while top >= 2 and _is_complete_sibling_pair(page, top - 2, reg, ctx, shown):
+        top -= 2
+    return top
+
+
+def _is_bare_modality_list(text: str, reg: Registry) -> bool:
+    """True when ``text`` holds solely a modality value list for a registered ``set@1`` fact."""
+    folded = fold(text)
+    return any(
+        facet.proof is not None and facet.proof.rule == "set@1"
+        and _set_right(folded, facet.proof)
+        for facet in reg.facets()
+    )
+
+
+def _is_allowed_above_pair_line(prev: Line, spec: ProofSpec, reg: Registry,
+                                ctx: Context) -> bool:
+    """Fail-closed above-boundary check for ``page.lines[top - 1]`` directly above a contiguous
+    block of adjacent label/value pairs: accepts headings, table lines, full prose sentences
+    (not bare modality lists), single-line ``Label: Value`` statements, and D22/D8 lead-ins or
+    scoping lines (which Step 4/5 evaluates and refuses when narrowing/unknown). Bare status,
+    value, or short column-header words (e.g. ``Not supported``, ``Unavailable``, ``Sync``,
+    ``Async``) refuse."""
+    if prev.kind == "heading" or prev.table is not None:
+        return True
+    if prev.kind != "text":
+        return False
+    raw = prev.text.strip()
+    folded = fold(raw)
+    stem = fold(_strip_label_colon(raw)).rstrip(".").strip()
+    if stem in (_YES | _NO | _UNKNOWN) or _is_bare_modality_list(stem, reg):
+        return False
+    if _short_lead_in(raw, ctx) or _scoping_caption(raw, ctx, spec) or _points_away(raw, ctx):
+        return True
+    if _is_prose_sentence(folded):
+        return True
+    if ":" in raw and not raw.rstrip().endswith((":", "\uff1a")):
+        left, _, right = raw.partition(":")
+        if left.strip() and right.strip():
+            return True
     return False
 
 
 def _is_adjacent_label_pair(page: PageLines, label_at: int, value_at: int,
-                            spec: ProofSpec, ctx: Context, shown: list[str]) -> bool:
+                            spec: ProofSpec, ctx: Context, shown: list[str],
+                            reg: Registry) -> bool:
     """MODEL-706: ``page.lines[label_at]`` and ``page.lines[value_at]`` form a tightly-bounded
-    adjacent exact-label / short-value ``text`` pair for ``yes_no@1`` or ``set@1``."""
+    adjacent exact-label / short-value ``text`` pair for ``yes_no@1`` or ``set@1`` with
+    fail-closed after-value and above-label boundary allowlists."""
     if value_at != label_at + 1 or label_at < 0 or value_at >= len(page.lines):
         return False
     label_line, value_line = page.lines[label_at], page.lines[value_at]
@@ -3256,15 +3362,23 @@ def _is_adjacent_label_pair(page: PageLines, label_at: int, value_at: int,
     if not (_is_exact_adjacent_label(label_line, value_line, spec, ctx)
             and _is_adjacent_value_line(value_line, spec, ctx)):
         return False
-    if value_at + 1 < len(page.lines) \
-            and _continues_adjacent_value(page.lines[value_at + 1], spec, ctx):
+    # After-value allowlist: end of page, heading, table line, or complete sibling pair.
+    next_at = value_at + 1
+    if next_at < len(page.lines):
+        nxt = page.lines[next_at]
+        if nxt.kind != "heading" and nxt.table is None \
+                and not _is_complete_sibling_pair(page, next_at, reg, ctx, shown):
+            return False
+    # Above-label boundary: walk past contiguous complete sibling pairs and check top - 1.
+    top = _adjacent_block_top(page, label_at, reg, ctx, shown)
+    if top > 0 and not _is_allowed_above_pair_line(page.lines[top - 1], spec, reg, ctx):
         return False
     return True
 
 
 def _disambiguate_adjacent_hits(page: PageLines, hits: list[int], quote: str,
                                 support: list[str], spec: ProofSpec, ctx: Context,
-                                shown: list[str]) -> list[int]:
+                                shown: list[str], reg: Registry) -> list[int]:
     """When a bare value line (e.g. ``Supported`` or ``Text``) appears on multiple lines, narrow
     ``hits`` to whole-line matches whose immediate preceding line is an exact adjacent label line
     present in ``support``."""
@@ -3273,41 +3387,12 @@ def _disambiguate_adjacent_hits(page: PageLines, hits: list[int], quote: str,
     wanted = set(support)
     return [i for i in hits
             if i > 0 and shown[i] == quote and shown[i - 1] in wanted
-            and _is_adjacent_label_pair(page, i - 1, i, spec, ctx, shown)]
-
-
-def _is_sibling_adjacent_pair(page: PageLines, label_at: int, reg: Registry,
-                              ctx: Context, shown: list[str]) -> bool:
-    """True when ``(label_at, label_at + 1)`` is a complete adjacent exact-label / bare-value
-    pair of another registered ``yes_no@1`` or ``set@1`` fact, so a colon-terminated sibling
-    label line (e.g. ``Input:\\nText, image`` before ``Output:\\nText``) is not mistaken for a
-    scoping lead-in over the next pair."""
-    if label_at < 0 or label_at + 1 >= len(page.lines):
-        return False
-    value_line = page.lines[label_at + 1]
-    label_stem = _strip_label_colon(page.lines[label_at].text)
-    paired_text = f"{label_stem}: {value_line.text}"
-    for facet in reg.facets():
-        other_spec = facet.proof
-        if other_spec is None or other_spec.rule not in ("yes_no@1", "set@1"):
-            continue
-        if not _is_adjacent_label_pair(page, label_at, label_at + 1, other_spec, ctx, shown):
-            continue
-        other_rule = RULES.get(other_spec.rule)
-        if other_rule is None:
-            continue
-        other_ctx = dataclasses.replace(ctx, facet=facet.id, heading=None, other=False)
-        res, _ = other_rule.read(value_line, paired_text, None, other_spec, other_ctx)
-        if res == "value":
-            return True
-    return False
+            and _is_adjacent_label_pair(page, i - 1, i, spec, ctx, shown, reg)]
 
 
 def _unknown_above(page: PageLines, at: int, named_here: bool, heading_at: int | None,
                    ctx: Context, known: frozenset[str], tables: _Tables,
-                   spec: ProofSpec | None = None, *,
-                   reg: Registry | None = None,
-                   shown: list[str] | None = None) -> bool:
+                   spec: ProofSpec | None = None) -> bool:
     """G2: a place above the value holds a word the check does not know (D22's question, with
     every model's name blanked). The places: the nearest group row (one-cell or single
     non-empty cell) above the quote's row in its table; the page title when it narrows; and,
@@ -3330,9 +3415,7 @@ def _unknown_above(page: PageLines, at: int, named_here: bool, heading_at: int |
         if lead2 is not None and page.lines[first - 1].kind == "text" \
                 and lead2.kind == "text" and lead2.table is None \
                 and _short_lead_in(lead2.text, ctx) \
-                and _unknown_word(lead2.text, ctx, known, spec=spec) \
-                and not (reg is not None and shown is not None
-                         and _is_sibling_adjacent_pair(page, first - 2, reg, ctx, shown)):
+                and _unknown_word(lead2.text, ctx, known, spec=spec):
             return True
         return False
     for heading in _ancestor_headings(page, heading_at, tables):
@@ -3838,7 +3921,7 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             return failed("no_proof", "on_page")
         if len(hits) > 1:
             paired_hits = _disambiguate_adjacent_hits(
-                page, hits, quote, support, spec, ctx, shown) if beside is None else []
+                page, hits, quote, support, spec, ctx, shown, reg) if beside is None else []
             if len(paired_hits) != 1:
                 return failed("cannot_tell", "on_page")
             at = paired_hits[0]
@@ -3877,7 +3960,7 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     label_at = (
         at - 1
         if beside is None and at > 0
-        and _is_adjacent_label_pair(page, at - 1, at, spec, ctx, shown)
+        and _is_adjacent_label_pair(page, at - 1, at, spec, ctx, shown, reg)
         else None
     )
     bound: dict[str, int] = {}  # role -> line index, in support order; at most one of each
@@ -3938,7 +4021,10 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     # header (A12): the one header cell holding a label of this fact; or the one cell the quote
     # touches besides the row's first; or the one cell the quote lies in.
     paired_label = _strip_label_colon(page.lines[bound["label"]].text) if "label" in bound else None
-    place_at = bound["label"] if "label" in bound else at
+    place_at = (
+        _adjacent_block_top(page, bound["label"], reg, ctx, shown)
+        if "label" in bound else at
+    )
     own_text = f"{paired_label}: {answer.quote}" if paired_label is not None else answer.quote
     wide_text = f"{paired_label}: {line.text}" if paired_label is not None else line.text
     if line.kind == "row" and touched:
@@ -4200,9 +4286,7 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
         return failed("cannot_tell", "read", spec.rule)
     if result != "value":
         return failed("no_proof", "read", spec.rule)
-    if _unknown_above(page, place_at, above is None, heading_at, ctx, spec_known, tables, spec,
-                      reg=reg if paired_label is not None else None,
-                      shown=shown if paired_label is not None else None):
+    if _unknown_above(page, place_at, above is None, heading_at, ctx, spec_known, tables, spec):
         return failed("cannot_tell", "about_model", spec.rule)  # G2: asked of the quote
     twice = False
     if line.kind == "row" and column is not None:

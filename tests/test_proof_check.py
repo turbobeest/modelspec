@@ -3558,6 +3558,7 @@ def test_adjacent_label_value_pairs_prove_features_and_modalities() -> None:
         "<h2>Modalities</h2>"
         "<div><div>Input</div><div>Text, image</div></div>"
         "<div><div>Output</div><div>Text</div></div>"
+        "<h2>Overview</h2>"
         "<p>This overview mentions text, image, and audio use cases.</p>",
         title="Models - docs.acme.example",
     )
@@ -3624,6 +3625,19 @@ def test_adjacent_label_value_pairs_prove_features_and_modalities() -> None:
     got_same = check_answer(ans("Supported", "Streaming"), same_h, ctx("feature.streaming"))
     assert outcome(got_same) == ("proved", None, None) and got_same.value is True
     assert [(s.role, s.line) for s in got_same.spans] == [("quote", 4), ("label", 3)]
+
+    # Complete sibling pairs for tokens@1 / date@1 immediately after a feature pair are allowed.
+    mixed_card = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Streaming</div><div>Supported</div>"
+        "<div>Context window</div><div>128,000 tokens</div>"
+        "<div>Batch API</div><div>Supported</div>"
+        "<div>Release date</div><div>2026-03-01</div>",
+    )
+    got_stream = check_answer(ans("Supported", "Streaming"), mixed_card, ctx("feature.streaming"))
+    assert outcome(got_stream) == ("proved", None, None) and got_stream.value is True
+    got_batch = check_answer(ans("Supported", "Batch API"), mixed_card, ctx("feature.batch"))
+    assert outcome(got_batch) == ("proved", None, None) and got_batch.value is True
 
 
 def test_adjacent_label_value_adversarial_negatives() -> None:
@@ -3718,7 +3732,7 @@ def test_adjacent_label_value_adversarial_negatives() -> None:
     assert outcome(check_answer(ans("Text, image → Text", "Output / Input"), rev_arrow, ctx(inp))) \
         == ("failed", "cannot_tell", "bound")
 
-    # Narrowing caption/lead-in directly above the label and D9 footnote below value still refuse.
+    # Narrowing caption/lead-in directly above the label and footnote below value refuse.
     narrow_above = page("<h1>Widget 7B</h1><p>Enterprise</p>"
                         "<div>Structured outputs</div><div>Supported</div>")
     assert outcome(check_answer(ans("Supported", "Structured outputs"), narrow_above, ctx(so))) \
@@ -3730,7 +3744,7 @@ def test_adjacent_label_value_adversarial_negatives() -> None:
     note_below = page("<h1>Widget 7B</h1><div>Structured outputs</div><div>Supported</div>"
                       "<p>* Enterprise plan only.</p>")
     assert outcome(check_answer(ans("Supported", "Structured outputs"), note_below, ctx(so))) \
-        == ("failed", "cannot_tell", "about_model")
+        == ("failed", "cannot_tell", "bound")
 
     # Duplicate identical pairs on the same page refuse as ambiguous.
     dup_pair = page("<h1>Widget 7B</h1><div>Structured outputs</div><div>Supported</div>"
@@ -3820,3 +3834,93 @@ def test_adjacent_label_span_works_with_bound_support_and_proof_record_words() -
         {"role": "quote", "text": "Supported"},
         {"role": "label", "text": "Structured outputs"},
     ]
+
+
+def test_adjacent_label_value_boundary_allowlist_and_row_aware_d22() -> None:
+    so = "feature.structured_output"
+    batch = "feature.batch"
+    stream = "feature.streaming"
+    inp = "model.input_modalities"
+    out = "model.output_modalities"
+
+    # Inverted value-first feature lists MUST refuse (neither boundary is a valid pair).
+    for body, facet, quote, label in (
+        ("<p>Not supported</p><ul><li>Batch API</li></ul>"
+         "<p>Supported</p><ul><li>Structured outputs</li></ul>",
+         batch, "Supported", "Batch API"),
+        ("<p>Unavailable</p><ul><li>Streaming</li></ul>"
+         "<p>Available</p><ul><li>Batch API</li></ul>",
+         stream, "Available", "Streaming"),
+        ("<p>Not supported</p><ul><li>Structured outputs</li></ul>"
+         "<p>Supported</p><ul><li>Batch API</li></ul>",
+         so, "Supported", "Structured outputs"),
+        ("<p>Supported</p><ul><li>Streaming</li></ul>"
+         "<p>Not supported</p><ul><li>Batch API</li></ul>"
+         "<p>Supported</p><ul><li>Structured outputs</li></ul>"
+         "<p>Not supported</p>",
+         batch, "Supported", "Batch API"),
+        ("<p>Available:</p><div>Batch API</div><div>Supported</div>",
+         batch, "Supported", "Batch API"),
+    ):
+        got = check_answer(ans(quote, label), page(f"<h1>Widget 7B</h1>{body}"), ctx(facet))
+        assert got.status == "failed" and got.value is None, (body, got)
+
+    # Trailing non-pair lines after value line MUST refuse (multi-<dd> modifiers, qualifiers,
+    # unheaded prose, or bare feature label with no value underneath).
+    for tail in (
+        "<dd>PDF documents</dd>",
+        "<dd>Image (beta)</dd>",
+        "<dd>Images (via file upload)</dd>",
+    ):
+        p_mod = page(f"<h1>Widget 7B</h1><dl><dt>Input</dt><dd>Text</dd>{tail}</dl>")
+        got = check_answer(ans("Text", "Input"), p_mod, ctx(inp))
+        assert outcome(got) == ("failed", "cannot_tell", "bound"), (tail, got)
+
+    for qualifier_tail in ("Partial", "Limited", "Beta", "Coming soon", "Preview"):
+        p_yn = page(f"<h1>Widget 7B</h1><div>Structured outputs</div>"
+                    f"<div>Yes</div><div>{qualifier_tail}</div>")
+        got = check_answer(ans("Yes", "Structured outputs"), p_yn, ctx(so))
+        assert outcome(got) == ("failed", "cannot_tell", "bound"), (qualifier_tail, got)
+
+    unpaired_next = page("<h1>Widget 7B</h1><div>Batch API</div><div>Supported</div>"
+                         "<div>Structured outputs</div>")
+    assert outcome(check_answer(ans("Supported", "Batch API"), unpaired_next, ctx(batch))) \
+        == ("failed", "cannot_tell", "bound")
+
+    unheaded_prose = page("<h1>Widget 7B</h1><div>Output</div><div>Text</div>"
+                          "<p>This overview mentions audio use cases.</p>")
+    assert outcome(check_answer(ans("Text", "Output"), unheaded_prose, ctx(out))) \
+        == ("failed", "cannot_tell", "bound")
+
+    # Flattened 2-row grid with Sync/Async column headers above MUST refuse on every row.
+    grid = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Sync</div><div>Async</div>"
+        "<div>Batch API</div><div>Supported</div>"
+        "<div>Structured outputs</div><div>Supported</div>",
+    )
+    for facet, label in ((batch, "Batch API"), (so, "Structured outputs")):
+        got = check_answer(ans("Supported", label), grid, ctx(facet))
+        assert got.status == "failed" and got.value is None, (facet, got)
+
+    # Row-aware D22 lead-in check walks backward over complete sibling pairs above place_at.
+    ent_mod = page(
+        "<h1>Widget 7B</h1>"
+        "<p>Enterprise plan:</p>"
+        "<div>Input</div><div>Text, image</div>"
+        "<div>Output</div><div>Text</div>",
+    )
+    assert outcome(check_answer(ans("Text", "Output"), ent_mod, ctx(out))) \
+        == ("failed", "cannot_tell", "about_model")
+    assert outcome(check_answer(ans("Text, image", "Input"), ent_mod, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    for lead in ("Dedicated:", "Preview:"):
+        p_lead = page(
+            f"<h1>Widget 7B</h1>"
+            f"<p>{lead}</p>"
+            f"<div>Batch API:</div><div>Supported</div>"
+            f"<div>Structured outputs:</div><div>Supported</div>",
+        )
+        got = check_answer(ans("Supported", "Structured outputs:"), p_lead, ctx(so))
+        assert outcome(got) == ("failed", "cannot_tell", "about_model"), (lead, got)
