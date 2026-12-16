@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+
 from decision import cited_change as gate
 from decision import hold_evidence, proof_gate, registry, repo_load
 from decision.cited_change import (
@@ -40,7 +41,6 @@ from scripts import cited_offering
 from scripts.fill_loop import config as fl_config
 from scripts.fill_loop.hosts import Location
 from scripts.fill_loop.not_disclosed import check_not_disclosed
-
 from tests.test_proof_gate import (
     EPOCH,
     FACET,
@@ -129,6 +129,8 @@ def _silence_line(
     kind: str | None = "silent",
     readers: list[dict] | None = None,
     template: str | None = TEMPLATE_V2,
+    page_sha256: str | None = None,
+    text_sha256_hex: str | None = None,
 ) -> str:
     if readers is None:
         readers = [
@@ -162,8 +164,8 @@ def _silence_line(
         "facet": facet,
         "url": url,
         "epoch": epoch,
-        "page_sha256": HEX64,
-        "text_sha256": "b" * 64,
+        "page_sha256": page_sha256 or sha256(f"page:{url}"),
+        "text_sha256": text_sha256_hex or sha256(f"text:{url}"),
         "prompt_sha256": "c" * 64,
         "region_sha256": "d" * 64,
         "at": at,
@@ -283,6 +285,87 @@ def test_section_8_6_condition_3_truncated_or_too_short_disqualifies_and_recover
     res_recovered = check_not_disclosed(**kw)
     assert res_recovered.eligible is True
     assert res_recovered.blocked_reasons == ()
+
+
+def test_section_8_6_distinct_content_and_refusal_url_or_renamed_sid(fl_cfg):
+    # Two URLs with identical page_sha256 or identical text_sha256 cannot count as two silences.
+    kw_dup_page = _baseline_not_disclosed_inputs(fl_cfg)
+    kw_dup_page["attempt_log"] = AttemptLog([
+        _silence_line(URL, at="2026-12-15T12:00:00+00:00", page_sha256=HEX64),
+        _silence_line(OTHER_URL, at="2026-12-15T12:05:00+00:00", page_sha256=HEX64),
+    ])
+    res_dup_page = check_not_disclosed(**kw_dup_page)
+    assert res_dup_page.eligible is False
+    assert "fewer_than_two_silences" in res_dup_page.missing_conditions
+
+    kw_dup_text = _baseline_not_disclosed_inputs(fl_cfg)
+    kw_dup_text["attempt_log"] = AttemptLog([
+        _silence_line(URL, at="2026-12-15T12:00:00+00:00", text_sha256_hex=HEX64),
+        _silence_line(OTHER_URL, at="2026-12-15T12:05:00+00:00", text_sha256_hex=HEX64),
+    ])
+    res_dup_text = check_not_disclosed(**kw_dup_text)
+    assert res_dup_text.eligible is False
+    assert "fewer_than_two_silences" in res_dup_text.missing_conditions
+
+    # Refusal logged under an alias source_id resolving to OTHER_URL still disqualifies OTHER_URL.
+    kw_alias = _baseline_not_disclosed_inputs(fl_cfg)
+    kw_alias["source_urls"] = {"s1": URL, "s2": OTHER_URL, "s2-alias": OTHER_URL}
+    ref_alias = hold_evidence.refusal_line(
+        subject=SUBJECT,
+        facet=FACET,
+        value_hash="sha256:" + "0" * 64,
+        reason="page_truncated",
+        epoch=EPOCH,
+        source_id="s2-alias",
+        fetched=True,
+        at=datetime(2026, 12, 15, 12, 5, 0, tzinfo=UTC),
+    )
+    kw_alias["refusals"] = [json.dumps(ref_alias, sort_keys=True, ensure_ascii=False)]
+    res_alias = check_not_disclosed(**kw_alias)
+    assert res_alias.eligible is False
+    assert "fewer_than_two_silences" in res_alias.missing_conditions
+    assert "refusal:page_truncated" in res_alias.blocked_reasons
+
+    # Refusal whose source_id was renamed/deleted from source_urls fails closed.
+    kw_renamed = _baseline_not_disclosed_inputs(fl_cfg)
+    ref_renamed = hold_evidence.refusal_line(
+        subject=SUBJECT,
+        facet=FACET,
+        value_hash="sha256:" + "0" * 64,
+        reason="page_too_short",
+        epoch=EPOCH,
+        source_id="s2-deleted",
+        fetched=True,
+        at=datetime(2026, 12, 15, 12, 5, 0, tzinfo=UTC),
+    )
+    kw_renamed["refusals"] = [json.dumps(ref_renamed, sort_keys=True, ensure_ascii=False)]
+    res_renamed = check_not_disclosed(**kw_renamed)
+    assert res_renamed.eligible is False
+    assert "fewer_than_two_silences" in res_renamed.missing_conditions
+    assert "page_blocked" in res_renamed.missing_conditions
+
+    # Earlier clean silence followed by a newer refused silence disqualifies the page.
+    kw_regressed = _baseline_not_disclosed_inputs(fl_cfg)
+    kw_regressed["attempt_log"] = AttemptLog([
+        _silence_line(URL, at="2026-12-15T12:00:00+00:00"),
+        _silence_line(OTHER_URL, at="2026-12-15T12:01:00+00:00"),
+        _silence_line(OTHER_URL, at="2026-12-15T12:05:00+00:00"),
+    ])
+    ref_latest = hold_evidence.refusal_line(
+        subject=SUBJECT,
+        facet=FACET,
+        value_hash="sha256:" + "0" * 64,
+        reason="page_too_short",
+        epoch=EPOCH,
+        source_id="s2",
+        fetched=True,
+        at=datetime(2026, 12, 15, 12, 5, 0, tzinfo=UTC),
+    )
+    kw_regressed["refusals"] = [json.dumps(ref_latest, sort_keys=True, ensure_ascii=False)]
+    res_regressed = check_not_disclosed(**kw_regressed)
+    assert res_regressed.eligible is False
+    assert "fewer_than_two_silences" in res_regressed.missing_conditions
+    assert "page_blocked" in res_regressed.missing_conditions
 
 
 @pytest.mark.parametrize("skip_reason, blocks", [
@@ -475,13 +558,21 @@ def test_reread_silences_current_changed_confirmed_and_flagged(tmp_path, monkeyp
     )
     assert res_conf.outcome == "confirmed"
 
-    # 3. Second page changes to a short bot wall -> flagged page_too_short.
+    # 3. Second page changes to a short bot wall -> flagged page_too_short and refusal logged.
     res_short = reread_silences(
         ref,
         readers=pair(SILENT, SILENT),
         request=serve({URL: QUIET_PAGE, OTHER_URL: SHORT_PAGE}),
     )
     assert res_short.outcome == "flagged" and res_short.reason == "page_too_short"
+    logged_refusals = [
+        json.loads(line) for line in hold_evidence.read_refusals(
+            data.root / hold_evidence.REFUSALS_FILE)
+    ]
+    assert any(
+        r.get("reason") == "page_too_short" and r.get("source_id") == "s2"
+        for r in logged_refusals
+    )
 
     # 4. Second page changes and now proves 128000 -> changed with proof record!
     data_fresh = Acme(tmp_path / "fresh", monkeypatch)
@@ -576,7 +667,7 @@ def test_repo_load_and_lookup_normalize_unquoted_yaml_dates(tmp_path, monkeypatc
         sources = {s["id"]: s["url"] for s in data.sources}
         assert proof_problem(
             found.fact, SUBJECT, log=log, verdicts={}, sources=sources,
-            cutoff=datetime.now(UTC).date(),
+            cutoff=datetime.now(UTC).date(), refusals=(),
         ) is None
 
     # Confirm normalize_yaml_dates leaves datetime.datetime untouched.

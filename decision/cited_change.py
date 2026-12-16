@@ -3483,20 +3483,6 @@ def _held_for_owner(fact: Mapping[str, Any]) -> bool:
     return has_ruling(fact) or is_cleared(fact) or release_block(fact) is not None
 
 
-def _silent_page_length_refusal(page_bytes: bytes) -> CitedChange | None:
-    """Guard multi-page silence re-reads against truncated or too-short changed pages."""
-    from decision.page_lines import page_lines
-
-    text = normalised_text(page_bytes)
-    if len(text) > MAX_PAGE_CHARS or page_lines(page_bytes).truncated:
-        return _refuse("page_truncated",
-                       "the readers saw part of the page; silence there is not the page's")
-    if len(text) < MIN_SILENT_TEXT:
-        return _refuse("page_too_short",
-                       "too little visible text to show the page is silent")
-    return None
-
-
 def _reread_proof(found: Lookup, subject: str, facet: str, source_id: str,
                   readers: Sequence[Reader], request: Request | None, now: datetime) -> Reread:
     """``reread`` of a fact whose epoch reads under template @2, whatever its block's rule. The
@@ -3522,7 +3508,7 @@ def _reread_proof(found: Lookup, subject: str, facet: str, source_id: str,
         if outcome.changed:
             return _proved(outcome, found.fact, facet)
         if outcome.reason == "silent":
-            bad = _silent_page_length_refusal(fetched[0])
+            bad = _silence_page_refusal(fetched[0], v2=True)
             if bad is not None:
                 return Reread("flagged", bad.reason, None, bad.detail)
             return Reread("confirmed", None, None, "changed silent page remains silent")
@@ -3564,9 +3550,13 @@ def reread_silences(fact: Mapping[str, Any], *, readers: Sequence[Reader],
     fetched_pages: dict[str, tuple[bytes, tuple[str, ...]]] = {}
     for item in block["silences"]:
         sid = item.get("source_id") if isinstance(item, Mapping) else None
-        if not isinstance(sid, str) or sid not in found.sources or not found.sources[sid].get("url"):
+        if (not isinstance(sid, str) or sid not in found.sources
+                or not found.sources[sid].get("url")):
             return Reread("flagged", "registry_lookup_failed", None,
                           f"silent source {sid!r} is not registered")
+        if sid in fetched_pages:
+            return Reread("flagged", "not_a_cited_change", None,
+                          f"duplicate silent source {sid!r}")
         url = str(found.sources[sid]["url"])
         status = cite_only_status(url)
         if status is None:
@@ -3589,7 +3579,7 @@ def reread_silences(fact: Mapping[str, Any], *, readers: Sequence[Reader],
         if outcome.changed:
             return _proved(outcome, found.fact, facet)
         if outcome.reason == "silent":
-            bad = _silent_page_length_refusal(fetched_pages[sid][0])
+            bad = _silence_page_refusal(fetched_pages[sid][0], v2=True)
             if bad is not None:
                 return Reread("flagged", bad.reason, None, bad.detail)
             continue
