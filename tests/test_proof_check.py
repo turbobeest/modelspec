@@ -2901,3 +2901,171 @@ def test_names_are_placed_as_they_were_before_the_linear_rewrite(names, others) 
                 assert proof._contrasted(tail) == _contrasted_before(folded[:left]), (text, left)
                 assert proof._begins_lower(text, folded, left) == \
                     _begins_lower_before(text, folded, left), (text, left)
+
+
+# ── MODEL-705: redundant support handling in bound ─────────────────────────────────────────
+
+
+def test_redundant_ancestor_heading_in_support_proves_when_nearest_binds() -> None:
+    # Ancestor h1 included when nearest heading already binds the model -> proves cleanly.
+    p = page("<h1>Widget 7B</h1><h2>Widget 7B specifications</h2>"
+             "<p>Context window: 128,000 tokens</p>", title="Models - docs.acme.example")
+    got = check_answer(ans("Context window: 128,000 tokens", "Widget 7B"), p, ctx())
+    assert outcome(got) == ("proved", None, None) and got.value == 128000
+    assert [(s.role, s.line) for s in got.spans] == [("quote", 3)]
+
+    # Ancestor h1 alongside nearest heading (in either order) -> proves, binds nearest only.
+    nested = page("<h1>Widget 7B</h1><h2>Limits</h2><p>Context window: 128,000 tokens</p>",
+                  title="Models - docs.acme.example")
+    for support in (("Widget 7B", "Limits"), ("Limits", "Widget 7B")):
+        both = check_answer(ans("Context window: 128,000 tokens", *support), nested, ctx())
+        assert outcome(both) == ("proved", None, None) and both.value == 128000, support
+        assert [(s.role, s.line) for s in both.spans] == [("quote", 3), ("heading", 2)]
+
+    # Ancestor h1 alongside bound table header -> proves, binds header only.
+    tbl = page("<h1>Widget 7B</h1><h2>Limits</h2>"
+               "<table><tr><th>Model</th><th>Context window</th></tr>"
+               "<tr><td>Widget 7B</td><td>128,000</td></tr></table>",
+               title="Models - docs.acme.example")
+    for support in (("Model | Context window", "Widget 7B"),
+                    ("Widget 7B", "Model | Context window")):
+        row = check_answer(ans("Widget 7B | 128,000", *support), tbl, ctx())
+        assert outcome(row) == ("proved", None, None) and row.value == 128000, support
+        assert [(s.role, s.line) for s in row.spans] == [("quote", 4), ("header", 3)]
+
+    # Ancestor h1 when quote line itself already binds the model -> proves cleanly.
+    direct = page("<h1>Widget 7B</h1><h2>Limits</h2>"
+                  "<p>Widget 7B context window: 128,000 tokens</p>",
+                  title="Models - docs.acme.example")
+    got_direct = check_answer(ans("Widget 7B context window: 128,000 tokens", "Widget 7B"),
+                              direct, ctx())
+    assert outcome(got_direct) == ("proved", None, None) and got_direct.value == 128000
+    assert [(s.role, s.line) for s in got_direct.spans] == [("quote", 3)]
+
+
+def test_echoed_quote_line_in_support_proves_safely() -> None:
+    # Prose line echoed in support -> proves cleanly with only the quote span.
+    p = page("<h1>Widget 7B</h1><p>Widget 7B supports batch API.</p>")
+    line = "Widget 7B supports batch API."
+    got = check_answer(ans(line, line), p, ctx("feature.batch"))
+    assert outcome(got) == ("proved", None, None) and got.value is True
+    assert [(s.role, s.line) for s in got.spans] == [("quote", 2)]
+
+    # Substring quote echoing its own full line in support -> proves cleanly.
+    sub = page("<h1>Widget 7B</h1><p>Widget 7B context window: 128,000 tokens</p>")
+    got_sub = check_answer(ans("context window: 128,000 tokens",
+                               "Widget 7B context window: 128,000 tokens"), sub, ctx())
+    assert outcome(got_sub) == ("proved", None, None) and got_sub.value == 128000
+    assert [(s.role, s.line) for s in got_sub.spans] == [("quote", 2)]
+
+    # Table row echoed in support alongside its table header -> proves cleanly.
+    tbl = page("<h1>Widget 7B</h1>"
+               "<table><tr><th>Model</th><th>Context window</th></tr>"
+               "<tr><td>Widget 7B</td><td>128,000</td></tr></table>")
+    got_tbl = check_answer(ans("Widget 7B | 128,000", "Model | Context window",
+                               "Widget 7B | 128,000"), tbl, ctx())
+    assert outcome(got_tbl) == ("proved", None, None) and got_tbl.value == 128000
+    assert [(s.role, s.line) for s in got_tbl.spans] == [("quote", 3), ("header", 2)]
+
+    # Table row echoed in support WITHOUT its table header -> still refuses bound!
+    no_hdr = check_answer(ans("Widget 7B | 128,000", "Widget 7B | 128,000"), tbl, ctx())
+    assert outcome(no_hdr) == ("failed", "cannot_tell", "bound")
+
+    # Echoed quote line repeated twice in support -> still refuses bound!
+    dup = check_answer(ans(line, line, line), p, ctx("feature.batch"))
+    assert outcome(dup) == ("failed", "cannot_tell", "bound")
+
+    # Wrong-fact quote echoed in support -> still refuses in about_fact!
+    wrong_fact = page("<h1>Widget 7B</h1><p>Input modalities: text, image</p>")
+    bad = check_answer(ans("Input modalities: text, image", "Input modalities: text, image"),
+                       wrong_fact, ctx("model.output_modalities"))
+    assert outcome(bad) == ("failed", "no_proof", "about_fact")
+
+
+def test_non_ancestor_and_sibling_headings_in_support_still_refuse() -> None:
+    # Sibling heading of another model in support -> still refuses bound.
+    sib = page("<h1>Models</h1><h2>Widget 7B Pro</h2><p>Context window: 64,000 tokens</p>"
+               "<h2>Widget 7B</h2><p>Context window: 128,000 tokens</p>",
+               title="Models - docs.acme.example")
+    assert outcome(check_answer(
+        ans("Context window: 128,000 tokens", "Widget 7B Pro"), sib, ctx())) \
+        == ("failed", "cannot_tell", "bound")
+    assert outcome(check_answer(
+        ans("Context window: 128,000 tokens", "Widget 7B", "Widget 7B Pro"), sib, ctx())) \
+        == ("failed", "cannot_tell", "bound")
+
+    # Deeper heading of another model before the quote's section -> still refuses bound.
+    deeper = page("<h1>Widget 7B</h1><h2>Comparison</h2><h3>Widget 7B Pro</h3>"
+                  "<p>Context window: 64,000 tokens</p>"
+                  "<h2>Specifications</h2><p>Widget 7B context window: 128,000 tokens</p>",
+                  title="Models - docs.acme.example")
+    assert outcome(check_answer(
+        ans("Widget 7B context window: 128,000 tokens", "Widget 7B Pro"), deeper, ctx())) \
+        == ("failed", "cannot_tell", "bound")
+
+    # Non-ancestor text line or sibling table row in support -> still refuses bound.
+    text_sib = page("<h1>Widget 7B</h1><p>Max output: 8,192 tokens</p>"
+                    "<p>Widget 7B context window: 128,000 tokens</p>")
+    assert outcome(check_answer(
+        ans("Widget 7B context window: 128,000 tokens", "Max output: 8,192 tokens"),
+        text_sib, ctx())) == ("failed", "cannot_tell", "bound")
+
+    row_sib = page("<h1>Widget 7B</h1>"
+                   "<table><tr><th>Feature</th><th>Value</th></tr>"
+                   "<tr><td>Context window</td><td>128,000</td></tr>"
+                   "<tr><td>Max output</td><td>8,192</td></tr></table>")
+    assert outcome(check_answer(
+        ans("Context window | 128,000", "Feature | Value", "Max output | 8,192"),
+        row_sib, ctx())) == ("failed", "cannot_tell", "bound")
+
+    # Ancestor heading given twice in support -> still refuses bound.
+    twice = page("<h1>Widget 7B</h1><h2>Widget 7B specifications</h2>"
+                 "<p>Context window: 128,000 tokens</p>", title="Models - docs.acme.example")
+    assert outcome(check_answer(
+        ans("Context window: 128,000 tokens", "Widget 7B", "Widget 7B"), twice, ctx())) \
+        == ("failed", "cannot_tell", "bound")
+
+
+@pytest.mark.parametrize("ancestor", [
+    "Widget 7B Pro",
+    "Widget 7B and Widget 7B Pro",
+    "Gizmo 3",
+    "Widget 7B Realtime",
+    "tinker-lab/widget-7b",
+    "Enterprise",
+    "Deprecated",
+    "Next generation",
+])
+def test_unsafe_ancestor_heading_in_support_still_refuses(ancestor: str) -> None:
+    p = page(f"<h1>{ancestor}</h1><h2>Limits</h2>"
+             "<p>Widget 7B context window: 128,000 tokens</p>",
+             title="Models - docs.acme.example")
+    got = check_answer(ans("Widget 7B context window: 128,000 tokens", ancestor), p, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "bound"), ancestor
+
+
+def test_ancestor_above_different_model_ancestor_and_wrong_year_still_refuse() -> None:
+    # Intervening different-model ancestor breaks the safe chain -> h1 above it is refused.
+    intervening = page("<h1>Widget 7B</h1><h2>Widget 7B Pro</h2><h3>Limits</h3>"
+                       "<p>Widget 7B context window: 128,000 tokens</p>",
+                       title="Models - docs.acme.example")
+    got = check_answer(ans("Widget 7B context window: 128,000 tokens", "Widget 7B"),
+                       intervening, ctx())
+    assert outcome(got) == ("failed", "cannot_tell", "bound")
+
+    # Wrong-year ancestor heading never supplies a year to date@1.
+    wrong_year = page("<h1>2025</h1><h2>2026</h2>"
+                      "<p>Widget 7B released September 17</p>",
+                      title="Changelog - docs.acme.example")
+    got_date = check_answer(ans("Widget 7B released September 17", "2025"),
+                            wrong_year, ctx(RELEASE))
+    assert outcome(got_date) == ("failed", "no_proof", "read") and got_date.value is None
+
+    # With the nearest year heading also bound, the nearest heading supplies 2026 (not 2025).
+    near_only = check_answer(ans("Widget 7B released September 17", "2026"),
+                             wrong_year, ctx(RELEASE))
+    both_years = check_answer(ans("Widget 7B released September 17", "2026", "2025"),
+                              wrong_year, ctx(RELEASE))
+    assert outcome(near_only) == ("proved", None, None) and near_only.value == "2026-09-17"
+    assert outcome(both_years) == ("proved", None, None) and both_years.value == "2026-09-17"
+    assert both_years.spans == near_only.spans
