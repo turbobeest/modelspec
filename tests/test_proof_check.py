@@ -3059,4 +3059,13 @@ def test_ancestor_above_different_model_ancestor_and_wrong_year_still_refuse() -
                       title="Changelog - docs.acme.example")
     got_date = check_answer(ans("Widget 7B released September 17", "2025"),
                             wrong_year, ctx(RELEASE))
-    assert got_date.status == "failed" and got_date.value is None
+    assert outcome(got_date) == ("failed", "no_proof", "read") and got_date.value is None
+
+    # With the nearest year heading also bound, the nearest heading supplies 2026 (not 2025).
+    near_only = check_answer(ans("Widget 7B released September 17", "2026"),
+                             wrong_year, ctx(RELEASE))
+    both_years = check_answer(ans("Widget 7B released September 17", "2026", "2025"),
+                              wrong_year, ctx(RELEASE))
+    assert outcome(near_only) == ("proved", None, None) and near_only.value == "2026-09-17"
+    assert outcome(both_years) == ("proved", None, None) and both_years.value == "2026-09-17"
+    assert both_years.spans == near_only.spans
