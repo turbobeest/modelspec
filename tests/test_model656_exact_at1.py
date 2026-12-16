@@ -169,7 +169,13 @@ def test_a_split_is_set_aside_only_by_a_reread_on_exactly_the_released_value():
 # --- each check end to end ---------------------------------------------------------------------
 
 
-def test_a_reconfirmation_read_as_floats_binds_the_card_filed_as_an_integer(data):  # noqa: F811
+def test_a_reconfirmation_read_as_floats_binds_the_card_filed_as_an_integer(
+    data, monkeypatch,  # noqa: F811
+):
+    from tests.test_reader_template_v2 import close_facet
+
+    # Exercises @1 reconfirmation (MODEL-572); keep FACET on @1 after 2026-12-18.
+    close_facet(monkeypatch, reconfirmation.FACET)
     # The engine's own path: two readers answer ``131072.0`` through ``read_page`` for a card
     # filed as ``131072``; the gate logs an agreement and the build's test admits the record.
     out = reconfirmation.run(readers=reconfirmation.pair(float(reconfirmation.FILED)))
@@ -184,7 +190,11 @@ def test_a_reconfirmation_read_as_floats_binds_the_card_filed_as_an_integer(data
     assert reconfirmation.problem(data, edited) is not None
 
 
-def test_a_reconfirmation_binds_exactly_the_agreed_value(data):  # noqa: F811
+def test_a_reconfirmation_binds_exactly_the_agreed_value(data, monkeypatch):  # noqa: F811
+    from tests.test_reader_template_v2 import close_facet
+
+    # Exercises @1 reconfirmation (MODEL-572); keep FACET on @1 after 2026-12-18.
+    close_facet(monkeypatch, reconfirmation.FACET)
     fact = reconfirmation._filed(data)
     assert reconfirmation.problem(data, fact) is None
     assert reconfirmation.problem(data, {**fact, "value": float(fact["value"])}) is None

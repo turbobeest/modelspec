@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import socket
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -953,7 +953,9 @@ def test_check_held_listings_propagates_source_kinds_for_multi_silence_end(tmp_p
     }
     data.write()
 
-    # Log a refusal and held listing at t0, then resolve via multi-page not_disclosed at t1.
+    # Log a refusal and held listing at t0, then resolve via multi-page not_disclosed today.
+    now = datetime.now(UTC).replace(microsecond=0)
+    today = max(now.date(), held_list._known_now())
     t0 = datetime(2026, 12, 15, 10, 0, 0, tzinfo=UTC)
     ref = hold_evidence.refusal_line(
         subject=SUBJECT,
@@ -984,8 +986,8 @@ def test_check_held_listings_propagates_source_kinds_for_multi_silence_end(tmp_p
     held_path.write_text(json.dumps(listing, sort_keys=True) + "\n", encoding="utf-8")
 
     # Log clean silences on s1 and s2 at t1 > t0 and file the multi-page not_disclosed proof.
-    t1 = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
-    t2 = datetime(2026, 12, 15, 12, 5, 0, tzinfo=UTC)
+    t1 = now - timedelta(minutes=5)
+    t2 = now
     assert proof_gate.prove(
         subject=SUBJECT, facet=FACET, source_id="s1", readers=pair(SILENT, SILENT),
         request=serve({URL: QUIET_PAGE}), now=t1, accept_not_disclosed=False,
@@ -1012,10 +1014,10 @@ def test_check_held_listings_propagates_source_kinds_for_multi_silence_end(tmp_p
         encoding="utf-8",
     )
     VerificationLog(data.root / gate.VERIFICATION_LOG).append(
-        held_list.end_row(entry=listing, fact=fact_row, on=date(2026, 12, 15))
+        held_list.end_row(entry=listing, fact=fact_row, on=today)
     )
 
-    report = check_held_listings.inspect(data.root, as_of=date(2026, 12, 16))
+    report = check_held_listings.inspect(data.root, as_of=today)
     assert report["ended"] == 1
     assert report["unresolved_count"] == 0
 

@@ -333,7 +333,10 @@ def test_parse_confirm():
             parse_confirm(raw)
 
 
-@pytest.mark.parametrize("facet_id", [CONTEXT, TOOLS, "model.release_date"])
+@pytest.mark.parametrize(
+    "facet_id",
+    [CONTEXT, TOOLS, "model.release_date", "model.input_modalities"],
+)
 def test_template_for(monkeypatch, facet_id):
     opens = registry_module.default().facet(facet_id).proof.opens
     top, below = f"def{opens}", f"def{opens - 1}"
@@ -341,7 +344,7 @@ def test_template_for(monkeypatch, facet_id):
     v2_line = {"template": TEMPLATE_V2}
     confirm_line = {"template": CONFIRM_TEMPLATE}
 
-    if facet_id in (CONTEXT, TOOLS):
+    if facet_id in (CONTEXT, TOOLS, "model.release_date"):
         assert registry_module.default().proof_open(facet_id)
         assert template_for(facet_id, top, []) == TEMPLATE_V2
         with pytest.MonkeyPatch.context() as mp:
@@ -381,7 +384,7 @@ def test_template_for_a_fact_outside_the_registry_is_v1():
 
 def test_the_registry_is_as_it_was_after_a_test_opens_a_fact():
     reg = registry_module.default()
-    for facet_id in ("model.release_date", "model.input_modalities"):
+    for facet_id in ("model.input_modalities", "model.output_modalities"):
         before = (reg.proof_open(facet_id), reg.facet(facet_id), template_for(facet_id, "def2", []))
         assert before[0] is False
         with pytest.MonkeyPatch.context() as mp:
@@ -389,7 +392,7 @@ def test_the_registry_is_as_it_was_after_a_test_opens_a_fact():
             assert reg.proof_open(facet_id)
         assert (reg.proof_open(facet_id), reg.facet(facet_id),
                 template_for(facet_id, "def2", [])) == before
-    for facet_id, top in ((CONTEXT, "def3"), (TOOLS, "def2")):
+    for facet_id, top in ((CONTEXT, "def3"), (TOOLS, "def2"), ("model.release_date", "def2")):
         before_open = (reg.proof_open(facet_id), reg.facet(facet_id),
                        template_for(facet_id, top, []))
         assert before_open[0] is True
