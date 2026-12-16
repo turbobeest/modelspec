@@ -1431,6 +1431,93 @@ def test_d19_a_name_joined_to_an_unknown_word_is_another_models() -> None:
     assert proves(got, False)
 
 
+def test_d19_scoped_to_headings_allows_prose_lead_sentences_and_refuses_variants() -> None:
+    # MODEL-707: prose lead sentences (above.lead and above.far) under a clean single-model
+    # heading do not falsely trigger D19's AFTER_NAME allowlist.
+    item = f"<ul><li>{WINDOW}</li></ul>"
+    for lead in (
+        "Use Widget 7B for coding tasks.",
+        "Use Widget 7B for reasoning and code generation.",
+        "Widget 7B model guidance for developers.",
+        "Read our Widget 7B model guidance for developers.",
+        "Widget 7B works well for multi-step workflows.",
+        "Try Widget 7B in the API playground.",
+        "Use the Widget 7B model, which supports long reasoning.",
+    ):
+        got = checked(f"<h1>Widget 7B</h1><p>{lead}</p>{item}", WINDOW)
+        assert proves(got, 128000), lead
+        got_far = checked(f"<h1>Widget 7B</h1><p>{lead}</p><h2>Limits</h2><p>{WINDOW}</p>", WINDOW)
+        assert proves(got_far, 128000), lead
+
+    # Headings and titles (above.naming) keep strict D19.
+    for heading in (
+        "Widget 7B Pro",
+        "Widget 7B Reranker",
+        "Widget 7B Preview",
+        "Widget 7B for coding",
+        "Widget 7B model guidance",
+    ):
+        got = checked(f"<h1>{heading}</h1><p>{WINDOW}</p>", WINDOW, title=MODELS)
+        assert outcome(got) == ABOUT_OTHER, heading
+    for title in (
+        "Widget 7B for coding - docs.acme.example",
+        "Widget 7B Reranker - docs.acme.example",
+        "Widget 7B Preview - docs.acme.example",
+    ):
+        got = checked(f"<p>{WINDOW}</p>", WINDOW, title=title)
+        assert outcome(got) == ABOUT_OTHER, title
+
+    # Adversarial prose leads with genuine variant suffixes, narrowing targets, brackets,
+    # short colon lead-ins, contrast or references must still refuse (above.lead & above.far).
+    for bad_lead in (
+        "Use Widget 7B Pro for coding tasks.",
+        "Widget 7B Preview adds faster reasoning.",
+        "Use Widget 7B Mini for fast tasks.",
+        "Use Widget 7B Flash for fast tasks.",
+        "Use Widget 7B Turbo for fast tasks.",
+        "Use Widget 7B Lite for fast tasks.",
+        "Use Widget 7B Nano for edge tasks.",
+        "Use Widget 7B Max for hard tasks.",
+        "Use Widget 7B Ultra for hard tasks.",
+        "Use Widget 7B Realtime for voice apps.",
+        "Use Widget 7B realtime for voice apps.",
+        "Widget 7B Reranker ranks search results.",
+        "Widget 7B reranker ranks search results.",
+        "Widget 7B Studio helps write software.",
+        "Use Widget 7B-Reranker for search.",
+        "Widget 7B model Realtime handles speech.",
+        "Widget 7B model quantized runs locally.",
+        "Use quantized Widget 7B for local inference.",
+        "Widget 7B (Realtime) handles voice.",
+        "Widget 7B - Realtime handles voice.",
+        "Use Widget 7B for coding, or try Widget 7B Pro for hard tasks.",
+        "Widget 7B for teams:",
+        "Use Widget 7B for enterprise teams.",
+        "Widget 7B model for teams.",
+        "Widget 7B on Cloud Nine is available.",
+        "Widget 7B at Acme Cloud is available.",
+        "Widget 7B in preview supports extended context.",
+        "Widget 7B for startups:",
+        "Widget 7B enterprise plan limits apply.",
+        "Unlike Widget 7B, this model is larger.",
+        "Widget 7B is the successor to earlier models.",
+    ):
+        got = checked(f"<h1>Widget 7B</h1><p>{bad_lead}</p>{item}", WINDOW)
+        assert outcome(got) == ABOUT_BOTH, bad_lead
+        got_far = checked(f"<h1>Widget 7B</h1><p>{bad_lead}</p><h2>Limits</h2><p>{WINDOW}</p>",
+                          WINDOW)
+        assert outcome(got_far) == ABOUT_BOTH, bad_lead
+
+    # A23: a prose lead sentence alone still never names the model without a naming heading/title.
+    got = checked(f"<p>Use Widget 7B for coding tasks.</p><p>{WINDOW}</p>", WINDOW, title=MODELS)
+    assert outcome(got) == ABOUT_OTHER
+
+    # D25: fail-closed second-value conflict scan still refuses on a page with a prose lead.
+    conflict = (f"<h1>Widget 7B</h1><p>Use Widget 7B for coding tasks.</p>"
+                f"<p>{WINDOW}</p><p>{BIGGER}</p>")
+    assert outcome(checked(conflict, WINDOW)) == ABOUT_BOTH
+
+
 # ── four readings refuse less (F1 to F4); six refuse more (D20 to D24, and more of D9 and
 # D10) ──────────────────────────────────────────────────────────────────────────────────────
 

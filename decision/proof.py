@@ -95,13 +95,15 @@ QUALIFIED_NOUNS = ("version", "versions", "variant", "variants", "edition", "edi
                    "tiers", "plan", "plans")
 NEUTRAL = ("the", "this", "that", "a", "an", "our", "its", "each", "every", "any", "all", "same",
            "current", "latest", "model", "base", "standard", "default")
-#: D19: the words that may follow this model's name in a place above (the lead line, the naming
-#: heading, the title) and leave it this model's; ``NEUTRAL`` and the words of every fact's
-#: labels may too. No preposition is here: "for teams", "on Cloud Nine", "with vision", "in
-#: preview" and "at Acme Cloud" each narrow the name ("at a glance" passes as one, F3). Any
-#: other word joined on makes it another model's name. A word is here only when no vendor would
-#: name a sibling, an edition or a setup by it: "developer", "deep", "versions", "examples",
-#: "runs" and their like stay out on purpose.
+#: D19: the words that may follow this model's name in a naming heading or title (``above.naming``)
+#: and leave it this model's; ``NEUTRAL`` and the words of every fact's labels may too. No
+#: preposition is here: "for teams", "on Cloud Nine", "with vision", "in preview" and "at Acme
+#: Cloud" each narrow the name ("at a glance" passes as one, F3). Any other word joined on makes
+#: it another model's name. A word is here only when no vendor would name a sibling, an edition or
+#: a setup by it: "developer", "deep", "versions", "examples", "runs" and their like stay out on
+#: purpose. Prose lead lines (``above.lead``, ``above.far``) use ``_prose_after_refuses`` instead
+#: so ordinary lower-case prose words pass while variant/narrowing words, capitalised suffixes,
+#: brackets, short colon/dash lead-ins and narrowing prepositional targets still refuse.
 AFTER_NAME = ("overview", "model", "card", "specifications", "specification", "specs", "spec",
               "details", "features", "capabilities", "limits", "pricing", "api", "reference",
               "documentation", "docs", "summary", "information", "info", "family", "parameters",
@@ -232,13 +234,18 @@ _BRACKET_OPEN = re.compile(r"\s*[(\[{]\s*")
 #: Variant or build modifiers that narrow a model name even when lower-case or after a separator.
 _VARIANT_MODIFIERS = frozenset(VARIANT_WORDS) | frozenset({
     "quantized", "fine-tuned", "finetuned", "pruned", "gguf", "awq", "gptq", "fp8", "fp4",
-    "int8", "int4", "realtime", "hosted", "custom", "dedicated", "batch", "enterprise",
-    "provisioned", "long-context", "extended"})
+    "int8", "int4", "realtime", "rerank", "reranker", "hosted", "custom", "dedicated", "batch",
+    "enterprise", "provisioned", "long-context", "extended"})
 #: Tier, plan, mode or build words that narrow a heading, title, caption, cell or note.
 _NARROWING_WORDS = frozenset({
     "enterprise", "realtime", "quantized", "fine-tuned", "fine-tuning", "finetuned",
     "provisioned", "dedicated", "batch", "long-context", "extended", "paid", "free",
     "team", "teams"})
+#: Prepositions that can follow a model name in a prose lead sentence ("Use Widget 7B for coding
+#: tasks."), where only a narrowing target, release stage, or capitalised host/platform refuses.
+_LEAD_PREPS = frozenset({"for", "on", "in", "at", "with", "via", "under"})
+_LEAD_ARTICLES = frozenset({"the", "a", "an", "our", "this", "that"})
+_STAGE_WORDS = frozenset({"preview", "beta", "alpha", "exp", "experimental"})
 #: Neutral or model words that may bridge a model name and a following qualifier word.
 _MODEL_BRIDGE = frozenset({"model", "base", "standard", "default", "latest", "current"})
 _SEP_AFTER_NAME = re.compile(r"\s*(?:[,-]|/|&)\s*")
@@ -581,22 +588,63 @@ _OPEN_DELIMS = {"(": ")", "[": "]", "{": "}", "<": ">", '"': '"', "'": "'"}
 _CLOSE_DELIMS = {v: k for k, v in _OPEN_DELIMS.items()}
 
 
+def _prose_after_refuses(text: str, folded: str, begin: int, word: str,
+                         after: frozenset[str], own: frozenset[tuple[int, int]],
+                         strict: bool) -> bool:
+    """In a prose lead line (``above.lead`` or ``above.far``), an unknown word directly after
+    this model's name (or after a neutral bridge word) refuses only when it marks a variant,
+    build or narrowing scope: a word in ``_VARIANT_MODIFIERS`` or ``_NARROWING_WORDS``, a
+    capitalised or digit-starting word (a proper variant suffix like "Realtime" or "Reranker"),
+    a short colon/dash lead-in ("Widget 7B for teams:"), or a preposition directly followed by
+    a narrowing word, release stage, or capitalised host/platform name."""
+    if word in _VARIANT_MODIFIERS or word in _NARROWING_WORDS \
+            or not _begins_lower(text, folded, begin):
+        return True
+    if not strict:
+        return False
+    trimmed = folded
+    while trimmed and _no_mark(trimmed[-1]):
+        trimmed = trimmed[:-1]
+    if trimmed.endswith((":", "\uff1a", "-")) and _count_words(_blank(trimmed, own)) <= 4:
+        return True
+    if word in _LEAD_PREPS:
+        p_begin, p_word = _word_after(folded, begin + len(word))
+        if p_word in _LEAD_ARTICLES:
+            p_begin, p_word = _word_after(folded, p_begin + len(p_word))
+        if p_word:
+            if p_word in _NARROWING_WORDS and p_word not in after:
+                return True
+            if word in {"in", "on", "at"} and p_word in _STAGE_WORDS:
+                return True
+            if word in {"on", "at"} and p_word not in after \
+                    and not _begins_lower(text, folded, p_begin):
+                return True
+    return False
+
+
 def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset[str],
-                 own: frozenset[tuple[int, int]], strict: bool = True) -> bool:
+                 own: frozenset[tuple[int, int]], strict: bool = True,
+                 prose: bool = False) -> bool:
     """D19: the match of this model's name at ``folded[left:right]`` is joined to no word the
-    check does not know. The word directly after it, with only spaces between, is absent (the
-    text ends or a mark follows) or one of ``after``; "at a glance" passes as one (F3). The
-    word directly before it is absent, is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins
+    check does not know. In a heading or title (``prose=False``), the word directly after it,
+    with only spaces between, is absent (the text ends or a mark follows) or one of ``after``;
+    "at a glance" passes as one (F3). In a prose lead line (``prose=True``, ``above.lead`` or
+    ``above.far``), an unknown word after the name or a bridge word refuses only when it marks
+    a variant, narrowing scope, short lead-in or capitalised suffix (``_prose_after_refuses``).
+    The word directly before it is absent, is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins
     with a lower-case letter in ``text``. A bracket directly beside the name is looked into
     (D20). With ``strict``, also refuses an unknown word after a neutral/model bridge word, a
     variant/build modifier after a separator, an unknown word in curly/angle brackets or
     quotes, and a lower-case variant modifier or hyphenated prefix before the name."""
     begin, word = _word_after(folded, right)
+    from_bracket = False
     if strict and word and word in _MODEL_BRIDGE:
         next_begin, next_word = _word_after(folded, begin + len(word))
         if next_word and next_word not in after and not (
                 next_word == "at" and _GLANCE.match(folded, next_begin) is not None):
-            return False
+            if not prose or _prose_after_refuses(
+                    text, folded, next_begin, next_word, after, own, strict):
+                return False
     if not word:
         opener = folded[begin:begin + 1]
         possessive = opener == "'" and folded[begin:begin + 2] == "'s" \
@@ -610,6 +658,8 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
             begin, word = _word_after(folded, probe)
             if any(start == begin for start, _ in own) or word[:1].isdigit():
                 word = ""
+            elif word:
+                from_bracket = True
         elif strict:
             sep = _SEP_AFTER_NAME.match(folded, begin)
             if sep is not None:
@@ -618,7 +668,9 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
                     return False
     if word and word not in after and not (
             word == "at" and _GLANCE.match(folded, begin) is not None):
-        return False
+        if from_bracket or not prose or _prose_after_refuses(
+                text, folded, begin, word, after, own, strict):
+            return False
     start, word, end = _word_before(folded, left)
     closers = _CLOSE_DELIMS if strict else {")": "(", "]": "["}
     if not word and end > 0 and folded[end - 1] in closers:
@@ -638,10 +690,12 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
 
 def _naming(text: str | None, ctx: Context,
             after: frozenset[str] | None = None,
-            strict: bool = True) -> tuple[bool, bool, bool]:
+            strict: bool = True, prose: bool = False) -> tuple[bool, bool, bool]:
     """(names this model, names another, sets this model's name against another). With
     ``after`` (the words that may follow the name), the text is a place above the quote's line
-    and a match of this model's name joined to an unknown word is another model's (D19)."""
+    and a match of this model's name joined to an unknown word is another model's (D19). With
+    ``prose``, the text is a prose lead line (``above.lead`` or ``above.far``) rather than a
+    heading or title."""
     text = text or ""
     folded = fold(text)
     markers = _markers(ctx)
@@ -658,8 +712,8 @@ def _naming(text: str | None, ctx: Context,
         before = [folded[start:min(end, left)] for start, end in words[max(0, last - 5):last]]
         if _contrasted(before):
             contrast = True  # set against: the place is refused whatever is joined to the name
-        elif after is not None \
-                and not _stands_free(text, folded, left, right, after, ours, strict=strict):
+        elif after is not None and not _stands_free(
+                text, folded, left, right, after, ours, strict=strict, prose=prose):
             other = True
             continue
         own = True
@@ -741,6 +795,27 @@ def _verdict(texts: tuple[str | None, ...], ctx: Context,
     if any(_referenced(text, _A19_REFERENCES) for text in texts):
         return "cannot_tell"  # A22: it outranks a sibling's name in the same place
     found = [_naming(text, ctx, after, strict=strict) for text in texts if text]
+    own, other = any(f[0] for f in found), any(f[1] for f in found)
+    if any(f[2] for f in found) or (own and other):
+        return "cannot_tell"
+    if other:
+        return "no_proof"
+    return "pass" if own else None
+
+
+def _above_verdict(lead: str | None, naming: str, ctx: Context,
+                   after: frozenset[str], strict: bool = True) -> str | None:
+    """Step 4 verdict for a place above (A20, D19): ``naming`` (the naming heading or title)
+    gets D19's full ``after`` allowlist, while ``lead`` (a prose lead line: ``above.lead`` or
+    ``above.far``) runs ``_stands_free(..., prose=True)``."""
+    texts = tuple(t for t in (lead, naming) if t)
+    if any(_referenced(text, _A19_REFERENCES) for text in texts):
+        return "cannot_tell"  # A22: it outranks a sibling's name in the same place
+    found: list[tuple[bool, bool, bool]] = []
+    if lead:
+        found.append(_naming(lead, ctx, after, strict=strict, prose=True))
+    if naming:
+        found.append(_naming(naming, ctx, after, strict=strict))
     own, other = any(f[0] for f in found), any(f[1] for f in found)
     if any(f[2] for f in found) or (own and other):
         return "cannot_tell"
@@ -3293,8 +3368,8 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             return failed("cannot_tell", "bound", spec.rule)
         strict_attr = beside is None
         after = spec_after if strict_attr else _words(reg).after
-        verdict = _verdict((above.lead, above.naming), ctx, after,
-                           strict=strict_attr) or "no_proof"
+        verdict = _above_verdict(above.lead, above.naming, ctx, after,
+                                 strict=strict_attr) or "no_proof"
         if beside is None:
             if verdict == "pass" and _verdict((above.naming,), ctx, after) != "pass":
                 verdict = "no_proof"  # this model is named by the lead line only
@@ -3303,7 +3378,7 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             # Fail-closed second-value attribution: an unattributed line in this model's
             # section (or under an opening lead line naming this model) still belongs to it.
             if (above.far is not None
-                    and _verdict((above.far,), ctx, after, strict=False) == "pass") \
+                    and _above_verdict(above.far, "", ctx, after, strict=False) == "pass") \
                     or (beside.quote_at >= 0
                         and tables.heading_above[at] == tables.heading_above[beside.quote_at]):
                 verdict = "pass"
@@ -3341,7 +3416,7 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
                            for t in (above.lead, above.naming, above.far))
                     or any(_points_away(t, ctx) for t in above.read)
                     or (above.far is not None
-                        and _verdict((above.far, above.naming), ctx, after) != "pass")):
+                        and _above_verdict(above.far, above.naming, ctx, after) != "pass")):
                 verdict = "cannot_tell"  # D5, D7 in the place above; D8 (a) to (c)
             elif above is not None and (
                     any(_unknown_word(t, ctx, spec_known, spec=spec) for t in above.headings)
