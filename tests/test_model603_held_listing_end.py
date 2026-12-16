@@ -42,7 +42,12 @@ from tests.test_model603_verify_gate import (
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
+    from tests.test_reader_template_v2 import close_facet
+
     monkeypatch.setattr(socket.socket, "connect", lambda *a: pytest.fail("Network attempted"))
+    # These tests exercise @1 cite-only gate filings on RD (MODEL-603); keep RD on @1 after
+    # 2026-12-20.
+    close_facet(monkeypatch, RD)
 
 
 @pytest.fixture

@@ -203,7 +203,9 @@ def test_a_ruled_fact_or_a_clearing_is_refused_before_any_read(data):
 
 
 def _filed(data):
-    return filed(data.fact, run().record)
+    out = run()
+    assert out.record is not None, (out.reason, out.detail)
+    return filed(data.fact, out.record)
 
 
 @pytest.mark.parametrize("edit", [
