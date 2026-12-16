@@ -733,6 +733,35 @@ def _fit_agent_budget(body: dict) -> None:
             "fields")])
 
 
+#: Conservative reserve for the REV-8 Ed25519 signature block when checking bounded byte budget.
+ATTESTATION_SIGNATURE_RESERVE_BYTES = 220
+
+
+def check_savings_receipt_budget(
+    body: dict,
+    *,
+    evidence_for: bool = False,
+    signature_reserve: int = 0,
+) -> None:
+    """Refuse a bounded response whose complete receipt + attestation exceeds the byte budget.
+
+    Never trims or strips provenance fields from ``savings_receipt`` or ``attestation``.
+    """
+    limit = DRILL_DOWN_BYTES if evidence_for else RESPONSE_BYTES
+    if (
+        compact_bytes(body) + signature_reserve > limit
+        or mcp_text_bytes(body) + signature_reserve > AGENT_BYTES
+    ):
+        raise contract.SpecError([contract.Issue(
+            None,
+            "savings_receipt",
+            "the complete savings_receipt and required decision fields exceed the 16 KB "
+            "agent budget; lower limit, narrow fields, or POST /v1/decide without fields "
+            "for a complete 3.0 Decision",
+            "savings_receipt",
+        )])
+
+
 def _bound_detail(body: dict) -> None:
     detail = body["model_evidence"]
     omitted = body["explanation"]["omitted"]

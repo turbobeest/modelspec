@@ -111,6 +111,13 @@
     // MODEL-353. Draft decision links; Jamie approves visibility and storage first.
     // DECISION_LINK_HMAC_KEY is a separate Worker secret. See docs/design/decision-link.md.
     "DECISION_LINK_ENABLED": "false",
+    // MODEL-695. REV-10 savings receipts and REV-8 decision attestation envelope.
+    // Ships OFF until Jamie approves docs/legal/ wording and provisions the dedicated
+    // Ed25519 attestation signing key as a Wrangler secret (never in this file):
+    //   npx wrangler secret put MODELSPEC_ATTESTATION_ED25519_KEY
+    //   npx wrangler secret put MODELSPEC_ATTESTATION_ED25519_KEY --env staging
+    // See docs/design/savings-receipts.md.
+    "SAVINGS_RECEIPT_ENABLED": "false",
     // MODEL-96. Access enforcement is live. A machine data request with no key
     // gets 401 missing_api_key naming where to buy one. Known keys are metered;
     // unknown or revoked keys are refused. The free decide page uses MODEL-292
@@ -242,6 +249,7 @@
         "EXPORT_ORIGIN": "https://modelspec.dev",
         "BUILD_COMMIT": "dev",
         "DECISION_LINK_ENABLED": "false",
+        "SAVINGS_RECEIPT_ENABLED": "false",
         "ACCESS_ENFORCED": "false",
         // MODEL-292. Ships OFF; VISIT_TOKEN_HMAC_KEY is a new Wrangler secret.
         "VISIT_GATE_ENABLED": "false",

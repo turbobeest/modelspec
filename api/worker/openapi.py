@@ -599,6 +599,7 @@ _ENTRY_ONLY = {
     "snapshot_refused", "snapshot_unavailable",
 }
 _DECIDE_ONLY = {
+    "attestation_unavailable",
     "comparison_snapshot_changed", "comparison_snapshot_unavailable", "explanation_unavailable",
     "invalid_spec", "no_snapshot", "snapshot_changed", "snapshot_not_loaded",
 }
@@ -2523,6 +2524,7 @@ def _decision_schemas() -> dict[str, Any]:
         "type": "string", "enum": ["empty_allow_list", "no_bands", "no_qualifying_models"],
     }
     schemas["HumanGateRefused"] = refused("decide", set(human_error_codes()))
+    schemas["AttestationUnavailable"] = refused("decide", {"attestation_unavailable"})
     schemas["DecisionSnapshotUnavailable"] = snapshot_unavailable("decide")
     schemas["ComparisonRequestRefused"] = refused(
         "compare",
@@ -3427,9 +3429,10 @@ def build_spec() -> dict[str, Any]:
                                 decision_unavailable["content"]["application/json"]["schema"],
                                 {"$ref": "#/components/schemas/HumanGateRefused"},
                                 {"$ref": "#/components/schemas/DecisionBoundedRefused"},
+                                {"$ref": "#/components/schemas/AttestationUnavailable"},
                             ]}}},
                             "description": (
-                                "Snapshot, access store or human gate unavailable. Retry later. "
+                                "Snapshot, access store, human gate or attestation signing unavailable. Retry later. "
                                 "explanation_unavailable: evidence_for needs retained verification "
                                 "records this snapshot lacks; retry without evidence_for."),
                         },
@@ -3936,7 +3939,7 @@ def compact_schemas(spec: dict[str, Any]) -> dict[str, Any]:
             key = fingerprint(node)
             if not root and key in names:
                 return {"$ref": "#/components/schemas/" + names[key]}
-            share = not root and len(key) >= 72 and any(
+            share = not root and len(key) >= 40 and any(
                 field in node for field in ("type", "anyOf", "oneOf", "allOf")
             )
             if share and key in properties:
@@ -3957,38 +3960,36 @@ def compact_schemas(spec: dict[str, Any]) -> dict[str, Any]:
     # deserialize the fingerprint to retain the exact original definition.
     for key, name in names.items():
         spec["components"]["schemas"][name] = replace(json.loads(key), root=True)
-    # Share identical response objects and `content` dicts by object identity so
-    # YAML writes each repeated response or `application/json: {schema: {$ref: ...}}`
-    # block once and aliases it without changing any description, header or rule.
+    # Share identical path response, headers, and content objects via YAML aliases
+    # (same parsed OpenAPI document, compact wire representation).
     shared_responses: dict[str, dict[str, Any]] = {}
-    shared_contents: dict[str, dict[str, Any]] = {}
+    shared_headers: dict[str, dict[str, Any]] = {}
+    shared_content: dict[str, dict[str, Any]] = {}
     for operations in spec["paths"].values():
         for operation in operations.values():
             responses = operation.get("responses")
             if not isinstance(responses, dict):
                 continue
-            for status, response in list(responses.items()):
+            for code, response in list(responses.items()):
                 if not isinstance(response, dict):
                     continue
+                if isinstance(response.get("headers"), dict):
+                    hkey = fingerprint(response["headers"])
+                    if hkey in shared_headers:
+                        response["headers"] = shared_headers[hkey]
+                    else:
+                        shared_headers[hkey] = response["headers"]
+                if isinstance(response.get("content"), dict):
+                    ckey = fingerprint(response["content"])
+                    if ckey in shared_content:
+                        response["content"] = shared_content[ckey]
+                    else:
+                        shared_content[ckey] = response["content"]
                 rkey = fingerprint(response)
                 if rkey in shared_responses:
-                    responses[status] = shared_responses[rkey]
-                    continue
-                shared_responses[rkey] = response
-                content = response.get("content")
-                if isinstance(content, dict) and set(content) == {"application/json"}:
-                    media = content["application/json"]
-                    if (
-                        isinstance(media, dict)
-                        and set(media) == {"schema"}
-                        and isinstance(media["schema"], dict)
-                        and set(media["schema"]) == {"$ref"}
-                    ):
-                        ckey = fingerprint(content)
-                        if ckey in shared_contents:
-                            response["content"] = shared_contents[ckey]
-                        else:
-                            shared_contents[ckey] = content
+                    responses[code] = shared_responses[rkey]
+                else:
+                    shared_responses[rkey] = response
     return spec
 
 

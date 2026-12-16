@@ -563,6 +563,9 @@
           ],
           "title": "Answer"
         },
+        "attestation": {
+          "$ref": "#/$defs/DecisionAttestation"
+        },
         "bounded_version": {
           "const": "2.0",
           "title": "Bounded Version",
@@ -746,6 +749,9 @@
           "default": "",
           "title": "Router Config",
           "type": "string"
+        },
+        "savings_receipt": {
+          "$ref": "#/$defs/SavingsReceipt"
         },
         "signature_verified": {
           "title": "Signature Verified",
@@ -2148,6 +2154,9 @@
           "default": null,
           "title": "Answer"
         },
+        "attestation": {
+          "$ref": "#/$defs/DecisionAttestation"
+        },
         "bands": {
           "anyOf": [
             {
@@ -2328,6 +2337,9 @@
           "title": "Results",
           "type": "array"
         },
+        "savings_receipt": {
+          "$ref": "#/$defs/SavingsReceipt"
+        },
         "signature_verified": {
           "default": false,
           "title": "Signature Verified",
@@ -2404,6 +2416,88 @@
         "status"
       ],
       "title": "Decision",
+      "type": "object"
+    },
+    "DecisionAttestation": {
+      "additionalProperties": false,
+      "properties": {
+        "build": {
+          "type": "object"
+        },
+        "decision_digest": {
+          "type": "string"
+        },
+        "decision_id": {
+          "type": "string"
+        },
+        "envelope_version": {
+          "const": "1.0",
+          "type": "string"
+        },
+        "evidence_basis": {
+          "type": "object"
+        },
+        "issued_at": {
+          "type": "string"
+        },
+        "method": {
+          "type": "object"
+        },
+        "savings_receipt": {
+          "$ref": "#/$defs/SavingsReceipt"
+        },
+        "signature": {
+          "additionalProperties": false,
+          "properties": {
+            "alg": {
+              "const": "ed25519",
+              "type": "string"
+            },
+            "domain": {
+              "const": "modelspec.decision-attestation@1",
+              "type": "string"
+            },
+            "key_id": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "alg",
+            "key_id",
+            "domain",
+            "value"
+          ],
+          "type": "object"
+        },
+        "snapshot_content_hash": {
+          "type": "string"
+        },
+        "snapshot_id": {
+          "type": "string"
+        },
+        "snapshot_signature_verified": {
+          "type": "boolean"
+        },
+        "spec_hash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "envelope_version",
+        "issued_at",
+        "decision_id",
+        "spec_hash",
+        "snapshot_id",
+        "snapshot_content_hash",
+        "snapshot_signature_verified",
+        "build",
+        "method",
+        "evidence_basis",
+        "decision_digest"
+      ],
       "type": "object"
     },
     "DimensionEstimate": {
@@ -5814,6 +5908,391 @@
         "format"
       ],
       "title": "RouterConfigOptions",
+      "type": "object"
+    },
+    "SavingsReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "baseline": {
+          "additionalProperties": false,
+          "properties": {
+            "offering": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OfferingRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "offering_id": {
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "caller_named",
+                "runner_up"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "offering_id",
+            "offering"
+          ],
+          "type": "object"
+        },
+        "baseline_cost_usd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "billing_mode": {
+          "enum": [
+            "standard",
+            "batch"
+          ],
+          "type": "string"
+        },
+        "currency": {
+          "const": "USD",
+          "type": "string"
+        },
+        "decision_date": {
+          "type": "string"
+        },
+        "formula": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "baseline": {
+                  "type": "string"
+                },
+                "recommended": {
+                  "type": "string"
+                },
+                "savings": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "recommended",
+                "baseline",
+                "savings"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_price_age_days": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "period": {
+          "anyOf": [
+            {
+              "enum": [
+                "per_call",
+                "monthly"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "price_as_of": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rates": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "baseline": {
+                  "items": {
+                    "$ref": "#/$defs/SavingsReceiptRateEntry"
+                  },
+                  "type": "array"
+                },
+                "recommended": {
+                  "items": {
+                    "$ref": "#/$defs/SavingsReceiptRateEntry"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "recommended",
+                "baseline"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "receipt_version": {
+          "const": "1.0",
+          "type": "string"
+        },
+        "recommended": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "recommended_cost_usd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "savings_percent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "savings_usd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot_as_of": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "enum": [
+            "available",
+            "unavailable"
+          ],
+          "type": "string"
+        },
+        "unavailable_detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unavailable_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "missing_volume",
+                "no_single_recommendation",
+                "baseline_is_recommended",
+                "missing_baseline_price",
+                "non_comparable_billing_mode",
+                "missing_recommended_price",
+                "unit_mismatch",
+                "stale_or_disputed_price"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "volume": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "receipt_version",
+        "status",
+        "unavailable_reason",
+        "unavailable_detail",
+        "currency",
+        "billing_mode",
+        "period",
+        "volume",
+        "recommended",
+        "baseline",
+        "recommended_cost_usd",
+        "baseline_cost_usd",
+        "savings_usd",
+        "savings_percent",
+        "price_as_of",
+        "snapshot_as_of",
+        "decision_date",
+        "max_price_age_days",
+        "rates",
+        "formula",
+        "warnings"
+      ],
+      "type": "object"
+    },
+    "SavingsReceiptRateEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "effective_from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effective_until": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "facet": {
+          "type": "string"
+        },
+        "qualifiers": {
+          "type": "object"
+        },
+        "record_id": {
+          "type": "string"
+        },
+        "source_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "source_urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unit": {
+          "const": "usd_per_1m_tokens",
+          "type": "string"
+        },
+        "value_usd_per_1m_tokens": {
+          "type": "string"
+        },
+        "verified_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "facet",
+        "value_usd_per_1m_tokens",
+        "unit",
+        "record_id",
+        "source_ids",
+        "source_urls",
+        "verified_at",
+        "effective_from",
+        "effective_until"
+      ],
+      "type": "object"
+    },
+    "SavingsReceiptRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "baseline_offering_id": {
+          "description": "Caller-named baseline offering ID to compare against.",
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Baseline Offering Id",
+          "type": "string"
+        },
+        "batch": {
+          "default": false,
+          "description": "Compare batch rates instead of standard rates.",
+          "title": "Batch",
+          "type": "boolean"
+        },
+        "volume": {
+          "$ref": "#/$defs/SavingsReceiptVolume",
+          "description": "Token volume for list-price comparison."
+        }
+      },
+      "required": [
+        "baseline_offering_id",
+        "volume"
+      ],
+      "title": "SavingsReceiptRequest",
+      "type": "object"
+    },
+    "SavingsReceiptVolume": {
+      "additionalProperties": false,
+      "properties": {
+        "cached_input_tokens": {
+          "default": 0,
+          "description": "Cached input tokens read.",
+          "maximum": 1000000000000000,
+          "minimum": 0,
+          "title": "Cached Input Tokens",
+          "type": "integer"
+        },
+        "input_tokens": {
+          "description": "Uncached billable input tokens.",
+          "maximum": 1000000000000000,
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "max_call_input_tokens": {
+          "anyOf": [
+            {
+              "maximum": 1000000000000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional peak per-call input tokens (monthly only).",
+          "title": "Max Call Input Tokens"
+        },
+        "output_tokens": {
+          "description": "Billable output tokens.",
+          "maximum": 1000000000000000,
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "period": {
+          "description": "Volume period: per_call or monthly.",
+          "enum": [
+            "per_call",
+            "monthly"
+          ],
+          "title": "Period",
+          "type": "string"
+        }
+      },
+      "required": [
+        "period",
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "SavingsReceiptVolume",
       "type": "object"
     },
     "SeparatedAnswer": {

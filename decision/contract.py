@@ -35,6 +35,9 @@ from pydantic import (
     Field,
     PrivateAttr,
     SerializerFunctionWrapHandler,
+    StrictBool,
+    StrictInt,
+    StrictStr,
     StringConstraints,
     Tag,
     ValidationError,
@@ -2256,10 +2259,64 @@ RowField = Literal[
 ]
 
 
+#: Upper bound per caller token count on a savings receipt (10^15).
+MAX_VOLUME_TOKENS = 1_000_000_000_000_000
+
+
 class RouterConfigOptions(_Strict):
     format: Literal["litellm", "openrouter", "json"]
     include_rest: bool = False
     include_thin: bool = False
+
+
+class SavingsReceiptVolume(_Strict):
+    period: Literal["per_call", "monthly"] = Field(
+        description="Volume period: per_call or monthly."
+    )
+    input_tokens: StrictInt = Field(
+        ge=0, le=MAX_VOLUME_TOKENS, description="Uncached billable input tokens."
+    )
+    output_tokens: StrictInt = Field(
+        ge=0, le=MAX_VOLUME_TOKENS, description="Billable output tokens."
+    )
+    cached_input_tokens: StrictInt = Field(
+        default=0, ge=0, le=MAX_VOLUME_TOKENS, description="Cached input tokens read."
+    )
+    max_call_input_tokens: StrictInt | None = Field(
+        default=None,
+        ge=0,
+        le=MAX_VOLUME_TOKENS,
+        description="Optional peak per-call input tokens (monthly only).",
+    )
+
+    @model_validator(mode="after")
+    def _max_call_only_on_monthly(self) -> SavingsReceiptVolume:
+        if self.period == "per_call" and self.max_call_input_tokens is not None:
+            raise ValueError(
+                "max_call_input_tokens is not allowed when volume.period is 'per_call'"
+            )
+        return self
+
+
+class SavingsReceiptRequest(_Strict):
+    baseline_offering_id: StrictStr = Field(
+        min_length=1,
+        max_length=256,
+        description="Caller-named baseline offering ID to compare against.",
+    )
+    volume: SavingsReceiptVolume = Field(description="Token volume for list-price comparison.")
+    batch: StrictBool = Field(
+        default=False, description="Compare batch rates instead of standard rates."
+    )
+
+    @field_validator("baseline_offering_id")
+    @classmethod
+    def _non_blank_offering_id(cls, value: str) -> str:
+        if not value.strip() or value != value.strip():
+            raise ValueError(
+                "baseline_offering_id must be a non-empty offering ID without surrounding whitespace"
+            )
+        return value
 
 
 class ResponseOptions(_Strict):
@@ -2499,7 +2556,7 @@ CONTRACT_TYPES: tuple[type[BaseModel], ...] = (
     Estate, EstateHold, EstateMark, EstateResult, EstateGap, GainItem, WithEstate,
     Access, PlanPrice, PlanExclusion, PlanCoverage, PlanAllowance, PlanRoute, FeedbackPointer, Reading,
     CoveredClass, CoverageRefusal,
-    ResponseOptions, DecideRequest, ProjectedResult, ModelEvidence, MemberEvidence, NextMove,
+    ResponseOptions, SavingsReceiptVolume, SavingsReceiptRequest, DecideRequest, ProjectedResult, ModelEvidence, MemberEvidence, NextMove,
     BoundedExplanation, BoundedDecision,
     ModelComparisonRequest, ComparisonFact, ComparisonOffering, ComparisonEvidence,
     ComparisonModel, ComparisonSource, ComparisonOmitted, ModelComparison,
@@ -3193,7 +3250,8 @@ def json_schema() -> dict[str, Any]:
     refs, defs = models_json_schema([(Spec, "validation"), (Decision, "serialization"),
                                      (DecideRequest, "validation"), (BoundedDecision, "serialization"),
                                      (ModelComparisonRequest, "validation"),
-                                     (ModelComparison, "serialization")],
+                                     (ModelComparison, "serialization"),
+                                     (SavingsReceiptRequest, "validation")],
                                     ref_template="#/$defs/{model}")
     schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3207,7 +3265,210 @@ def json_schema() -> dict[str, Any]:
         **defs,
     }
     _widen_access(schema)
+    _attach_attestation_and_receipt_schema(schema)
     return schema
+
+
+def _attach_attestation_and_receipt_schema(schema: dict[str, Any]) -> None:
+    """Declare optional REV-8 ``attestation`` and REV-10 ``savings_receipt`` on response schemas.
+
+    Kept as schema-level optional properties so ``Decision`` / ``BoundedDecision``
+    flag-off serialisation and ``output_enums()`` baselines stay unchanged while
+    flag-on responses validate cleanly under ``additionalProperties: false``.
+    """
+    defs = schema["$defs"]
+    defs["SavingsReceiptRateEntry"] = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [
+            "facet",
+            "value_usd_per_1m_tokens",
+            "unit",
+            "record_id",
+            "source_ids",
+            "source_urls",
+            "verified_at",
+            "effective_from",
+            "effective_until",
+        ],
+        "properties": {
+            "facet": {"type": "string"},
+            "value_usd_per_1m_tokens": {"type": "string"},
+            "unit": {"const": "usd_per_1m_tokens", "type": "string"},
+            "record_id": {"type": "string"},
+            "source_ids": {"type": "array", "items": {"type": "string"}},
+            "source_urls": {"type": "array", "items": {"type": "string"}},
+            "verified_at": {"type": "string"},
+            "effective_from": {"type": ["string", "null"]},
+            "effective_until": {"type": ["string", "null"]},
+            "qualifiers": {"type": "object"},
+        },
+    }
+    defs["SavingsReceipt"] = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [
+            "receipt_version",
+            "status",
+            "unavailable_reason",
+            "unavailable_detail",
+            "currency",
+            "billing_mode",
+            "period",
+            "volume",
+            "recommended",
+            "baseline",
+            "recommended_cost_usd",
+            "baseline_cost_usd",
+            "savings_usd",
+            "savings_percent",
+            "price_as_of",
+            "snapshot_as_of",
+            "decision_date",
+            "max_price_age_days",
+            "rates",
+            "formula",
+            "warnings",
+        ],
+        "properties": {
+            "receipt_version": {"const": "1.0", "type": "string"},
+            "status": {"enum": ["available", "unavailable"], "type": "string"},
+            "unavailable_reason": {
+                "anyOf": [
+                    {
+                        "enum": [
+                            "missing_volume",
+                            "no_single_recommendation",
+                            "baseline_is_recommended",
+                            "missing_baseline_price",
+                            "non_comparable_billing_mode",
+                            "missing_recommended_price",
+                            "unit_mismatch",
+                            "stale_or_disputed_price",
+                        ],
+                        "type": "string",
+                    },
+                    {"type": "null"},
+                ]
+            },
+            "unavailable_detail": {"type": ["string", "null"]},
+            "currency": {"const": "USD", "type": "string"},
+            "billing_mode": {"enum": ["standard", "batch"], "type": "string"},
+            "period": {
+                "anyOf": [
+                    {"enum": ["per_call", "monthly"], "type": "string"},
+                    {"type": "null"},
+                ]
+            },
+            "volume": {"type": ["object", "null"]},
+            "recommended": {"type": ["object", "null"]},
+            "baseline": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["source", "offering_id", "offering"],
+                "properties": {
+                    "source": {"enum": ["caller_named", "runner_up"], "type": "string"},
+                    "offering_id": {"type": "string"},
+                    "offering": {
+                        "anyOf": [{"$ref": "#/$defs/OfferingRef"}, {"type": "null"}]
+                    },
+                },
+            },
+            "recommended_cost_usd": {"type": ["string", "null"]},
+            "baseline_cost_usd": {"type": ["string", "null"]},
+            "savings_usd": {"type": ["string", "null"]},
+            "savings_percent": {"type": ["string", "null"]},
+            "price_as_of": {"type": ["string", "null"]},
+            "snapshot_as_of": {"type": ["string", "null"]},
+            "decision_date": {"type": "string"},
+            "max_price_age_days": {"type": "integer", "minimum": 1},
+            "rates": {
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["recommended", "baseline"],
+                        "properties": {
+                            "recommended": {
+                                "type": "array",
+                                "items": {"$ref": "#/$defs/SavingsReceiptRateEntry"},
+                            },
+                            "baseline": {
+                                "type": "array",
+                                "items": {"$ref": "#/$defs/SavingsReceiptRateEntry"},
+                            },
+                        },
+                    },
+                    {"type": "null"},
+                ]
+            },
+            "formula": {
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["recommended", "baseline", "savings"],
+                        "properties": {
+                            "recommended": {"type": "string"},
+                            "baseline": {"type": "string"},
+                            "savings": {"type": "string"},
+                        },
+                    },
+                    {"type": "null"},
+                ]
+            },
+            "warnings": {"type": "array", "items": {"type": "string"}},
+        },
+    }
+    defs["DecisionAttestation"] = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [
+            "envelope_version",
+            "issued_at",
+            "decision_id",
+            "spec_hash",
+            "snapshot_id",
+            "snapshot_content_hash",
+            "snapshot_signature_verified",
+            "build",
+            "method",
+            "evidence_basis",
+            "decision_digest",
+        ],
+        "properties": {
+            "envelope_version": {"const": "1.0", "type": "string"},
+            "issued_at": {"type": "string"},
+            "decision_id": {"type": "string"},
+            "spec_hash": {"type": "string"},
+            "snapshot_id": {"type": "string"},
+            "snapshot_content_hash": {"type": "string"},
+            "snapshot_signature_verified": {"type": "boolean"},
+            "build": {"type": "object"},
+            "method": {"type": "object"},
+            "evidence_basis": {"type": "object"},
+            "decision_digest": {"type": "string"},
+            "savings_receipt": {"$ref": "#/$defs/SavingsReceipt"},
+            "signature": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["alg", "key_id", "domain", "value"],
+                "properties": {
+                    "alg": {"const": "ed25519", "type": "string"},
+                    "key_id": {"type": "string"},
+                    "domain": {
+                        "const": "modelspec.decision-attestation@1",
+                        "type": "string",
+                    },
+                    "value": {"type": "string"},
+                },
+            },
+        },
+    }
+    for name in ("Decision", "BoundedDecision"):
+        props = defs[name]["properties"]
+        props["attestation"] = {"$ref": "#/$defs/DecisionAttestation"}
+        props["savings_receipt"] = {"$ref": "#/$defs/SavingsReceipt"}
 
 
 def _widen_access(schema: dict[str, Any]) -> None:

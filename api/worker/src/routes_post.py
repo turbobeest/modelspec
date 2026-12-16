@@ -6,16 +6,20 @@ while `access.gate(...)` continues to live directly in `entry.py`.
 
 from __future__ import annotations
 
+import dataclasses
+
 import access
 import access_config
 import access_keys
 import access_operator
 import access_sandbox
+import attestation_signer
 import body_json
 import decide_service
 import human_gate
 import policy_service
 import rank_service as service
+import telemetry
 import visit_token
 import x402
 from decision import hardware_fit
@@ -240,6 +244,14 @@ def build_post_handlers(worker, entry_mod, request, path: str, payload, decider,
                 snapshot = access_sandbox.decision_snapshot()
             except access_sandbox.SandboxDataMissing as exc:
                 return decider.no_snapshot(str(exc))
+            if attestation_signer.savings_receipt_enabled(worker.env):
+                return decider.decide(
+                    payload,
+                    snapshot,
+                    expected_snapshot=expected,
+                    savings_receipt_enabled=True,
+                    service_commit=service_commit,
+                )
             return decider.decide(payload, snapshot, expected_snapshot=expected)
     else:
         envelope = service._envelope({}, service_commit, origin)
@@ -307,6 +319,40 @@ async def admit_browser_decide(worker, entry_mod, request, path: str, require_ke
                 **entry_mod._cors_headers(request, worker.env),
             }, decision_transport)
     return None
+
+
+async def reseal_post_outcome(outcome, env, decider=None):
+    """Ensure ``attestation.decision_digest`` matches the final HTTP response body."""
+    if outcome.status == 200 and isinstance(outcome.body, dict) and "attestation" in outcome.body:
+        try:
+            resealed = await attestation_signer.reseal_if_mutated(outcome.body, env)
+        except attestation_signer.AttestationError as exc:
+            telemetry.log_error(
+                event="attestation_unavailable",
+                where="routes_post.reseal_post_outcome",
+                exc=exc,
+                error_code="attestation_unavailable",
+            )
+            snap_id = outcome.body.get("snapshot") if isinstance(outcome.body, dict) else None
+            if decider is not None:
+                status, err_body = decider.error_response(
+                    "attestation_unavailable",
+                    "decision attestation signing is unavailable; retry without savings_receipt or later",
+                    status=decider.HTTP_SERVICE_UNAVAILABLE,
+                    snapshot_id=snap_id,
+                )
+            else:
+                status = 503
+                err_body = {
+                    "error": {
+                        "code": "attestation_unavailable",
+                        "message": "decision attestation signing is unavailable",
+                    }
+                }
+            return dataclasses.replace(outcome, status=status, body=err_body)
+        if resealed is not outcome.body:
+            return dataclasses.replace(outcome, body=resealed)
+    return outcome
 
 
 def finalize_post_response(entry_mod, request, path: str, decider, outcome, x402_trace,

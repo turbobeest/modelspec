@@ -1,11 +1,11 @@
 {
   "source_hashes": {
     "api/worker/openapi.yaml":
-      "ef2d624f08607b7bd24b6b10dc44328c41a94bfc46ebcdab174c695c78fa875c",
+      "92faabc7fc6efc224ffdcab13c73fc96169098a5ccebe774730f1ba09dc1fa67",
     "docs/agents.md":
       "c04761518dd8779d4d59a164e7cee4ca14af302b13f658c517fc9e63b7e2f486",
     "docs/decision-contract.schema.json":
-      "7864e7a24d15f5ffee0b71fae36690fc5e092edf84a03bb07dfbffc2709ba49f",
+      "17502f950e08b429a505f3d45490990afcefc78d372605090a6c5e00ebc71ac1",
     "mcp/src/agent-copy.json":
       "6dc17a9f3bc28cf784215994ad5cffd1c064ede8dcec7502f12405071e38cd0e",
     "mcp/src/server.ts":
@@ -342,8 +342,8 @@
             "maximum": 500
           },
           "offset": {
-            "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [

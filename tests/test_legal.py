@@ -1504,6 +1504,64 @@ def test_terms_v18_covers_all_endpoints_refunds_licensing_and_venue() -> None:
     assert "to another address you prove you control" not in FLAT_TERMS
 
 
+# ── MODEL-695: savings receipts & attestation legal guard (§7.9) ─────────────
+
+
+def _assert_savings_receipt_legal_coupling(enabled: bool, terms_body: str, privacy_body: str) -> None:
+    """MODEL-695 §7.9: SAVINGS_RECEIPT_ENABLED cannot flip on before docs/legal/ covers it."""
+    if not enabled:
+        return
+    flat_terms = flat(terms_body)
+    flat_privacy = flat(privacy_body)
+    assert "savings receipt" in flat_terms.lower() or "savings_receipt" in flat_terms, (
+        "SAVINGS_RECEIPT_ENABLED is on, but docs/legal/terms-of-service.md has no "
+        "list-price savings receipt disclaimer; Jamie must approve legal text first (MODEL-695 §7.9)"
+    )
+    assert "list price" in flat_terms.lower() or "published list" in flat_terms.lower(), (
+        "SAVINGS_RECEIPT_ENABLED is on, but docs/legal/terms-of-service.md does not state "
+        "that savings receipts compare dated published list prices (MODEL-695 §7.9)"
+    )
+    assert "savings_receipt" in flat_privacy or "savings receipt" in flat_privacy.lower(), (
+        "SAVINGS_RECEIPT_ENABLED is on, but docs/legal/privacy.md does not disclose "
+        "that caller volume profiles are never stored (MODEL-695 §7.9)"
+    )
+
+
+def test_savings_receipt_stays_off_until_legal_docs_cover_it() -> None:
+    """MODEL-695 §7.8 / §7.9: SAVINGS_RECEIPT_ENABLED ships default-off and cannot
+    be switched on in wrangler.jsonc or CI workflows without updating docs/legal/."""
+    from pipeline.worker_flags import OFF_VALUES, parse_jsonc
+
+    worker = REPO_ROOT / "api" / "worker"
+    wrangler_text = (worker / "wrangler.jsonc").read_text(encoding="utf-8")
+    config = parse_jsonc(wrangler_text)
+    prod_vars = config.get("vars") or {}
+    env_blocks = config.get("env") or {}
+    prod_flag = str(prod_vars.get("SAVINGS_RECEIPT_ENABLED", "false")).strip().lower()
+    staging_flag = str(
+        (env_blocks.get("staging") or {}).get("vars", {}).get("SAVINGS_RECEIPT_ENABLED", "false")
+    ).strip().lower()
+    prod_on = prod_flag not in OFF_VALUES
+    staging_on = staging_flag not in OFF_VALUES
+    _assert_savings_receipt_legal_coupling(prod_on or staging_on, TERMS, PRIVACY)
+    # Self-test with synthetic empty legal docs (stable even after future docs/legal/ updates).
+    with pytest.raises(AssertionError):
+        _assert_savings_receipt_legal_coupling(True, "", "")
+    with pytest.raises(AssertionError):
+        _assert_savings_receipt_legal_coupling(True, "savings receipt only", "")
+    # A deploy-time `--var SAVINGS_RECEIPT_ENABLED` or `--var MODELSPEC_ATTESTATION_ED25519_KEY`
+    # must not bypass wrangler.jsonc or expose the signing key in workflow files.
+    for workflow in (REPO_ROOT / ".github" / "workflows").glob("*.y*ml"):
+        wf_text = workflow.read_text(encoding="utf-8")
+        assert "SAVINGS_RECEIPT_ENABLED" not in wf_text, workflow.name
+        assert "MODELSPEC_ATTESTATION_ED25519_KEY" not in wf_text, workflow.name
+    # The Ed25519 attestation signing key is a Wrangler secret, never in any parsed vars block.
+    assert "wrangler secret put MODELSPEC_ATTESTATION_ED25519_KEY" in wrangler_text
+    assert "MODELSPEC_ATTESTATION_ED25519_KEY" not in prod_vars
+    for env_name, env_cfg in env_blocks.items():
+        assert "MODELSPEC_ATTESTATION_ED25519_KEY" not in (env_cfg.get("vars") or {}), env_name
+
+
 # ── MODEL-695 Part B: REV-9 outcome upload privacy guard ─────────────────────
 
 def _d1_bindings(config: dict) -> set[str]:
@@ -1705,4 +1763,3 @@ def test_outcome_upload_storage_is_unreachable_until_the_statement_covers_it() -
         True, True, synthetic_live_privacy, outcome_service.STORED_FIELDS,
         wrangler_config=wired_wrangler, entry_source=wired_entry,
     )
-

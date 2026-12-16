@@ -1099,6 +1099,11 @@ def _samples() -> list:
         c.ModelComparison(snapshot="snap_compare", models=[comparison_model],
                           sources=[comparison_source], omitted=comparison_omitted),
         options,
+        c.SavingsReceiptVolume(period="monthly", input_tokens=1_000_000, output_tokens=200_000, cached_input_tokens=0),
+        c.SavingsReceiptRequest(
+            baseline_offering_id="globex/lab/model-b/global/standard",
+            volume=c.SavingsReceiptVolume(period="monthly", input_tokens=1_000_000, output_tokens=200_000),
+        ),
         c.DecideRequest.model_validate({**spec.model_dump(mode="json", by_alias=True), "fields": ["cost_per_task"]}),
         bounded,
         bounded.results[0],
