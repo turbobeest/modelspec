@@ -4056,3 +4056,81 @@ def test_adjacent_label_price_summary_card_boundary_and_modality_matrix_d25() ->
     )
     assert outcome(check_answer(ans("Text, Image", "Input"), combined_label_conflict, ctx(inp))) \
         == ("failed", "cannot_tell", "about_model")
+
+    # Round-2 B1 regressions: contradicting modality-status matrices MUST trigger D25 conflict.
+    matrix_missing_text = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Output only</div>"
+        "<div>Image</div><div>Input only</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), matrix_missing_text, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    matrix_extra_video = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Video</div><div>Input only</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), matrix_extra_video, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    out = "model.output_modalities"
+    matrix_output_conflict = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input and output</div>",
+    )
+    assert outcome(check_answer(ans("Text", "Output"), matrix_output_conflict, ctx(out))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # N2 CTA-strip fail-closed edge cases: status above CTA, CTA without price card, double CTA,
+    # and sibling pair above CTA all refuse at bound.
+    for cta_bad in (
+        "<div>Not supported</div><div>Compare Try in Playground</div>"
+        "<div>Price</div><div>$2</div>",
+        "<div>Compare Try in Playground</div>",
+        "<div>Compare Try in Playground</div><div>Open Docs</div>"
+        "<div>Price</div><div>$2</div>",
+        "<div>Context window</div><div>200K</div><div>Compare Try in Playground</div>"
+        "<div>Price</div><div>$2</div>",
+    ):
+        p_cta = page(
+            f"<h1>Widget 7B</h1>{cta_bad}"
+            "<div>Input</div><div>Text, Image</div>"
+            "<div>Output</div><div>Text</div>",
+        )
+        assert outcome(check_answer(ans("Text, Image", "Input"), p_cta, ctx(inp))) \
+            == ("failed", "cannot_tell", "bound"), cta_bad
+
+    # N3/N6 currency variants (€ and £) and top < 3 boundary (price card starting at line 0).
+    for sym in ("€", "£"):
+        p_cur = page(
+            f"<h1>Widget 7B</h1>"
+            f"<div>Price</div><div>{sym}2•{sym}10</div><div>Input•Output</div>"
+            "<div>Input</div><div>Text, Image</div>"
+            "<div>Output</div><div>Text</div>",
+        )
+        got_cur = check_answer(ans("Text, Image", "Input"), p_cur, ctx(inp))
+        assert got_cur.status == "proved" and got_cur.value == ["image", "text"], (sym, got_cur)
+
+    p_top0 = page(
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>",
+        title="Widget 7B Model | Lab API",
+    )
+    got_top0 = check_answer(ans("Text, Image", "Input"), p_top0, ctx(inp))
+    assert got_top0.status == "proved" and got_top0.value == ["image", "text"], got_top0

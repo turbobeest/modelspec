@@ -3309,10 +3309,87 @@ _PRICE_SUBLABEL_WORDS = frozenset({
 _UI_ACTION_WORDS = frozenset({
     "compare", "try", "in", "playground", "open", "api", "docs", "console", "studio",
 })
-_MODALITY_STATUS_PHRASES = frozenset({
-    "input only", "output only", "inputs only", "outputs only",
+_MODALITY_MATRIX_INPUT_YES = frozenset({
+    "input only", "inputs only",
     "input and output", "inputs and outputs", "input & output", "inputs & outputs",
 })
+_MODALITY_MATRIX_OUTPUT_YES = frozenset({
+    "output only", "outputs only",
+    "input and output", "inputs and outputs", "input & output", "inputs & outputs",
+})
+_MODALITY_MATRIX_NO = frozenset({
+    "not supported", "unsupported", "no", "none", "unavailable",
+})
+_MODALITY_DIRECTION_STATUS = _MODALITY_MATRIX_INPUT_YES | _MODALITY_MATRIX_OUTPUT_YES
+_MODALITY_MATRIX_ALL_STATUS = _MODALITY_DIRECTION_STATUS | _MODALITY_MATRIX_NO
+
+
+def _single_modality_value(text: str, spec: ProofSpec) -> str | None:
+    """Return the canonical modality value when ``text`` holds a single bare modality word."""
+    folded = fold(text)
+    chosen = _set_hits(folded, spec)
+    if len(chosen) != 1 or _ONLY_MARKS.fullmatch(folded[:chosen[0][0]]) is None \
+            or _ONLY_MARKS.fullmatch(folded[chosen[0][1]:]) is None:
+        return None
+    return chosen[0][2]
+
+
+def _modality_matrix_conflict(page: PageLines, status_idx: int, spec: ProofSpec,
+                              shown: list[str], got_value: object,
+                              ctx: Context) -> tuple[bool, bool]:
+    """Recognize a contiguous modality-status matrix (at least 2 consecutive
+    ``(single modality, direction/support status)`` text rows) containing ``status_idx``.
+
+    Returns ``(in_matrix, conflicts)``:
+    - ``(False, False)`` when ``status_idx`` is not part of a >= 2-row modality-status matrix.
+    - ``(True, True)`` when the matrix's implied set for ``spec``'s direction disagrees with
+      ``got_value`` (a genuine D25 conflict).
+    - ``(True, False)`` when the matrix's implied set agrees with ``got_value`` (safe to skip
+      the broken reversed ``status_line: next_modality_line`` synthetic pairing).
+    """
+    def _matrix_row(mod_at: int) -> tuple[str, str] | None:
+        st_at = mod_at + 1
+        if mod_at < 0 or st_at >= len(page.lines):
+            return None
+        ml, sl = page.lines[mod_at], page.lines[st_at]
+        if ml.kind != "text" or sl.kind != "text" \
+                or ml.table is not None or sl.table is not None \
+                or ml.struck or sl.struck or ml.sidebar or sl.sidebar:
+            return None
+        if not shown[mod_at] or shown[mod_at] != fold(ml.text) \
+                or not shown[st_at] or shown[st_at] != fold(sl.text):
+            return None
+        if _naming(ml.text, ctx)[1] or _naming(sl.text, ctx)[1]:
+            return None
+        val = _single_modality_value(ml.text, spec)
+        if val is None:
+            return None
+        st = _joined(fold(_strip_label_colon(sl.text)))
+        if st not in _MODALITY_MATRIX_ALL_STATUS:
+            return None
+        return val, st
+
+    row_here = _matrix_row(status_idx - 1)
+    if row_here is None:
+        return False, False
+    start = status_idx - 1
+    while start >= 2 and _matrix_row(start - 2) is not None:
+        start -= 2
+    end = status_idx + 1
+    while end + 1 < len(page.lines) and _matrix_row(end) is not None:
+        end += 2
+    row_count = (end - start) // 2
+    if row_count < 2:
+        return False, False
+    is_input = any(fold(w) in _SET_INPUT_LABEL_WORDS for w in spec.io)
+    yes_statuses = _MODALITY_MATRIX_INPUT_YES if is_input else _MODALITY_MATRIX_OUTPUT_YES
+    implied = sorted({
+        row[0]
+        for k in range(start, end, 2)
+        if (row := _matrix_row(k)) is not None and row[1] in yes_statuses
+    })
+    expected = sorted(got_value) if isinstance(got_value, list) else None
+    return True, (expected is None or implied != expected)
 
 
 def _is_clean_price_card_line(line: Line, shown_text: str, ctx: Context) -> bool:
@@ -3871,6 +3948,13 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
             support: tuple[str, ...] = ()
             synthetic: Line | None = None
             if read.kind in ("text", "heading"):
+                if read.kind == "text" and n == 0 and spec.rule == "set@1":
+                    in_matrix, matrix_conflicts = _modality_matrix_conflict(
+                        page, i, spec, shown, got.value, ctx)
+                    if in_matrix:
+                        if matrix_conflicts:
+                            return True
+                        continue
                 arrow_pair = (
                     read.kind == "text"
                     and n == 0
@@ -3903,12 +3987,7 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
                         and len(read.text) <= 80 and not _naming(read.text, ctx)[1] \
                         and i + 1 < len(page.lines) and i + 1 != at \
                         and page.lines[i + 1].kind == "text" and shown[i + 1] \
-                        and not _naming(page.lines[i + 1].text, ctx)[1] \
-                        and not (spec.rule == "set@1" and not arrow_pair
-                                 and _joined(fold(_strip_label_colon(read.text)))
-                                 in _MODALITY_STATUS_PHRASES
-                                 and i > 0 and page.lines[i - 1].kind == "text"
-                                 and _is_bare_modality_list(page.lines[i - 1].text, reg)):
+                        and not _naming(page.lines[i + 1].text, ctx)[1]:
                     paired_text = f"{_strip_label_colon(read.text)}: {page.lines[i + 1].text}"
                     paired_line = Line(paired_text, "text")
                     res2, told2 = _resolve_other(
