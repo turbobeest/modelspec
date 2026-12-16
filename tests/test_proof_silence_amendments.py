@@ -25,7 +25,14 @@ from decision.cited_change import MAX_PAGE_CHARS, cited_change
 from decision.cited_reader import ATTEMPTS_FILE, Reader
 from decision.hold_evidence import REFUSAL_FIELDS, REFUSAL_RULE, REFUSALS_FILE, read_refusals
 from decision.proof import STALE_KIND
-from decision.proof_record import PROOF_RETAINED_RULE, PROOF_RULE, proof_problem, words_problem
+from decision.proof_record import (
+    PROOF_RETAINED_RULE,
+    PROOF_RULE,
+    proof_not_disclosed_record,
+    proof_problem,
+    silence_refusal_reason,
+    words_problem,
+)
 from decision.quarantine_clearing import AttemptLog
 from decision.retention import using_data_dir
 from decision.snapshot import build_snapshot, collect_repo, load_snapshot_bytes
@@ -329,16 +336,18 @@ def test_clean_reread_after_earlier_page_too_short_succeeds(data, opened):
     # First read of s1 is too short -> logged as page_too_short refusal.
     assert _read_silent("s1", URL, SHORT_PAGE).reason == "page_too_short"
     assert _read_silent("s2", OTHER_URL, QUIET_PAGE_2).reason == "silent"
+    assert len(_parsed_refusals(data)) == 1
 
-    # Attempting multi-page not_disclosed now fails with page_too_short.
+    # Attempting multi-page not_disclosed now fails with page_too_short and logs NO extra refusal.
     refused = proof_gate.prove_not_disclosed(
         subject=SUBJECT, facet=FACET, source_ids=["s1", "s2"]
     )
     assert refused.outcome == "refused" and refused.reason == "page_too_short"
+    assert len(_parsed_refusals(data)) == 1
 
     # Page s1 is later updated with enough text (at a later second) and re-read cleanly.
     log_path = data.root / ATTEMPTS_FILE
-    # Backdate the first refusal & attempt by 2 minutes so the second read is cleanly later.
+    # Backdate ONLY the first s1 attempt and its single original refusal by 2 minutes.
     old_attempt = json.loads(log_path.read_text().splitlines()[0])
     earlier = (datetime.fromisoformat(old_attempt["at"]) - timedelta(minutes=2)).isoformat()
     rebuilt_attempts = []
@@ -349,12 +358,13 @@ def test_clean_reread_after_earlier_page_too_short_succeeds(data, opened):
         rebuilt_attempts.append(json.dumps(obj, sort_keys=True, ensure_ascii=False))
     log_path.write_text("\n".join(rebuilt_attempts) + "\n", encoding="utf-8")
     rpath = data.root / REFUSALS_FILE
-    rebuilt_refs = []
-    for raw in rpath.read_text().splitlines():
-        obj = json.loads(raw)
-        obj["at"] = earlier
-        rebuilt_refs.append(json.dumps(obj, sort_keys=True, ensure_ascii=False))
-    rpath.write_text("\n".join(rebuilt_refs) + "\n", encoding="utf-8")
+    orig_refs = rpath.read_text().splitlines()
+    assert len(orig_refs) == 1
+    orig_ref = json.loads(orig_refs[0])
+    assert orig_ref["source_id"] == "s1" and orig_ref["reason"] == "page_too_short"
+    orig_ref["at"] = earlier
+    rpath.write_text(json.dumps(orig_ref, sort_keys=True, ensure_ascii=False) + "\n",
+                     encoding="utf-8")
 
     assert _read_silent("s1", URL, QUIET_PAGE).reason == "silent"
     out = proof_gate.prove_not_disclosed(
@@ -444,14 +454,14 @@ def test_proof_problem_rejects_tampered_multi_page_silence_and_refused_page(data
     dropped = copy.deepcopy(fact)
     dropped["sources"] = dropped["sources"][:1]
     assert proof_problem(
-        dropped, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today,
+        dropped, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today, refusals=(),
     ) is not None
 
     # 2. Wrong rule (PROOF_RETAINED_RULE for cite-only pages) fails.
     wrong_rule = copy.deepcopy(fact)
     wrong_rule["derivation"]["cited_change"]["rule"] = PROOF_RETAINED_RULE
     assert proof_problem(
-        wrong_rule, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today,
+        wrong_rule, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today, refusals=(),
     ) is not None
 
     # 3. Adding words or non-empty spans fails words_problem & proof_problem.
@@ -461,13 +471,13 @@ def test_proof_problem_rejects_tampered_multi_page_silence_and_refused_page(data
     ]
     assert words_problem(with_words["derivation"]["cited_change"], False) is not None
     assert proof_problem(
-        with_words, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today,
+        with_words, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today, refusals=(),
     ) is not None
 
     # 4. Cutoff before the silence read day fails.
     assert proof_problem(
         fact, SUBJECT, log=log, verdicts={}, sources=sources,
-        cutoff=today - timedelta(days=1),
+        cutoff=today - timedelta(days=1), refusals=(),
     ) is not None
 
     # 5. A page_too_short refusal logged for s1 at the silence timestamp fails proof_problem
@@ -517,5 +527,564 @@ def test_proof_problem_rejects_tampered_multi_page_silence_and_refused_page(data
         [*log.lines, json.dumps(stale_entry, sort_keys=True, ensure_ascii=False)]
     )
     assert proof_problem(
-        fact, SUBJECT, log=stale_log, verdicts={}, sources=sources, cutoff=today,
+        fact, SUBJECT, log=stale_log, verdicts={}, sources=sources, cutoff=today, refusals=(),
     ) is not None
+
+
+# ── 4. Cross-family review regression tests (B1, B2, B3, nits, coverage) ───────────────────────
+
+
+def test_b1_prove_not_disclosed_refusal_does_not_poison_first_source(data, opened):
+    """B1: when s1 is clean and s2 is page_too_short, calling prove_not_disclosed([s1, s2])
+    refuses with page_too_short and leaves s1 unpoisoned so prove_not_disclosed([s1, p0])
+    succeeds immediately and builds."""
+    p0_url = "https://docs.acme.example/p0"
+    assert _read_silent("s1", URL, QUIET_PAGE).reason == "silent"
+    assert _read_silent("s2", OTHER_URL, SHORT_PAGE).reason == "page_too_short"
+    assert _read_silent("p0", p0_url, QUIET_PAGE_3).reason == "silent"
+
+    before_refs = _parsed_refusals(data)
+    assert len(before_refs) == 1
+    assert before_refs[0]["source_id"] == "s2" and before_refs[0]["reason"] == "page_too_short"
+
+    refused = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1", "s2"]
+    )
+    assert refused.outcome == "refused" and refused.reason == "page_too_short"
+    # No refusal line written against s1!
+    assert _parsed_refusals(data) == before_refs
+
+    # s1 + p0 immediately succeeds and stands in build + loader.
+    out = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1", "p0"]
+    )
+    assert out.changed
+    index, loaded = _apply_and_build(data, out)
+    assert index.fact(SUBJECT, FACET).state == "not_disclosed"
+    card = next(m for m in loaded if m.model_id == SUBJECT)
+    assert FACET not in card.withheld_facets
+
+
+def test_b2_silence_refusal_matched_by_url_across_source_id_aliases(data, opened):
+    """B2: registering the same URL under A (s1) and B (s1_alias) cannot launder a rejected
+    page_too_short read via A into a clean silence under B."""
+    data.sources.append(_source("s1_alias", URL))
+    data.write()
+
+    assert _read_silent("s1", URL, SHORT_PAGE).reason == "page_too_short"
+    assert _read_silent("s2", OTHER_URL, QUIET_PAGE_2).reason == "silent"
+
+    out = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1_alias", "s2"]
+    )
+    assert out.outcome == "refused" and out.reason == "page_too_short"
+
+    # Even if a tampered card cites s1_alias + s2 on those logged lines, proof_problem rejects it.
+    log = AttemptLog.read(data.root / ATTEMPTS_FILE)
+    s1_raw, s1_entry = next(
+        (r, e) for r, e in zip(log.lines, log.entries, strict=True) if e.get("url") == URL
+    )
+    s2_raw, s2_entry = next(
+        (r, e) for r, e in zip(log.lines, log.entries, strict=True) if e.get("url") == OTHER_URL
+    )
+    by_id = {s["id"]: s for s in data.sources}
+    rec = proof_not_disclosed_record(
+        subject=SUBJECT,
+        facet_id=FACET,
+        epoch=EPOCH,
+        entries=[
+            {"source_id": "s1_alias", "row": by_id["s1_alias"], "line": s1_raw, "entry": s1_entry},
+            {"source_id": "s2", "row": by_id["s2"], "line": s2_raw, "entry": s2_entry},
+        ],
+        previous=None,
+        previous_sources=[],
+    )
+    tampered_fact = {
+        "facet": FACET,
+        "value": None,
+        "state": "not_disclosed",
+        "sources": rec["sources"],
+        "derivation": rec["derivation"],
+    }
+    sources = {s["id"]: s["url"] for s in data.sources}
+    prob = proof_problem(
+        tampered_fact, SUBJECT, log=log, verdicts={}, sources=sources,
+        cutoff=datetime.now(UTC).date(), refusals=_raw_refusals(data),
+    )
+    assert prob is not None and "page_too_short" in prob
+
+
+def test_b2_silence_refusal_fails_closed_when_source_id_renamed(data, opened):
+    """B2: renaming/deleting a source ID in registry/sources.yaml after a page_too_short refusal
+    must fail closed rather than laundering the rejected page."""
+    assert _read_silent("s1", URL, SHORT_PAGE).reason == "page_too_short"
+    assert _read_silent("s2", OTHER_URL, QUIET_PAGE_2).reason == "silent"
+
+    # Rename s1 -> s1_renamed in registry/sources.yaml so s1 is no longer in sources.
+    for row in data.sources:
+        if row["id"] == "s1":
+            row["id"] = "s1_renamed"
+    data.write()
+
+    out = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1_renamed", "s2"]
+    )
+    assert out.outcome == "refused" and out.reason == "page_too_short"
+
+    log = AttemptLog.read(data.root / ATTEMPTS_FILE)
+    s1_raw, s1_entry = next(
+        (r, e) for r, e in zip(log.lines, log.entries, strict=True) if e.get("url") == URL
+    )
+    s2_raw, s2_entry = next(
+        (r, e) for r, e in zip(log.lines, log.entries, strict=True) if e.get("url") == OTHER_URL
+    )
+    by_id = {s["id"]: s for s in data.sources}
+    rec = proof_not_disclosed_record(
+        subject=SUBJECT,
+        facet_id=FACET,
+        epoch=EPOCH,
+        entries=[
+            {
+                "source_id": "s1_renamed",
+                "row": by_id["s1_renamed"],
+                "line": s1_raw,
+                "entry": s1_entry,
+            },
+            {"source_id": "s2", "row": by_id["s2"], "line": s2_raw, "entry": s2_entry},
+        ],
+        previous=None,
+        previous_sources=[],
+    )
+    tampered_fact = {
+        "facet": FACET,
+        "value": None,
+        "state": "not_disclosed",
+        "sources": rec["sources"],
+        "derivation": rec["derivation"],
+    }
+    sources = {s["id"]: s["url"] for s in data.sources}
+    prob = proof_problem(
+        tampered_fact, SUBJECT, log=log, verdicts={}, sources=sources,
+        cutoff=datetime.now(UTC).date(), refusals=_raw_refusals(data),
+    )
+    assert prob is not None and "page_too_short" in prob
+
+
+def test_b2_same_second_boundary_and_later_read_isolation(data, opened):
+    """B2: (1) a refusal at read_at still refuses even when next_read_at == read_at;
+    (2) a refusal from a later read (read_2 after read_1) does NOT block an earlier proof
+    built on read_1."""
+    t1 = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=10)
+    t2 = t1 + timedelta(minutes=5)
+
+    # 1. Same-second boundary directly on silence_refusal_reason.
+    from decision.model import fact_verification_value
+    from decision.model import value_hash as vh_of
+
+    ref_t1 = hold_evidence.refusal_line(
+        subject=SUBJECT, facet=FACET,
+        value_hash=vh_of(fact_verification_value(data.fact)),
+        reason="page_too_short", epoch=EPOCH, source_id="s1", fetched=True, at=t1,
+    )
+    raw_ref_t1 = json.dumps(ref_t1, sort_keys=True, ensure_ascii=False)
+    assert silence_refusal_reason(
+        [raw_ref_t1], subject=SUBJECT, facet=FACET, epoch=EPOCH, source_id="s1",
+        read_at=t1, next_read_at=t1, sources={"s1": URL}, url=URL,
+    ) == "page_too_short"
+
+    # 2. Clean read_1 at t1 -> filed as not_disclosed -> later read_2 at t2 is page_too_short.
+    assert _read_silent("s1", URL, QUIET_PAGE).reason == "silent"
+    assert _read_silent("s2", OTHER_URL, QUIET_PAGE_2).reason == "silent"
+    # Backdate both clean reads to t1.
+    log_path = data.root / ATTEMPTS_FILE
+    rebuilt = []
+    for raw in log_path.read_text().splitlines():
+        obj = json.loads(raw)
+        obj["at"] = t1.isoformat()
+        rebuilt.append(json.dumps(obj, sort_keys=True, ensure_ascii=False))
+    log_path.write_text("\n".join(rebuilt) + "\n", encoding="utf-8")
+
+    out = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1", "s2"], now=t1
+    )
+    assert out.changed
+    cited_offering.apply(out, data_dir=data.root)
+    fact = dict(gate.lookup(SUBJECT, FACET, data.root).fact)
+
+    # Later read_2 of s1 at t2 fails with page_too_short (logged at t2 > t1).
+    assert proof_gate.prove(
+        subject=SUBJECT, facet=FACET, source_id="s1",
+        readers=pair(SILENT, SILENT), request=serve({URL: SHORT_PAGE}), now=t2,
+    ).reason == "page_too_short"
+    # Ensure read_2 attempt and refusal timestamps are t2 > t1.
+    attempt_lines = log_path.read_text().splitlines()
+    last_attempt = json.loads(attempt_lines[-1])
+    last_attempt["at"] = t2.isoformat()
+    attempt_lines[-1] = json.dumps(last_attempt, sort_keys=True, ensure_ascii=False)
+    log_path.write_text("\n".join(attempt_lines) + "\n", encoding="utf-8")
+    rpath = data.root / REFUSALS_FILE
+    ref_lines = rpath.read_text().splitlines()
+    last_ref = json.loads(ref_lines[-1])
+    last_ref["at"] = t2.isoformat()
+    ref_lines[-1] = json.dumps(last_ref, sort_keys=True, ensure_ascii=False)
+    rpath.write_text("\n".join(ref_lines) + "\n", encoding="utf-8")
+
+    # Earlier proof built on read_1 at t1 still stands!
+    log = AttemptLog.read(log_path)
+    sources = {s["id"]: s["url"] for s in data.sources}
+    assert proof_problem(
+        fact, SUBJECT, log=log, verdicts={}, sources=sources,
+        cutoff=datetime.now(UTC).date(), refusals=_raw_refusals(data),
+    ) is None
+
+
+def test_b3_other_source_unread_blocks_multi_page_not_disclosed_and_proof_problem(data, opened):
+    """B3: a fact citing permitted source p0 cannot be filed not_disclosed using only [s1, s2]
+    (must refuse with other_source_unread in both prove_not_disclosed and proof_problem)."""
+    assert _read_silent("s1", URL, QUIET_PAGE).reason == "silent"
+    assert _read_silent("s2", OTHER_URL, QUIET_PAGE_2).reason == "silent"
+
+    # First produce a valid multi-page proof on [s1, s2] while the fact cites nothing.
+    clean_out = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1", "s2"]
+    )
+    assert clean_out.changed
+
+    # Now make the card fact cite permitted source p0.
+    data.fact.update(
+        sources=[dict(source_id="p0", snapshot_ref="sha256:" + "0" * 64, cited_regions=["page"])]
+    )
+    data.write()
+    refused = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1", "s2"]
+    )
+    assert refused.outcome == "refused" and refused.reason == "other_source_unread"
+
+    # Citing an alias pointing to the SAME URL as s1 IS covered and allowed.
+    data.sources.append(_source("s1_alias", URL))
+    data.fact.update(
+        sources=[dict(source_id="s1_alias", snapshot_ref="sha256:" + "0" * 64,
+                      cited_regions=["page"])]
+    )
+    data.write()
+    assert proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1", "s2"]
+    ).changed
+
+    # Tampered proof_problem checks: uncovered permitted source in sources, checked_sources,
+    # or previous_sources all fail with other_source_unread.
+    data.fact.update(sources=[])
+    data.sources.append({
+        **_source("blog1", "https://blog.acme.example/post"),
+        "kind": "third_party_blog",
+    })
+    data.write()
+    cited_offering.apply(clean_out, data_dir=data.root)
+    fact = dict(gate.lookup(SUBJECT, FACET, data.root).fact)
+    log = AttemptLog.read(data.root / ATTEMPTS_FILE)
+    sources = {s["id"]: s["url"] for s in data.sources}
+    source_kinds = {s["id"]: s["kind"] for s in data.sources}
+    today = datetime.now(UTC).date()
+
+    extra_cited = copy.deepcopy(fact)
+    extra_cited["sources"].append(
+        dict(source_id="p0", snapshot_ref="sha256:" + "0" * 64, cited_regions=["page"])
+    )
+    prob_cited = proof_problem(
+        extra_cited, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today,
+        refusals=(), source_kinds=source_kinds,
+    )
+    assert prob_cited is not None and "other_source_unread" in prob_cited
+
+    extra_checked = copy.deepcopy(fact)
+    extra_checked["checked_sources"] = ["p0"]
+    prob_checked = proof_problem(
+        extra_checked, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today,
+        refusals=(), source_kinds=source_kinds,
+    )
+    assert prob_checked is not None and "other_source_unread" in prob_checked
+
+    extra_prev = copy.deepcopy(fact)
+    extra_prev["derivation"]["cited_change"]["previous_sources"] = ["p0"]
+    prob_prev = proof_problem(
+        extra_prev, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today,
+        refusals=(), source_kinds=source_kinds,
+    )
+    assert prob_prev is not None and "other_source_unread" in prob_prev
+    # Also fails closed when source_kinds is omitted.
+    prob_prev_no_kinds = proof_problem(
+        extra_prev, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today, refusals=(),
+    )
+    assert prob_prev_no_kinds is not None and "other_source_unread" in prob_prev_no_kinds
+
+    # A non-permitted kind in previous_sources is allowed when source_kinds is supplied.
+    non_permitted_prev = copy.deepcopy(fact)
+    non_permitted_prev["derivation"]["cited_change"]["previous_sources"] = ["blog1"]
+    assert proof_problem(
+        non_permitted_prev, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today,
+        refusals=(), source_kinds=source_kinds,
+    ) is None
+
+
+def test_distinct_page_content_required_across_silences(data, opened):
+    """Redirect aliases or trailing-slash URL variants serving identical page content cannot pass
+    as two distinct silent pages."""
+    assert _read_silent("s1", URL, QUIET_PAGE).reason == "silent"
+    assert _read_silent("s2", OTHER_URL, QUIET_PAGE).reason == "silent"
+
+    out = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1", "s2"]
+    )
+    assert out.outcome == "refused" and out.reason == "silent"
+    assert "distinct page content" in out.detail
+
+    log = AttemptLog.read(data.root / ATTEMPTS_FILE)
+    s1_raw, s1_entry = next(
+        (r, e) for r, e in zip(log.lines, log.entries, strict=True) if e.get("url") == URL
+    )
+    s2_raw, s2_entry = next(
+        (r, e) for r, e in zip(log.lines, log.entries, strict=True) if e.get("url") == OTHER_URL
+    )
+    by_id = {s["id"]: s for s in data.sources}
+    with pytest.raises(ValueError, match="distinct page and text hashes"):
+        proof_not_disclosed_record(
+            subject=SUBJECT, facet_id=FACET, epoch=EPOCH,
+            entries=[
+                {"source_id": "s1", "row": by_id["s1"], "line": s1_raw, "entry": s1_entry},
+                {"source_id": "s2", "row": by_id["s2"], "line": s2_raw, "entry": s2_entry},
+            ],
+            previous=None, previous_sources=[],
+        )
+
+    # Also verify proof_problem rejects duplicate sha256/text_sha256 in silences.
+    # Build a valid fact first with distinct content, then tamper its hashes to collide.
+    p0_url = "https://docs.acme.example/p0"
+    assert _read_silent("p0", p0_url, QUIET_PAGE_3).reason == "silent"
+    valid_out = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1", "p0"]
+    )
+    assert valid_out.changed
+    cited_offering.apply(valid_out, data_dir=data.root)
+    fact = dict(gate.lookup(SUBJECT, FACET, data.root).fact)
+    dup_hash = copy.deepcopy(fact)
+    dup_hash["derivation"]["cited_change"]["silences"][1]["text_sha256"] = (
+        dup_hash["derivation"]["cited_change"]["silences"][0]["text_sha256"]
+    )
+    sources = {s["id"]: s["url"] for s in data.sources}
+    prob = proof_problem(
+        dup_hash, SUBJECT, log=AttemptLog.read(data.root / ATTEMPTS_FILE),
+        verdicts={}, sources=sources, cutoff=datetime.now(UTC).date(), refusals=(),
+    )
+    assert prob is not None and "distinct page content" in prob
+
+
+def test_proof_problem_requires_refusals_keyword_argument(data, opened):
+    with pytest.raises(TypeError):
+        proof_problem(  # type: ignore[call-arg]
+            {}, SUBJECT, log=AttemptLog([]), verdicts={}, sources={},
+            cutoff=datetime.now(UTC).date(),
+        )
+
+
+def test_log_refusal_fails_loudly_for_silence_page_refusals(data, monkeypatch):
+    with pytest.raises(RuntimeError, match="page_too_short"):
+        gate._log_refusal(
+            "page_too_short", subject="acme/does-not-exist", facet=FACET,
+            source_id="s1", fetched=True, now=datetime.now(UTC), epoch=EPOCH,
+        )
+    monkeypatch.delenv("MODELSPEC_DATA_DIR", raising=False)
+    with pytest.raises(RuntimeError, match="page_truncated"):
+        gate._log_refusal(
+            "page_truncated", subject=SUBJECT, facet=FACET,
+            source_id="s1", fetched=True, now=datetime.now(UTC), epoch=EPOCH,
+        )
+
+
+def test_repo_load_reads_refusals_log_once_per_load(data, opened, monkeypatch):
+    assert _read_silent("s1", URL, QUIET_PAGE).reason == "silent"
+    assert _read_silent("s2", OTHER_URL, QUIET_PAGE_2).reason == "silent"
+    out = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1", "s2"]
+    )
+    assert out.changed
+    cited_offering.apply(out, data_dir=data.root)
+    # Write a second card with a proof block so load_models validates two proof facts.
+    card_path = data.root / "models" / "acme" / "widget-7b.md"
+    second_card = card_path.read_text(encoding="utf-8").replace(
+        "model_id: acme/widget-7b", "model_id: acme/widget-8b"
+    )
+    (data.root / "models" / "acme" / "widget-8b.md").write_text(second_card, encoding="utf-8")
+
+    calls = 0
+    real_read = hold_evidence.read_refusals
+
+    def counted_read(path):
+        nonlocal calls
+        calls += 1
+        return real_read(path)
+
+    monkeypatch.setattr(hold_evidence, "read_refusals", counted_read)
+    with using_data_dir(data.root):
+        loaded = repo_load.load_models(data.root, private=False)
+    assert len(loaded) >= 2
+    assert calls == 1
+
+
+def test_prove_fact_cli_rejects_accept_not_disclosed_with_not_disclosed_sources(data, capsys):
+    with pytest.raises(SystemExit) as exc:
+        prove_fact.main([
+            "--data-dir", str(data.root),
+            "--subject", SUBJECT,
+            "--facet", FACET,
+            "--not-disclosed-sources", "s1", "s2",
+            "--accept-not-disclosed",
+        ])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "--accept-not-disclosed" in err and "--not-disclosed-sources" in err
+
+
+def test_single_page_silence_refusal_branch_in_proof_problem(data, opened):
+    """Single-page silence proof in proof_record.py rejects when a page_too_short refusal is
+    logged for that silent page."""
+    data.fact.update(state="not_disclosed", value=None, sources=[])
+    data.write()
+    out = _read_silent("s1", URL, QUIET_PAGE, accept_not_disclosed=True)
+    assert out.changed
+    cited_offering.apply(out, data_dir=data.root)
+    fact = dict(gate.lookup(SUBJECT, FACET, data.root).fact)
+    log = AttemptLog.read(data.root / ATTEMPTS_FILE)
+    sources = {s["id"]: s["url"] for s in data.sources}
+    today = datetime.now(UTC).date()
+    assert proof_problem(
+        fact, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today,
+        refusals=_raw_refusals(data),
+    ) is None
+
+    s1_line = next(e for e in log.entries if e.get("url") == URL and e.get("outcome") == "silence")
+    from decision.model import fact_verification_value
+    from decision.model import value_hash as vh_of
+
+    bad_ref = hold_evidence.refusal_line(
+        subject=SUBJECT, facet=FACET,
+        value_hash=vh_of(fact_verification_value(fact)),
+        reason="page_too_short", epoch=EPOCH, source_id="s1", fetched=True,
+        at=datetime.fromisoformat(s1_line["at"]),
+    )
+    hold_evidence.log_refusal(bad_ref, data_dir=data.root)
+    prob = proof_problem(
+        fact, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today,
+        refusals=_raw_refusals(data),
+    )
+    assert prob is not None and "page_too_short" in prob
+
+
+def test_multi_page_not_disclosed_upcoming_epoch(data, monkeypatch):
+    """prove_not_disclosed(..., upcoming_epoch=True) writes in the scheduled future epoch and
+    stands in proof_problem both before and on the opening day."""
+    today = datetime.now(UTC).date()
+    future_open = today + timedelta(days=3)
+    open_facet(monkeypatch, FACET, since=future_open)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    assert proof_gate.prove(
+        subject=SUBJECT, facet=FACET, source_id="s1",
+        readers=pair(SILENT, SILENT), request=serve({URL: QUIET_PAGE}),
+        now=now, upcoming_epoch=True,
+    ).reason == "silent"
+    assert proof_gate.prove(
+        subject=SUBJECT, facet=FACET, source_id="s2",
+        readers=pair(SILENT, SILENT), request=serve({OTHER_URL: QUIET_PAGE_2}),
+        now=now, upcoming_epoch=True,
+    ).reason == "silent"
+
+    out = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1", "s2"],
+        now=now, upcoming_epoch=True,
+    )
+    assert out.changed
+    cited_offering.apply(out, data_dir=data.root)
+    fact = dict(gate.lookup(SUBJECT, FACET, data.root).fact)
+    log = AttemptLog.read(data.root / ATTEMPTS_FILE)
+    sources = {s["id"]: s["url"] for s in data.sources}
+    source_kinds = {s["id"]: s["kind"] for s in data.sources}
+    with using_data_dir(data.root):
+        assert proof_problem(
+            fact, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=today,
+            refusals=_raw_refusals(data), source_kinds=source_kinds,
+        ) is None
+        assert proof_problem(
+            fact, SUBJECT, log=log, verdicts={}, sources=sources, cutoff=future_open,
+            refusals=_raw_refusals(data), source_kinds=source_kinds,
+        ) is None
+
+
+def test_owner_ruling_cited_change_logged_rejects_tampered_multi_page_silence(data, opened):
+    assert _read_silent("s1", URL, QUIET_PAGE).reason == "silent"
+    assert _read_silent("s2", OTHER_URL, QUIET_PAGE_2).reason == "silent"
+    out = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s1", "s2"]
+    )
+    assert out.changed
+    cited_offering.apply(out, data_dir=data.root)
+    fact = dict(gate.lookup(SUBJECT, FACET, data.root).fact)
+    log = AttemptLog.read(data.root / ATTEMPTS_FILE)
+    assert owner_ruling.cited_change_logged(fact, SUBJECT, log.entries) is True
+
+    # Tampered URL on second silence entry fails.
+    bad_url = copy.deepcopy(fact)
+    bad_url["derivation"]["cited_change"]["silences"][1]["url"] = "https://docs.acme.example/fake"
+    assert owner_ruling.cited_change_logged(bad_url, SUBJECT, log.entries) is False
+
+    # Tampered agreement digest on second silence entry fails.
+    bad_ag = copy.deepcopy(fact)
+    bad_ag["derivation"]["cited_change"]["silences"][1]["agreement"] = "0" * 64
+    assert owner_ruling.cited_change_logged(bad_ag, SUBJECT, log.entries) is False
+
+    # Duplicated first silence entry as second fails.
+    dup_entry = copy.deepcopy(fact)
+    dup_entry["derivation"]["cited_change"]["silences"][1] = copy.deepcopy(
+        dup_entry["derivation"]["cited_change"]["silences"][0]
+    )
+    assert owner_ruling.cited_change_logged(dup_entry, SUBJECT, log.entries) is False
+
+    # Tampered prompt_sha256 on second silence entry fails.
+    bad_prompt = copy.deepcopy(fact)
+    bad_prompt["derivation"]["cited_change"]["silences"][1]["readers"][0]["prompt_sha256"] = (
+        "f" * 64
+    )
+    assert owner_ruling.cited_change_logged(bad_prompt, SUBJECT, log.entries) is False
+
+
+def test_refiled_at_returns_timestamp_of_latest_silence(data, opened):
+    """held_list.refiled_at returns the exact timestamp of the latest silence entry regardless
+    of silence list order."""
+    t_early = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=20)
+    t_late = t_early + timedelta(minutes=10)
+
+    assert _read_silent("s1", URL, QUIET_PAGE).reason == "silent"
+    assert _read_silent("s2", OTHER_URL, QUIET_PAGE_2).reason == "silent"
+    log_path = data.root / ATTEMPTS_FILE
+    rebuilt = []
+    for raw in log_path.read_text().splitlines():
+        obj = json.loads(raw)
+        obj["at"] = t_early.isoformat() if obj["url"] == URL else t_late.isoformat()
+        rebuilt.append(json.dumps(obj, sort_keys=True, ensure_ascii=False))
+    log_path.write_text("\n".join(rebuilt) + "\n", encoding="utf-8")
+
+    # Pass [s2, s1] so the later silence is first and the earlier silence is second.
+    out = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=["s2", "s1"]
+    )
+    assert out.changed
+    cited_offering.apply(out, data_dir=data.root)
+    fact = dict(gate.lookup(SUBJECT, FACET, data.root).fact)
+    log = AttemptLog.read(log_path)
+    sources = {s["id"]: s["url"] for s in data.sources}
+    source_kinds = {s["id"]: s["kind"] for s in data.sources}
+    got = held_list.refiled_at(
+        fact, SUBJECT, log=log, verdicts={}, sources=sources,
+        cutoff=datetime.now(UTC).date(), refusals=_raw_refusals(data),
+        source_kinds=source_kinds,
+    )
+    assert got == t_late

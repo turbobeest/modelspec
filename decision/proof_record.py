@@ -570,7 +570,7 @@ def proof_record(*, subject: str, subject_name: str, facet_id: str, value: JsonV
 
 
 def _silence_reader_from_line(entry: Mapping[str, Any], prompt_sha: str) -> dict[str, JsonValue]:
-    """Copy a logged @2 silent reader entry into a proof-block reader dict (no words, empty spans)."""
+    """Copy a logged @2 silent reader entry into a proof-block reader dict (no words/spans)."""
     out = {k: v for k, v in entry.items() if k not in _LINE_ONLY}
     out["prompt_sha256"] = prompt_sha
     return out
@@ -578,15 +578,26 @@ def _silence_reader_from_line(entry: Mapping[str, Any], prompt_sha: str) -> dict
 
 def silence_refusal_reason(refusals: Sequence[str], *, subject: str, facet: str, epoch: str,
                            source_id: str, read_at: datetime,
-                           next_read_at: datetime | None = None) -> str | None:
+                           next_read_at: datetime | None = None,
+                           sources: Mapping[str, str] | None = None,
+                           url: str | None = None) -> str | None:
     """Return ``page_truncated`` or ``page_too_short`` when ``refusals`` holds a gate refusal of
-    that kind for ``(subject, facet, epoch, source_id)`` logged at or after ``read_at`` (and
-    before ``next_read_at`` when a later read of the same page exists), else ``None``."""
+    that kind for ``(subject, facet, epoch)`` covering this silent page, logged at or after
+    ``read_at`` (and before ``next_read_at`` when a strictly later read of the same page exists;
+    a same-second refusal at ``read_at`` still refuses even when ``next_read_at == read_at``).
+
+    Matches when ``ref.source_id == source_id``, or (when ``sources`` is given) when the refusal's
+    ``source_id`` resolves to the same URL as this silent page, or when the refusal's ``source_id``
+    is absent from ``sources`` (failing closed so renaming/deleting a source ID cannot launder a
+    rejected page)."""
     from decision.cited_change import SILENCE_PAGE_REFUSALS
     from decision.hold_evidence import REFUSAL_FIELDS, REFUSAL_RULE
     from decision.owner_ruling import loads
     from decision.quarantine_clearing import _at
 
+    silence_url = (
+        url if url is not None else (sources.get(source_id) if sources is not None else None)
+    )
     for raw in refusals:
         if not isinstance(raw, str) or not raw.strip():
             continue
@@ -600,15 +611,22 @@ def silence_refusal_reason(refusals: Sequence[str], *, subject: str, facet: str,
         reason = ref.get("reason")
         if reason not in SILENCE_PAGE_REFUSALS:
             continue
-        if (ref.get("subject"), ref.get("facet"), ref.get("epoch"), ref.get("source_id")) \
-                != (subject, facet, epoch, source_id):
+        if (ref.get("subject"), ref.get("facet"), ref.get("epoch")) != (subject, facet, epoch):
             continue
         ref_at = _at(ref.get("at"))
         if ref_at is None or ref_at < read_at:
             continue
-        if next_read_at is not None and ref_at >= next_read_at:
+        if next_read_at is not None and ref_at >= next_read_at and ref_at != read_at:
             continue
-        return str(reason)
+        ref_sid = ref.get("source_id")
+        if ref_sid == source_id:
+            return str(reason)
+        if sources is not None:
+            ref_url = sources.get(ref_sid) if isinstance(ref_sid, str) else None
+            if ref_url is None:
+                return str(reason)
+            if silence_url is not None and ref_url == silence_url:
+                return str(reason)
     return None
 
 
@@ -634,6 +652,8 @@ def proof_not_disclosed_record(*, subject: str, facet_id: str, epoch: str,
         raise ValueError("a multi-page not_disclosed proof requires at least two silent pages")
     seen_ids: set[str] = set()
     seen_urls: set[str] = set()
+    seen_page_shas: set[str] = set()
+    seen_text_shas: set[str] = set()
     silences: list[dict[str, JsonValue]] = []
     sources_out: list[dict[str, JsonValue]] = []
     all_retaining = True
@@ -667,6 +687,10 @@ def proof_not_disclosed_record(*, subject: str, facet_id: str, epoch: str,
         if not (_hex(page_sha) and _hex(text_sha) and _hex(prompt_sha)
                 and _hex(logged.get("region_sha256"))):
             raise ValueError(f"{sid}: logged line is missing required sha256 digests")
+        if str(page_sha) in seen_page_shas or str(text_sha) in seen_text_shas:
+            raise ValueError("silence entries must have distinct page and text hashes")
+        seen_page_shas.add(str(page_sha))
+        seen_text_shas.add(str(text_sha))
         read_at = _at(logged.get("at"))
         if read_at is None:
             raise ValueError(f"{sid}: logged line has no zoned timestamp")
@@ -889,13 +913,17 @@ def _next_url_read_at(log: Any, index: int, *, subject: str, facet: str,
 def proof_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
                   verdicts: Mapping[tuple[str, str, str], Any], sources: Mapping[str, str],
                   cutoff: date, ids: Sequence[str] = (),
-                  refusals: Sequence[str] = ()) -> str | None:
+                  refusals: Sequence[str],
+                  source_kinds: Mapping[str, str] | None = None) -> str | None:
     """Why ``fact`` is not a proof the build serves as cited, or ``None``; the first that fails.
 
     ``log`` is the attempt log (``quarantine_clearing.AttemptLog``), ``verdicts`` the
     verification log ranked by the build's own rule, ``sources`` the source registry's URLs,
     ``cutoff`` the last day the caller may know, ``ids`` further identities the fact may carry
-    in the verification log. Every date it judges is a logged line's ``at``, never today.
+    in the verification log, ``refusals`` the raw lines of ``verification/cited-refusals.jsonl``
+    (required so rejected-silence checks cannot be silently skipped), and ``source_kinds`` the
+    optional source-registry kind map used to narrow ``other_source_unread`` to permitted kinds.
+    Every date it judges is a logged line's ``at``, never today.
 
     1. The block is a proof block (``is_proof``) with ``template`` ``TEMPLATE_V2``, the fact
        carries no other ``derivation``, the rule is exactly ``PROOF_RETAINED_RULE`` on a page
@@ -930,7 +958,8 @@ def proof_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
     A fact or line this test cannot read fails it."""
     try:
         return _proof_problem(fact, subject, log=log, verdicts=verdicts, sources=sources,
-                              cutoff=cutoff, ids=ids, refusals=refusals)
+                              cutoff=cutoff, ids=ids, refusals=refusals,
+                              source_kinds=source_kinds)
     except (KeyError, TypeError, AttributeError, ValueError):
         return "the fact or its logged lines cannot be read"
 
@@ -938,7 +967,8 @@ def proof_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
 def _multi_silence_problem(fact: Mapping[str, Any], block: Mapping[str, Any], subject: str, *,
                            log: Any, verdicts: Mapping[tuple[str, str, str], Any],
                            sources: Mapping[str, str], cutoff: date, ids: Sequence[str],
-                           refusals: Sequence[str]) -> str | None:
+                           refusals: Sequence[str],
+                           source_kinds: Mapping[str, str] | None = None) -> str | None:
     """Validate a multi-page ``not_disclosed`` proof block (``block["silences"]``)."""
     from decision.cited_change import _classed_retaining, fact_epoch
     from decision.cited_reader import (
@@ -951,6 +981,7 @@ def _multi_silence_problem(fact: Mapping[str, Any], block: Mapping[str, Any], su
     from decision.fact_state import is_state
     from decision.proof import _counted, conflict, stale_lines
     from decision.quarantine_clearing import _at, line_hash
+    from decision.registry import default
     from decision.retained_correction import unresolved_holds
     from decision.retention import cite_only_status
 
@@ -990,21 +1021,52 @@ def _multi_silence_problem(fact: Mapping[str, Any], block: Mapping[str, Any], su
                 primary.get("agreement"), primary.get("readers")):
         return "the block's primary fields do not match its first silence entry"
     refs = fact.get("sources")
-    if not isinstance(refs, list) or len(refs) != len(silences):
+    if not isinstance(refs, list):
         return "the fact must cite every silent page named in the proof block"
+    silence_ids = {s.get("source_id") for s in silences if isinstance(s.get("source_id"), str)}
+    silence_urls = {str(u) for u in urls}
+    for ref in refs:
+        rsid = ref.get("source_id") if isinstance(ref, Mapping) else None
+        if isinstance(rsid, str) and rsid not in silence_ids \
+                and sources.get(rsid) not in silence_urls:
+            return f"other_source_unread: the fact cites {rsid}, which these silences did not cover"
+    if len(refs) != len(silences):
+        return "the fact must cite every silent page named in the proof block"
+    permitted = set(default().facet(facet).permitted_source_kinds)
+    for extra_sid in (*(fact.get("checked_sources") or ()),
+                      *(block.get("previous_sources") or ())):
+        if not isinstance(extra_sid, str) or not extra_sid \
+                or extra_sid in silence_ids or sources.get(extra_sid) in silence_urls:
+            continue
+        if source_kinds is not None:
+            if source_kinds.get(extra_sid) in permitted:
+                return f"other_source_unread: the fact also cites {extra_sid}, " \
+                    "which these silences did not cover"
+        elif extra_sid in sources:
+            return f"other_source_unread: the fact also cites {extra_sid}, " \
+                "which these silences did not cover"
 
     seen_ids: set[str] = set()
     seen_urls: set[str] = set()
+    seen_page_shas: set[str] = set()
+    seen_text_shas: set[str] = set()
     agreements: list[str] = []
     indices: list[int] = []
     read_days: list[date] = []
     for item, ref in zip(silences, refs, strict=True):
         sid = item.get("source_id")
         url = item.get("url")
+        page_sha = item.get("sha256")
+        text_sha = item.get("text_sha256")
         if sid in seen_ids or url in seen_urls:
             return "a multi-page silence proof must name distinct sources and page addresses"
+        if not isinstance(page_sha, str) or not isinstance(text_sha, str) \
+                or page_sha in seen_page_shas or text_sha in seen_text_shas:
+            return "a multi-page silence proof must name distinct page content"
         seen_ids.add(str(sid))
         seen_urls.add(str(url))
+        seen_page_shas.add(page_sha)
+        seen_text_shas.add(text_sha)
         agreement = str(item["agreement"])
         agreements.append(agreement)
         idx = _first(log, agreement)
@@ -1028,7 +1090,7 @@ def _multi_silence_problem(fact: Mapping[str, Any], block: Mapping[str, Any], su
             return "a silence agreement's epoch is not the fact's epoch on the line's day"
         if template_for(facet, epoch, [line], at=line["at"]) != TEMPLATE_V2:
             return "a silence agreement's epoch does not read under template @2 on the line's day"
-        if (item.get("sha256"), item.get("text_sha256"), url) \
+        if (page_sha, text_sha, url) \
                 != (line.get("page_sha256"), line.get("text_sha256"), line.get("url")):
             return "a silence entry's page is not its logged line's"
         if "decided_by" not in block \
@@ -1053,7 +1115,8 @@ def _multi_silence_problem(fact: Mapping[str, Any], block: Mapping[str, Any], su
                                     epoch=epoch, url=str(url))
         ref_reason = silence_refusal_reason(refusals, subject=subject, facet=facet,
                                             epoch=epoch, source_id=str(sid),
-                                            read_at=at, next_read_at=next_at)
+                                            read_at=at, next_read_at=next_at,
+                                            sources=sources, url=str(url))
         if ref_reason is not None:
             return f"a silent page was refused as {ref_reason}"
     if block.get("read_date") != max(read_days).isoformat():
@@ -1102,7 +1165,8 @@ def _multi_silence_problem(fact: Mapping[str, Any], block: Mapping[str, Any], su
 
 def _proof_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
                    verdicts: Mapping[tuple[str, str, str], Any], sources: Mapping[str, str],
-                   cutoff: date, ids: Sequence[str], refusals: Sequence[str]) -> str | None:
+                   cutoff: date, ids: Sequence[str], refusals: Sequence[str],
+                   source_kinds: Mapping[str, str] | None = None) -> str | None:
     from decision.cited_change import _classed_retaining, fact_epoch
     from decision.cited_reader import (
         CONFIRM_TEMPLATE,
@@ -1124,7 +1188,8 @@ def _proof_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
         return "a proof carries no owner's ruling or other derivation"
     if "silences" in block:
         return _multi_silence_problem(fact, block, subject, log=log, verdicts=verdicts,
-                                      sources=sources, cutoff=cutoff, ids=ids, refusals=refusals)
+                                      sources=sources, cutoff=cutoff, ids=ids, refusals=refusals,
+                                      source_kinds=source_kinds)
     retaining = _classed_retaining(block.get("url")) is True
     if block.get("rule") != (PROOF_RETAINED_RULE if retaining else PROOF_RULE):
         return "the proof rule is not the rule of its kind of page"
@@ -1191,12 +1256,13 @@ def _proof_problem(fact: Mapping[str, Any], subject: str, *, log: Any,
             or retrieved is None or retrieved.astimezone(UTC).date() != day \
             or block.get("read_date") != day.isoformat():
         return "the fact cites the one page read, on the day the agreement was logged"
-    if line.get("outcome") == "silence" and refusals:
+    if line.get("outcome") == "silence":
         next_at = _next_url_read_at(log, index, subject=subject, facet=facet,
                                     epoch=epoch, url=url)
         ref_reason = silence_refusal_reason(refusals, subject=subject, facet=facet,
                                             epoch=epoch, source_id=str(ref.get("source_id")),
-                                            read_at=at, next_read_at=next_at)
+                                            read_at=at, next_read_at=next_at,
+                                            sources=sources, url=url)
         if ref_reason is not None:
             return f"the silent page was refused as {ref_reason}"
 

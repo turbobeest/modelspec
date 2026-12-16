@@ -663,27 +663,20 @@ class _Reading:
 
 @gate._states_private
 def prove_not_disclosed(*, subject: str, facet: str, source_ids: Sequence[str],
-                        now: datetime | None = None, private: bool = False,
+                        now: datetime | None = None,
                         upcoming_epoch: bool = False) -> CitedChange:
     """Record ``not_disclosed`` for one fact from logged template @2 agreed silences on two or
-    more distinct registered first-party permitted pages in the fact's epoch (MODEL-646 /
-    MODEL-645 §8.6). Reads no pages and writes no card; returns a ``CitedChange`` whose record
-    cites all named silent pages and passes ``proof_record.proof_problem``."""
-    call: dict[str, Any] = {"fetched": False, "read": False, "epoch": None}
-    token = gate._CALL.set(call)
-    try:
-        out = _prove_not_disclosed(subject=subject, facet=facet, source_ids=source_ids,
-                                   now=now or datetime.now(UTC), upcoming_epoch=upcoming_epoch)
-    finally:
-        gate._CALL.reset(token)
-    if out.outcome == "refused":
-        first_sid = (source_ids[0] if not isinstance(source_ids, (str, bytes))
-                     and isinstance(source_ids, Sequence) and source_ids
-                     and isinstance(source_ids[0], str) else "")
-        if first_sid:
-            gate._log_refusal(out.reason or "", subject=subject, facet=facet, source_id=first_sid,
-                              fetched=False, now=now, epoch=call["epoch"])
-    return out
+    more distinct registered first-party permitted pages with distinct content in the fact's epoch.
+
+    Enforces the proof-gate multi-page silence and silence-refusal invariants (fill-loop
+    MODEL-645 §8.6 conditions 3, 5, and >= 2 distinct official pages, plus ``other_source_unread``
+    for any permitted source the fact already cites). Full §8.6 search-ladder conditions (1,
+    first-rung 2, and 4) are checked by the fill-loop evaluator.
+
+    Reads no pages, logs no per-page refusal lines, and writes no card; returns a ``CitedChange``
+    whose record cites all named silent pages and passes ``proof_record.proof_problem``."""
+    return _prove_not_disclosed(subject=subject, facet=facet, source_ids=source_ids,
+                                now=now or datetime.now(UTC), upcoming_epoch=upcoming_epoch)
 
 
 def _prove_not_disclosed(*, subject: str, facet: str, source_ids: Sequence[str], now: datetime,
@@ -716,9 +709,6 @@ def _prove_not_disclosed(*, subject: str, facet: str, source_ids: Sequence[str],
         epoch = upcoming
     else:
         epoch = gate.fact_epoch(found.fact, at=now)
-    call = gate._CALL.get()
-    if call is not None:
-        call["epoch"] = epoch
     if has_value(found.fact.get("state")) or found.fact.get("value") is not None:
         return _refuse("silent",
                        "the fact is filed with a value; silences do not overwrite a filed value")
@@ -760,6 +750,17 @@ def _prove_not_disclosed(*, subject: str, facet: str, source_ids: Sequence[str],
             return refusal
         rows.append((sid, row, url))
 
+    covered_ids = set(source_ids)
+    others = [
+        sid for sid in found.registered_ids
+        if isinstance(sid, str) and sid not in covered_ids
+        and (found.sources.get(sid) or {}).get("url") not in seen_urls
+        and (found.sources.get(sid) or {}).get("kind") in facet_def.permitted_source_kinds
+    ]
+    if others:
+        return _refuse("other_source_unread",
+                       f"the fact also cites {others[0]}, which these silences did not cover")
+
     logged = attempts(subject, facet, epoch)
     if template_for(facet, epoch, logged, at=now) != TEMPLATE_V2 \
             or template_for(facet, epoch, logged) != TEMPLATE_V2:
@@ -793,7 +794,14 @@ def _prove_not_disclosed(*, subject: str, facet: str, source_ids: Sequence[str],
         return _refuse("registry_lookup_failed", f"attempt log: {type(error).__name__}")
     rpath = refusals_path(None)
     refusals = read_refusals(rpath) if rpath is not None else []
+    source_urls = {
+        str(k): str(v.get("url"))
+        for k, v in found.sources.items()
+        if isinstance(v, Mapping) and v.get("url")
+    }
     selected: list[dict[str, Any]] = []
+    seen_page_shas: set[str] = set()
+    seen_text_shas: set[str] = set()
     for sid, row, url in rows:
         matches = [
             (idx, raw, entry)
@@ -817,9 +825,19 @@ def _prove_not_disclosed(*, subject: str, facet: str, source_ids: Sequence[str],
                                     epoch=epoch, url=url)
         ref_reason = silence_refusal_reason(refusals, subject=subject, facet=facet,
                                             epoch=epoch, source_id=sid,
-                                            read_at=read_at, next_read_at=next_at)
+                                            read_at=read_at, next_read_at=next_at,
+                                            sources=source_urls, url=url)
         if ref_reason is not None:
             return _refuse(ref_reason, f"{sid}: silence was refused as {ref_reason}")
+        page_sha = entry.get("page_sha256")
+        text_sha = entry.get("text_sha256")
+        if (isinstance(page_sha, str) and page_sha in seen_page_shas) \
+                or (isinstance(text_sha, str) and text_sha in seen_text_shas):
+            return _refuse("silent", "multi-page not_disclosed requires distinct page content")
+        if isinstance(page_sha, str):
+            seen_page_shas.add(page_sha)
+        if isinstance(text_sha, str):
+            seen_text_shas.add(text_sha)
         selected.append({"source_id": sid, "row": row, "line": raw, "entry": entry})
     try:
         record = proof_not_disclosed_record(

@@ -1313,16 +1313,33 @@ def _gate(*, subject: str, facet: str, source_id: str, **kw: Any) -> CitedChange
 
 def _log_refusal(reason: str, *, subject: str, facet: str, source_id: str, fetched: bool,
                  now: datetime | None, epoch: str | None = None) -> None:
-    """Append the refusal line for a fact the gate found: its value hash and epoch as filed."""
-    from decision.hold_evidence import log_refusal, refusal_line
+    """Append the refusal line for a fact the gate found: its value hash and epoch as filed.
+
+    For ``SILENCE_PAGE_REFUSALS`` (``page_truncated``, ``page_too_short``), failing to record the
+    refusal raises ``RuntimeError`` rather than silently returning, because multi-page silence
+    proofs rely on those refusal lines to fail closed."""
+    from decision.hold_evidence import log_refusal, refusal_line, refusals_path
     from decision.model import fact_verification_value, value_hash
 
+    strict = reason in SILENCE_PAGE_REFUSALS
     try:
         found = lookup(subject, facet)
-    except LookupFailed:
+    except LookupFailed as error:
+        if strict:
+            raise RuntimeError(
+                f"failed to log {reason} refusal for {subject}#{facet}: {error}"
+            ) from error
         return
     if not isinstance(found.fact, Mapping):
+        if strict:
+            raise RuntimeError(
+                f"failed to log {reason} refusal for {subject}#{facet}: fact is not a mapping"
+            )
         return
+    if strict and refusals_path(None) is None:
+        raise RuntimeError(
+            f"failed to log {reason} refusal for {subject}#{facet}: refusals log path is unset"
+        )
     log_refusal(refusal_line(subject=subject, facet=facet,
                              value_hash=value_hash(fact_verification_value(found.fact)),
                              reason=reason,

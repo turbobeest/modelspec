@@ -280,9 +280,12 @@ def proof_stands(fact: dict[str, Any], subject: str, found: Lookup, data_dir: Pa
         raise WriteRefused(f"the logs cannot be read: {error}") from None
     urls = {str(k): str(v.get("url")) for k, v in found.sources.items()
             if isinstance(v, dict) and v.get("url")}
+    kinds = {str(k): str(v.get("kind")) for k, v in found.sources.items()
+             if isinstance(v, dict) and v.get("kind")}
     refusals = read_refusals(data_dir / REFUSALS_FILE)
     problem = proof_problem(fact, subject, log=log, verdicts=verdicts, sources=urls,
-                            cutoff=cutoff, ids=found.fact_ids, refusals=refusals)
+                            cutoff=cutoff, ids=found.fact_ids, refusals=refusals,
+                            source_kinds=kinds)
     if problem is not None:
         raise WriteRefused(f"the proof would not stand in the build: {problem}")
 

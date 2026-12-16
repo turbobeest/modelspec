@@ -85,7 +85,11 @@ def _parser() -> _Parser:
     mode.add_argument("--source", help="the registered source id to read")
     mode.add_argument("--not-disclosed-sources", nargs="+", metavar="SOURCE_ID",
                       help="two or more registered source ids with logged agreed silences "
-                           "to record not_disclosed (MODEL-646 / MODEL-645 §8.6)")
+                           "to record not_disclosed; enforces proof-gate multi-page silence, "
+                           "silence-refusal, distinct-content and other_source_unread invariants "
+                           "(MODEL-645 §8.6 conditions 3, 5, >= 2 official pages; full search-"
+                           "ladder conditions 1, first-rung 2, 4 are checked by the fill-loop "
+                           "evaluator)")
     ap.add_argument("--accept-not-disclosed", action="store_true",
                     help="two readers finding the page silent confirm a fact filed "
                          "not_disclosed (otherwise silent)")
@@ -331,7 +335,13 @@ def _bytes(path: Path | None) -> bytes | None:
 
 def main(argv: list[str] | None = None, *, readers: Sequence[Reader] | None = None,
          request: Any = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.not_disclosed_sources and args.accept_not_disclosed:
+        parser.exit(
+            2,
+            "prove_fact: --accept-not-disclosed cannot be combined with --not-disclosed-sources\n",
+        )
     with using_data_dir(args.data_dir):
         return _run(args, readers, request)
 

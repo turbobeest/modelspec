@@ -570,20 +570,44 @@ def _proof_logged(block: Mapping[str, Any], subject: str, facet: Any,
         silences = block.get("silences")
         if not isinstance(silences, list) or len(silences) < 2:
             return False
+        first = silences[0]
+        if not isinstance(first, Mapping) or (
+            block.get("url"), block.get("sha256"), block.get("text_sha256"), block.get("agreement")
+        ) != (
+            first.get("url"), first.get("sha256"), first.get("text_sha256"), first.get("agreement")
+        ):
+            return False
+        seen_urls: set[str] = set()
+        seen_agreements: set[str] = set()
+        seen_shas: set[str] = set()
+        seen_text_shas: set[str] = set()
         for item in silences:
             if not isinstance(item, Mapping):
                 return False
-            sline = by_id.get(str(item.get("agreement")))
+            ag = item.get("agreement")
+            url = item.get("url")
+            sha = item.get("sha256")
+            tsha = item.get("text_sha256")
+            if not all(isinstance(v, str) and v for v in (ag, url, sha, tsha)):
+                return False
+            if (url in seen_urls or ag in seen_agreements
+                    or sha in seen_shas or tsha in seen_text_shas):
+                return False
+            seen_urls.add(url)
+            seen_agreements.add(ag)
+            seen_shas.add(sha)
+            seen_text_shas.add(tsha)
+            sline = by_id.get(ag)
             sreaders = item.get("readers")
             if sline is None or not _counted(sline) or sline.get("outcome") != "silence" \
+                    or sline.get("agreed") is not True \
                     or not isinstance(sreaders, list) or not sreaders \
                     or not all(isinstance(r, Mapping) for r in sreaders):
                 return False
             if (sline.get("subject"), sline.get("facet")) != (subject, facet) \
                     or (sline.get("url"), sline.get("page_sha256"), sline.get("text_sha256"),
                         sline.get("epoch")) \
-                    != (item.get("url"), item.get("sha256"), item.get("text_sha256"),
-                        block.get("epoch")) \
+                    != (url, sha, tsha, block.get("epoch")) \
                     or {r.get("prompt_sha256") for r in sreaders} != {sline.get("prompt_sha256")}:
                 return False
         return True
