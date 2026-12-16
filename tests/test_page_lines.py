@@ -318,7 +318,7 @@ def test_markdown_excludes_front_matter_comments_and_multiline_hidden_html() -> 
         b"Visible line mentioning `<script>` tag and <!-- inline hidden 128K --> ok.\n"
     )
     got = page_lines(md)
-    assert got.title == "Fake Frontmatter Title"
+    assert got.title == ""
     shown = "\n".join(ln.text for ln in got.lines)
     assert "128K" not in shown
     assert "Fake Frontmatter" not in shown
@@ -704,3 +704,148 @@ def test_nav_and_aside_sidebar_headings_isolated_from_main_headings() -> None:
         ctx,
     )
     assert caveat_res.status == "failed" and caveat_res.check == "about_model"
+
+    # Zero false-positive regression (HTML): <aside><h2>Widget 7B</h2> inside Gizmo 3's section
+    # must stay plain text and never hijack Gizmo 3's heading scope
+    hijack_html = _page(
+        "<main><h2>Gizmo 3</h2>"
+        "<aside><h2>Widget 7B</h2><p>Related model.</p></aside>"
+        "<p>Context window: 256,000 tokens</p></main>",
+        head="<title>Docs</title>",
+    )
+    hijack_ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                         others=("Gizmo 3",), lab_source=True, related={},
+                         today=date(2026, 12, 16), keeps_copies=True)
+    hijack_res = check_answer(
+        Answer("Context window: 256,000 tokens", (), 256000),
+        page_lines(hijack_html),
+        hijack_ctx,
+    )
+    assert hijack_res.status == "failed" and hijack_res.check == "about_model"
+
+
+def test_markdown_sidebar_containers_never_promote_headings_or_cause_false_proof() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                  others=("Gizmo 3",), lab_source=True, related={},
+                  today=date(2026, 12, 16), keeps_copies=True)
+
+    for sidebar in (
+        b"<aside>\n<h2>Widget 7B</h2>\n<p>See related card.</p>\n</aside>\n",
+        b"<nav>\n<h2>Widget 7B</h2>\n<p>See related card.</p>\n</nav>\n",
+        b'<div role="navigation">\n<h2>Widget 7B</h2>\n<p>See related card.</p>\n</div>\n',
+        b'<div role="complementary">\n<h2>Widget 7B</h2>\n<p>See related card.</p>\n</div>\n',
+        b'<div role="navigation"><h2>Widget 7B</h2></div>\n',
+        b"<aside>\n\n## Widget 7B\n\n</aside>\n",
+    ):
+        md = (
+            b"## Gizmo 3\n\n"
+            + sidebar
+            + b"\nContext window: 256,000 tokens\n"
+        )
+        got = page_lines(md)
+        headings = [ln.text for ln in got.lines if ln.kind == "heading"]
+        assert headings == ["Gizmo 3"], (sidebar, headings)
+        res = check_answer(
+            Answer("Context window: 256,000 tokens", (), 256000), got, ctx
+        )
+        assert res.status == "failed" and res.check == "about_model", (sidebar, res)
+
+    # Adjacent headings inside one role="navigation" wrapper stay plain text while trailing
+    # headings outside the closed wrapper still promote cleanly
+    mixed = page_lines(
+        b"# Docs\n\n"
+        b'<div role="navigation"><h2>Side One</h2><h3>Side Two</h3></div><h2>Main Spec</h2>\n'
+    )
+    assert [(ln.level, ln.text) for ln in mixed.lines if ln.kind == "heading"] == [
+        (1, "Docs"),
+        (2, "Main Spec"),
+    ]
+
+
+def test_markdown_yaml_wrapped_plain_title_and_alias_rejection() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    # Wrapped plain scalar must keep continuation tokens so sibling suffixes are never truncated
+    wrapped_md = (
+        b"---\n"
+        b"title: Widget 7B\n"
+        b"  Pro\n"
+        b"---\n\n"
+        b"## Specifications\n\n"
+        b"Context window: 256,000 tokens\n"
+    )
+    got = page_lines(wrapped_md)
+    assert got.title == "Widget 7B Pro"
+    ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                  others=("Widget 7B Pro",), lab_source=True, related={},
+                  today=date(2026, 12, 16), keeps_copies=True)
+    res = check_answer(
+        Answer("Context window: 256,000 tokens", ("Specifications",), 256000), got, ctx
+    )
+    assert res.status == "failed" and res.check == "about_model"
+
+    # Folded chomped scalar also keeps all tokens
+    folded_md = b"---\ntitle: >-\n  Widget 7B\n  Pro\n---\n\n## Specifications\n"
+    assert page_lines(folded_md).title == "Widget 7B Pro"
+
+    # YAML aliases fail closed to ""
+    alias_md = (
+        b"---\n"
+        b"a: &a [one, two]\n"
+        b"b: [*a, *a]\n"
+        b"title: Widget 7B\n"
+        b"---\n\n"
+        b"# Body\n"
+    )
+    assert page_lines(alias_md).title == ""
+
+
+def test_markdown_html_heading_matcher_is_linear_on_long_whitespace() -> None:
+    for payload in (
+        b"# Title\n\n<h1" + b" " * 20000 + b"\n",
+        b"# Title\n\n<div" + b" " * 20000 + b"\n",
+        b"# Title\n\n" + b"<div>" * 2000 + b"<h1" + b" " * 20000 + b"\n",
+    ):
+        began = time.monotonic()
+        got = page_lines(payload)
+        elapsed = time.monotonic() - began
+        assert elapsed < 0.25, (len(payload), elapsed)
+        assert [ln.text for ln in got.lines if ln.kind == "heading"] == ["Title"]
+
+
+def test_wbr_does_not_insert_spaces_and_camelcase_split_causes_no_false_proof() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    # <wbr> is a soft line-break hint and must not break words or numbers
+    for body, expected in [
+        ("<p>Deep<wbr>Seek</p>", "DeepSeek"),
+        ("<p>Deep<wbr/>Seek</p>", "DeepSeek"),
+        ("<p>128<wbr>000</p>", "128000"),
+        ("<p>Widget 5.1<wbr><span>Legacy</span></p>", "Widget 5.1 Legacy"),
+    ]:
+        assert [ln.text for ln in page_lines(_page(body)).lines] == [expected], body
+
+    # Pinned CamelCase boundary behavior across inline tags: splits "Camel Case" without causing
+    # any false proof in check_answer
+    camel = page_lines(_page("<p><span>Camel</span><span>Case</span></p>"))
+    assert [ln.text for ln in camel.lines] == ["Camel Case"]
+    camel_sibling = page_lines(_page(
+        "<h1><span>Widget</span><span>Pro</span></h1><p>Context window: 256,000 tokens</p>",
+        head="<title>Docs</title>",
+    ))
+    assert camel_sibling.lines[0] == Line("Widget Pro", "heading", level=1)
+    ctx = Context(facet="model.context_window", names=("Widget", "widget"),
+                  others=("Widget Pro",), lab_source=True, related={},
+                  today=date(2026, 12, 16), keeps_copies=True)
+    res = check_answer(
+        Answer("Context window: 256,000 tokens", ("Widget Pro",), 256000), camel_sibling, ctx
+    )
+    assert res.status == "failed" and res.check == "about_model"
