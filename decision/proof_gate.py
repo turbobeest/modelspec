@@ -803,21 +803,24 @@ def _prove_not_disclosed(*, subject: str, facet: str, source_ids: Sequence[str],
     seen_page_shas: set[str] = set()
     seen_text_shas: set[str] = set()
     for sid, row, url in rows:
-        matches = [
+        url_reads = [
             (idx, raw, entry)
             for idx, (raw, entry) in enumerate(zip(full_log.lines, full_log.entries, strict=True))
             if (entry.get("subject"), entry.get("facet"), entry.get("epoch"), entry.get("url"))
             == (subject, facet, epoch, url)
             and line_hash(raw) not in named_stale
             and _counted(entry)
-            and entry.get("outcome") == "silence"
-            and entry.get("agreed") is True
-            and entry.get("kind") == "silent"
         ]
-        if not matches:
+        if not url_reads:
             return _refuse("silent",
                            f"no agreed silence is logged for {sid} in epoch {epoch}")
-        idx, raw, entry = matches[-1]
+        idx, raw, entry = url_reads[-1]
+        if entry.get("outcome") != "silence" or entry.get("agreed") is not True \
+                or entry.get("kind") != "silent":
+            return _refuse(
+                "silent",
+                f"the latest read of {sid} in epoch {epoch} is not an agreed silence",
+            )
         read_at = _at(entry.get("at"))
         if read_at is None:
             return _refuse("proof_record_refused", f"{sid}: silence line has no zoned timestamp")
