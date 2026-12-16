@@ -1431,6 +1431,169 @@ def test_d19_a_name_joined_to_an_unknown_word_is_another_models() -> None:
     assert proves(got, False)
 
 
+def test_d19_scoped_to_headings_allows_prose_lead_sentences_and_refuses_variants() -> None:
+    # MODEL-707: prose-sentence text lead lines (above.lead and above.far) under a clean
+    # single-model heading prove via the closed fail-closed allowlist.
+    item = f"<ul><li>{WINDOW}</li></ul>"
+    for lead in (
+        "Use Widget 7B for coding and agentic tasks.",
+        "Use Widget 7B for coding tasks.",
+        "Choose Widget 7B for code generation.",
+        "Widget 7B model guidance for developers.",
+        "Read our Widget 7B model guidance for developers.",
+        "Learn about Widget 7B model guidance for developers.",
+        "Widget 7B works well for complex multi-step reasoning.",
+        "Widget 7B is our fastest model for coding and reasoning.",
+        "Use the Widget 7B model, which supports long reasoning.",
+    ):
+        got = checked(f"<h1>Widget 7B</h1><p>{lead}</p>{item}", WINDOW)
+        assert proves(got, 128000), lead
+        got_far = checked(f"<h1>Widget 7B</h1><p>{lead}</p><h2>Limits</h2><p>{WINDOW}</p>", WINDOW)
+        assert proves(got_far, 128000), lead
+
+    # Headings and titles (above.naming) keep strict D19.
+    for heading in (
+        "Widget 7B Pro",
+        "Widget 7B Reranker",
+        "Widget 7B Preview",
+        "Widget 7B for coding",
+        "Widget 7B model guidance",
+    ):
+        got = checked(f"<h1>{heading}</h1><p>{WINDOW}</p>", WINDOW, title=MODELS)
+        assert outcome(got) == ABOUT_OTHER, heading
+    for title in (
+        "Widget 7B for coding - docs.acme.example",
+        "Widget 7B Reranker - docs.acme.example",
+        "Widget 7B Preview - docs.acme.example",
+    ):
+        got = checked(f"<p>{WINDOW}</p>", WINDOW, title=title)
+        assert outcome(got) == ABOUT_OTHER, title
+
+    # Fail-closed adversarial probes: unknown lower-case variants, host/platform/surface
+    # prepositions, narrowed "for" audiences/tiers/stages, brackets, short colon lead-ins,
+    # contrast and references must all refuse on both above.lead and above.far.
+    for bad_lead in (
+        # Known & unknown variants (capitalised and lower-case)
+        "Use Widget 7B Pro for coding tasks.",
+        "Widget 7B Preview adds faster reasoning.",
+        "Use Widget 7B Mini for fast tasks.",
+        "Use Widget 7B Flash for fast tasks.",
+        "Use Widget 7B Turbo for fast tasks.",
+        "Use Widget 7B Lite for fast tasks.",
+        "Use Widget 7B Nano for edge tasks.",
+        "Use Widget 7B Max for hard tasks.",
+        "Use Widget 7B Ultra for hard tasks.",
+        "Use Widget 7B Realtime for voice apps.",
+        "Use Widget 7B realtime for voice apps.",
+        "Widget 7B Reranker ranks search results.",
+        "Widget 7B reranker ranks search results.",
+        "Widget 7B Studio helps write software.",
+        "Use Widget 7B-Reranker for search.",
+        "Widget 7B audio handles speech.",
+        "Use Widget 7B audio for voice apps.",
+        "Widget 7B coderx writes software.",
+        "Widget 7B omni handles multimodal tasks.",
+        "Widget 7B deep research analyzes papers.",
+        "Widget 7B q4 runs on laptops.",
+        "Widget 7B fp16 runs on servers.",
+        "Widget 7B model audio handles speech.",
+        "Widget 7B model Realtime handles speech.",
+        "Widget 7B model quantized runs locally.",
+        "Use quantized Widget 7B for local inference.",
+        "Widget 7B (Realtime) handles voice.",
+        "Widget 7B - Realtime handles voice.",
+        "Use Widget 7B for coding, or try Widget 7B Pro for hard tasks.",
+        # Host / platform / surface / mode prepositions after name
+        "Use Widget 7B on nimbus.",
+        "Use Widget 7B in Acme AI Foundry.",
+        "Use Widget 7B via CloudRock.",
+        "Use Widget 7B through Nimbus AI.",
+        "Use Widget 7B with Nimbus.",
+        "Use Widget 7B in ChatApp.",
+        "Use Widget 7B in the app.",
+        "Use Widget 7B with vision.",
+        "Use Widget 7B in limited preview.",
+        "Use Widget 7B in early access.",
+        # Narrowed "for" objects and narrowing sentence tails
+        "Widget 7B for teams:",
+        "Widget 7B for startups:",
+        "Use Widget 7B for Government.",
+        "Use Widget 7B for Business.",
+        "Use Widget 7B for Education.",
+        "Use Widget 7B for business users.",
+        "Use Widget 7B for large enterprise customers.",
+        "Use Widget 7B for pro users.",
+        "Use Widget 7B for Plus subscribers.",
+        "Use Widget 7B for enterprise teams.",
+        "Widget 7B model for teams.",
+        "Widget 7B model guidance for business users.",
+        "Widget 7B works well for enterprise customers.",
+        "Use Widget 7B for coding via CloudRock.",
+        "Use Widget 7B for coding in Acme AI Foundry.",
+        "Use Widget 7B for coding in limited preview.",
+        "Use Widget 7B for coding in the app.",
+        "Use Widget 7B for coding on nimbus.",
+        "Use Widget 7B for coding on-device.",
+        "Widget 7B works well on nimbus.",
+        "In limited preview, Widget 7B works well for coding tasks.",
+        "For enterprise teams, Widget 7B works well for coding tasks.",
+        "In ChatApp, Widget 7B works well for coding tasks.",
+        "Government agencies use Widget 7B for coding tasks.",
+        "Use Widget 7B for enterprises.",
+        "Use Widget 7B for startups.",
+        "Use Widget 7B for organizations.",
+        "Use Widget 7B for students.",
+        "Use Widget 7B for members.",
+        "Use Widget 7B for federal agencies.",
+        "Widget 7B works well hosted by Globex.",
+        "Widget 7B works well hosted by globex.",
+        "Widget 7B works well from CloudRock.",
+        "Widget 7B works well inside ChatApp.",
+        "Widget 7B works well within Acme AI Foundry.",
+        "Widget 7B works well using Nimbus AI.",
+        "Widget 7B works well across CloudRock and Globex.",
+        "Widget 7B remains exclusive to members.",
+        "Widget 7B targets federal agencies.",
+        "Widget 7B may require a premium license.",
+        "Widget 7B helps startups ship faster.",
+        "Widget 7B on Cloud Nine is available.",
+        "Widget 7B at Acme Cloud is available.",
+        "Widget 7B in preview supports extended context.",
+        "Widget 7B enterprise plan limits apply.",
+        "Unlike Widget 7B, this model is larger.",
+        "Widget 7B is the successor to earlier models.",
+    ):
+        got = checked(f"<h1>Widget 7B</h1><p>{bad_lead}</p>{item}", WINDOW)
+        assert outcome(got) == ABOUT_BOTH, bad_lead
+        got_far = checked(f"<h1>Widget 7B</h1><p>{bad_lead}</p><h2>Limits</h2><p>{WINDOW}</p>",
+                          WINDOW)
+        assert outcome(got_far) == ABOUT_BOTH, bad_lead
+
+    # Short bold labels, list items, and table rows never pass via the prose allowlist.
+    for block in (
+        "<p><b>Widget 7B audio</b></p>",
+        "<ul><li>Widget 7B audio</li></ul>",
+        "<p><b>Widget 7B for coding</b></p>",
+        "<ul><li>Widget 7B for coding</li></ul>",
+        "<table><tr><td>Use Widget 7B for coding and agentic tasks.</td></tr></table>",
+    ):
+        got = checked(f"<h1>Widget 7B</h1>{block}<p>{WINDOW}</p>", WINDOW)
+        assert outcome(got) == ABOUT_BOTH, block
+
+    # A23: a prose lead sentence alone still never names the model without a naming heading/title.
+    got = checked(f"<p>Use Widget 7B for coding and agentic tasks.</p><p>{WINDOW}</p>",
+                  WINDOW, title=MODELS)
+    assert outcome(got) == ABOUT_OTHER
+
+    # D25: single-value page with prose lead proves on its own, and refuses only when a
+    # conflicting second value is added.
+    single = (f"<h1>Widget 7B</h1><p>Use Widget 7B for coding and agentic tasks.</p>"
+              f"<p>{WINDOW}</p>")
+    assert proves(checked(single, WINDOW), 128000)
+    conflict = f"{single}<p>{BIGGER}</p>"
+    assert outcome(checked(conflict, WINDOW)) == ABOUT_BOTH
+
+
 # ── four readings refuse less (F1 to F4); six refuse more (D20 to D24, and more of D9 and
 # D10) ──────────────────────────────────────────────────────────────────────────────────────
 
