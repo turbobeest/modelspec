@@ -242,23 +242,37 @@ _NARROWING_WORDS = frozenset({
     "provisioned", "dedicated", "batch", "long-context", "extended", "paid", "free",
     "team", "teams"})
 #: Closed fail-closed prose-lead allowlists (MODEL-707, C2): permitted ONLY on prose-sentence
-#: ``text`` lead lines (``above.lead`` / ``above.far``) when lower-case and the rest of the
-#: sentence holds no narrowing audience, tier, stage, surface, or host/platform scope.
+#: ``text`` lead lines (``above.lead`` / ``above.far``) whose prefix, continuation, casing,
+#: and sentence tail all pass the closed whole-sentence allowlist (``_prose_after_allowed``).
+_PROSE_PREFIXES = frozenset({
+    (),
+    ("use",), ("try",), ("choose",), ("see",), ("about",), ("our",), ("the",),
+    ("learn", "about"), ("read", "about"), ("read", "our"), ("see", "our"),
+    ("see", "the"), ("use", "the"),
+})
 _LEAD_PROSE_AFTER_NAME = frozenset({
     "are", "were", "have", "may", "should", "works", "remains", "makes", "enables",
     "helps", "adds", "improves", "extends", "targets", "performs"})
 #: Documentation nouns that may follow "<Model> model" in a prose-sentence ``text`` lead line.
 _LEAD_MODEL_NOUNS = frozenset({
     "guidance", "documentation", "overview", "reference", "card", "family"})
-#: Audience, tier, stage, and surface words that narrow a prose lead sentence.
+#: Closed task/developer vocabulary allowed after "for" in a prose-sentence ``text`` lead line.
+_PROSE_FOR_WORDS = frozenset({
+    "coding", "code", "generation", "reasoning", "agentic", "tasks", "task",
+    "developers", "development", "general", "complex", "multi", "step",
+    "analysis", "writing", "math", "workflows", "workflow", "building",
+    "everyday", "fast", "high", "volume", "most", "your", "all", "work",
+    "and", "or", "the", "a", "an", "of", "to"})
+#: Channel, host, and location prepositions forbidden anywhere in a rescued prose tail.
+_PROSE_FORBIDDEN_PREPS = frozenset({
+    "on", "in", "at", "via", "through", "by", "from", "inside", "within",
+    "across", "under", "with", "using"})
+#: Audience, tier, stage, and surface words forbidden anywhere in a rescued prose tail.
 _PROSE_NARROWING_WORDS = _NARROWING_WORDS | frozenset({
     "business", "education", "government", "pro", "plus", "subscribers", "subscriber",
     "users", "user", "customers", "customer", "clients", "client",
     "preview", "beta", "alpha", "exp", "experimental", "limited", "early",
     "internal", "private", "api", "web", "app", "mobile", "desktop", "cloud"})
-_PROSE_ARTICLES = frozenset({"the", "a", "an", "our", "this", "that"})
-_PROSE_HOST_PREPS = frozenset({"on", "in", "at", "with"})
-_PROSE_CHANNEL_PREPS = frozenset({"via", "through"})
 #: Neutral or model words that may bridge a model name and a following qualifier word.
 _MODEL_BRIDGE = frozenset({"model", "base", "standard", "default", "latest", "current"})
 _SEP_AFTER_NAME = re.compile(r"\s*(?:[,-]|/|&)\s*")
@@ -612,14 +626,40 @@ def _is_prose_sentence(folded: str) -> bool:
     return _count_words(trimmed) >= 5
 
 
-def _prose_tail_clean(text: str, folded: str, start: int,
-                      own: frozenset[tuple[int, int]], for_object: bool) -> bool:
-    """Verify the rest of a prose lead sentence (from ``start`` onward) holds no narrowing
-    audience, tier, stage, surface, or host/platform scope. When ``for_object`` is true, the
-    immediate word after ``for`` must exist, begin lower-case, and lie outside
-    ``_VARIANT_MODIFIERS`` and ``_PROSE_NARROWING_WORDS``."""
+def _prose_prefix_ok(folded: str, left: int) -> bool:
+    """Closed prefix check (MODEL-707): text before the model name in a rescued prose lead
+    sentence must be empty or one of the 1-2 word intro prefixes in ``_PROSE_PREFIXES``."""
+    prefix = folded[:left].strip()
+    if not prefix:
+        return True
+    parts = prefix.split()
+    return all(part.isalpha() for part in parts) and tuple(parts) in _PROSE_PREFIXES
+
+
+def _prose_casing_ok(text: str, folded: str, own: frozenset[tuple[int, int]]) -> bool:
+    """Casing check (MODEL-707): no character outside the sentence's first character (index 0)
+    and this model's own name spans may be uppercase."""
+    cased = _SPACES.sub(" ", text).strip()
+    widths = [len(char.casefold()) for char in cased]
+    if sum(widths) != len(folded):
+        return False
     own_spans = _Overlap(tuple((left, right, None) for left, right in own))
-    words: list[tuple[int, int, str]] = []
+    at = 0
+    for char, width in zip(cased, widths):
+        if char.isupper() and at != 0 and not own_spans.any(at, at + width):
+            return False
+        at += width
+    return True
+
+
+def _prose_tail_clean(folded: str, start: int, own: frozenset[tuple[int, int]],
+                      for_object: bool) -> bool:
+    """Tail check (MODEL-707): the rest of a rescued prose lead sentence (from ``start``
+    onward) holds no forbidden channel/host/location preposition (``_PROSE_FORBIDDEN_PREPS``)
+    and no narrowing word (``_PROSE_NARROWING_WORDS``), and every word after ``for`` (splitting
+    hyphenated words on ``-``) belongs to the closed ``_PROSE_FOR_WORDS`` set."""
+    own_spans = _Overlap(tuple((left, right, None) for left, right in own))
+    words: list[str] = []
     at = start
     while at < len(folded):
         if not _in_word(folded[at]):
@@ -628,48 +668,39 @@ def _prose_tail_clean(text: str, folded: str, start: int,
         begin, word = _word_after(folded, at)
         end = begin + len(word)
         if not own_spans.any(begin, end):
-            words.append((begin, end, word))
+            words.append(word)
         at = max(end, at + 1)
-    if for_object:
-        if not words:
+    in_for = for_object
+    for_count = 0
+    for word in words:
+        parts = [p for p in word.split("-") if p]
+        if any(p in _PROSE_FORBIDDEN_PREPS or p in _PROSE_NARROWING_WORDS for p in parts) \
+                or word in _PROSE_NARROWING_WORDS:
             return False
-        first_begin, _, first_word = words[0]
-        if first_word in _PROSE_ARTICLES:
-            if len(words) < 2:
+        if in_for:
+            if not parts or any(p not in _PROSE_FOR_WORDS for p in parts):
                 return False
-            first_begin, _, first_word = words[1]
-        if not _begins_lower(text, folded, first_begin) \
-                or first_word in _VARIANT_MODIFIERS \
-                or first_word in _PROSE_NARROWING_WORDS:
-            return False
-    for idx, (_, _, word) in enumerate(words):
-        if word in _PROSE_NARROWING_WORDS or word in _PROSE_CHANNEL_PREPS:
-            return False
-        if word in _PROSE_HOST_PREPS or word == "for":
-            nxt = idx + 1
-            if nxt < len(words) and words[nxt][2] in _PROSE_ARTICLES:
-                nxt += 1
-            if nxt < len(words):
-                n_begin, _, n_word = words[nxt]
-                if not _begins_lower(text, folded, n_begin) \
-                        or n_word in _VARIANT_MODIFIERS \
-                        or n_word in _PROSE_NARROWING_WORDS:
-                    return False
-    return True
+            for_count += 1
+        elif word == "for":
+            in_for = True
+    return not in_for or for_count > 0
 
 
-def _prose_after_allowed(text: str, folded: str, begin: int, word: str,
+def _prose_after_allowed(text: str, folded: str, left: int, begin: int, word: str,
                          own: frozenset[tuple[int, int]], *, after_bridge: bool) -> bool:
-    """Closed fail-closed allowlist (MODEL-707, C2) for a lower-case word outside ``after``
-    directly after this model's name (or after ``model``) in a prose-sentence ``text`` lead
-    line (``above.lead`` or ``above.far``). Any word outside the closed allowlists refuses."""
-    if not _is_prose_sentence(folded) or not _begins_lower(text, folded, begin):
+    """Whole-sentence closed fail-closed allowlist (MODEL-707, C2) for a lower-case word
+    outside ``after`` directly after this model's name (or after ``model``) in a prose-sentence
+    ``text`` lead line (``above.lead`` or ``above.far``)."""
+    if not _is_prose_sentence(folded) \
+            or not _prose_prefix_ok(folded, left) \
+            or not _prose_casing_ok(text, folded, own) \
+            or not _begins_lower(text, folded, begin):
         return False
     allowed = _LEAD_PROSE_AFTER_NAME | (_LEAD_MODEL_NOUNS if after_bridge else frozenset())
     if word == "for":
-        return _prose_tail_clean(text, folded, begin + len(word), own, for_object=True)
+        return _prose_tail_clean(folded, begin + len(word), own, for_object=True)
     if word in allowed:
-        return _prose_tail_clean(text, folded, begin + len(word), own, for_object=False)
+        return _prose_tail_clean(folded, begin + len(word), own, for_object=False)
     return False
 
 
@@ -680,21 +711,24 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
     check does not know. In a heading, title, or non-prose line (``prose=False``), the word
     directly after it, with only spaces between, is absent (the text ends or a mark follows) or
     one of ``after``; "at a glance" passes as one (F3). In a prose-sentence ``text`` lead line
-    (``prose=True``, ``above.lead`` or ``above.far``), only the closed fail-closed allowlists
-    in ``_prose_after_allowed`` may additionally pass (with a clean sentence tail). The word
-    directly before it is absent, is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins with a
-    lower-case letter in ``text``. A bracket directly beside the name is looked into (D20).
-    With ``strict``, also refuses an unknown word after a neutral/model bridge word, a
-    variant/build modifier after a separator, an unknown word in curly/angle brackets or
-    quotes, and a lower-case variant modifier or hyphenated prefix before the name."""
+    (``prose=True``, ``above.lead`` or ``above.far``), only the closed whole-sentence allowlist
+    in ``_prose_after_allowed`` may additionally pass. The word directly before it is absent,
+    is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins with a lower-case letter in ``text``.
+    A bracket directly beside the name is looked into (D20). With ``strict``, also refuses an
+    unknown word after a neutral/model bridge word, a variant/build modifier after a separator,
+    an unknown word in curly/angle brackets or quotes, and a lower-case variant modifier or
+    hyphenated prefix before the name."""
     begin, word = _word_after(folded, right)
     from_bracket = False
+    prose_matched = False
     if strict and word and word in _MODEL_BRIDGE:
         next_begin, next_word = _word_after(folded, begin + len(word))
         if next_word and next_word not in after and not (
                 next_word == "at" and _GLANCE.match(folded, next_begin) is not None):
-            if not (prose and word == "model" and _prose_after_allowed(
-                    text, folded, next_begin, next_word, own, after_bridge=True)):
+            if prose and word == "model" and _prose_after_allowed(
+                    text, folded, left, next_begin, next_word, own, after_bridge=True):
+                prose_matched = True
+            else:
                 return False
     if not word:
         opener = folded[begin:begin + 1]
@@ -719,9 +753,13 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
                     return False
     if word and word not in after and not (
             word == "at" and _GLANCE.match(folded, begin) is not None):
-        if from_bracket or not (prose and _prose_after_allowed(
-                text, folded, begin, word, own, after_bridge=False)):
+        if not from_bracket and prose and _prose_after_allowed(
+                text, folded, left, begin, word, own, after_bridge=False):
+            prose_matched = True
+        else:
             return False
+    if prose_matched:
+        return True
     start, word, end = _word_before(folded, left)
     closers = _CLOSE_DELIMS if strict else {")": "(", "]": "["}
     if not word and end > 0 and folded[end - 1] in closers:
