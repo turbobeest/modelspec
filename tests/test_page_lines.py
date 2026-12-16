@@ -679,10 +679,15 @@ def test_nav_and_aside_sidebar_headings_isolated_from_main_headings() -> None:
     assert "Specialized models" in texts
     assert "Breadcrumbs" in texts
     assert "Related Guides" in texts
+    by_text = {ln.text: ln for ln in got.lines}
+    for side_label in ("Top Menu", "Specialized models", "Other", "Breadcrumbs", "Related Guides"):
+        assert by_text[side_label].sidebar is True, side_label
+    assert by_text["Context window: 128,000 tokens"].sidebar is False
 
     # Unclosed heading inside <nav> does not corrupt following main heading
     unclosed = page_lines(_page("<nav><h3>Side</nav><h1>Widget 7B</h1>"))
-    assert unclosed.lines == (Line("Side", "text"), Line("Widget 7B", "heading", level=1))
+    assert unclosed.lines == (Line("Side", "text", sidebar=True),
+                              Line("Widget 7B", "heading", level=1))
 
     # End-to-end proof check: sidebar <h3> no longer triggers false D22(b) refusal
     ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),

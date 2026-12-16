@@ -3540,3 +3540,283 @@ def test_set_arrow_notation_proves_unambiguous_directions_and_blocks_wrong_direc
         "<p>Generates text and audio → streaming</p>")
     assert outcome(check_answer(ans("Output modalities: text"), d25_out, ctx(out))) \
         == ("failed", "cannot_tell", "about_model")
+
+
+# ── MODEL-706: bounded separate-line label/value pairing for features and modalities ──────
+
+
+def test_adjacent_label_value_pairs_prove_features_and_modalities() -> None:
+    # Div-based model-card layout with multiple repeated "Supported" and "Text" values.
+    card = page(
+        "<h1>Widget 7B</h1>"
+        "<h2>Features</h2>"
+        "<div><div>Streaming</div><div>Supported</div></div>"
+        "<div><div>Structured outputs</div><div>Supported</div></div>"
+        "<div><div>Function calling</div><div>Not supported</div></div>"
+        "<div><div>Batch API</div><div>Supported</div></div>"
+        "<div><div>Reasoning effort</div><div>low, medium, high</div></div>"
+        "<h2>Modalities</h2>"
+        "<div><div>Input</div><div>Text, image</div></div>"
+        "<div><div>Output</div><div>Text</div></div>"
+        "<p>This overview mentions text, image, and audio use cases.</p>",
+        title="Models - docs.acme.example",
+    )
+    cases = [
+        ("feature.streaming", "Supported", ("Streaming",), True, (4, 3)),
+        ("feature.structured_output", "Supported", ("Structured outputs",), True, (6, 5)),
+        ("feature.tool_calling", "Not supported", ("Function calling",), False, (8, 7)),
+        ("feature.batch", "Supported", ("Batch API",), True, (10, 9)),
+        ("feature.effort_controls", "low, medium, high", ("Reasoning effort",), True, (12, 11)),
+        ("model.input_modalities", "Text, image", ("Input",), ["image", "text"], (15, 14)),
+        ("model.output_modalities", "Text", ("Output",), ["text"], (17, 16)),
+    ]
+    for facet, quote, support, expected, (q_line, l_line) in cases:
+        got = check_answer(ans(quote, *support), card, ctx(facet))
+        assert outcome(got) == ("proved", None, None) and got.value == expected, (facet, got)
+        assert [(s.role, s.line) for s in got.spans] == [("quote", q_line), ("label", l_line)]
+
+    # Support with both adjacent label and nearest section heading (either order) binds both.
+    for support in (("Structured outputs", "Features"), ("Features", "Structured outputs")):
+        got = check_answer(ans("Supported", *support), card, ctx("feature.structured_output"))
+        assert outcome(got) == ("proved", None, None) and got.value is True, support
+        assert {s.role for s in got.spans} == {"quote", "label", "heading"}
+
+    # Safe redundant ancestor h1 alongside adjacent label is ignored without emitting a span.
+    got_anc = check_answer(ans("Supported", "Structured outputs", "Widget 7B"),
+                           card, ctx("feature.structured_output"))
+    assert outcome(got_anc) == ("proved", None, None) and got_anc.value is True
+    assert [(s.role, s.line) for s in got_anc.spans] == [("quote", 6), ("label", 5)]
+
+    # Definition-list (<dl>/<dt>/<dd>) and colon-terminated sibling pairs prove cleanly.
+    dl_page = page(
+        "<h1>Widget 7B</h1>"
+        "<dl>"
+        "<dt>Structured outputs:</dt><dd>Supported</dd>"
+        "<dt>Function calling:</dt><dd>Not supported</dd>"
+        "<dt>Batch API:</dt><dd>Supported</dd>"
+        "<dt>Streaming:</dt><dd>Supported</dd>"
+        "<dt>Input modalities:</dt><dd>Text, image</dd>"
+        "<dt>Output modalities:</dt><dd>Text</dd>"
+        "</dl>",
+    )
+    for facet, quote, label, expected in (
+        ("feature.structured_output", "Supported", "Structured outputs:", True),
+        ("feature.tool_calling", "Not supported", "Function calling:", False),
+        ("feature.batch", "Supported", "Batch API:", True),
+        ("feature.streaming", "Supported", "Streaming:", True),
+        ("model.input_modalities", "Text, image", "Input modalities:", ["image", "text"]),
+        ("model.output_modalities", "Text", "Output modalities:", ["text"]),
+    ):
+        got = check_answer(ans(quote, label), dl_page, ctx(facet))
+        assert outcome(got) == ("proved", None, None) and got.value == expected, (facet, got)
+
+    # Combined arrow modality pair on separate lines proves both directions cleanly.
+    arrow_page = page("<h1>Widget 7B</h1><div>Input / Output</div><div>Text, image → Text</div>")
+    got_in = check_answer(ans("Text, image → Text", "Input / Output"),
+                          arrow_page, ctx("model.input_modalities"))
+    got_out = check_answer(ans("Text, image → Text", "Input / Output"),
+                           arrow_page, ctx("model.output_modalities"))
+    assert outcome(got_in) == ("proved", None, None) and got_in.value == ["image", "text"]
+    assert outcome(got_out) == ("proved", None, None) and got_out.value == ["text"]
+
+    # Same-text heading above a bare label still binds the adjacent label line cleanly.
+    same_h = page("<h1>Widget 7B</h1><h2>Streaming</h2><div>Streaming</div><div>Supported</div>")
+    got_same = check_answer(ans("Supported", "Streaming"), same_h, ctx("feature.streaming"))
+    assert outcome(got_same) == ("proved", None, None) and got_same.value is True
+    assert [(s.role, s.line) for s in got_same.spans] == [("quote", 4), ("label", 3)]
+
+
+def test_adjacent_label_value_adversarial_negatives() -> None:
+    so = "feature.structured_output"
+    inp = "model.input_modalities"
+    out = "model.output_modalities"
+
+    # Value-only quote without the label line in support refuses.
+    plain = page("<h1>Widget 7B</h1><div>Structured outputs</div><div>Supported</div>")
+    assert outcome(check_answer(ans("Supported"), plain, ctx(so))) \
+        == ("failed", "no_proof", "about_fact")
+
+    # Intervening line between label and value refuses.
+    gap = page("<h1>Widget 7B</h1><div>Structured outputs</div>"
+               "<div>See documentation</div><div>Supported</div>")
+    assert outcome(check_answer(ans("Supported", "Structured outputs"), gap, ctx(so))) \
+        == ("failed", "cannot_tell", "bound")
+
+    # Heading as label line (not kind=="text") refuses.
+    heading_lbl = page("<h1>Widget 7B</h1><h3>Structured outputs</h3><p>Supported</p>")
+    assert outcome(check_answer(ans("Supported", "Structured outputs"), heading_lbl, ctx(so))) \
+        == ("failed", "no_proof", "about_fact")
+
+    # Label line naming another model or this model refuses.
+    for bad_label in (
+        "Widget 7B Pro structured outputs",
+        "Widget 7B structured outputs",
+        "Structured outputs: Supported",
+        "Structured outputs (beta)",
+        "Structured outputs?",
+        "Enterprise structured outputs",
+        "The model was tested on structured outputs benchmarks.",
+    ):
+        p = page(f"<h1>Widget 7B</h1><div>{bad_label}</div><div>Not supported</div>")
+        got = check_answer(ans("Not supported", bad_label), p, ctx(so))
+        assert outcome(got) == ("failed", "cannot_tell", "bound"), (bad_label, got)
+
+    # Struck-out label or value line refuses.
+    struck_lbl = page("<h1>Widget 7B</h1><div><del>Structured outputs</del></div>"
+                      "<div>Supported</div>")
+    assert check_answer(ans("Supported", "Structured outputs"), struck_lbl, ctx(so)).status \
+        == "failed"
+    struck_val = page("<h1>Widget 7B</h1><div>Structured outputs</div>"
+                      "<div><del>Supported</del></div>")
+    assert check_answer(ans("Supported", "Structured outputs"), struck_val, ctx(so)).status \
+        == "failed"
+
+    # Pairs inside <aside> or <nav> sidebar containers refuse.
+    for wrap in (
+        "<aside><div>Structured outputs</div><div>Supported</div></aside>",
+        "<nav><div>Structured outputs</div><div>Supported</div></nav>",
+        '<div role="complementary"><div>Structured outputs</div><div>Supported</div></div>',
+    ):
+        p_side = page(f"<h1>Widget 7B</h1>{wrap}")
+        got = check_answer(ans("Supported", "Structured outputs"), p_side, ctx(so))
+        assert outcome(got) == ("failed", "cannot_tell", "bound"), (wrap, got)
+
+    # Multi-line / multi-<dd> continuation value below value line refuses (never drops a modality
+    # or picks one side of a flattened multi-column grid).
+    multi_dd_mod = page("<h1>Widget 7B</h1><dl><dt>Input</dt><dd>Text</dd><dd>Image</dd></dl>")
+    assert outcome(check_answer(ans("Text", "Input"), multi_dd_mod, ctx(inp))) \
+        == ("failed", "cannot_tell", "bound")
+    multi_col_yn = page("<h1>Widget 7B</h1><div>Structured outputs</div>"
+                        "<div>Yes</div><div>No</div>")
+    assert outcome(check_answer(ans("Yes", "Structured outputs"), multi_col_yn, ctx(so))) \
+        == ("failed", "cannot_tell", "bound")
+    multi_col_sup = page("<h1>Widget 7B</h1><div>Structured outputs</div>"
+                         "<div>Supported</div><div>Not supported</div>")
+    assert outcome(check_answer(ans("Supported", "Structured outputs"), multi_col_sup, ctx(so))) \
+        == ("failed", "cannot_tell", "on_page")
+
+    # Partial quote dropping a modality or qualifier on value line refuses.
+    partial = page("<h1>Widget 7B</h1><div>Input</div><div>Text, image</div>")
+    assert outcome(check_answer(ans("Text", "Input"), partial, ctx(inp))) \
+        == ("failed", "cannot_tell", "read")
+    qualified_val = page("<h1>Widget 7B</h1><div>Structured outputs</div>"
+                         "<div>Supported (Enterprise only)</div>")
+    assert outcome(check_answer(ans("Supported", "Structured outputs"), qualified_val, ctx(so))) \
+        == ("failed", "cannot_tell", "read")
+
+    # Wrong modality direction and reversed arrow label refuse.
+    mod_p = page("<h1>Widget 7B</h1><div>Input</div><div>Text, image</div>"
+                 "<div>Output</div><div>Text</div>")
+    assert outcome(check_answer(ans("Text, image", "Input"), mod_p, ctx(out))) \
+        == ("failed", "cannot_tell", "bound")
+    assert outcome(check_answer(ans("Text", "Output"), mod_p, ctx(inp))) \
+        == ("failed", "cannot_tell", "on_page")
+    out_only = page("<h1>Widget 7B</h1><div>Output</div><div>Text</div>")
+    assert outcome(check_answer(ans("Text", "Output"), out_only, ctx(inp))) \
+        == ("failed", "cannot_tell", "bound")
+    rev_arrow = page("<h1>Widget 7B</h1><div>Output / Input</div><div>Text, image → Text</div>")
+    assert outcome(check_answer(ans("Text, image → Text", "Output / Input"), rev_arrow, ctx(inp))) \
+        == ("failed", "cannot_tell", "bound")
+
+    # Narrowing caption/lead-in directly above the label and D9 footnote below value still refuse.
+    narrow_above = page("<h1>Widget 7B</h1><p>Enterprise</p>"
+                        "<div>Structured outputs</div><div>Supported</div>")
+    assert outcome(check_answer(ans("Supported", "Structured outputs"), narrow_above, ctx(so))) \
+        == ("failed", "cannot_tell", "about_model")
+    lead_above = page("<h1>Widget 7B</h1><p>Dedicated:</p>"
+                      "<div>Structured outputs</div><div>Supported</div>")
+    assert outcome(check_answer(ans("Supported", "Structured outputs"), lead_above, ctx(so))) \
+        == ("failed", "cannot_tell", "about_model")
+    note_below = page("<h1>Widget 7B</h1><div>Structured outputs</div><div>Supported</div>"
+                      "<p>* Enterprise plan only.</p>")
+    assert outcome(check_answer(ans("Supported", "Structured outputs"), note_below, ctx(so))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # Duplicate identical pairs on the same page refuse as ambiguous.
+    dup_pair = page("<h1>Widget 7B</h1><div>Structured outputs</div><div>Supported</div>"
+                    "<div>Structured outputs</div><div>Supported</div>")
+    assert outcome(check_answer(ans("Supported", "Structured outputs"), dup_pair, ctx(so))) \
+        == ("failed", "cannot_tell", "on_page")
+
+    # Bare "Reasoning" is not a registered effort_controls label and refuses (R3 preserved).
+    bare_reason = page("<h1>Widget 7B</h1><div>Reasoning</div><div>Supported</div>")
+    assert outcome(check_answer(ans("Supported", "Reasoning"),
+                                bare_reason, ctx("feature.effort_controls"))) \
+        == ("failed", "cannot_tell", "bound")
+
+    # Explicit scope boundaries: changelog / separate-line dates (date@1) and separate-line
+    # token counts (tokens@1) remain out of scope for primary pairing.
+    sep_date = page("<h1>Widget 7B</h1><div>Release date</div><div>2026-03-15</div>")
+    assert outcome(check_answer(ans("2026-03-15", "Release date"), sep_date, ctx(RELEASE))) \
+        == ("failed", "cannot_tell", "bound")
+    changelog = page("<h1>Changelog</h1><h3>March 2026</h3><p>Mar 15</p>"
+                     "<p>Widget 7B launched with new tools.</p>",
+                     title="Changelog - docs.acme.example")
+    assert outcome(check_answer(ans("Widget 7B launched with new tools.", "Mar 15"),
+                                changelog, ctx(RELEASE))) \
+        == ("failed", "cannot_tell", "bound")
+    sep_tok = page("<h1>Widget 7B</h1><div>Context window</div><div>128,000 tokens</div>")
+    assert outcome(check_answer(ans("128,000 tokens", "Context window"), sep_tok, ctx(CONTEXT))) \
+        == ("failed", "cannot_tell", "bound")
+
+
+def test_adjacent_label_value_d25_conflicts_still_refuse() -> None:
+    so = "feature.structured_output"
+    inp = "model.input_modalities"
+
+    # Two conflicting adjacent pairs on the same page refuse via D25.
+    two_yn = page("<h1>Widget 7B</h1>"
+                  "<div>Structured outputs</div><div>Supported</div>"
+                  "<div>Structured outputs</div><div>Not supported</div>")
+    assert outcome(check_answer(ans("Supported", "Structured outputs"), two_yn, ctx(so))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # Conflicting colon-terminated adjacent pair elsewhere on page refuses single-line quote.
+    colon_yn = page("<h1>Widget 7B</h1>"
+                    "<p>Structured outputs: Supported</p>"
+                    "<div>Structured outputs:</div><div>Not supported</div>")
+    assert outcome(check_answer(ans("Structured outputs: Supported"), colon_yn, ctx(so))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # Conflicting adjacent modality pair (strict subset) refuses via D25.
+    two_set = page("<h1>Widget 7B</h1>"
+                   "<div>Input</div><div>Text, image</div>"
+                   "<div>Input</div><div>Text</div>")
+    assert outcome(check_answer(ans("Text, image", "Input"), two_set, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # Conflicting adjacent combined arrow modality pair ("Modalities" / "Input / Output")
+    # elsewhere on page refuses via D25.
+    for arrow_lbl in ("Modalities", "Input / Output"):
+        arrow_conf = page("<h1>Widget 7B</h1>"
+                          "<div>Input</div><div>Text, image</div>"
+                          f"<div>{arrow_lbl}</div><div>Text → Text</div>")
+        got = check_answer(ans("Text, image", "Input"), arrow_conf, ctx(inp))
+        assert outcome(got) == ("failed", "cannot_tell", "about_model"), (arrow_lbl, got)
+
+    # Adjacent pair for sibling model under its own heading does NOT cause false D25 conflict.
+    sibling_ok = page("<h2>Widget 7B</h2><div>Structured outputs</div><div>Supported</div>"
+                      "<h2>Widget 7B Pro</h2><div>Structured outputs</div><div>Not supported</div>",
+                      title="Models - docs.acme.example")
+    got_sib = check_answer(ans("Supported", "Structured outputs"), sibling_ok, ctx(so))
+    assert outcome(got_sib) == ("proved", None, None) and got_sib.value is True
+
+
+def test_adjacent_label_span_works_with_bound_support_and_proof_record_words() -> None:
+    from decision.cited_reader import ProofAnswer, bound_support
+    from decision.proof_record import _words
+
+    html = (b"<html><head><title>Models - docs.acme.example</title></head><body>"
+            b"<h1>Widget 7B</h1><h2>Features</h2>"
+            b"<div>Structured outputs</div><div>Supported</div></body></html>")
+    answer = ans("Supported", "Structured outputs", "Widget 7B")
+    got = check_answer(answer, page_lines(html), ctx("feature.structured_output"))
+    assert outcome(got) == ("proved", None, None) and got.value is True
+    assert [(s.role, s.line) for s in got.spans] == [("quote", 4), ("label", 3)]
+
+    pa = ProofAnswer("r1", "openai", "1", answer, got, "a" * 64, {})
+    assert bound_support(pa, html) == ("Structured outputs",)
+    assert _words(pa) == [
+        {"role": "quote", "text": "Supported"},
+        {"role": "label", "text": "Structured outputs"},
+    ]
