@@ -363,6 +363,7 @@
   "tests/test_proof_rule_table.py": 0.021,
   "tests/test_proof_rules.py": 20.577,
   "tests/test_proof_shapes.py": 1.04,
+  "tests/test_proof_silence_amendments.py": 1.8,
   "tests/test_proof_tools.py": 3.349,
   "tests/test_prove_fact.py": 1.161,
   "tests/test_public_diagnostic_counts.py": 46.194,

@@ -102,12 +102,26 @@ def source_ref(record: dict[str, Any]) -> SourceRef:
                      retrieved_at=source["retrieved_at"], resolved_urls=list(resolved))
 
 
+def source_refs(record: dict[str, Any]) -> tuple[SourceRef, ...]:
+    """All source references a record carries (multiple for a multi-page silence proof)."""
+    sources = record.get("sources")
+    if isinstance(sources, list) and sources:
+        return tuple(
+            SourceRef(source_id=src["source_id"], snapshot_ref=src["snapshot_ref"],
+                      cited_regions=list(src["cited_regions"]),
+                      retrieved_at=src["retrieved_at"],
+                      resolved_urls=list(src.get("resolved_urls") or ()))
+            for src in sources
+        )
+    return (source_ref(record),)
+
+
 def new_fact(old: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
-    """The fact as the record calls for: value, state, the one source and the derivation.
+    """The fact as the record calls for: value, state, the source(s) and the derivation.
     Its id, subject, facet and every other key stay as they were."""
-    ref = source_ref(record).model_dump(mode="json")
+    refs = [ref.model_dump(mode="json") for ref in source_refs(record)]
     fact = {key: value for key, value in old.items() if key != "derivation"}
-    fact.update(value=record["value"], state=record["state"], sources=[ref])
+    fact.update(value=record["value"], state=record["state"], sources=refs)
     # A plain copy: shared objects would dump as YAML anchors and aliases.
     fact["derivation"] = json.loads(json.dumps(
         {"cited_change": record["derivation"]["cited_change"]}))
@@ -141,7 +155,7 @@ def claim(record: dict[str, Any], found: Lookup) -> Claim:
         target=TargetRef(kind="fact", id=_fact_id(record, found)), subject=record["subject"],
         names=found.names, field=record["facet"], value=record["value"],
         collector=VerificationActor(agent=AGENT, model_family=DETERMINISTIC, method=method),
-        sources=(source_ref(record),), unit=facet.unit, label=facet.label,
+        sources=source_refs(record), unit=facet.unit, label=facet.label,
         state=record["state"])
 
 
@@ -155,6 +169,9 @@ def checked_reason(record: dict[str, Any]) -> str:
         return "proved; one reader proved the value and the other confirmed it " \
             "(found_by_one confirmed)"
     if record.get("value") is None:
+        silences = block.get("silences")
+        if isinstance(silences, list) and len(silences) >= 2:
+            return f"proved; both readers found {len(silences)} pages silent (silence)"
         return "proved; both readers found the page silent (silence)"
     return "proved; both readers proved one value (filed)"
 
@@ -162,8 +179,13 @@ def checked_reason(record: dict[str, Any]) -> str:
 def file_claim(record: dict[str, Any], filed: Claim, data_dir: str | Path, *,
                at: datetime | None = None) -> None:
     """Append the claim to the queue, ``collected`` then ``checked`` with outcome ``cited``, at
-    ``at``, by default the record's read time."""
-    at = at or datetime.fromisoformat(record["source"]["retrieved_at"])
+    ``at``, by default the record's latest read time."""
+    if at is None:
+        sources = record.get("sources")
+        if isinstance(sources, list) and sources:
+            at = max(datetime.fromisoformat(s["retrieved_at"]) for s in sources)
+        else:
+            at = datetime.fromisoformat(record["source"]["retrieved_at"])
     queue = Queue(Path(data_dir) / "verification")
     queue.file(filed, at=at)
     queue.checked(Result(filed.target, "cited", reason=checked_reason(record)), at=at)
@@ -248,6 +270,7 @@ def proof_stands(fact: dict[str, Any], subject: str, found: Lookup, data_dir: Pa
                  private: bool = False) -> None:
     """Refuse a proof the build would not serve: ``proof_record.proof_problem`` against the logs
     on disk."""
+    from decision.hold_evidence import REFUSALS_FILE, read_refusals
     from decision.proof_record import proof_problem
     from pipeline.load import LoadError, _correction_inputs
 
@@ -257,8 +280,12 @@ def proof_stands(fact: dict[str, Any], subject: str, found: Lookup, data_dir: Pa
         raise WriteRefused(f"the logs cannot be read: {error}") from None
     urls = {str(k): str(v.get("url")) for k, v in found.sources.items()
             if isinstance(v, dict) and v.get("url")}
+    kinds = {str(k): str(v.get("kind")) for k, v in found.sources.items()
+             if isinstance(v, dict) and v.get("kind")}
+    refusals = read_refusals(data_dir / REFUSALS_FILE)
     problem = proof_problem(fact, subject, log=log, verdicts=verdicts, sources=urls,
-                            cutoff=cutoff, ids=found.fact_ids)
+                            cutoff=cutoff, ids=found.fact_ids, refusals=refusals,
+                            source_kinds=kinds)
     if problem is not None:
         raise WriteRefused(f"the proof would not stand in the build: {problem}")
 
