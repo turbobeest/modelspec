@@ -1594,6 +1594,158 @@ def test_d19_scoped_to_headings_allows_prose_lead_sentences_and_refuses_variants
     assert outcome(checked(conflict, WINDOW)) == ABOUT_BOTH
 
 
+def test_d19_c2_prose_lead_multi_sentence_and_self_flagship() -> None:
+    # MODEL-707 C2 follow-up: bounded task words ("computer", "use", "professional"),
+    # doc-link prefixes before "<Model> model <doc_noun>", closed multi-sentence lead
+    # paragraphs (including closed effort-parameter level sentences), and self-predicating
+    # "<Model> is a/our/the flagship [model]" on prose lead lines prove on both direct
+    # above.near == above.lead, above.lead with intervening line, and above.far.
+    for lead in (
+        "Use Widget 7B for complex coding, computer use, and professional work.",
+        "Use Widget 7B for computer-use workflows and professional tasks.",
+        "Learn more in our Widget 7B model guidance.",
+        "Read more in the Widget 7B model documentation for developers.",
+        "Widget 7B is a flagship model for complex professional work.",
+        "Widget 7B is our latest flagship model for coding and reasoning.",
+        "Widget 7B is our flagship.",
+        ("Widget 7B is a flagship model for complex professional work. "
+         "Learn more in our Widget 7B model guidance. "
+         "Reasoning.effort supports: none (default), low, medium, high and xhigh."),
+        ("Widget 7B is a flagship model for complex professional work. "
+         "Learn more in our Widget 7B model guidance. "
+         "Reasoning.effort supports low, medium (default), high, xhigh, and max."),
+    ):
+        # Direct above.near == above.lead
+        got_direct = checked(f"<h1>Widget 7B</h1><p>{lead}</p><p>{WINDOW}</p>", WINDOW)
+        assert proves(got_direct, 128000), lead
+        # Intervening line (above.lead != above.near)
+        got_gap = checked(
+            f"<h1>Widget 7B</h1><p>{lead}</p><p>Max output: 16,384 tokens</p><p>{WINDOW}</p>",
+            WINDOW,
+        )
+        assert proves(got_gap, 128000), lead
+        # Ancestor section opening text (above.far)
+        got_far = checked(f"<h1>Widget 7B</h1><p>{lead}</p><h2>Limits</h2><p>{WINDOW}</p>", WINDOW)
+        assert proves(got_far, 128000), lead
+
+    # Adversarial negatives: every narrowing/host/audience/anaphoric/non-allowlisted sibling
+    # sentence or misuse of doc prefixes / self-flagship / effort sentence must fail closed.
+    for bad_lead in (
+        # Narrowed uses of new task words
+        "Use Widget 7B for professional teams.",
+        "Use Widget 7B for professional users.",
+        "Use Widget 7B for professional plans.",
+        "Use Widget 7B for professional subscribers.",
+        "Use Widget 7B for professionals.",
+        "Use Widget 7B for pro work.",
+        "Use Widget 7B for enterprise use.",
+        "Use Widget 7B for business use.",
+        "Use Widget 7B for government use.",
+        "Use Widget 7B for desktop use.",
+        "Use Widget 7B for local use.",
+        "Use Widget 7B for internal use.",
+        "Use Widget 7B for computer use on nimbus.",
+        "Use Widget 7B for computer use in ChatApp.",
+        "Use Widget 7B computer for coding tasks.",
+        "Use Widget 7B professional for coding tasks.",
+        # Doc-link prefixes strictly gated to "<Model> model <doc_noun>"
+        "Learn more in our Widget 7B for coding tasks.",
+        "Learn more in our Widget 7B model works well.",
+        "Learn more in our Widget 7B model audio.",
+        "Learn more in our Widget 7B model guidance for enterprise teams.",
+        "Learn more in our Widget 7B model guidance on CloudRock.",
+        "Learn more in ChatApp Widget 7B model guidance.",
+        # Non-self-predicating / negated / contrasted / narrowed "flagship"
+        "Widget 7B is not a flagship model for complex professional work.",
+        "Widget 7B is smaller than our flagship model.",
+        "Unlike our flagship, Widget 7B is compact and fast.",
+        "Widget 7B is a sibling of our flagship model.",
+        "Widget 7B is a flagship model for enterprise teams.",
+        "Widget 7B is a flagship model for business users.",
+        "Widget 7B is a flagship model on CloudRock.",
+        "Widget 7B is a flagship model in limited preview.",
+        "Widget 7B is a flagship model:",
+        "Widget 7B Pro is a flagship model for complex professional work.",
+        "Widget 7B is a flagship model for coding. Our flagship has a 256,000 context window.",
+        "Widget 7B is our small model. Our flagship has a context window of 256,000 tokens.",
+        # Multi-sentence paragraphs with non-allowlisted or narrowing sibling sentences
+        ("Use Widget 7B for coding tasks. Available on CloudRock."),
+        ("In limited preview. Use Widget 7B for coding tasks."),
+        ("For enterprise customers. Use Widget 7B for coding tasks."),
+        ("Use Widget 7B for coding tasks. Targets federal agencies."),
+        ("Use Widget 7B for coding tasks. Remains exclusive to members."),
+        ("Use Widget 7B for coding tasks. May require a premium license."),
+        ("Use Widget 7B for coding tasks. Helps startups ship faster."),
+        ("Widget 7B is a flagship model for complex professional work. "
+         "Learn more in our Widget 7B model guidance. Available on CloudRock."),
+        ("Widget 7B is a flagship model for complex professional work. "
+         "Available on nimbus. Learn more in our Widget 7B model guidance."),
+        ("Widget 7B is a flagship model for complex professional work. "
+         "Learn more in our Widget 7B model guidance. "
+         "Reasoning.effort supports: low, high on CloudRock."),
+        ("Widget 7B is a flagship model for complex professional work. "
+         "Learn more in our Widget 7B model guidance. "
+         "Reasoning.effort supports: low, high for enterprise users."),
+        ("Widget 7B is a flagship model for complex professional work. "
+         "Learn more in our Widget 7B model guidance. "
+         "Reasoning.effort supports: low, high (beta)."),
+        ("Widget 7B is a flagship model for complex professional work. "
+         "Learn more in our Widget 7B model guidance. "
+         "Reasoning.effort supports: low, low."),
+        ("Widget 7B is a flagship model for complex professional work. "
+         "Learn more in our Widget 7B model guidance. "
+         "Widget 7B Pro is available for hard tasks."),
+        ("Widget 7B is a flagship model for complex professional work. "
+         "Widget 7B is available on nimbus. "
+         "Learn more in our Widget 7B model guidance."),
+        # Multi-model / multi-version sibling sentences & extra model/models in tails
+        ("Widget 7B is our flagship model for coding. "
+         "Widget 7B and our fast models for everyday tasks."),
+        ("Widget 7B is our flagship model for coding. "
+         "Widget 7B or our latest model for coding."),
+        ("Widget 7B is our flagship model for coding. "
+         "Widget 7B was our latest model for coding."),
+        ("Widget 7B is our flagship model for coding. "
+         "Widget 7B extends our new models for coding."),
+        ("Use Widget 7B for coding tasks. "
+         "Widget 7B and our new model for coding."),
+        "Widget 7B is our flagship model and our new model for coding.",
+    ):
+        got = checked(f"<h1>Widget 7B</h1><p>{bad_lead}</p><p>{WINDOW}</p>", WINDOW)
+        assert outcome(got) == ABOUT_BOTH, bad_lead
+        got_far = checked(f"<h1>Widget 7B</h1><p>{bad_lead}</p><h2>Limits</h2><p>{WINDOW}</p>",
+                          WINDOW)
+        assert outcome(got_far) == ABOUT_BOTH, bad_lead
+
+    # Self-predicating flagship never bypasses D5 on headings, table rows, or without A23 naming.
+    got_heading = checked(f"<h1>Widget 7B is a flagship model</h1><p>{WINDOW}</p>",
+                          WINDOW, title=MODELS)
+    assert outcome(got_heading) == ABOUT_BOTH
+    got_row = checked(
+        "<h1>Widget 7B</h1>"
+        "<table><tr><td>Widget 7B is a flagship model for complex professional work.</td></tr>"
+        f"</table><p>{WINDOW}</p>",
+        WINDOW,
+    )
+    assert outcome(got_row) == ABOUT_BOTH
+    got_no_naming = checked(
+        "<p>Widget 7B is a flagship model for complex professional work.</p>"
+        f"<p>{WINDOW}</p>",
+        WINDOW, title=MODELS,
+    )
+    assert outcome(got_no_naming) == ABOUT_OTHER
+    # D25 still refuses when a conflicting second value is present.
+    single = (
+        "<h1>Widget 7B</h1>"
+        "<p>Widget 7B is a flagship model for complex professional work. "
+        "Learn more in our Widget 7B model guidance. "
+        "Reasoning.effort supports: none (default), low, medium, high and xhigh.</p>"
+        f"<p>{WINDOW}</p>"
+    )
+    assert proves(checked(single, WINDOW), 128000)
+    assert outcome(checked(f"{single}<p>{BIGGER}</p>", WINDOW)) == ABOUT_BOTH
+
+
 # ── four readings refuse less (F1 to F4); six refuse more (D20 to D24, and more of D9 and
 # D10) ──────────────────────────────────────────────────────────────────────────────────────
 
