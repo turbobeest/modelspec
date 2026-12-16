@@ -2321,7 +2321,11 @@ def test_hourly_workflow_keeps_github_credentials_out_of_the_signal_sender() -> 
 
     gate = (ROOT / ".github/workflows/release-signals-gate.yml").read_text()
     assert "cron: '17 * * * *'" in gate
-    assert "MODELSPEC_DATA_DISPATCH_TOKEN" in gate
+    assert "MODELSPEC_DATA_DISPATCH_TOKEN" not in gate
+    assert "actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3" in gate
+    assert "MODELSPEC_DATA_DISPATCH_APP_CLIENT_ID" in gate
+    assert "MODELSPEC_DATA_DISPATCH_APP_PRIVATE_KEY" in gate
+    assert "permission-actions: write" in gate
     assert "schedule:" not in workflow
     assert "MODELSPEC_SIGNALS_READ_KEY" in workflow
     assert "secrets.GITHUB_TOKEN" in workflow
@@ -2356,9 +2360,12 @@ def test_pending_gate_counts_valid_queues_and_dispatches_once(tmp_path, signals,
     import yaml
 
     workflow = yaml.safe_load((ROOT / ".github/workflows/release-signals-gate.yml").read_text())
-    pending, dispatch = workflow["jobs"]["pending"]["steps"]
+    pending, token, dispatch = workflow["jobs"]["pending"]["steps"]
     assert workflow["jobs"]["pending"]["if"] == "vars.SIGNALS_ENABLED == 'true'"
+    assert token["if"] == "steps.pending.outputs.count != '0'"
+    assert token["id"] == "dispatch-token"
     assert dispatch["if"] == "steps.pending.outputs.count != '0'"
+    assert dispatch["env"]["GH_TOKEN"] == "${{ steps.dispatch-token.outputs.token }}"
     source = pending["run"][pending["run"].index("count=$(jq "):]
     (tmp_path / "pending.json").write_text(json.dumps({
         "schema_version": "2", "service_commit": "fixture", "endpoint": "signals.pending",
