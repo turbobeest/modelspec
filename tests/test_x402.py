@@ -1039,6 +1039,7 @@ def test_staging_x402_config_is_isolated_on_base_sepolia():
         "HUMAN_GATE_ENABLED": "true",
         "BILLING_ENABLED": "false",
         "FEEDBACK_ENABLED": "false",
+        "OUTCOME_UPLOAD_ENABLED": "false",
         "X402_ENABLED": "true",
         "X402_MAINNET": "false",
         "X402_NETWORK": "eip155:84532",

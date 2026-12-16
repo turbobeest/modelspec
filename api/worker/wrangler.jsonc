@@ -82,6 +82,10 @@
   // own namespace, never ACCESS: feedback has its own retention, and wiping it
   // must never touch a key record. It is created and bound as part of the
   // launch Jamie signs off (docs/design/feedback-privacy.md).
+  //
+  // MODEL-695 (REV-9). An OUTCOMES D1 database is deliberately NOT bound yet.
+  // It stays unbound and OUTCOME_UPLOAD_ENABLED stays "false" until Jamie
+  // signs off on the updated privacy statement (docs/design/outcome-upload.md).
   "kv_namespaces": [
     { "binding": "DETERMINATIONS", "id": "2835fdaee6bf4a7283c29ca006787a78" },
     { "binding": "ACCESS", "id": "f7d2155e91e34ef99db4c7eb3408fb0e" },
@@ -148,6 +152,15 @@
     // than storing unkeyed. Any value other than "false", "0", "no", "off" or
     // "" reads as ON.
     "FEEDBACK_ENABLED": "false",
+    // MODEL-695 (REV-9). Consented outcome upload (POST / DELETE /v1/outcomes).
+    // Ships OFF: POST validates, rate-limits in memory, answers `not_recorded`,
+    // and writes nothing anywhere; DELETE answers 404. Turning it on is Jamie's
+    // call after adopting the updated privacy statement (docs/design/outcome-upload.md).
+    // On also needs an OUTCOMES D1 binding and the Wrangler secret OUTCOME_PEPPER
+    // (min 16 bytes); without either, the endpoint answers 503 rather than storing
+    // unpeppered records. Any value other than "false", "0", "no", "off" or ""
+    // reads as ON.
+    "OUTCOME_UPLOAD_ENABLED": "false",
     // MODEL-75. x402 prepaid credits / per-call 402. Independent of Stripe
     // (MODEL-73) and of ACCESS_ENFORCED. Live on Base mainnet since 2026-10-13
     // (MODEL-333). Any value other than "false", "0", "no", "off" or "" reads
@@ -240,6 +253,7 @@
         "HUMAN_GATE_ENABLED": "true",
         "BILLING_ENABLED": "false",
         "FEEDBACK_ENABLED": "false",
+        "OUTCOME_UPLOAD_ENABLED": "false",
         "X402_ENABLED": "true",
         "X402_MAINNET": "false",
         "X402_NETWORK": "eip155:84532",
