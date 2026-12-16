@@ -3924,3 +3924,353 @@ def test_adjacent_label_value_boundary_allowlist_and_row_aware_d22() -> None:
         )
         got = check_answer(ans("Supported", "Structured outputs:"), p_lead, ctx(so))
         assert outcome(got) == ("failed", "cannot_tell", "about_model"), (lead, got)
+
+
+def test_adjacent_label_price_summary_card_boundary_and_modality_matrix_d25() -> None:
+    inp = "model.input_modalities"
+    so = "feature.structured_output"
+    # 3-line currency price summary card (Price / $2•$10 / Input•Output) + header UI CTA strip
+    # under a prose description directly above a separate-line modality pair, plus a downstream
+    # modality-status matrix (Image / Input only / Audio / Not supported), proves without a
+    # false-positive D25 conflict on "Input only: Audio".
+    header_strip = page(
+        "<div>Widget 7B</div>"
+        "<p>Fast frontier performance for complex work at a lower cost.</p>"
+        "<div>Compare Try in Playground</div>"
+        "<div>Price</div><div>$2•$10</div><div>Input•Output</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Audio</div><div>Not supported</div>"
+        "<div>Video</div><div>Not supported</div>",
+        title="Widget 7B Model | Lab API",
+    )
+    got = check_answer(ans("Text, Image", "Input"), header_strip, ctx(inp))
+    assert got.status == "proved" and got.value == ["image", "text"], got
+
+    # 2-line currency price summary card (Pricing / $2.00 / $10.00) works for set@1 and yes_no@1.
+    two_line_price = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Pricing</div><div>$2.00 / $10.00</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>",
+    )
+    got_two = check_answer(ans("Text, Image", "Input"), two_line_price, ctx(inp))
+    assert got_two.status == "proved" and got_two.value == ["image", "text"], got_two
+
+    yes_no_price = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2•$10</div><div>Input•Output</div>"
+        "<div>Structured outputs</div><div>Supported</div>",
+    )
+    got_yn = check_answer(ans("Supported", "Structured outputs"), yes_no_price, ctx(so))
+    assert got_yn.status == "proved" and got_yn.value is True, got_yn
+
+    # B1 regression 1: bare status/value word above a price card MUST refuse at bound.
+    status_above_price = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Not supported</div>"
+        "<div>Price</div><div>$2•$10</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), status_above_price, ctx(inp))) \
+        == ("failed", "cannot_tell", "bound")
+
+    # B1 regression 2: narrowing lead-in above a sibling pair above a price card MUST refuse D22.
+    narrowed_above_sibling_and_price = page(
+        "<h1>Widget 7B</h1>"
+        "<p>Enterprise plan:</p>"
+        "<div>Context window</div><div>200K</div>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>",
+    )
+    assert outcome(
+        check_answer(ans("Text, Image", "Input"), narrowed_above_sibling_and_price, ctx(inp))
+    ) == ("failed", "cannot_tell", "about_model")
+
+    # Narrowing D22 lead-in directly above the price summary card MUST still refuse.
+    narrowed_price = page(
+        "<h1>Widget 7B</h1>"
+        "<p>Enterprise plan:</p>"
+        "<div>Price</div><div>$2•$10</div><div>Input•Output</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), narrowed_price, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # Non-currency, inverted, or status-word lines mimicking a price card MUST refuse at bound.
+    for fake in (
+        "<div>Price</div><div>Available</div><div>Input•Output</div>",
+        "<div>Price</div><div>$2•$10</div><div>Not supported</div>",
+        "<div>Status</div><div>$2•$10</div><div>Input•Output</div>",
+        "<div>$2</div><div>Price</div>",
+    ):
+        p_fake = page(
+            f"<h1>Widget 7B</h1>{fake}"
+            "<div>Input</div><div>Text, Image</div>"
+            "<div>Output</div><div>Text</div>",
+        )
+        assert outcome(check_answer(ans("Text, Image", "Input"), p_fake, ctx(inp))) \
+            == ("failed", "cannot_tell", "bound"), fake
+
+    # Qualified price values MUST refuse (either at bound or at D22 about_model).
+    for qualified in (
+        "<div>Price</div><div>$2 (Enterprise)</div>",
+        "<div>Price</div><div>$2 for EU customers</div>",
+    ):
+        p_qual = page(
+            f"<h1>Widget 7B</h1>{qualified}"
+            "<div>Input</div><div>Text, Image</div>"
+            "<div>Output</div><div>Text</div>",
+        )
+        got_qual = check_answer(ans("Text, Image", "Input"), p_qual, ctx(inp))
+        assert got_qual.status == "failed" and got_qual.reason == "cannot_tell" \
+            and got_qual.check in ("bound", "about_model"), (qualified, got_qual)
+
+    # Genuine conflicting adjacent Input / Audio pair elsewhere on the page MUST still refuse.
+    real_conflict = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2•$10</div><div>Input•Output</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Details</h2>"
+        "<div>Input</div><div>Audio</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), real_conflict, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # N1 regression: genuine combined-label arrow card (NOT preceded by a bare modality value)
+    # MUST still trigger D25 conflict rather than being suppressed as a modality-status matrix row.
+    combined_label_conflict = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2•$10</div><div>Input•Output</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Details</h2>"
+        "<div>Inputs and outputs</div><div>Text, Audio → Text</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), combined_label_conflict, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # Round-2 B1 regressions: contradicting modality-status matrices MUST trigger D25 conflict.
+    matrix_missing_text = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Output only</div>"
+        "<div>Image</div><div>Input only</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), matrix_missing_text, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    matrix_extra_video = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Video</div><div>Input only</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), matrix_extra_video, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    out = "model.output_modalities"
+    matrix_output_conflict = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input and output</div>",
+    )
+    assert outcome(check_answer(ans("Text", "Output"), matrix_output_conflict, ctx(out))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # N2 CTA-strip fail-closed edge cases: status above CTA, CTA without price card, double CTA,
+    # and sibling pair above CTA all refuse at bound.
+    for cta_bad in (
+        "<div>Not supported</div><div>Compare Try in Playground</div>"
+        "<div>Price</div><div>$2</div>",
+        "<div>Compare Try in Playground</div>",
+        "<div>Compare Try in Playground</div><div>Open Docs</div>"
+        "<div>Price</div><div>$2</div>",
+        "<div>Context window</div><div>200K</div><div>Compare Try in Playground</div>"
+        "<div>Price</div><div>$2</div>",
+    ):
+        p_cta = page(
+            f"<h1>Widget 7B</h1>{cta_bad}"
+            "<div>Input</div><div>Text, Image</div>"
+            "<div>Output</div><div>Text</div>",
+        )
+        assert outcome(check_answer(ans("Text, Image", "Input"), p_cta, ctx(inp))) \
+            == ("failed", "cannot_tell", "bound"), cta_bad
+
+    # N3/N6 currency variants (€ and £) and top < 3 boundary (price card starting at line 0).
+    for sym in ("€", "£"):
+        p_cur = page(
+            f"<h1>Widget 7B</h1>"
+            f"<div>Price</div><div>{sym}2•{sym}10</div><div>Input•Output</div>"
+            "<div>Input</div><div>Text, Image</div>"
+            "<div>Output</div><div>Text</div>",
+        )
+        got_cur = check_answer(ans("Text, Image", "Input"), p_cur, ctx(inp))
+        assert got_cur.status == "proved" and got_cur.value == ["image", "text"], (sym, got_cur)
+
+    p_top0 = page(
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>",
+        title="Widget 7B Model | Lab API",
+    )
+    got_top0 = check_answer(ans("Text, Image", "Input"), p_top0, ctx(inp))
+    assert got_top0.status == "proved" and got_top0.value == ["image", "text"], got_top0
+
+
+def test_modality_matrix_d25_last_row_trailing_unrecognized_and_edge_cases() -> None:
+    inp = "model.input_modalities"
+    out = "model.output_modalities"
+    # Round-3 B1 regression: an unrecognized-status modality row directly trailing an agreeing
+    # 2-row matrix (Text / Input and output, Image / Input only, Audio / Input (beta)) MUST refuse.
+    trailing_unrecognized = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Audio</div><div>Input (beta)</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), trailing_unrecognized, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # Agreeing output-direction matrix proves cleanly.
+    agreeing_output = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Audio</div><div>Not supported</div>",
+    )
+    got_out = check_answer(ans("Text", "Output"), agreeing_output, ctx(out))
+    assert got_out.status == "proved" and got_out.value == ["text"], got_out
+
+    # Status-first layout (status line directly before first modality row) is NOT treated as an
+    # agreeing matrix; falls through to normal D25 pairing and refuses on "Input only: Audio".
+    status_first = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Not supported</div>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Audio</div><div>Not supported</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), status_first, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # One-row fallback (not a >= 2-row matrix) falls through to normal D25 and refuses.
+    one_row = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Audio</div><div>Custom status</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), one_row, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # Round-4 B-1 regression: status-first layout with an unrecognized leading status ("Preview")
+    # and decorated trailing modality ("Audio (beta)") MUST NOT be treated as an agreeing matrix.
+    unrecognized_status_first = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Preview</div>"
+        "<div>Text</div><div>Input only</div>"
+        "<div>Image</div><div>Not supported</div>"
+        "<div>Audio (beta)</div>",
+    )
+    assert outcome(check_answer(ans("Text", "Input"), unrecognized_status_first, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # Explicit trailing-row check isolation: matrix ending on "Not supported" followed by an
+    # unrecognized-status modality row ("Video / Input (beta)") MUST refuse.
+    trailing_after_not_supported = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Audio</div><div>Not supported</div>"
+        "<div>Video</div><div>Input (beta)</div>",
+    )
+    assert outcome(
+        check_answer(ans("Text, Image", "Input"), trailing_after_not_supported, ctx(inp))
+    ) == ("failed", "cannot_tell", "about_model")
+
+    # R3 review regressions: bottom edge of modality matrix fails closed on tagged/compound
+    # trailing rows (with or without following <h2>) and on repeated modalities in one matrix.
+    for trailing_html in (
+        "<div>Audio (preview)</div><div>Input only</div>",
+        "<div>Audio (preview)</div><div>Input only</div><h2>Notes</h2>",
+        "<div>Audio and video</div><div>Input only</div>",
+    ):
+        p_trail = page(
+            "<h1>Widget 7B</h1>"
+            "<div>Price</div><div>$2</div>"
+            "<div>Input</div><div>Text, Image</div>"
+            "<div>Output</div><div>Text</div>"
+            "<h2>Modalities</h2>"
+            "<div>Text</div><div>Input and output</div>"
+            "<div>Image</div><div>Input only</div>"
+            "<div>Video</div><div>Not supported</div>"
+            f"{trailing_html}",
+        )
+        assert outcome(check_answer(ans("Text, Image", "Input"), p_trail, ctx(inp))) \
+            == ("failed", "cannot_tell", "about_model"), trailing_html
+
+    repeated_mod = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input only</div>"
+        "<div>Text</div><div>Not supported</div>",
+    )
+    assert outcome(check_answer(ans("Text", "Input"), repeated_mod, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # R3 review regression: scope-narrowing lines ("In API", "In Playground", "In Studio",
+    # "API Console") above a price card MUST NOT be treated as a UI CTA strip.
+    so = "feature.structured_output"
+    for narrowing in ("In API", "In Playground", "In Studio", "API Console"):
+        p_narrow = page(
+            f"<h1>Widget 7B</h1><div>{narrowing}</div>"
+            "<div>Price</div><div>$2</div>"
+            "<div>Structured outputs</div><div>Supported</div>",
+        )
+        assert outcome(check_answer(ans("Supported", "Structured outputs"), p_narrow, ctx(so))) \
+            == ("failed", "cannot_tell", "bound"), narrowing

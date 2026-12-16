@@ -3299,13 +3299,232 @@ def _is_complete_sibling_pair(page: PageLines, label_at: int, reg: Registry,
     return False
 
 
+_PRICE_CARD_LABELS = frozenset({"price", "pricing", "cost", "api price", "api pricing"})
+_PRICE_CURRENCY = re.compile(r"[$€£]\s*\d")
+_PRICE_SUBLABEL_WORDS = frozenset({
+    "input", "inputs", "output", "outputs", "cached", "cache", "per",
+    "1m", "m", "k", "tokens", "token", "million", "standard", "batch",
+    "usd", "in", "out",
+})
+_UI_ACTION_BAR_PHRASES = frozenset({
+    "compare",
+    "try in playground",
+    "open in playground",
+    "open in studio",
+    "open in console",
+    "open docs",
+    "api docs",
+    "compare try in playground",
+    "compare open in playground",
+    "compare open in studio",
+    "compare open in console",
+    "compare open docs",
+    "compare api docs",
+})
+_MODALITY_MATRIX_INPUT_YES = frozenset({
+    "input only", "inputs only",
+    "input and output", "inputs and outputs", "input & output", "inputs & outputs",
+})
+_MODALITY_MATRIX_OUTPUT_YES = frozenset({
+    "output only", "outputs only",
+    "input and output", "inputs and outputs", "input & output", "inputs & outputs",
+})
+_MODALITY_MATRIX_NO = frozenset({
+    "not supported", "unsupported", "no", "none", "unavailable",
+})
+_MODALITY_MATRIX_SECTION_TITLES = frozenset({
+    "modalities", "modality", "supported modalities", "input and output modalities",
+})
+_MODALITY_DIRECTION_STATUS = _MODALITY_MATRIX_INPUT_YES | _MODALITY_MATRIX_OUTPUT_YES
+_MODALITY_MATRIX_ALL_STATUS = _MODALITY_DIRECTION_STATUS | _MODALITY_MATRIX_NO
+
+
+def _single_modality_value(text: str, spec: ProofSpec) -> str | None:
+    """Return the canonical modality value when ``text`` holds a single bare modality word."""
+    folded = fold(text)
+    chosen = _set_hits(folded, spec)
+    if len(chosen) != 1 or _ONLY_MARKS.fullmatch(folded[:chosen[0][0]]) is None \
+            or _ONLY_MARKS.fullmatch(folded[chosen[0][1]:]) is None:
+        return None
+    return chosen[0][2]
+
+
+def _modality_matrix_conflict(page: PageLines, status_idx: int, spec: ProofSpec,
+                              shown: list[str], got_value: object,
+                              ctx: Context) -> tuple[bool, bool]:
+    """Recognize a contiguous modality-status matrix (at least 2 consecutive
+    ``(single modality, direction/support status)`` text rows) containing ``status_idx``.
+
+    Returns ``(in_matrix, conflicts)``:
+    - ``(False, False)`` when ``status_idx`` is not part of a >= 2-row modality-status matrix.
+    - ``(True, True)`` when the matrix's implied set for ``spec``'s direction disagrees with
+      ``got_value`` (a genuine D25 conflict).
+    - ``(True, False)`` when the matrix's implied set agrees with ``got_value`` (safe to skip
+      the broken reversed ``status_line: next_modality_line`` synthetic pairing).
+    """
+    def _matrix_row(mod_at: int) -> tuple[str, str] | None:
+        st_at = mod_at + 1
+        if mod_at < 0 or st_at >= len(page.lines):
+            return None
+        ml, sl = page.lines[mod_at], page.lines[st_at]
+        if ml.kind != "text" or sl.kind != "text" \
+                or ml.table is not None or sl.table is not None \
+                or ml.struck or sl.struck or ml.sidebar or sl.sidebar:
+            return None
+        if not shown[mod_at] or shown[mod_at] != fold(ml.text) \
+                or not shown[st_at] or shown[st_at] != fold(sl.text):
+            return None
+        if _naming(ml.text, ctx)[1] or _naming(sl.text, ctx)[1]:
+            return None
+        val = _single_modality_value(ml.text, spec)
+        if val is None:
+            return None
+        st = _joined(fold(_strip_label_colon(sl.text)))
+        if st not in _MODALITY_MATRIX_ALL_STATUS:
+            return None
+        return val, st
+
+    row_here = _matrix_row(status_idx - 1)
+    if row_here is None:
+        return False, False
+    start = status_idx - 1
+    while start >= 2 and _matrix_row(start - 2) is not None:
+        start -= 2
+    end = status_idx + 1
+    while end + 1 < len(page.lines) and _matrix_row(end) is not None:
+        end += 2
+    row_count = (end - start) // 2
+    if row_count < 2:
+        return False, False
+    # Fail-closed top boundary allowlist: admit a matrix only when start == 0 or start - 1 is
+    # a heading, table line, full prose sentence, or exact modality section title (rejects
+    # status-first layouts even when the leading status is unrecognized, e.g. "Preview").
+    if start > 0:
+        prev = page.lines[start - 1]
+        prev_allowed = (
+            prev.kind == "heading"
+            or prev.table is not None
+            or (prev.kind == "text" and (
+                _is_prose_sentence(fold(prev.text))
+                or _joined(fold(_strip_label_colon(prev.text))) in _MODALITY_MATRIX_SECTION_TITLES
+            ))
+        )
+        if not prev_allowed:
+            return False, False
+    # Fail-closed bottom boundary allowlist matching the top edge: admit a matrix only when
+    # end == len(page.lines) or page.lines[end] is a heading or table line (rejects tagged,
+    # compound, or unrecognized-status trailing rows such as "Audio (preview)" or "Audio and video").
+    if end < len(page.lines):
+        nxt = page.lines[end]
+        if nxt.kind != "heading" and nxt.table is None:
+            return True, True
+    rows = [_matrix_row(k) for k in range(start, end, 2)]
+    if any(row is None for row in rows):
+        return True, True
+    seen_modalities = [row[0] for row in rows if row is not None]
+    if len(seen_modalities) != len(set(seen_modalities)):
+        return True, True
+    is_input = any(fold(w) in _SET_INPUT_LABEL_WORDS for w in spec.io)
+    yes_statuses = _MODALITY_MATRIX_INPUT_YES if is_input else _MODALITY_MATRIX_OUTPUT_YES
+    implied = sorted({
+        row[0]
+        for row in rows
+        if row is not None and row[1] in yes_statuses
+    })
+    expected = sorted(got_value) if isinstance(got_value, list) else None
+    if expected is None or implied != expected:
+        return True, True
+    # Only skip the reversed synthetic pairing when status_idx + 1 lies inside this matrix.
+    return (status_idx + 1 < end), False
+
+
+def _is_clean_price_card_line(line: Line, shown_text: str, ctx: Context) -> bool:
+    if line.kind != "text" or line.table is not None or line.struck or line.sidebar:
+        return False
+    if not shown_text or shown_text != fold(line.text):
+        return False
+    raw = line.text.strip()
+    if not raw or len(raw) > _MAX_ADJACENT_LABEL_CHARS \
+            or any(ch in raw for ch in ("?", "!", "|", "(", ")", "[", "]")):
+        return False
+    own, other, contrast = _naming(raw, ctx)
+    if own or other or contrast or _copied(raw, ctx) or _unlisted_name(raw, ctx) \
+            or _referenced(raw) or _qualifier(raw):
+        return False
+    folded = fold(raw)
+    return not (_DENY.search(folded) or _FUTURE.search(folded)
+                or _spans(folded, STATUS_WORDS) or _spans(folded, QUALIFIERS)
+                or _spans(folded, _NARROWING_WORDS))
+
+
+def _is_price_summary_card_above(page: PageLines, top: int, shown: list[str],
+                                 ctx: Context) -> int | None:
+    """Return the starting line index of a self-contained 2-line ``(Price, $...)`` or 3-line
+    ``(Price, $..., Input•Output)`` currency price summary card directly above ``top``, else
+    ``None``. Used to recognize sibling price cards on model header strips without admitting
+    bare status/value words, qualified prices, or column headers."""
+    def _is_price_label(idx: int) -> bool:
+        ln = page.lines[idx]
+        if not _is_clean_price_card_line(ln, shown[idx], ctx):
+            return False
+        return _joined(fold(_strip_label_colon(ln.text))) in _PRICE_CARD_LABELS
+
+    def _is_price_value(idx: int) -> bool:
+        ln = page.lines[idx]
+        if not _is_clean_price_card_line(ln, shown[idx], ctx):
+            return False
+        if _PRICE_CURRENCY.search(ln.text) is None:
+            return False
+        # Only currency amounts, digits, separators, and compact price unit words are allowed.
+        words = re.findall(r"[a-z]+", fold(ln.text))
+        return all(w in _PRICE_SUBLABEL_WORDS for w in words)
+
+    def _is_price_sublabel(idx: int) -> bool:
+        ln = page.lines[idx]
+        if not _is_clean_price_card_line(ln, shown[idx], ctx) or len(ln.text.strip()) > 40:
+            return False
+        tokens = [w for w in re.split(r"[\s•·/&,]+", fold(ln.text)) if w]
+        return len(tokens) >= 2 and all(w in _PRICE_SUBLABEL_WORDS for w in tokens)
+
+    if top >= 3 and _is_price_label(top - 3) and _is_price_value(top - 2) \
+            and _is_price_sublabel(top - 1):
+        return top - 3
+    if top >= 2 and _is_price_label(top - 2) and _is_price_value(top - 1):
+        return top - 2
+    return None
+
+
+def _is_ui_action_bar_line(line: Line, shown_text: str, ctx: Context) -> bool:
+    """Narrow fail-closed match for an exact header UI CTA strip (e.g. ``Compare Try in Playground``)
+    between a model description and its summary cards. Rejects scope-narrowing lines such as
+    ``In API``, ``In Playground``, ``In Studio``, or ``API Console``."""
+    if not _is_clean_price_card_line(line, shown_text, ctx) or ":" in line.text:
+        return False
+    return _joined(fold(line.text)) in _UI_ACTION_BAR_PHRASES
+
+
 def _adjacent_block_top(page: PageLines, label_at: int, reg: Registry,
                         ctx: Context, shown: list[str]) -> int:
-    """Walk backward from ``label_at`` over contiguous complete sibling pairs ``(k - 2, k - 1)``
-    so boundary and row-aware D22/G2 checks inspect the line directly above the card block."""
+    """Walk backward from ``label_at`` over contiguous complete sibling pairs ``(k - 2, k - 1)``,
+    any directly preceding self-contained currency price summary card, and at most one header
+    UI action strip directly above such a card, so both boundary and row-aware D22/G2 checks
+    anchor on the exact same line directly above the card block."""
     top = label_at
-    while top >= 2 and _is_complete_sibling_pair(page, top - 2, reg, ctx, shown):
-        top -= 2
+    ended_on_price_card = False
+    while top > 0:
+        if top >= 2 and _is_complete_sibling_pair(page, top - 2, reg, ctx, shown):
+            top -= 2
+            ended_on_price_card = False
+            continue
+        card_top = _is_price_summary_card_above(page, top, shown, ctx)
+        if card_top is not None:
+            top = card_top
+            ended_on_price_card = True
+            continue
+        break
+    if ended_on_price_card and top > 0 and _is_ui_action_bar_line(
+            page.lines[top - 1], shown[top - 1], ctx):
+        top -= 1
     return top
 
 
@@ -3369,7 +3588,8 @@ def _is_adjacent_label_pair(page: PageLines, label_at: int, value_at: int,
         if nxt.kind != "heading" and nxt.table is None \
                 and not _is_complete_sibling_pair(page, next_at, reg, ctx, shown):
             return False
-    # Above-label boundary: walk past contiguous complete sibling pairs and check top - 1.
+    # Above-label boundary: reuse _adjacent_block_top so bound and D22/G2 anchor at the exact
+    # same top line and always enforce _is_allowed_above_pair_line above the whole card block.
     top = _adjacent_block_top(page, label_at, reg, ctx, shown)
     if top > 0 and not _is_allowed_above_pair_line(page.lines[top - 1], spec, reg, ctx):
         return False
@@ -3775,6 +3995,13 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
             support: tuple[str, ...] = ()
             synthetic: Line | None = None
             if read.kind in ("text", "heading"):
+                if read.kind == "text" and n == 0 and spec.rule == "set@1":
+                    in_matrix, matrix_conflicts = _modality_matrix_conflict(
+                        page, i, spec, shown, got.value, ctx)
+                    if in_matrix:
+                        if matrix_conflicts:
+                            return True
+                        continue
                 arrow_pair = (
                     read.kind == "text"
                     and n == 0
