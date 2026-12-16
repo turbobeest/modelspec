@@ -1374,22 +1374,40 @@ def test_x402_keyless_payer_storage_is_coupled_to_access_enforced() -> None:
     body = PRIVACY.split("## Changes", 1)[0]
     _assert_payer_storage_coupling(enforced, body)
     # Prove the guard catches a future flip to ACCESS_ENFORCED="false" without updating privacy.md.
+    undisclosed_body = "Keys are enforced (`ACCESS_ENFORCED`). We do not keep the paying address."
     with pytest.raises(AssertionError):
-        _assert_payer_storage_coupling(False, body)
+        _assert_payer_storage_coupling(False, undisclosed_body)
 
 
 def test_privacy_discloses_every_log_request_field() -> None:
     """A20 (A2): every field emitted by telemetry.log_request() is named in privacy.md."""
-    import ast
+    import json
+    import sys
 
-    telemetry_path = REPO_ROOT / "api" / "worker" / "src" / "telemetry.py"
-    tree = ast.parse(telemetry_path.read_text(encoding="utf-8"))
-    fn = next(
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "log_request"
-    )
-    fields = [arg.arg for arg in (*fn.args.args, *fn.args.kwonlyargs)]
-    assert fields == ["cf_ray", "route", "method", "status", "latency_ms", "auth_mode", "error_code"]
+    worker_src = str(REPO_ROOT / "api" / "worker" / "src")
+    added = worker_src not in sys.path
+    if added:
+        sys.path.insert(0, worker_src)
+    try:
+        import telemetry  # type: ignore[import-not-found]
+
+        line = telemetry.log_request(
+            cf_ray="abc123-BOS",
+            route="/v1/decide",
+            method="POST",
+            status=200,
+            latency_ms=12.5,
+            auth_mode="key",
+            error_code="rate_limited",
+        )
+    finally:
+        if added and worker_src in sys.path:
+            sys.path.remove(worker_src)
+
+    assert line is not None
+    payload = json.loads(line)
+    fields = sorted(k for k in payload if k not in {"event", "level"})
+    assert fields == sorted(["cf_ray", "route", "method", "status", "latency_ms", "auth_mode", "error_code"])
     body = PRIVACY.split("## Changes", 1)[0]
     assert "writes no log line" not in flat(body)
     for field in fields:
@@ -1399,16 +1417,37 @@ def test_privacy_discloses_every_log_request_field() -> None:
 
 
 def test_privacy_discloses_pushover_when_sale_alerts_use_it() -> None:
-    """A20 (A9): if sale_alerts.py posts to Pushover and alerts are on, privacy.md discloses it."""
+    """A20 (A9): sale_alerts.py Pushover endpoint stays disclosed in privacy.md."""
     from pipeline import worker_flags
 
     sale_alerts_src = (REPO_ROOT / "api" / "worker" / "src" / "sale_alerts.py").read_text(encoding="utf-8")
+    assert "api.pushover.net" in sale_alerts_src, (
+        "sale_alerts.py notification host changed; update Pushover disclosure and A20 guard"
+    )
     alerts_on = worker_flags.enabled(worker_flags.production_vars(REPO_ROOT), "SALE_ALERTS_ENABLED")
     body = PRIVACY.split("## Changes", 1)[0]
-    if "api.pushover.net" in sale_alerts_src and alerts_on:
+    if alerts_on:
         assert "Pushover" in body
         assert "api.pushover.net" in body
         assert "`SALE_ALERTS_ENABLED`" in body
+
+
+def test_cancel_mailto_matches_between_pricing_and_billing_page() -> None:
+    """Pricing #cancel button and subscription claim page share the exact same mailto link."""
+    import sys
+    from pipeline import pricing
+
+    worker_src = str(REPO_ROOT / "api" / "worker" / "src")
+    added = worker_src not in sys.path
+    if added:
+        sys.path.insert(0, worker_src)
+    try:
+        import billing_page  # type: ignore[import-not-found]
+    finally:
+        if added and worker_src in sys.path:
+            sys.path.remove(worker_src)
+
+    assert pricing.CANCEL_MAILTO == billing_page.CANCEL_MAILTO
 
 
 def test_privacy_signals_status_matches_wrangler() -> None:

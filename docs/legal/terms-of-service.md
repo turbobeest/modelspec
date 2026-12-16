@@ -33,9 +33,9 @@ service is:
   - uncharged utility, account and feedback endpoints: `GET /v1/health`,
     `GET /v1/credits` (which reports a key's credit balance),
     `GET /v1/auth-check` (which verifies a live key for MCP and CLI reads),
-    `POST` and `DELETE /v1/feedback` (currently returning `not_recorded` while
-    feedback storage is off), and `/v1/billing/*` (`checkout`, `claim`,
-    `rotate`).
+    `POST /v1/feedback` (currently answering `not_recorded` while feedback
+    storage is off) and `DELETE /v1/feedback` (`404` while storage is off),
+    and `/v1/billing/*` (`checkout`, `claim`, `rotate`).
 - A **remote MCP server** at `https://api.modelspec.dev/mcp`, which offers the
   same answers as tools and passes each call through to the API or the export.
 - **API keys.** A key beginning `live_` identifies a caller and its tier. A key
