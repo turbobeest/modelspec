@@ -971,8 +971,12 @@ def test_no_relaxation_offers_a_change_the_objective_still_cannot_rank(na_index)
         condition: 0 for condition in where}
     answered = na_decide(na_index, [], {"max": NA_OUTPUT})
     assert answered.status == "answered"
+    # Dropping the price cap alone admits the rankable text generators (MODEL-652).
     alone = na_decide(na_index, where[:1], {"max": NA_OUTPUT})
-    assert (alone.status, alone.relax) == ("no_feasible", [NO_APPLICABLE_OBJECTIVE])
+    assert (alone.status, alone.relax) == ("no_feasible", where[:1])
+    # Scoped to vectorisers, no relaxable removal admits a rankable model.
+    scoped = na_decide(na_index, ["model.class = vectoriser", where[0]], {"max": NA_OUTPUT})
+    assert (scoped.status, scoped.relax) == ("no_feasible", [NO_APPLICABLE_OBJECTIVE])
 
 
 def test_without_the_state_the_same_request_is_relaxed_as_before(na_built):

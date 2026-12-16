@@ -917,13 +917,22 @@ def test_a_row_the_objective_removed_is_neither_ranked_nor_may_qualify(na_index)
 
 
 def test_an_objective_that_applies_to_no_remaining_model_says_so(na_index):
-    decision = _na_decide(na_index, [f"{PARAMS} < 0.4", f"{PARAMS} > 0.25"], {"max": OUTPUT})
+    # With a class condition keeping only the embedding model, no relaxable removal
+    # admits a rankable model.
+    decision = _na_decide(na_index, ["model.class = vectoriser", f"{PARAMS} < 0.4", f"{PARAMS} > 0.25"],
+                          {"max": OUTPUT})
 
     assert decision.status == "no_feasible"
     assert decision.results == []
     assert decision.may_qualify == []
     assert decision.relax == [NO_APPLICABLE_OBJECTIVE]
     assert NOT_COLLECTED_WARNING not in decision.warnings
+
+    # Without the class condition, dropping the upper cap admits rankable models (MODEL-652).
+    relaxable = _na_decide(na_index, [f"{PARAMS} < 0.4", f"{PARAMS} > 0.25"], {"max": OUTPUT})
+    assert relaxable.status == "no_feasible"
+    assert relaxable.relax == [f"{PARAMS} < 0.4"]
+    assert NOT_COLLECTED_WARNING not in relaxable.warnings
 
 
 def test_data_not_collected_counts_only_the_rows_missing_a_value(na_index):

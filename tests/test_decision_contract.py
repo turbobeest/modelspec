@@ -1367,6 +1367,7 @@ def test_the_comparison_section_lists_every_fact_state() -> None:
 def test_the_doc_quotes_every_text_for_a_fact_that_does_not_apply() -> None:
     from decision import not_applicable as na
     from decision.explain import normalisation_text
+    from decision.next_move import ASK_USER_OBJECTIVE, CHANGE_OBJECTIVE
     from decision.optimise import NO_APPLICABLE_OBJECTIVE, Normalisation
     from decision.summary import _NO_APPLICABLE_OBJECTIVE
 
@@ -1383,6 +1384,8 @@ def test_the_doc_quotes_every_text_for_a_fact_that_does_not_apply() -> None:
         normalisation_text(Normalisation(None, None, "{direction}"), None),
         NO_APPLICABLE_OBJECTIVE,
         _NO_APPLICABLE_OBJECTIVE.format(objective=" ({objective})"),
+        ASK_USER_OBJECTIVE,
+        CHANGE_OBJECTIVE,
     ]
     missing = [quoted for quoted in texts if f"`{quoted}`" not in text]
     assert not missing, f"texts not quoted in {DOC.name}: {missing}"

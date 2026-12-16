@@ -963,13 +963,25 @@ def test_a_rankable_row_still_set_aside_keeps_relax_off_the_objective(na_built, 
 
 def test_rows_the_objective_can_rank_stay_set_aside_when_it_removes_every_kept_row(
         na_built, monkeypatch):
+    from decision.summary import summarize
+
     index = na_lineup(na_built, monkeypatch, released=(EMBED,))
-    decision = na_decide(index, where=[RELEASED], optimize={"max": OUTPUT})
-    assert (decision.status, decision.relax) == ("no_feasible", [NO_APPLICABLE_OBJECTIVE])
-    assert [(row.model, row.unknown) for row in decision.may_qualify] == [
-        ("lab/alpha", ["model.release_date"]), ("lab/beta", ["model.release_date"])]
-    assert decision.warnings == []
-    assert _steps(decision) == [(RELEASED, 3, 1, 2), (OBJECTIVE, 1, 0, 0)]
+    for level in ("full", "none"):
+        spec = parse_spec({"spec_version": 1, "where": [RELEASED], "optimize": {"max": OUTPUT},
+                           "explain": level}, facets=facets)
+        decision = decide(spec, index, facets=facets)
+        # Dropping RELEASED admits the two rankable text generators (MODEL-652).
+        assert (decision.status, decision.relax) == ("no_feasible", [RELEASED])
+        assert [(row.model, row.unknown) for row in decision.may_qualify] == [
+            ("lab/alpha", ["model.release_date"]), ("lab/beta", ["model.release_date"])]
+        assert decision.warnings == []
+        text, _mentions = summarize(decision, spec)
+        assert "exclude every model" not in text
+        assert (f"The objective applies to none of the remaining models ({OUTPUT}), "
+                "so ModelSpec cannot order them.") in text
+        assert f"Removing only {RELEASED} would let " in text
+        if level == "full":
+            assert _steps(decision) == [(RELEASED, 3, 1, 2), (OBJECTIVE, 1, 0, 0)]
 
 
 def test_the_objective_funnel_step_is_absent_when_it_removed_no_row(na_index):
@@ -987,7 +999,7 @@ def test_a_lexicographic_first_step_names_its_direction(na_index):
 
 @pytest.mark.parametrize("level", ["none", "summary", "full"])
 def test_an_objective_that_applies_to_none_is_no_feasible(na_index, level):
-    decision = na_decide(na_index, level, where=["offering.price.input <= 1"],
+    decision = na_decide(na_index, level, where=["model.class = vectoriser unknown(fail)"],
                          optimize={"max": "model.max_output_tokens"})
     assert decision.status == "no_feasible"
     assert decision.relax == [NO_APPLICABLE_OBJECTIVE]
@@ -998,7 +1010,7 @@ def test_an_objective_that_applies_to_none_is_no_feasible(na_index, level):
         return
     funnel = decision.eliminated.funnel
     assert [(step.condition, step.before, step.after) for step in funnel] == [
-        ("offering.price.input <= 1", 3, 1), ("max model.max_output_tokens", 1, 0)]
+        ("model.class = vectoriser unknown(fail)", 3, 1), ("max model.max_output_tokens", 1, 0)]
     assert_counts_add_up(decision)
     if level == "full":
         removed = next(row for row in decision.eliminated.models if row.model == EMBED)

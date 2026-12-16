@@ -2157,6 +2157,8 @@ class Decision(_ExcludeIf):
     _cited_record_kinds: frozenset[Literal["facts", "benchmark scores"]] | None = PrivateAttr(default=None)
     # MODEL-628: the facets named by NOT_COLLECTED_WARNING, in process only.
     _uncollected: tuple[str, ...] | None = PrivateAttr(default=None)
+    # MODEL-652: hard conditions kept rows, and the objective applies to none of them.
+    _objective_not_applicable: bool = PrivateAttr(default=False)
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Decision):
