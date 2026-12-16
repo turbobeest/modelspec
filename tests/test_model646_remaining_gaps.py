@@ -1095,12 +1095,24 @@ def test_repo_load_and_lookup_normalize_unquoted_yaml_dates(tmp_path, monkeypatc
             cutoff=datetime.now(UTC).date(), refusals=(),
         ) is None
 
-    # Confirm normalize_yaml_dates leaves datetime.datetime untouched.
+    # Confirm normalize_yaml_dates leaves datetime.datetime untouched and normalize_fact_dates
+    # preserves effective_from/effective_until as datetime.date while normalizing value/derivation.
     dt = datetime(2026, 3, 5, 12, 0, tzinfo=UTC)
     assert repo_load.normalize_yaml_dates({"d": date(2026, 3, 5), "dt": dt}) == {
         "d": "2026-03-05",
         "dt": dt,
     }
+    norm_eff = repo_load.normalize_fact_dates({
+        "facet": rel_facet,
+        "value": date(2026, 3, 5),
+        "derivation": {"cited_change": {"read_date": date(2026, 12, 16)}},
+        "effective_from": date(2026, 9, 2),
+        "effective_until": date(2026, 12, 31),
+    })
+    assert norm_eff["value"] == "2026-03-05"
+    assert norm_eff["derivation"]["cited_change"]["read_date"] == "2026-12-16"
+    assert norm_eff["effective_from"] == date(2026, 9, 2)
+    assert norm_eff["effective_until"] == date(2026, 12, 31)
 
 
 # ── 4. Open-facet preflight investigation (Controller Note #43, offline fixtures only) ─────────

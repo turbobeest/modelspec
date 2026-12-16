@@ -355,9 +355,9 @@ def lookup(subject: str, facet: str, data_dir: str | Path | None = None) -> Look
         else:
             path = root / "models" / f"{subject}.md"
             front = load_yaml_unique(path.read_text(encoding="utf-8").split("---", 2)[1])
-            from decision.repo_load import normalize_yaml_dates
+            from decision.repo_load import normalize_fact_dates
 
-            facts = [normalize_yaml_dates(f) for f in front["facts"] if f.get("facet") == facet]
+            facts = [normalize_fact_dates(f) for f in front["facts"] if f.get("facet") == facet]
             if len(facts) != 1:
                 raise KeyError("card fact")
             sources, redirects = _registry(root)

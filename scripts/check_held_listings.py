@@ -35,7 +35,7 @@ from decision.hold_evidence import REFUSALS_FILE, read_legacy, read_refusals
 from decision.labs import load_labs
 from decision.owner_ruling import read_json_log, read_ruling_inputs
 from decision.quarantine_clearing import AttemptLog, line_hash
-from decision.repo_load import NOT_CONTENT, normalize_yaml_dates, split_front_matter
+from decision.repo_load import NOT_CONTENT, normalize_fact_dates, split_front_matter
 from decision.retained_correction import clearing_inputs
 from decision.retention import TermsRegisterUnreadable, require_terms_register, using_data_dir
 from decision.snapshot_compiler import _Compiler, _fact_yaml, _offering_id
@@ -160,7 +160,7 @@ def _load_facts(data_dir: Path) -> dict[tuple[str, str], dict[str, Any]]:
                 continue
             for f in front.get("facts") or ():
                 if isinstance(f, dict):
-                    facts[(mid, str(f.get("facet")))] = normalize_yaml_dates({
+                    facts[(mid, str(f.get("facet")))] = normalize_fact_dates({
                         "subject": {"kind": "model", "id": mid},
                         "id": f"{mid}#{f.get('facet')}",
                         **f,
