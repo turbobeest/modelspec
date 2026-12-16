@@ -49,9 +49,14 @@ def test_every_other_facet_keeps_version_1(registry):
     versioned = {f.id: f.definition_version for f in registry.facets()
                  if f.definition_version != 1}
     assert versioned == {
-        FACET: 2,                      # MODEL-491, 2026-11-27
-        "model.context_window": 3,     # MODEL-491 v2 + MODEL-646 phase 7 v3 (2026-12-18)
-        "model.max_output_tokens": 2,  # MODEL-646 phase 7 v2 (2026-12-18)
+        FACET: 2,                        # MODEL-491, 2026-11-27
+        "model.context_window": 3,       # MODEL-491 v2 + MODEL-646 phase 7 v3 (2026-12-18)
+        "model.max_output_tokens": 2,    # MODEL-646 phase 7 v2 (2026-12-18)
+        "feature.tool_calling": 2,       # MODEL-646 phase 7 v2 (2026-12-19)
+        "feature.structured_output": 2,  # MODEL-646 phase 7 v2 (2026-12-19)
+        "feature.effort_controls": 2,    # MODEL-646 phase 7 v2 (2026-12-19)
+        "feature.batch": 2,              # MODEL-646 phase 7 v2 (2026-12-19)
+        "feature.streaming": 2,          # MODEL-646 phase 7 v2 (2026-12-19)
     }
 
 

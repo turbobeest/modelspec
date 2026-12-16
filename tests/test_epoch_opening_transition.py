@@ -80,10 +80,19 @@ def _write_held(data: Acme, entries: list[dict]) -> None:
 
 
 def test_upcoming_epoch_root_lifecycle(monkeypatch) -> None:
-    # A pending facet has no upcoming epoch; the shipped token-count facet schedules def3 on 2026-12-18.
-    assert upcoming_epoch_root("feature.tool_calling", BEFORE) is None
+    # A pending facet has no upcoming epoch; shipped token-count and yes/no facets schedule theirs.
+    assert upcoming_epoch_root("model.release_date", BEFORE) is None
     assert upcoming_epoch_root(FACET, BEFORE) == "def3"
     assert upcoming_epoch_root(FACET, date(2026, 12, 18)) is None
+    for yn in (
+        "feature.tool_calling",
+        "feature.structured_output",
+        "feature.effort_controls",
+        "feature.batch",
+        "feature.streaming",
+    ):
+        assert upcoming_epoch_root(yn, date(2026, 12, 18)) == "def2", yn
+        assert upcoming_epoch_root(yn, date(2026, 12, 19)) is None, yn
     open_facet(monkeypatch, FACET, since=OPEN_DAY)
     assert epoch_root(FACET, BEFORE) == "def2"
     assert upcoming_epoch_root(FACET, BEFORE) == "def3"
