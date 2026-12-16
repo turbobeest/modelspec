@@ -318,7 +318,7 @@ def test_markdown_excludes_front_matter_comments_and_multiline_hidden_html() -> 
         b"Visible line mentioning `<script>` tag and <!-- inline hidden 128K --> ok.\n"
     )
     got = page_lines(md)
-    assert got.title == ""
+    assert got.title == "Fake Frontmatter Title"
     shown = "\n".join(ln.text for ln in got.lines)
     assert "128K" not in shown
     assert "Fake Frontmatter" not in shown
@@ -502,3 +502,205 @@ def test_markdown_proves_token_count_and_release_date_through_check_answer() -> 
     assert fresh_cited_read.quote_lines(md) == proof.shown_lines(parsed)
     lines = [fold(" ".join(x.cells) if x.cells else x.text) for x in parsed.lines]
     assert fold(fresh_cited_read.visible_text(md)) == " ".join(lines)
+
+
+def test_markdown_yaml_frontmatter_title_extraction_and_edge_cases() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    for front, expected in [
+        (b"title: Widget 5.5\n", "Widget 5.5"),
+        (b'title: "Widget \\"Pro\\" 5.5"  # doc title\n', 'Widget "Pro" 5.5'),
+        (b"title: 'Acme''s Widget 5.5' # comment\n", "Acme's Widget 5.5"),
+        (b"title: Widget 5.5 # trailing comment\n", "Widget 5.5"),
+        (b"title: C# Guide\n", "C# Guide"),
+        (b"title:   Widget   5.5  \n", "Widget 5.5"),
+        # Negative cases: missing, indented, empty, non-string scalars, malformed quote
+        (b"license: apache-2.0\n", ""),
+        (b"meta:\n  title: Nested Title\n", ""),
+        (b"title:\n", ""),
+        (b'title: ""\n', ""),
+        (b"title: ''\n", ""),
+        (b"title: null\n", ""),
+        (b"title: ~\n", ""),
+        (b"title: false\n", ""),
+        (b"title: |\n  Multiline\n", ""),
+        (b"title: >\n  Folded\n", ""),
+        (b"title: [Widget, 5.5]\n", ""),
+        (b'title: "unclosed\n', ""),
+    ]:
+        md = b"---\n" + front + b"---\n\n## Specifications\n\nContext window: 128,000 tokens\n"
+        got = page_lines(md)
+        assert got.title == expected, front
+        assert render(got).startswith(f"Title: {expected}\n"), front
+        assert all("title:" not in ln.text.lower() for ln in got.lines), front
+
+    # Single-model Markdown doc named only via YAML front matter title proves cleanly
+    md_doc = (
+        b"---\n"
+        b"title: Widget 5.5\n"
+        b"description: Model card\n"
+        b"---\n\n"
+        b"## Specifications\n\n"
+        b"Context window: 1,000,000 tokens\n"
+    )
+    parsed = page_lines(md_doc)
+    assert parsed.title == "Widget 5.5"
+    ctx = Context(facet="model.context_window", names=("Widget 5.5", "widget-5-5"),
+                  others=("Widget 5.5 Pro",), lab_source=True, related={},
+                  today=date(2026, 12, 16), keeps_copies=True)
+    res = check_answer(
+        Answer("Context window: 1,000,000 tokens", ("Specifications",), 1000000), parsed, ctx
+    )
+    assert (res.status, res.value) == ("proved", 1000000)
+
+
+def test_markdown_block_html_headings_and_negative_cases() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    md = (
+        b"---\n"
+        b"license: mit\n"
+        b"---\n\n"
+        b'<div align="center"><h1 align="center">Widget 5.1</h1></div>\n\n'
+        b'<h2 id="specs" data-expr="a>b">Specifications</h2>\n\n'
+        b"<h3\n"
+        b'  class="sub">\n'
+        b"  Details\n"
+        b"</h3>\n\n"
+        b"<h4><del>Deprecated Limits</del></h4>\n\n"
+        b'<h1 align="center">Widget 5.1<span>Legacy</span></h1>\n\n'
+        b"```html\n"
+        b"<h1>Fenced Backtick Heading</h1>\n"
+        b"```\n\n"
+        b"~~~html\n"
+        b"<h2>Fenced Tilde Heading</h2>\n"
+        b"~~~\n\n"
+        b"`<h1>Inline Code Heading</h1>`\n\n"
+        b"Use `<h2>` for subsections.\n\n"
+        b"<h1 hidden>Hidden Heading</h1>\n"
+        b"<!-- <h1>Comment Heading</h1> -->\n"
+        b"<h1>Unclosed heading\n\n"
+        b"## Real ATX Heading\n"
+    )
+    got = page_lines(md)
+    headings = [(ln.level, ln.text, ln.struck) for ln in got.lines if ln.kind == "heading"]
+    assert headings == [
+        (1, "Widget 5.1", False),
+        (2, "Specifications", False),
+        (3, "Details", False),
+        (4, "Deprecated Limits", True),
+        (1, "Widget 5.1 Legacy", False),
+        (2, "Real ATX Heading", False),
+    ]
+    texts = [ln.text for ln in got.lines if ln.kind == "text"]
+    assert "<h1>Fenced Backtick Heading</h1>" in texts
+    assert "<h2>Fenced Tilde Heading</h2>" in texts
+    assert "<h1>Inline Code Heading</h1>" in texts
+    assert "Use <h2> for subsections." in texts
+    assert all("Hidden Heading" not in ln.text for ln in got.lines)
+    assert all("Comment Heading" not in ln.text for ln in got.lines)
+
+    # End-to-end proof check with HTML <h1> naming the model inside a Markdown card
+    md_card = (
+        b"---\n"
+        b"license: apache-2.0\n"
+        b"---\n"
+        b'<h1 align="center">Widget 5.1</h1>\n\n'
+        b"## Specifications\n\n"
+        b"- Context length: 32K\n"
+    )
+    parsed = page_lines(md_card)
+    ctx = Context(facet="model.context_window", names=("Widget 5.1", "widget-5-1"),
+                  others=("Widget 5.1 Pro",), lab_source=True, related={},
+                  today=date(2026, 12, 16), keeps_copies=True)
+    res = check_answer(Answer("Context length: 32K", ("Specifications",), 32000), parsed, ctx)
+    assert (res.status, res.value) == ("proved", 32000)
+
+
+def test_inline_html_tag_boundary_spacing_before_badges_and_negatives() -> None:
+    # Positive cases: adjacent inline elements before capitalised badge/word text stay apart
+    for body, expected in [
+        ("<h1>Widget 5.1<span>Legacy</span></h1>", "Widget 5.1 Legacy"),
+        ("<p><span>Widget 5.1</span><span>Legacy</span></p>", "Widget 5.1 Legacy"),
+        ('<p><a>Widget 5.1</a><span class="badge">Legacy</span></p>', "Widget 5.1 Legacy"),
+        ("<p><code>widget-5-1</code><span>Migrate to widget-5-2</span></p>",
+         "widget-5-1 Migrate to widget-5-2"),
+        ('<p><span>Widget Pro</span><span class="pill">DEPRECATED</span></p>',
+         "Widget Pro DEPRECATED"),
+        ("<p><span>Widget 5.1</span><span>V2</span></p>", "Widget 5.1 V2"),
+    ]:
+        got = page_lines(_page(body))
+        assert [ln.text for ln in got.lines] == [expected], body
+        assert fold(fresh_cited_read.visible_text(_page(body))) == fold(expected), body
+
+    row = page_lines(_page(
+        "<table><tr><td>Widget 5.1<span>Legacy</span></td><td>128K</td></tr></table>"
+    ))
+    assert row.lines[0].cells == ("Widget 5.1 Legacy", "128K")
+
+    # Negative cases: mid-word markup, single-letter unit suffixes, and punctuation stay joined
+    for body, expected in [
+        ("<p><em>un</em>known</p>", "unknown"),
+        ("<p><span>128</span>,000</p>", "128,000"),
+        ("<p><span>$1.50</span>/MTok</p>", "$1.50/MTok"),
+        ("<p>Context window: 128<b>K</b></p>", "Context window: 128K"),
+        ("<p><b>128</b>K tokens</p>", "128K tokens"),
+        ("<p>Widget <b>7</b>B</p>", "Widget 7B"),
+        ("<p>H<sub>2</sub>O</p>", "H2O"),
+        ("<p>(<span>Legacy</span>)</p>", "(Legacy)"),
+        ("<p>Widget-<span>Pro</span></p>", "Widget-Pro"),
+        ("<p>acme/<span>Widget</span></p>", "acme/Widget"),
+    ]:
+        assert [ln.text for ln in page_lines(_page(body)).lines] == [expected], body
+
+
+def test_nav_and_aside_sidebar_headings_isolated_from_main_headings() -> None:
+    from datetime import date
+
+    from decision.proof import Answer, Context, check_answer
+
+    html = _page(
+        "<header><nav><h3>Top Menu</h3></nav><h1>Widget 7B</h1></header>"
+        "<aside><div><h3>Specialized models</h3><a href='/x'>Other</a></div></aside>"
+        '<div role="navigation"><h3>Breadcrumbs</h3></div>'
+        '<div role="complementary"><h3>Related Guides</h3></div>'
+        "<main><h4>Specifications</h4><p>Context window: 128,000 tokens</p></main>",
+        head="<title>Docs</title>",
+    )
+    got = page_lines(html)
+    headings = [(ln.level, ln.text) for ln in got.lines if ln.kind == "heading"]
+    assert headings == [(1, "Widget 7B"), (4, "Specifications")]
+    texts = [ln.text for ln in got.lines if ln.kind == "text"]
+    assert "Top Menu" in texts
+    assert "Specialized models" in texts
+    assert "Breadcrumbs" in texts
+    assert "Related Guides" in texts
+
+    # Unclosed heading inside <nav> does not corrupt following main heading
+    unclosed = page_lines(_page("<nav><h3>Side</nav><h1>Widget 7B</h1>"))
+    assert unclosed.lines == (Line("Side", "text"), Line("Widget 7B", "heading", level=1))
+
+    # End-to-end proof check: sidebar <h3> no longer triggers false D22(b) refusal
+    ctx = Context(facet="model.context_window", names=("Widget 7B", "widget-7b"),
+                  others=("Widget 7B Pro",), lab_source=True, related={},
+                  today=date(2026, 12, 16), keeps_copies=True)
+    res = check_answer(
+        Answer("Context window: 128,000 tokens", ("Specifications",), 128000), got, ctx
+    )
+    assert (res.status, res.value) == ("proved", 128000)
+
+    # Zero false-positive regression: caveat text inside <aside> stays visible and still refuses
+    caveat_html = _page(
+        "<main><h1>Widget 7B</h1><p>Context window: 128,000 tokens</p>"
+        "<aside><p>Note: Enterprise plan only.</p></aside></main>"
+    )
+    caveat_res = check_answer(
+        Answer("Context window: 128,000 tokens", ("Widget 7B",), 128000),
+        page_lines(caveat_html),
+        ctx,
+    )
+    assert caveat_res.status == "failed" and caveat_res.check == "about_model"
