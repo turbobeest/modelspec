@@ -43,6 +43,7 @@ from tests.test_proof_gate import (
     PROVED,
     SUBJECT,
     Acme,
+    close_facet,
     open_facet,
     wrapped,
 )
@@ -80,9 +81,12 @@ def _write_held(data: Acme, entries: list[dict]) -> None:
 
 
 def test_upcoming_epoch_root_lifecycle(monkeypatch) -> None:
-    # Pending facets have no upcoming epoch; shipped token-count, yes/no and date facets do.
-    assert upcoming_epoch_root("model.input_modalities", BEFORE) is None
-    assert upcoming_epoch_root("model.output_modalities", BEFORE) is None
+    # A facet with no proof block or a pending proof block has no upcoming epoch;
+    # all ten shipped proof facets schedule theirs.
+    assert upcoming_epoch_root("model.weights_openness", BEFORE) is None
+    with pytest.MonkeyPatch.context() as mp:
+        close_facet(mp, "model.input_modalities")
+        assert upcoming_epoch_root("model.input_modalities", BEFORE) is None
     assert upcoming_epoch_root(FACET, BEFORE) == "def3"
     assert upcoming_epoch_root(FACET, date(2026, 12, 18)) is None
     for yn in (
@@ -96,6 +100,9 @@ def test_upcoming_epoch_root_lifecycle(monkeypatch) -> None:
         assert upcoming_epoch_root(yn, date(2026, 12, 19)) is None, yn
     assert upcoming_epoch_root("model.release_date", date(2026, 12, 19)) == "def2"
     assert upcoming_epoch_root("model.release_date", date(2026, 12, 20)) is None
+    for set_facet in ("model.input_modalities", "model.output_modalities"):
+        assert upcoming_epoch_root(set_facet, date(2026, 12, 20)) == "def2", set_facet
+        assert upcoming_epoch_root(set_facet, date(2026, 12, 21)) is None, set_facet
     open_facet(monkeypatch, FACET, since=OPEN_DAY)
     assert epoch_root(FACET, BEFORE) == "def2"
     assert upcoming_epoch_root(FACET, BEFORE) == "def3"
