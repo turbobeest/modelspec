@@ -1996,12 +1996,15 @@ def _date_reading(line: Line, text: str, header_cell: str | None, spec: ProofSpe
                   ctx: Context) -> tuple[str, JsonValue]:
     """R4 (for a block that names it): only on the lab's own page. Exactly one distinct full
     day, in a sentence that holds the fact's wording and no negation or plan; a month and day
-    take the one year of the bound heading (``ctx.heading``). Two days, or a day that cannot be
-    read: ``cannot_tell``. None, or a month with no day: ``no_proof``."""
+    take the one year of the bound heading (``ctx.heading``). On a table row whose first cell
+    holds the fact's wording (and no date, negation or plan), the value cell may hold the day
+    alone. Two days, or a day that cannot be read: ``cannot_tell``. None, or a month with no
+    day: ``no_proof``."""
     if _convention(spec, "lab_release_date@1") and ctx.lab_source is not True:
         return ("no_proof", None)
+    year = _heading_year(ctx.heading)
     folded = _without_names(fold(text or ""), ctx)
-    found, unreadable, yearless = _days(folded, _heading_year(ctx.heading))
+    found, unreadable, yearless = _days(folded, year)
     days = {day for _, day in found}
     if unreadable or len(days) > 1 or (days and yearless):
         return ("cannot_tell", None)
@@ -2015,6 +2018,14 @@ def _date_reading(line: Line, text: str, header_cell: str | None, spec: ProofSpe
         if _NOT_RELEASED.search(sentence):
             return ("cannot_tell", None)
         worded = worded or any(start <= at < end for at, _ in found)
+    if not worded and line.kind == "row":
+        first = _first_cell(line, ctx)
+        if has_label(first, spec.labels):
+            first_found, first_unreadable, first_yearless = _days(first, year)
+            if first_found or first_unreadable or first_yearless \
+                    or _NOT_RELEASED.search(first) or _NOT_RELEASED.search(folded):
+                return ("cannot_tell", None)
+            worded = True
     return ("value", days.pop()) if worded else ("no_proof", None)
 
 
@@ -2247,7 +2258,7 @@ def _set_reading(line: Line, text: str, header_cell: str | None, spec: ProofSpec
     import json
 
     arrow = _arrow_set_reading(line, text, header_cell, spec, ctx)
-    if arrow is not None:
+    if arrow is not None and arrow[0] == "value":
         return arrow
     folded = _without_names(fold(text or ""), ctx)
     mine = set(spec.io)
@@ -3065,14 +3076,6 @@ def _told_twice(page: PageLines, at: int, header: Line | None, column: int,
         return False
     is_label = rule.about(line.cells[0], None, spec) or (
         spec.rule == "set@1" and _arrow_label_ok(line.cells[0], rctx))
-    kv_row = (
-        header is not None
-        and len(line.cells) == 2
-        and column == 1
-        and header_cell is not None
-        and not has_label(header.cells[0], SUBJECT_WORDS)
-        and _is_kv_value_header(header_cell)
-    )
     read_fn = rule.read_other or rule.read
     rctx = dataclasses.replace(rctx, other=True)  # the rows read here are not the quote's
     for i in tables.lines[line.table]:
@@ -3087,11 +3090,10 @@ def _told_twice(page: PageLines, at: int, header: Line | None, column: int,
             cells = (line.cells[0],) + other.cells[1:]
             rows.append(Line(" | ".join(cells), "row", table=other.table, cells=cells))
         for row in [read for each in rows for read in _as_joined(each)]:
-            probe = row.text if kv_row and len(row.cells) == 2 else row.cells[column]
             result, told = _resolve_other(
-                *read_fn(row, probe, header_cell, spec, rctx), value)
+                *read_fn(row, row.cells[column], header_cell, spec, rctx), value)
             if result == "value" and _values_conflict(
-                    spec.rule, value, row, probe, header_cell, told, spec, rctx):
+                    spec.rule, value, row, row.cells[column], header_cell, told, spec, rctx):
                 return True
     return False
 
@@ -3596,18 +3598,15 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
                 and not has_label(header.cells[0], SUBJECT_WORDS)
                 and _is_kv_value_header(header.cells[1])
             )
-            if kv_table:
-                if touched is not None and 0 in touched:
-                    own_text = answer.quote
-                else:
-                    own_text = f"{line.cells[0]} | {own_text}"
-                wide_text = line.text
 
     # 3. About the fact: the quote's own words, or the header cell of the value's column.
     rule = RULES.get(spec.rule)
     if rule is None:  # not built yet: nothing can prove this fact
         return failed("no_proof", "about_fact")
-    about_text = own_text if kv_table else answer.quote
+    if kv_table and not (touched is not None and 0 in touched):
+        about_text = f"{line.cells[0]} | {own_text}"
+    else:
+        about_text = answer.quote
     if comparison and spec.rule == "set@1" and column is not None and line.cells \
             and _arrow_label_ok(line.cells[0], ctx) and _ARROW.search(fold(own_text)):
         about_text = f"{line.cells[0]} | {own_text}"

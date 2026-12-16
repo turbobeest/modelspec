@@ -3165,6 +3165,17 @@ def test_kv_two_column_table_adversarial_negatives() -> None:
     assert outcome(check_answer(ans("Release date | 2026-03-01", "Region | Value"),
                                 region, ctx(RELEASE))) == ("failed", "cannot_tell", "read")
 
+    # Value-cell-only quote on a KV row NEVER reads a value out of unquoted col 0.
+    for facet, row_cells, col1_quote in (
+        (CONTEXT, ["Context window 128K", "tokens"], "tokens"),
+        (RELEASE, ["Release date 2026-01-15", "GA"], "GA"),
+        ("feature.tool_calling", ["Tool calling supported", "notes"], "notes"),
+        ("model.input_modalities", ["Input modalities: text, image", "details"], "details"),
+    ):
+        kv_leak = page("<h1>Widget 7B</h1>" + table(row_cells, header=["Feature", "Value"]))
+        got_leak = check_answer(ans(col1_quote, "Feature | Value"), kv_leak, ctx(facet))
+        assert got_leak.status == "failed" and got_leak.value is None, (facet, row_cells, got_leak)
+
 
 def test_d2_percentage_guard_exempts_percentages_but_catches_model_versions() -> None:
     model = ctx("feature.batch")
@@ -3343,4 +3354,26 @@ def test_set_arrow_notation_proves_unambiguous_directions_and_blocks_wrong_direc
         "<h1>Widget 7B</h1><p>Input: text, image</p>"
         + table(["Widget 7B", "Text → Text"], header=["Model", "Modalities"]))
     assert outcome(check_answer(ans("Input: text, image"), elsewhere_arrow, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # D25 and D21 still catch conflicting modalities on lines holding an unparseable arrow.
+    d25_in = page(
+        "<h1>Widget 7B</h1>"
+        "<p>Input modalities: text, image</p>"
+        "<p>Widget 7B accepts text, image and audio → fast</p>")
+    assert outcome(check_answer(ans("Input modalities: text, image"), d25_in, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    d21_kv = page("<h1>Widget 7B</h1>" + table(
+        ["Input", "Text and image"],
+        ["Input", "Text, image, audio → see guide"],
+        header=["Feature", "Value"]))
+    assert outcome(check_answer(ans("Input | Text and image", "Feature | Value"),
+                                d21_kv, ctx(inp))) == ("failed", "cannot_tell", "about_model")
+
+    d25_out = page(
+        "<h1>Widget 7B</h1>"
+        "<p>Output modalities: text</p>"
+        "<p>Generates text and audio → streaming</p>")
+    assert outcome(check_answer(ans("Output modalities: text"), d25_out, ctx(out))) \
         == ("failed", "cannot_tell", "about_model")
