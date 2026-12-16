@@ -16,6 +16,14 @@ from typing import Any
 
 SITE = "https://modelspec.dev/"
 DOCS = "https://modelspec.dev/docs/api"
+PRICING_CANCEL = "https://modelspec.dev/pricing#cancel"
+CANCEL_MAILTO = (
+    "mailto:sales@modelspec.dev"
+    "?subject=Cancel%20my%20ModelSpec%20plan"
+    "&body=Please%20cancel%20my%20ModelSpec%20plan%20at%20the%20end%20of%20my%20current%20paid%20billing%20period.%0A%0A"
+    "Email%20used%20at%20Checkout%3A%20%0A"
+    "Key%20id%20(12-character%20fingerprint%2C%20never%20your%20API%20key)%3A%20"
+)
 
 #: Sent with the page. It holds a secret, so it may load nothing, be framed by
 #: nothing, and leak no referrer when the buyer follows a link off it.
@@ -123,6 +131,21 @@ _USE = (
 )
 
 
+def _cancel_block(body: dict[str, Any]) -> str:
+    """Prominent cancellation instructions on paid monthly subscription claim pages."""
+    if body.get("kind") != "plan" or body.get("tier") == "friends":
+        return ""
+    return (
+        "<h2>Managing or cancelling your plan</h2>"
+        "<p>Your monthly plan renews automatically until you cancel. "
+        "Cancellation takes effect at the end of your current paid billing period, "
+        "and pack credits are unaffected. "
+        f'<a href="{_e(CANCEL_MAILTO)}">Cancel my plan</a> (pre-filled email to '
+        "<code>sales@modelspec.dev</code> — never include your API key) or see "
+        f'<a href="{PRICING_CANCEL}">modelspec.dev/pricing#cancel</a>.</p>'
+    )
+
+
 def claim_page(status: int, body: dict[str, Any]) -> str:
     """The HTML for one `billing.claim` outcome: success or refusal."""
     error = body.get("error") if isinstance(body.get("error"), dict) else None
@@ -132,13 +155,13 @@ def claim_page(status: int, body: dict[str, Any]) -> str:
             '<p class="warn">Copy it now. It will not be shown again: ModelSpec '
             "keeps no copy of it, and reloading this page will not reveal it.</p>"
             f'<code class="key">{_e(body["key"])}</code>'
-            f"{_USE}"))
+            f"{_USE}{_cancel_block(body)}"))
     if error is None:
         return _page("Payment received", (
             f"{_purchase(body)}"
             f"<p>{_e(body.get('message') or '')}. No new key was issued: "
             "keep using the key you already hold.</p>"
-            f"{_USE}"))
+            f"{_USE}{_cancel_block(body)}"))
     code = str(error.get("code") or "")
     message = _e(error.get("message") or "")
     if code == "claim_not_ready":

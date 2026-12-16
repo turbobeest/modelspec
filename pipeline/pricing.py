@@ -19,6 +19,13 @@ DATA_ID = "pricing-data"
 CHECKOUT_URL = "https://api.modelspec.dev/v1/billing/checkout"
 DECIDE_ENDPOINT = "https://api.modelspec.dev/v1/decide"
 MCP_ENDPOINT = "https://api.modelspec.dev/mcp"
+CANCEL_MAILTO = (
+    "mailto:sales@modelspec.dev"
+    "?subject=Cancel%20my%20ModelSpec%20plan"
+    "&body=Please%20cancel%20my%20ModelSpec%20plan%20at%20the%20end%20of%20my%20current%20paid%20billing%20period.%0A%0A"
+    "Email%20used%20at%20Checkout%3A%20%0A"
+    "Key%20id%20(12-character%20fingerprint%2C%20never%20your%20API%20key)%3A%20"
+)
 TITLE = "ModelSpec pricing — people decide free, agents pay per answer"
 FREE_TIER_TITLE = "ModelSpec pricing — people decide free, machine access priced"
 DESCRIPTION = ("A person looking a model up on the ModelSpec board pays nothing. "
@@ -239,7 +246,8 @@ def page(tiers: dict[str, Any], *, build: Build | None = None,
                 f"packs are one-off and last {expiry} days.")
     buy_note = ("Checkout is hosted by Stripe; card details never reach ModelSpec. "
                 "After payment, claim your API key at the Checkout success link. The plan "
-                "allowance is spent first, then packs, oldest first. Cancel any time. For "
+                "allowance is spent first, then packs, oldest first. "
+                'Cancel any time. <a href="#cancel">How to cancel</a>. For '
                 "volume or invoicing, write to "
                 '<a href="mailto:sales@modelspec.dev">sales@modelspec.dev</a>.' if billing_live else
                 "The plan allowance is spent first, then packs, oldest first. For volume or "
@@ -276,8 +284,21 @@ def page(tiers: dict[str, Any], *, build: Build | None = None,
         + html.escape(access, quote=False) + '</p><ul class="call-list">' + call_items + "</ul>"
     )
     keyed_panel = f'''<div class="card agents-card" id="agents"><h2>Or let your agents pay as they go</h2><p>Your agent keeps its API key and needs no card. {html.escape(entity.x402_claim(x402_network).statement, quote=False)} The API answers with HTTP 402 and the {len(packs)} packs; the agent pays and the credits land on its key in the same exchange.</p><div class="exchange"><div><i>→</i> POST api.modelspec.dev/v1/decide <span>· with its key</span></div><div><em>←</em> 402 Payment Required <span>· {len(packs)} packs in USDC</span></div><div><i>→</i> retry with PAYMENT-SIGNATURE <span>· settled on {network_name}</span></div><div><mark>←</mark> credits on the key <span>· then the answer</span></div></div><ul><li>The packs cost the same in USDC as by card, and expire on the same terms.</li><li>Credits are added only after the payment settles on-chain.</li><li>A call without a key is refused before any payment is offered.</li></ul><div class="endpoints"><span>Point your agent at either endpoint:</span><code>POST {DECIDE_ENDPOINT}\nMCP  {MCP_ENDPOINT}</code></div></div>'''
-    keyless_panel = f'''<div class="card agents-card" id="agents"><h2>Or let your agents pay as they go</h2><p>No account, no key, no human in the loop. The API answers an unpaid request with HTTP 402 and a price; the agent pays in USDC over x402 and gets its answer in the same exchange.</p><div class="exchange"><div><i>→</i> POST api.modelspec.dev/v1/decide</div><div><em>←</em> 402 Payment Required <span>· 1 credit · {_rate(per_call)} USDC</span></div><div><i>→</i> retry with PAYMENT-SIGNATURE <span>· settled on {network_name}</span></div><div><mark>←</mark> 200 OK <span>· the ranked answer, and a receipt</span></div></div><ul><li>A keyless call costs {_rate(per_call)} a credit, times the answer's weight.</li><li>A keyed agent whose balance runs out is offered the same {len(packs)} packs, paid in USDC. They land in the key's pack balance.</li><li>A per-call payment is settled before the answer is produced; if the service then fails, that payment isn't refunded automatically.</li></ul><div class="endpoints"><span>Point your agent at either endpoint:</span><code>POST {DECIDE_ENDPOINT}\nMCP  {MCP_ENDPOINT}</code></div></div>'''
+    keyless_panel = f'''<div class="card agents-card" id="agents"><h2>Or let your agents pay as they go</h2><p>No account, no key, no human in the loop. The API answers an unpaid request with HTTP 402 and a price; the agent pays in USDC over x402 and gets its answer in the same exchange.</p><div class="exchange"><div><i>→</i> POST api.modelspec.dev/v1/decide</div><div><em>←</em> 402 Payment Required <span>· 1 credit · {_rate(per_call)} USDC</span></div><div><i>→</i> retry with PAYMENT-SIGNATURE <span>· settled on {network_name}</span></div><div><mark>←</mark> 200 OK <span>· the ranked answer, and a receipt</span></div></div><ul><li>A keyless call costs {_rate(per_call)} a credit, times the answer's weight.</li><li>A keyed agent whose balance runs out is offered the same {len(packs)} packs, paid in USDC. They land in the key's pack balance.</li><li>A per-call payment is settled on-chain before the answer is produced and cannot be reversed automatically; if no result reaches you, write to sales@modelspec.dev for a full refund in USDC to the originating paying address (Terms §6.5).</li></ul><div class="endpoints"><span>Point your agent at either endpoint:</span><code>POST {DECIDE_ENDPOINT}\nMCP  {MCP_ENDPOINT}</code></div></div>'''
     agents_panel = (keyless_panel if keyless_x402 else keyed_panel) if x402_live else ""
+    cancel_section = (
+        f'<section class="cancel-section" id="cancel"><div><h2>Cancel a monthly plan</h2>'
+        "<p>Monthly plans renew automatically each billing period until you cancel. "
+        "When you cancel, we schedule cancellation for the end of your current paid billing period "
+        "and confirm by email, so your remaining monthly allowance stays usable until that period ends. "
+        "Pack credits are unaffected and remain until they expire.</p>"
+        f'<p><a class="button" href="{html.escape(CANCEL_MAILTO, quote=True)}">Cancel my plan</a></p>'
+        '<p class="small">This opens a pre-filled email to '
+        '<a href="mailto:sales@modelspec.dev">sales@modelspec.dev</a>. '
+        "Include the email address used at Checkout or your 12-character key id — never your API key.</p>"
+        "</div></section>\n"
+        if billing_live else ""
+    )
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title}</title><meta name="description" content="{description}">
@@ -289,7 +310,8 @@ def page(tiers: dict[str, Any], *, build: Build | None = None,
 {agents_panel}</section>
 <section class="calculator"><div class="controls"><h2>{calculator_heading}</h2><fieldset data-control="decisions"><legend>Decisions a day</legend><div>{decision_buttons}</div></fieldset><fieldset data-control="full"><legend>Explanation with each decision</legend><div><button type="button" data-value="false" aria-pressed="true">Summary · {weights['decide.summary']} credit</button><button type="button" data-value="true" aria-pressed="false">Full · {weights['decide.full']} credits</button></div></fieldset><fieldset data-control="checks"><legend>Licence and data-residency checks a day</legend><div>{check_buttons}</div></fieldset></div><div class="estimate" aria-live="polite"><span data-credits></span><div><b>{calculator_best}</b><strong><span data-best-name></span> · <span data-best-cost></span><small> a month</small></strong></div><div data-options></div><p>A month is 30 days. Prices from the published plan and pack list; the arithmetic runs in your browser. On an exact tie, the calculator prefers an option without a subscription.</p></div></section>
 <section class="costs"><div><h2>What an answer costs</h2><table class="cost-table"><caption>Credits drawn from a prepaid balance</caption><thead><tr><th scope="col">Answer</th><th scope="col">Cost</th></tr></thead><tbody><tr class="cost-row"><th scope="row">A decision<span>ranked answer with ties, no explanation or a summary</span></th><td>{weights['decide.summary']} credit</td></tr><tr class="cost-row"><th scope="row">A decision, fully explained<span>every fact, source and trade-off behind the order</span></th><td>{weights['decide.full']} credits</td></tr><tr class="cost-row"><th scope="row">A ranking<span>the ranked list for one capability</span></th><td>{weights['rank']} credit</td></tr><tr class="cost-row"><th scope="row">A licence and data-residency check<span>cited commercial-use and residency determinations</span></th><td>{weights['policy-check']} credits</td></tr><tr class="cost-row"><th scope="row">An error, a refusal, or no model fits<span>anything that is not a successful answer</span></th><td class="free">free</td></tr></tbody></table></div><div>{call_block}<h2>What stays free</h2><ul class="free-list"><li><b>The board, for people.</b> Every facet, every tie, every source, on this site. No account. Rate-limited, not charged.</li><li><b>The public repository.</b> The engine is MIT and the data is CC BY-SA. {html.escape(DELAYED_IMAGE_POLICY)}</li><li><b>The sandbox.</b> Any key starting <code>test_</code> gets unlimited synthetic answers from decide, vocabulary, policy-check and rank, over the API and the MCP, to build and test against. No signup.</li></ul></div></section>
-<section class="trust"><div><h3>Paying never moves a model.</h3><p>Credits pay for answers and determinations, never for position. No referral fees, no paid placement, no provider-paid visibility. A published commitment you can check.</p></div><div><h3>Only a successful answer draws credits.</h3><p>Errors, refusals and "no model fits" release the credit reservation. Your balance is one call away.</p></div><div><h3>The same facts, the same answer.</h3><p>A spec and a snapshot always give the same result, so an agent's choice can be audited later.</p></div></section></main>
+<section class="trust"><div><h3>Paying never moves a model.</h3><p>Credits pay for answers and determinations, never for position. No referral fees, no paid placement, no provider-paid visibility. A published commitment you can check.</p></div><div><h3>Only a successful answer draws credits.</h3><p>Errors, refusals and "no model fits" release the credit reservation. Your balance is one call away.</p></div><div><h3>The same facts, the same answer.</h3><p>A spec and a snapshot always give the same result, so an agent's choice can be audited later.</p></div></section>
+{cancel_section}</main>
 <footer><span>© Sparks &amp; Sawdust LLC</span><a href="/method/">Method</a><a href="/pricing/">Pricing</a><a href="/legal/terms/">Terms</a><a href="/legal/privacy/">Privacy</a><a href="/legal/neutrality/">Neutrality commitment</a><a href="/legal/dmca/">Copyright</a><a href="/brand/">Brand</a><span>{footer_tax}</span></footer>
 <script id="{DATA_ID}" type="application/json">{payload}</script><script type="module" src="/{ASSET_DIR}/pricing.js"></script></body></html>\n'''
 

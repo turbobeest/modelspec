@@ -2,10 +2,17 @@
 
 *MODEL-211. ADR 0004 step 1, under the REV-9 privacy rules.*
 
-`modelspec outcome` keeps a local log of whether you adopted a decision and
-whether the task succeeded. This note says exactly what that log holds, where it
-lives and what leaves your machine. The short answer to the last question is
-**nothing**.
+> **Status (2026-12-16):** This document describes the local opt-in
+> `ops_cli/outcome.py` module from MODEL-211. The published `modelspec-dev` CLI
+> (0.3.0 and later) does **not** ship `modelspec outcome` and keeps no outcome
+> log, as stated in [`legal/privacy.md`](legal/privacy.md). Service-side
+> outcome upload ([`design/outcome-upload.md`](design/outcome-upload.md)) is
+> not built.
+
+`modelspec outcome` (when run via the internal `ops_cli` module) keeps a local
+log of whether you adopted a decision and whether the task succeeded. This note
+says exactly what that log holds, where it lives and what leaves your machine.
+The short answer to the last question is **nothing**.
 
 ## It is off until you turn it on
 

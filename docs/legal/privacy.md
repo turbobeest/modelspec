@@ -1,6 +1,6 @@
 # Privacy statement
 
-Version `1.14`, effective 2026-10-13. Adopted by Sparks & Sawdust LLC, which
+Version `1.15`, effective 2026-12-16. Adopted by Sparks & Sawdust LLC, which
 operates the service. MODEL-70. Version 1.0 was adopted on 2026-09-19; what
 changed since is listed under [Changes](#changes).
 
@@ -12,20 +12,27 @@ service only once it is switched on.
 
 ## The short version
 
-We do not ask for your prompts: no field of the rank, decide or policy-check API
-takes one. The feedback endpoint has an optional free-text note, and asks you not
-to put a prompt, a key or personal details in it. We do not proxy your model
-calls, so the content of your inference never reaches us. The decision API keeps
-nothing from the content of a request: it reads your request, computes an answer,
-returns it and forgets it. The one exception is the decide page's visit gate,
-which keeps hashed digests of each page question until the next UTC midnight,
-as described below. The separate release-signal automation described below
-stores authenticated public release notices while it processes them. Feedback you
-choose to send about an answer is described below; storing it is not yet switched
-on. If you use an API key or buy credits, we keep a hash of the key
-(never the key), its usage counters and credit balance, and the Stripe identifiers
-of your purchase. Stripe, not us, handles your card. Cloudflare, our infrastructure
-provider, records request metadata as platform logs.
+We do not ask for your prompts: no field of the rank, decide, compare,
+compare-models, hardware-fit or policy-check API takes one. The feedback
+endpoint has an optional free-text note, and asks you not to put a prompt, a
+key or personal details in it. We do not proxy your model calls, so the content
+of your inference never reaches us. The decision API keeps nothing from the
+content of a request: it reads your request, computes an answer, returns it and
+forgets it. The one exception is the decide page's visit gate, which keeps
+hashed digests of each page question until the next UTC midnight, as described
+below. The separate release-signal automation described below is live and stores
+authenticated public release notices while it processes them. Feedback you
+choose to send about an answer is described below; the endpoint and button are
+live, while storing feedback is switched off so nothing is kept. If you use an
+API key or buy credits, we keep a hash of the key (never the key), its usage
+counters and credit balance, and the Stripe or x402 identifiers of your
+purchase. Stripe, not us, handles your card. Our Worker emits one structured
+operational log line per request (route, method, status, latency, auth mode,
+ray id and error code — no IP address, key, wallet address or request body) to
+Cloudflare Workers observability, and sends a brief sale notification (amount,
+product, payment rail, and for x402 a 6-character transaction hash prefix) to
+Pushover on confirmed sales. Cloudflare, our infrastructure provider, records
+request metadata as platform logs.
 
 We want to know where our visitors come from and how they use the site, so we
 can make a better product. That is why we run Cloudflare Web Analytics. It
@@ -71,6 +78,24 @@ answered (`decision/contract.py`). `/v1/compare` reads only `spec` and
 `compare_to` from its body and ignores anything else. Their bodies are capped at
 64 KB.
 
+`POST https://api.modelspec.dev/v1/compare-models` accepts two to four distinct
+catalogued `lab/model` identifiers (and optional spec/estate parameters,
+`api/worker/src/decide_service.py`). `POST https://api.modelspec.dev/v1/hardware-fit`
+accepts a catalogued model id, hardware SKU, device count, memory size, runtime,
+quantisation, batch size and context length (`decision/hardware_fit.py`). Neither
+has any field for prompt text, and both bodies are capped at 64 KB.
+
+`GET https://api.modelspec.dev/v1/vocabulary` and
+`GET https://api.modelspec.dev/v1/models/{model_id}` (also `HEAD`) accept
+catalogue lookup parameters or a model identifier (`api/worker/src/routes_decision.py`).
+`GET /v1/auth-check` checks a live API key for MCP and CLI reads without a
+request body (`api/worker/src/routes_post.py`). `GET /v1/credits` reports a
+key's prepaid balance (`api/worker/src/routes_credits.py`). `GET /v1/health`,
+`GET /v1/human-status`, `POST /v1/visit-token` and the billing endpoints
+(`/v1/billing/checkout`, `/v1/billing/claim`, `/v1/billing/rotate`,
+`/v1/billing/stripe-webhook`) take only the operational parameters needed to
+serve those functions, and none accepts prompt text.
+
 `POST https://api.modelspec.dev/v1/feedback` accepts **feedback on an answer**:
 a `rating` (reliable, unreliable, trustworthy, untrustworthy or confusing), a
 `client` (agent, cli, mcp or page), and, optionally, the `decision_id` of the
@@ -82,18 +107,26 @@ text that looks like an email address, a phone number, an IP address, a card
 number, a social security number or a credential is replaced by a placeholder,
 and the query of a URL is removed; this catches the shape of such text, not its meaning, so please do
 not send a prompt, a key or personal details in the note. The feedback endpoint
-(MODEL-221) is disclosed here before it is deployed; until it is, `/v1/feedback`
-answers 404 and the Feedback button described under *The websites* is not shown.
+(`/v1/feedback`) is deployed and the Feedback button on `modelspec.dev` is live,
+while `FEEDBACK_ENABLED` is `"false"` and no `FEEDBACK` KV namespace is bound
+(`api/worker/wrangler.jsonc`): `POST /v1/feedback` validates the request,
+answers HTTP `200` with `status: "not_recorded"`, and stores nothing anywhere
+(`DELETE /v1/feedback` answers `404`).
 
 The remote MCP server at `https://api.modelspec.dev/mcp` (`mcp/`) is stateless.
-It passes each tool call through to those endpoints or to the public export,
-forwarding the `Authorization` header you sent, and stores nothing. Its feedback
-tool forwards no `Authorization` header; it passes your address instead, used
-only for the feedback limits described under *The feedback store*.
+It passes each tool call through to the API endpoints above or to the public
+export, forwarding the `Authorization` header you sent, and stores nothing. For
+`/v1/vocabulary` calls (`mcp/src/auth.ts`, used by `vocab` and `model_info`), it
+also forwards `CF-Connecting-IP` from the incoming request. Its feedback tool
+(`mcp/src/tools.ts`) forwards no `Authorization` header; it passes your address
+in `x-modelspec-client-ip` to `/v1/feedback` solely for the feedback rate limits
+described under *The feedback store*. ModelSpec code stores neither forwarded
+address header.
 
 ## What we store
 
-**Nothing from the content of a rank, decide, compare or policy-check request.**
+**Nothing from the content of a rank, decide, compare, compare-models,
+hardware-fit, vocabulary, models or policy-check request.**
 Those endpoints compute each answer from your request, return it and forget the
 request: no body, no field of it and no answer is written anywhere. The
 release-signal intake is the deliberately narrow exception described below;
@@ -116,9 +149,10 @@ or analytics dataset is bound.
 
 A second KV namespace, `ACCESS`, is bound for API keys (MODEL-69) and purchases
 (MODEL-73). Keys are enforced (`ACCESS_ENFORCED` is `"true"`): a rank, decide,
-compare, policy-check or vocabulary request that carries no key is refused with
-HTTP 401, and nothing is written for it, unless it comes from the decide page
-with a valid visit token (see *The visit gate on the decide page*). The health
+compare, compare-models, hardware-fit, policy-check, vocabulary or models
+request that carries no key is refused with HTTP 401, and nothing is written
+for it, unless it comes from the decide page with a valid visit token (see *The
+visit gate on the decide page*). The health
 check and the feedback endpoint need no key. A request that presents a key is checked against the
 store. A key is issued when a purchase is claimed. It holds these kinds of
 record (`api/worker/src/access_keys.py`, `access_limits.py`,
@@ -136,8 +170,12 @@ record (`api/worker/src/access_keys.py`, `access_limits.py`,
   another key and does not store the key value.
 - **Two counters per key.** How many calls that key made in the current UTC day
   and in the current minute, named by the key's fingerprint and the window and
-  holding a single number. They expire on their own: the minute counter after a
-  minute, the daily one after two days.
+  holding a single number. When the `CREDITS` Durable Object is bound (as in
+  production), these counters are stored atomically inside `CREDITS`
+  (`api/worker/src/credits_ratelimit.py`, described under *The credit ledger*)
+  rather than in `ACCESS` KV; `ACCESS` KV (`api/worker/src/access_limits.py`) is
+  only the fallback when `CREDITS` is not bound. They expire on their own: the
+  minute counter after 60 seconds, the daily one after two days.
 - **A Stripe event id** (`event:<id>`). The event's id, type, the action we took
   and when, so a replayed webhook is a no-op. The event payload itself is not
   stored.
@@ -160,10 +198,10 @@ Stripe.
 
 ### The release-signal queue
 
-A dedicated `SIGNALS` KV namespace (previously shared with `ACCESS`) can hold an
-authenticated **release signal** from Grok Bot (MODEL-113). This automation
-ships off behind `SIGNALS_ENABLED`; while that flag is false, the endpoint
-returns 404 and writes nothing. When Jamie enables it, each pending record
+A dedicated `SIGNALS` KV namespace (previously shared with `ACCESS`) holds
+authenticated **release signals** from Grok Bot (MODEL-113) and our
+primary-source release watcher. `SIGNALS_ENABLED` is on (`"true"`) in production
+(`api/worker/wrangler.jsonc`), so this intake is live. Each pending record
 contains exactly the public model name, provider name, first-seen X URL,
 timestamp, confidence and signal id submitted by the bot. X is discovery only:
 none of these values becomes model-card evidence.
@@ -216,9 +254,10 @@ feedback per address (for IPv6, per /64 network) per day under a name derived
 from the address with a keyed hash (HMAC-SHA256 with a secret that is not
 published) and the day, so the count cannot be turned back into the address or
 linked across days, and it will keep a per-day total for the website and one for
-the API, which name no address. These counts expire within two days. The
-ModelSpec MCP server passes its caller's address to the Worker for these limits
-only.
+the API, which name no address. These counts expire within two days. For feedback calls, the ModelSpec MCP
+server passes its caller's address in `x-modelspec-client-ip` to the Worker for
+these limits (and, separately, forwards `CF-Connecting-IP` on `/v1/vocabulary`
+as described under *What a request contains*).
 
 Once storage is live, once a week we will copy the feedback to our own computer,
 count it by rating, page and template, and group repeated negative feedback into
@@ -284,7 +323,7 @@ API key (`X402_ENABLED` is on). It holds these kinds of record
     hours, when its count moves to the reconcile-by-hand total. An identifier
     is a random meter id kept with the balance record, which is not derived
     from your key, and a counter.
-  - for keyed catalog reads (`/v1/vocabulary`): the current UTC day and how
+  - for keyed catalog reads (`/v1/vocabulary` and `/v1/models/{model_id}`): the current UTC day and how
     many reads the key has made that day, the current minute and how many
     reads it has made in it, and how far it is into its current block of 10
     reads. Each is overwritten when the day, minute or block turns over. For
@@ -294,11 +333,17 @@ API key (`X402_ENABLED` is on). It holds these kinds of record
 
   These are counts, times, Stripe ids and our own identifiers. They hold no
   card detail and nothing from a request.
+- **Per-key rate-limit counters** (`api/worker/src/credits_ratelimit.py`,
+  `rate_limit_counters` table). When `CREDITS` is bound (as in production), the
+  daily and per-minute call counters per key are stored atomically here under
+  `counter_key` (key fingerprint, scope and UTC day or minute bucket), holding
+  the integer `used` count and an `expires_at` timestamp (60 seconds for the
+  minute counter, 2 days for the daily counter, pruned on later calls).
 - A key state per issued key, named by the key's SHA-256 hash: its 12-character fingerprint, tier, created time, whether it is active and what revoked it; no customer id, no label, never the key.
 
 It holds no prompt, no request body, no field of a request, no ranking or
 policy answer, no IP address and no user-agent: our code reads none of those
-into it. A rank, decide, compare or policy-check request that presents no key,
+into it. A rank, decide, compare, compare-models, hardware-fit or policy-check request that presents no key,
 or a `test_` sandbox key, writes nothing to it. A request that presents a live key reserves its cost against
 that key's balance, which can create an empty balance record under the key's
 hash even when nothing has been bought (`api/worker/src/x402.py`).
@@ -312,11 +357,37 @@ held between requests are short-lived copies of our own catalogue, decision
 snapshot and determinations, which contain nothing of yours
 (`api/worker/src/entry.py`).
 
-Our own code writes no log line about your request. There is no analytics call,
-no telemetry beacon and no third-party tag on the API path. Cloudflare's
-analytics script (see *The websites*) is inserted into the one HTML page the API
-serves, the page that shows a purchased key, but that page's content security
-policy stops a browser from loading it (`api/worker/src/billing_page.py`).
+### Structured operational request logs
+
+On every API Worker request, our code emits one structured single-line JSON
+operational log record (`api/worker/src/telemetry.py`, `log_request()`, called
+from `api/worker/src/entry_http.py` and `api/worker/src/entry.py`) to
+Cloudflare Workers observability (`api/worker/wrangler.jsonc`), where it is
+retained under Cloudflare's observability retention. Each request log record
+contains `event`, `level`, and exactly seven operational fields:
+
+- `cf_ray` — the Cloudflare `CF-Ray` request identifier;
+- `route` — the URL path without query string;
+- `method` — the HTTP method;
+- `status` — the HTTP response status code;
+- `latency_ms` — request duration in milliseconds;
+- `auth_mode` — the authentication class (`api_key`, `x402`, `visit_token`,
+  `human_gate`, `sandbox`, `stripe_webhook`, `hmac_signature`, `signals_key`,
+  `operator` or `anonymous`), never the credential itself;
+- `error_code` — a short error code on 4xx/5xx responses, or `null`.
+
+When an internal or upstream operational failure occurs, `log_error()` or
+`log_dead_letter()` emits a structured error record adding `where`, `exc_type`
+and a length-bounded `detail` string scrubbed of credentials, tokens, email
+addresses, IPv4 addresses and card-like numbers. These logs contain **no IP
+address, no API key, no wallet address, no email address, no request body and
+no prompt text**.
+
+There is no third-party analytics call, advertising beacon or third-party tag on
+the API path. Cloudflare's analytics script (see *The websites*) is inserted
+into the one HTML page the API serves, the page that shows a purchased key, but
+that page's content security policy stops a browser from loading it
+(`api/worker/src/billing_page.py`).
 
 ### The visit gate on the decide page
 
@@ -436,6 +507,35 @@ Keys are enforced (`ACCESS_ENFORCED`), so a request without a key is refused
 with 401 before any payment is offered. Nothing is paid or recorded without a
 key. A separate staging copy of the API, on a `workers.dev` address that the
 site never calls, runs x402 on a test network for testing.
+
+## Operational sale notifications (Pushover)
+
+When `SALE_ALERTS_ENABLED` is on (currently `"1"` in production,
+`api/worker/wrangler.jsonc`), each confirmed Stripe card purchase or settled
+x402 sale triggers one operational notification sent to **Pushover**
+(`api.pushover.net`, `api/worker/src/sale_alerts.py`) so the operator is
+alerted to live sales. The notice contains only the dollar amount, product or
+tier name, payment rail (`card` or `x402`), and — for x402 sales only — the
+first 6 characters of the settlement transaction hash (`tx <prefix>…`). It
+contains no customer name, email address, billing address, API key or full
+wallet address (for an x402 sale, the amount, time and 6-character transaction
+hash prefix could be matched to the public on-chain Base transaction). Each
+notice is sent with a 15-minute auto-deletion TTL (`SALE_ALERT_TTL_SECONDS`,
+900 seconds). Deduplication relies on the existing sale stores (`ACCESS` Stripe
+event id and `CREDITS` x402 payment id) and an in-memory isolate set;
+`sale_alerts.py` writes nothing to KV. Pushover processes delivery under its
+own terms and privacy policy.
+
+## Email correspondence
+
+If you write to **sales@modelspec.dev** (for support, billing, cancellations,
+refunds, privacy requests or tester feedback) or to our designated copyright
+agent at **hello@sparksandsawdust.com** (for DMCA notices or counter-notices),
+your email address, message content and any attachments you send are received
+and stored by our email provider. We use them only to respond to your request,
+process cancellations or refunds, maintain required accounting or legal
+records, and handle copyright notices, and we retain them only as long as
+needed for those purposes or as required by law. Never email us your API key.
 
 ## What Cloudflare records
 
@@ -614,9 +714,39 @@ nothing below is read as describing the service today:
   pre-clearance; we do not say that Cloudflare sets none of its own.
 - **Outcome logging by the service.** Not built. The service does not receive or
   record what you chose, whether a recommendation worked, or anything about the
-  result of acting on one. The CLI keeps no log of outcomes. The feedback
+  result of acting on one. `OUTCOME_UPLOAD_ENABLED` is not built, and savings
+  receipts are not built. The CLI keeps no log of outcomes. The feedback
   described under *The feedback store* is separate: a rating you choose to
-  send, with optional text.
+  send, with optional text, and its storage remains switched off
+  (`FEEDBACK_ENABLED` is `"false"`).
+
+## Legal bases, processing location and Do Not Track
+
+**Where processing happens.** Sparks & Sawdust LLC operates in the United
+States (Rhode Island). The ModelSpec API, MCP server and websites run on
+Cloudflare's global edge network, and our payment, notification and email
+providers (Stripe, Coinbase CDP, Pushover and our mail provider) process data
+in the United States and globally under their own terms.
+
+**Lawful bases (where GDPR or UK GDPR applies).** To the extent EU or UK data
+protection law applies to your use of ModelSpec, Sparks & Sawdust LLC acts as
+data controller for the records we hold and relies on the following lawful
+bases under Article 6(1):
+
+| Processing purpose | Lawful basis |
+| --- | --- |
+| API key authentication, credit ledger, Stripe and x402 billing, plan cancellations and refunds | Performance of a contract — Art. 6(1)(b) |
+| Tax, accounting and billing records, and valid legal or copyright (DMCA) notices | Compliance with a legal obligation — Art. 6(1)(c) |
+| Visit gate and abuse rate limits, structured operational request logs and Cloudflare Workers observability, Cloudflare Web Analytics, operational sale notifications (Pushover), and answering email inquiries | Legitimate interests (operating, securing and improving the service without tracking users) — Art. 6(1)(f) |
+
+If you require a Data Processing Addendum (DPA), write to
+**sales@modelspec.dev**.
+
+**Do Not Track (CalOPPA).** ModelSpec does not track visitors across
+third-party websites, sets no cookies, and does not serve third-party
+behavioural advertising. Because we do not perform cross-site tracking,
+browser Do Not Track (DNT) signals do not change how the website or API
+behaves.
 
 ## Your requests about your data
 
@@ -624,18 +754,43 @@ Without a key, the service holds nothing that names you. The decide page's
 visit gate keeps a day's counts and question digests under a keyed daily id
 derived from your IP address; it is deleted at the following UTC midnight, and we
 cannot find it without your IP address and the day. So there is generally
-nothing to access, correct, export or delete. With a purchased key, we
-hold the records described above, linked to your Stripe customer id. To ask
-what we hold about you, or to have it corrected or deleted, write to
+nothing to access, correct, export or delete. With a purchased key, or if you
+have emailed us, we hold the records described above (for purchases, linked to
+your Stripe customer id). Depending on where you live, you may request
+**access** to your personal data, **correction** (rectification), **deletion**
+(erasure), **restriction** of processing, **data portability**, or **object**
+to processing based on our legitimate interests. You also have the **right to
+lodge a complaint with a supervisory authority** (such as your local EU/EEA or
+UK data-protection authority). To exercise any of these rights, write to
 **sales@modelspec.dev**. Never send us your API key.
 
-Feedback is not linked to you. To delete a piece of feedback, send its receipt
-to `DELETE /v1/feedback`, or write to us with it.
+Feedback is not linked to you. Once feedback storage is switched on, to delete
+a piece of feedback, send its receipt to `DELETE /v1/feedback`, or write to us
+with it.
 
 ## Changes
 
 A change to what the service records is a change to this statement, and it is
 published here before the change ships. The version above is the one in force.
+
+- **1.15, 2026-12-16.** Operational and compliance update (MODEL-694 / MODEL-710,
+  adopted by the operator pending formal counsel review). Replaced the incorrect
+  claim that our code writes no log line with an accurate disclosure of the
+  seven-field structured operational request log emitted by
+  `api/worker/src/telemetry.py` (`log_request()`). Disclosed Pushover
+  (`api.pushover.net`) operational sale notifications (`SALE_ALERTS_ENABLED`).
+  Updated `SIGNALS_ENABLED` to reflect that the release-signal queue is live in
+  production. Clarified that `/v1/feedback` and the Feedback button are live
+  while `FEEDBACK_ENABLED` remains `"false"` (returning `200 not_recorded` and
+  storing nothing). Corrected the MCP disclosure to note `CF-Connecting-IP`
+  forwarding on `/v1/vocabulary` and `x-modelspec-client-ip` on `/v1/feedback`.
+  Documented that per-key rate-limit counters now live in the `CREDITS` Durable
+  Object (`credits_ratelimit.py`). Added descriptions of `/v1/compare-models`,
+  `/v1/hardware-fit`, `/v1/vocabulary`, `/v1/models/{model_id}` and
+  `/v1/auth-check`, email correspondence (`sales@modelspec.dev` and
+  `hello@sparksandsawdust.com`), GDPR Art. 6 lawful bases, processing location,
+  full data-subject rights (including supervisory authority complaints), and a
+  CalOPPA Do Not Track statement.
 
 - **1.14, 2026-10-13.** x402 payments are live (MODEL-333). The x402 bullet moves from *Not yet live* to *What x402 payments involve*. That section discloses what the signed payment carries, that Coinbase's facilitator verifies and settles it, what we keep and do not keep, that a settlement is public on Base, and the receiving address. Keys stay enforced, so neither keyless change the earlier text predicted occurs.
 

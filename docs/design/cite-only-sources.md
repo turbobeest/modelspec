@@ -13,8 +13,10 @@ retain this configuration. No private data PR or edits to the 718 existing
 premier facts are part of this change. Later decisions append hosts in that
 file. MODEL-436 added `www.anthropic.com`, `developers.openai.com`,
 `help.openai.com`, `chatgpt.com` and `cursor.com`. MODEL-409-HOSTS adds
-`platform.claude.com` and `privacy.claude.com`. `claude.com` and
-`support.claude.com` stay off the list. MODEL-473 adds Jamie's 2026-11-25
+`platform.claude.com` and `privacy.claude.com` to the public file (historical
+note: at that time `claude.com` and `support.claude.com` were not added to the
+public list; `decision/retention.py` also merges additional host restrictions
+from the private terms register when `MODELSPEC_DATA_DIR` is configured). MODEL-473 adds Jamie's 2026-11-25
 rulings: `aistudio.google.com`, `thinkingmachines.ai`, `arena.ai`, `gemma.ai`
 and `grok.com`. `lmarena.ai` is not under `arena.ai` and stays off the list.
 `deepmind.google` is cite-only. `spacexsi.com` is cite-only (Jamie,

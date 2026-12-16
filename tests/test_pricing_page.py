@@ -101,6 +101,9 @@ def test_billing_on_keeps_the_purchase_copy_and_columns() -> None:
     assert html.count('role="columnheader">Purchase</th>') == 2
     assert "Checkout is hosted by Stripe; card details never reach ModelSpec." in html
     assert "Cancel any time." in html
+    assert 'id="cancel"' in html
+    assert 'href="mailto:sales@modelspec.dev?subject=Cancel%20my%20ModelSpec%20plan' in html
+    assert "Cancel my plan" in html
     assert "What will your agents spend?" in html
     assert "Cheapest way to pay" in html
 
@@ -177,8 +180,10 @@ def test_honesty_contracts_match_cli_billing_and_legal_docs() -> None:
     assert 'class="free">free</td>' in html
     x402_rule = "Per-call settlement cannot be un-settled if `produce` then returns 5xx."
     assert x402_rule in (REPO_ROOT / "docs/x402.md").read_text()
-    assert ("A per-call payment is settled before the answer is produced; if the service "
-            "then fails, that payment isn't refunded automatically.") in html
+    assert ("A per-call payment is settled on-chain before the answer is produced and "
+            "cannot be reversed automatically; if no result reaches you, write to "
+            "sales@modelspec.dev for a full refund in USDC to the originating paying "
+            "address (Terms §6.5).") in html
     pledge = "No referral fees, no paid placement, no provider-paid visibility"
     assert pledge in html
     assert pledge in (REPO_ROOT / "docs/legal/neutrality.md").read_text()

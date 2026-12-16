@@ -1,6 +1,6 @@
 # Terms of service
 
-Version `1.7`, effective 2026-10-13. Adopted by Sparks & Sawdust LLC.
+Version `1.8`, effective 2026-12-16. Adopted by Sparks & Sawdust LLC.
 MODEL-70.
 
 ## 1. Who you are contracting with
@@ -19,11 +19,23 @@ service is:
   gets current data, free, at a rate limit. The ranking policy and the
   neutrality commitment are also published as static JSON, with no key and no
   account (§4).
-- The **API** at `https://api.modelspec.dev`: `POST /v1/rank`, which computes a
-  ranking per request from that same published export; `POST /v1/policy-check`,
-  which checks models, and the platforms that serve them, against a policy you
-  state; `GET /v1/health`; and `GET /v1/credits`, which reports a key's credit
-  balance.
+- The **API** at `https://api.modelspec.dev`:
+  - metered decision, comparison, hardware, ranking and policy endpoints:
+    `POST /v1/decide` (ranks models against a decision spec),
+    `POST /v1/compare` (compares a spec against an earlier snapshot),
+    `POST /v1/compare-models` (compares named catalogued models),
+    `POST /v1/hardware-fit` (assesses whether a model fits specified hardware
+    and workload parameters), `POST /v1/rank` (computes a profile ranking), and
+    `POST /v1/policy-check` (checks models, and the platforms that serve them,
+    against a policy you state);
+  - metered catalogue metadata reads: `GET /v1/vocabulary` and
+    `GET /v1/models/{model_id}` (and `HEAD`);
+  - uncharged utility, account and feedback endpoints: `GET /v1/health`,
+    `GET /v1/credits` (which reports a key's credit balance),
+    `GET /v1/auth-check` (which verifies a live key for MCP and CLI reads),
+    `POST` and `DELETE /v1/feedback` (currently returning `not_recorded` while
+    feedback storage is off), and `/v1/billing/*` (`checkout`, `claim`,
+    `rotate`).
 - A **remote MCP server** at `https://api.modelspec.dev/mcp`, which offers the
   same answers as tools and passes each call through to the API or the export.
 - **API keys.** A key beginning `live_` identifies a caller and its tier. A key
@@ -134,9 +146,10 @@ by x402, at the same dollar price, with one USDC counted as one US dollar:
   metered overage at $0.006 per credit, up to 150,000 credits in a billing
   period, once that Price is for sale.
 - **Packs** — one-off purchases of 250, 1,300, 2,750 or 6,000 credits, for
-  $5, $25, $50 or $100. Pack credits expire 12 months after purchase.
-- **Metadata reads** — a keyed catalog read costs $0.002, one credit per 10
-  reads, capped at 1,000 reads a key a UTC day.
+  $5, $25, $50 or $100. Pack credits expire 365 days after purchase.
+- **Metadata reads** — a keyed catalog read (`/v1/vocabulary` or
+  `/v1/models/{model_id}`) costs $0.002, one credit per 10 reads, capped at
+  1,000 reads a key a UTC day.
 
 Customers who already bought a legacy plan or pack keep that price and
 allowance: Solo at $10 a month for 4,000 credits, Team at $50 a month for
@@ -154,23 +167,35 @@ would a password. `POST /v1/billing/rotate`, called with the key you hold,
 replaces it; the remaining credits move to the new key and the old one stops
 working.
 
-**When a plan ends.** If a plan's payment fails, or the subscription is
-cancelled or lapses, its monthly allowance goes to zero at once and the key
-falls back to the free tier. Pack credits are not affected and remain until
-they expire. A later paid invoice restores the monthly allowance. To cancel a
-plan, write to sales@modelspec.dev.
+**Renewal and cancellation.** Monthly plans renew automatically each billing
+period until you cancel. You may cancel any time using the pre-filled **"Cancel
+my plan"** email link at `https://modelspec.dev/pricing#cancel` (also shown on
+the post-Checkout key claim page), or by writing to **sales@modelspec.dev**
+with the email address used at Checkout or your 12-character key id (never your
+API key). When you cancel, we schedule cancellation for the end of your current
+paid billing period (Stripe `cancel_at_period_end`) and confirm by email, so
+your remaining monthly allowance stays usable until that paid period ends. When
+the paid period ends — or if a renewal payment fails or a subscription is ended
+immediately — the monthly allowance goes to zero and the key falls back to the
+free tier. Pack credits are not affected and remain until they expire. A later
+paid invoice restores the monthly allowance.
 
 **6.1 Only a successful result is charged.** A charge is incurred when, and only
 when, the service has delivered a result to you. A request that does not produce
 a delivered result is not charged, whatever caused it.
 
 **6.2 What counts as a delivered result.** An HTTP 200 response carrying a
-non-empty result: a ranking, or a policy-check answer. A ranking that reports
+non-empty result from any metered endpoint: a decision (`/v1/decide`), snapshot
+comparison (`/v1/compare`), model comparison (`/v1/compare-models`),
+hardware-fit assessment (`/v1/hardware-fit`), ranking (`/v1/rank`),
+policy-check answer (`/v1/policy-check`), or a metered catalogue metadata read
+(`/v1/vocabulary`, `/v1/models/{model_id}`). A ranking that reports
 `ranking_status: "partial"` is a delivered result: it means some models lack the
 evidence to be ordered, which is the answer, honestly labelled, and not a
-degraded one. A policy-check answer in which some checks are `undetermined` is a
-delivered result for the same reason. We would rather tell you what we do not
-know than charge you for a guess.
+degraded one. A policy-check answer in which some checks are `undetermined`, and
+a hardware-fit response whose `status` is `undetermined` (as well as `measured`
+or `estimated`), are each a delivered result for the same reason. We would
+rather tell you what we do not know than charge you for a guess.
 
 **6.3 What is never charged.** None of the following is a delivered result, and
 none of them is charged:
@@ -202,10 +227,16 @@ you disliked the answer — the ranking is the product, and a ranking that only
 charged when it flattered would not be worth having. We refund: anything charged
 without a delivered result (§6.5); anything charged in error, including
 duplicate or mis-metered charges; and unused prepaid balance, on request, minus
-nothing. Credits bought by x402 are refunded in USDC on Base to the address the
-payment came from, or to another address you prove you control, less nothing.
-If we withdraw the service or these terms change to your material
-detriment, unused balance is refunded.
+nothing. For purchases made on or after 2026-12-16, "unused prepaid balance"
+means unexpired credit-pack balances (bought through Stripe or by x402),
+refunded pro rata at the price paid; active monthly subscription allowances
+(once the billing period has begun) and expired pack credits are not unused
+prepaid balance and are not refunded, except where required by applicable law.
+Purchases made before 2026-12-16 keep the prior version's refund scope. Credits
+bought by x402 are refunded in USDC on Base to the originating paying wallet
+address only, less nothing. We do not send x402 refunds to alternate wallet
+addresses. If we withdraw the service or these terms change to your material
+detriment, unused prepaid balance is refunded.
 
 **6.7 Prices.** Prices are published at `https://modelspec.dev/pricing` before
 they apply. A price change does not apply retroactively to credits you already
@@ -234,10 +265,11 @@ not just practice:
 
 ## 8. Data, licences and what you may do with the output
 
-The catalogue data is licensed **CC BY-SA 4.0** (`LICENSE-DATA`). The code,
-including the ranking method, is licensed **MIT** (`LICENSE`). Those licences
-govern the data and the code; these terms govern the hosted service, and nothing
-here takes away a right either licence grants you.
+The public repository's **delayed image** of the catalogue data is licensed
+**CC BY-SA 4.0** (`LICENSE-DATA`). The public code, including the ranking
+method, is licensed **MIT** (`LICENSE`). Those licences govern the public
+repository's delayed data image and code, and nothing in these terms takes away
+a right either licence grants you in them.
 
 The public copy of the data, in the repository, is a **delayed image**: it is
 about nine months behind. Current data is available only through the service,
@@ -246,10 +278,17 @@ offer no data download. The command-line client, `modelspec` (Python package
 `modelspec-dev`), is a client for the service: it gets answers only from the
 API, with a key, and stores none of them.
 
-Rankings are computed from that data, so redistributing a substantial part of it
-carries the CC BY-SA attribution and share-alike conditions with it. Acting on a
-ranking, quoting one, or building a product whose output is informed by one does
-not put your product under that licence.
+Prospectively for output served on or after 2026-12-16, fresh data and answers
+served through the paid hosted API and MCP server are licensed to you under
+these Terms of Service, **not** under CC BY-SA 4.0. You may use those outputs
+in your own workflows, cache them transiently, quote individual answers with
+attribution, act on recommendations, and build products whose output is
+informed by them; you may not systematically bulk-extract, scrape, republish or
+redistribute our fresh live catalogue or paid determinations as a competing
+dataset or feed. Redistributing a substantial part of the public repository's
+CC BY-SA 4.0 delayed image carries the CC BY-SA attribution and share-alike
+conditions; acting on a ranking, quoting one, or building a product whose
+output is informed by one does not put your product under that licence.
 
 Card data is compiled from third-party sources, each cited with the date it was
 read. We do not own those sources and grant you no rights in them.
@@ -292,6 +331,20 @@ You may stop using the service at any time. We may suspend or end access for a
 breach of §5. §4 does not expire, is not suspended, and does not change with a
 new version of these terms.
 
+Version 1.8 (2026-12-16) updated §2 and §6.2 to list every live and metered
+endpoint (including `/v1/decide`, `/v1/compare`, `/v1/compare-models`,
+`/v1/hardware-fit`, `/v1/vocabulary`, `/v1/models/{model_id}`, `/v1/feedback`
+and `/v1/auth-check`, and `undetermined` hardware-fit results); aligned pack
+expiry to 365 days (§6); updated cancellation to end-of-paid-period access with
+a pre-filled cancellation email link at `/pricing#cancel` and on the claim page
+(§6); clarified "unused prepaid balance" prospectively for purchases on or after
+2026-12-16 and restricted x402 USDC refunds to the originating paying wallet
+address only (§6.6); scoped CC BY-SA 4.0 to the delayed public repository image
+and licensed fresh live API/MCP outputs under these terms prospectively from
+2026-12-16 (§8); and added owner-adopted interim Rhode Island governing law,
+Providence County / D.R.I. venue, 30-day informal notice-and-negotiation and
+small-claims carve-out clauses pending formal counsel review (§11).
+
 Version 1.7 (2026-10-13) adds payment by x402 in USDC on Base (§2, §6). No other term changed.
 
 Version 1.6 (2026-10-10) changed §6: new prices for Solo and Team, a Scale
@@ -309,11 +362,36 @@ person looking things up by hand gets the site free, that machine access is paid
 and hosted, and that the public copy of the data is a delayed image with no
 download of current data. Version 1.0 (2026-09-19) was the adoption.
 
-## 11. What this version does not address
+## 11. Governing law, disputes, and what this version does not address
 
-This version states no governing law, venue, limitation of liability,
-indemnity or dispute-resolution procedure. It says so rather than guessing at
-them. Where these terms are silent, they add nothing to and take nothing from
+**Governing law and venue.** These terms and any dispute arising out of them or
+the service are governed by the laws of the **State of Rhode Island**, without
+regard to its conflict-of-laws rules. The United Nations Convention on
+Contracts for the International Sale of Goods (CISG) does not apply. Subject to
+the informal-resolution step and small-claims carve-out below, any judicial
+proceeding will be brought exclusively in the state courts of **Providence
+County, Rhode Island**, or the **United States District Court for the District
+of Rhode Island**, and both parties consent to personal jurisdiction and venue
+there. Nothing in this section deprives a consumer of mandatory, non-waivable
+rights or home-court protections under the law of their country or state of
+residence.
+
+**Informal resolution and small claims.** Before filing a lawsuit, the
+complaining party will send written notice describing the claim to the other
+party (for Sparks & Sawdust LLC, to **sales@modelspec.dev**), and both parties
+will attempt in good faith to resolve the dispute informally for **30 days**
+from receipt of the notice. Either party may bring an individual claim within
+the jurisdiction of a **small-claims court** without completing that process,
+and either party may seek injunctive relief to stop unauthorised access or
+misuse of the service.
+
+**What this version does not address.** The governing-law, venue and
+informal-resolution clauses above were adopted by Sparks & Sawdust LLC as
+interim terms pending formal counsel review (`MODEL-711`). This version still
+does not address a contractual limitation-of-liability cap (beyond the verbatim
+MIT software disclaimer in §9), contractual indemnity, or binding arbitration
+or a class-action waiver; those items remain deferred for formal counsel
+review. Where these terms are silent, they add nothing to and take nothing from
 the law that applies. Adding any of these later is a change under §10.
 
 ## 12. Contact
