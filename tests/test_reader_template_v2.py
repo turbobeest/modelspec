@@ -156,11 +156,13 @@ def test_v2_prompt_holds_lines_conventions_and_nothing_else():
         "In support, give at most 2 verbatim single lines from the page (each copied whole as it "
         "appears on ONE line, never joining two page lines with \\n or |; keep a table line's "
         "own ' | ' cell separators verbatim): include ONLY the header row of the quote's table "
-        "when the quote is in a table row, and the single nearest heading above the quote only "
-        "when strictly necessary to name the model or supply a year that the quote omits. Leave "
-        "support empty when the quote needs neither. Never echo the quote line itself, sibling "
-        "spec lines or table rows, or an ancestor h1 page heading when the nearest section "
-        "heading or table header already binds the quote. "
+        "when the quote is in a table row, the immediately preceding exact label line when a "
+        "yes/no feature or modality card puts the label on the line directly above a bare value "
+        "line, and the single nearest heading above the quote only when strictly necessary to "
+        "name the model or supply a year that the quote omits. Leave support empty when the "
+        "quote needs none of these. Never echo the quote line itself, sibling spec lines or "
+        "table rows, or an ancestor h1 page heading when the nearest section heading or table "
+        "header already binds the quote. "
         "If the page does not state the fact for this model, the quote and the value are null "
         "and support is empty. Never guess. When you give a quote, also give the value you read "
         "from it.\n"
@@ -194,6 +196,7 @@ def test_v2_prompt_states_explicit_negative_support_rules():
     assert "never join two page lines with \\n or |" in prompt
     assert "never joining two page lines with \\n or |" in prompt
     assert "keep a table line's own ' | ' cell separators verbatim" in prompt
+    assert "immediately preceding exact label line" in prompt
     assert "only when strictly necessary" in prompt
     assert "Never echo the quote line itself" in prompt
     assert "sibling spec lines or table rows" in prompt

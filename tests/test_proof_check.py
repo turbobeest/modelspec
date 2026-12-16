@@ -3924,3 +3924,72 @@ def test_adjacent_label_value_boundary_allowlist_and_row_aware_d22() -> None:
         )
         got = check_answer(ans("Supported", "Structured outputs:"), p_lead, ctx(so))
         assert outcome(got) == ("failed", "cannot_tell", "about_model"), (lead, got)
+
+
+def test_adjacent_label_price_summary_card_boundary_and_modality_matrix_d25() -> None:
+    inp = "model.input_modalities"
+    # 3-line currency price summary card (Price / $2•$10 / Input•Output) directly above a
+    # separate-line modality pair, plus a downstream modality-status matrix (Image / Input only /
+    # Audio / Not supported), proves without a false-positive D25 conflict on "Input only: Audio".
+    header_strip = page(
+        "<div>Widget 7B</div>"
+        "<div>Compare Try in Playground</div>"
+        "<div>Price</div><div>$2•$10</div><div>Input•Output</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Audio</div><div>Not supported</div>"
+        "<div>Video</div><div>Not supported</div>",
+        title="Widget 7B Model | Lab API",
+    )
+    got = check_answer(ans("Text, Image", "Input"), header_strip, ctx(inp))
+    assert got.status == "proved" and got.value == ["image", "text"], got
+
+    # 2-line currency price summary card (Pricing / $2.00 / $10.00) also allows the boundary.
+    two_line_price = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Pricing</div><div>$2.00 / $10.00</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>",
+    )
+    got_two = check_answer(ans("Text, Image", "Input"), two_line_price, ctx(inp))
+    assert got_two.status == "proved" and got_two.value == ["image", "text"], got_two
+
+    # Narrowing D22 lead-in directly above the price summary card MUST still refuse.
+    narrowed_price = page(
+        "<h1>Widget 7B</h1>"
+        "<p>Enterprise plan:</p>"
+        "<div>Price</div><div>$2•$10</div><div>Input•Output</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), narrowed_price, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # Non-currency or status-word lines mimicking a price card MUST refuse at bound.
+    for fake in (
+        "<div>Price</div><div>Available</div><div>Input•Output</div>",
+        "<div>Price</div><div>$2•$10</div><div>Not supported</div>",
+        "<div>Status</div><div>$2•$10</div><div>Input•Output</div>",
+    ):
+        p_fake = page(
+            f"<h1>Widget 7B</h1>{fake}"
+            "<div>Input</div><div>Text, Image</div>"
+            "<div>Output</div><div>Text</div>",
+        )
+        assert outcome(check_answer(ans("Text, Image", "Input"), p_fake, ctx(inp))) \
+            == ("failed", "cannot_tell", "bound"), fake
+
+    # Genuine conflicting adjacent Input / Audio pair elsewhere on the page MUST still refuse.
+    real_conflict = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2•$10</div><div>Input•Output</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Details</h2>"
+        "<div>Input</div><div>Audio</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), real_conflict, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
