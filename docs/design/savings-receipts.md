@@ -1,11 +1,12 @@
 # Savings receipts: design only (MODEL-695)
 
-*Design, written 2026-12-16. **Not built, not enabled.** Implementation depends
-on the signed decision attestation envelope (REV-8) and requires Jamie's
-approval of the open decisions in [section 7](#7-owner-decisions-required-before-implementation)
-before any code ships.*
+*Design, written 2026-12-16. **Not built, not enabled.** Implementation requires
+owner approval of the open decisions in
+[section 7](#7-owner-decisions-required-before-implementation) (including
+whether receipts wait for the REV-8 signed decision attestation envelope) before
+any code ships.*
 
-This document specifies the trust contract, input schema, calculation method,
+This document specifies the evidence rules, input schema, calculation method,
 refusal semantics, attestation binding, and CLI / API / MCP surface for optional
 **savings receipts** on `/v1/decide` decisions. It makes no change to ranking
 floors, `rank_score`, pricing tiers, production switches, or published legal
@@ -13,16 +14,16 @@ terms.
 
 ---
 
-## 1. Purpose and trust contract
+## 1. Purpose and evidence contract
 
-A savings figure on a decision receipt — *"recommended X over Y, $N/month less
-at your volume"* — is a trust landmine. ModelSpec's positioning rests on
-evidence discipline: showing its work, citing dated primary sources, and
-declining to answer when evidence is missing. A fabricated, unstated-baseline,
-or hand-wavy savings number would undermine that positioning faster than any
-bug in the ranker.
+A savings claim on a decision receipt — *"recommended X over Y, $N/month less
+at your volume"* — must hold up when a recipient checks every input against
+published provider pricing. ModelSpec shows its work, cites dated primary
+sources, and declines to answer when required facts are missing; a savings
+figure built from guessed usage, an unnamed baseline, or unverified prices
+would violate that contract.
 
-Every savings receipt therefore obeys six iron rules:
+Every savings receipt therefore obeys six strict rules:
 
 1. **Dated published per-token prices only.** Every rate entering the
    calculation comes from a verified, dated snapshot fact in the `offering.price.*`
@@ -43,8 +44,8 @@ Every savings receipt therefore obeys six iron rules:
    required price fact, baseline offering, volume input, billing-mode check, or
    freshness/dispute check fails, the receipt returns `status: "unavailable"`,
    `null` for all cost and savings figures, and a single deterministic
-   `unavailable_reason` code. A `null` with an exact reason beats an estimate
-   every time.
+   `unavailable_reason` code. A `null` with an exact reason always takes
+   precedence over an estimate or fallback.
 5. **Honest sign (negative savings shown plainly).** When the recommended
    offering is *more expensive* than the baseline — for example because the
    caller weighted capability or governance higher than price — the receipt
@@ -61,20 +62,23 @@ Every savings receipt therefore obeys six iron rules:
 ## 2. Inputs and volume profile schema
 
 Savings receipt inputs are passed as an optional request control
-(`savings_receipt`) **alongside** the Spec on `POST /v1/decide` — the same
-HTTP-control boundary already used by `fields`, `evidence_for`, and
+(`savings_receipt`) **alongside** the Spec on `POST /v1/decide` — outside the
+Spec body, alongside HTTP controls such as `fields`, `evidence_for`, and
 `router_config` ([`../decision-contract.md`](../decision-contract.md#bounded-http-responses-for-agents-model-293)).
 Keeping receipt inputs outside `Spec` guarantees that `spec_hash` and
 `decision_id` remain identical whether or not a receipt is requested, and avoids
-widening or bumping the Spec schema. When REV-8 attestation is attached, the
-receipt inputs are bound cryptographically inside the signed attestation payload
+widening or bumping the Spec schema. Unlike `fields`, `evidence_for`, and
+`router_config`, passing `savings_receipt` alone does **not** switch a complete
+`3.0` response into `BoundedDecision` (see [section 5](#5-cli--api--mcp-surface)).
+When REV-8 attestation is attached, the receipt inputs are bound
+cryptographically inside the signed attestation payload
 ([section 4](#4-envelope-integration-rev-8)).
 
 ### Request schema
 
 Validated with `extra="forbid"`. Unknown fields, negative token counts, boolean
-values in numeric slots, or token counts exceeding float/decimal bounds return
-HTTP `400 invalid_spec` naming the failing path.
+values in numeric slots, or token counts outside integer bounds return HTTP
+`400 invalid_spec` naming the failing path.
 
 ```json
 {
@@ -93,13 +97,14 @@ HTTP `400 invalid_spec` naming the failing path.
 
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `baseline_offering_id` | string (`<provider>/<lab>/<model>/<region>/<tier>`) | required in v1 (see baseline rule below) | Canonical offering ID matching `decision.snapshot_compiler._offering_id`. Identifies the exact alternative being compared against. |
+| `baseline_offering_id` | string (`<provider>/<lab>/<model>/<region>/<tier>`) | required in v1 (proposed; see baseline rule below) | Canonical offering ID matching `decision.snapshot_compiler._offering_id`. Identifies the exact alternative being compared against. |
 | `volume` | object | required | Caller-supplied token volume for the receipt. |
 | `volume.period` | `"per_call"` \| `"monthly"` | required | Exact time/unit scope of every token count and dollar figure in the receipt. |
 | `volume.input_tokens` | integer ≥ 0 | required | **Uncached** billable input tokens for the stated `period`. |
 | `volume.output_tokens` | integer ≥ 0 | required | Billable output tokens (including reasoning tokens billed as output, per `offering.price.output`) for the stated `period`. |
 | `volume.cached_input_tokens` | integer ≥ 0 | optional (default `0`) | Prompt-cache **read** input tokens for the stated `period`, billed at `offering.price.cached_input`. Additive with `input_tokens`, never a subset or percentage. |
-| `batch` | boolean | optional (default `false`) | When `true`, prices `input_tokens` and `output_tokens` against `offering.price.batch_input` and `offering.price.batch_output` instead of synchronous rates. |
+| `volume.max_call_input_tokens` | integer ≥ 0 | optional (proposed for `period: "monthly"`; see section 7) | Peak per-call total input tokens (`input + cached_input`) for a monthly workload, enabling fail-closed checks against prompt-length price band ceilings. Rejected if set when `period == "per_call"` (where `input_tokens + cached_input_tokens` is already the per-call prompt size). |
+| `batch` | boolean | optional (default `false`) | When `true`, sets `billing_mode` to `"batch"` and prices `input_tokens` and `output_tokens` against `offering.price.batch_input` and `offering.price.batch_output` instead of synchronous rates. |
 
 **Volume semantics:**
 
@@ -137,32 +142,30 @@ integrity failures:
 ### Exact baseline and target resolution
 
 - **Recommended offering (target):**
-  - Resolved strictly from the decision's single winner:
-    - For a banded scalar decision (`bands` present): `status == "answered"` and
-      `answer.kind == "separated"`, using `bands.best[0].offering`.
-    - For a non-banded scalar decision (`min`, `max`, or `lexicographic` where
-      `bands` is absent): `status == "answered"` and a unique rank-1 offering
-      (`results[0].offering` with no rank-1 tie).
-  - If `status` is `"no_feasible"` or `"partial"`, if `answer` is `null` (all
-    candidates thin), if `answer.kind == "tied"`, or if the objective is
-    `pareto` (no single winner), target resolution fails closed with
+  - In v1, a receipt is computed **only** when the decision produces a single
+    separated banded winner: `status == "answered"`, `bands` is non-null, and
+    `answer` is non-null with `answer.kind == "separated"`. The recommended
+    offering is `bands.best[0].offering`.
+  - Whenever `status` is `"no_feasible"` or `"partial"`, `answer` is `null`
+    (including all-thin answers and non-banded `min`, `max`, `lexicographic`, or
+    `pareto` objectives, which produce no banded `answer`), or
+    `answer.kind == "tied"`, target resolution fails closed with
     `unavailable_reason: "no_single_recommendation"`.
   - When `estate` is present on the spec, the receipt evaluates the primary
-    unrestricted decision by default (never silently mixing `with_estate`
-    zero-marginal overrides into list-price savings; see
-    `non_comparable_billing_mode` below).
+    unrestricted decision (never silently mixing `with_estate` zero-marginal
+    overrides into list-price savings; see `non_comparable_billing_mode` below).
 - **Baseline offering:**
-  - **v1 default rule (recommended):** `baseline_offering_id` is required. The
-    engine resolves it against the **same** loaded snapshot (including
-    deprecated and archived offerings loaded via `include_archive=True` in
+  - **v1 proposed default:** `baseline_offering_id` is required. The engine
+    resolves it against the **same** loaded snapshot (including deprecated and
+    archived offerings loaded via `include_archive=True` in
     `api/worker/src/decide_service.py`, so a caller migrating off a deprecated
     or retired offering can name it — subject to the same price-freshness and
     verification checks in [section 3](#3-exact-calculation-method)).
-  - **Optional future mode (pending Jamie's decision in section 7):** if an
+  - **Optional future mode (pending owner decision in section 7):** if an
     explicit `baseline_mode: "runner_up"` is approved later, it must be opt-in
     (never the default), permitted *only* when `status == "answered"`,
     `answer.kind == "separated"`, and `bands.rest` is non-empty, taking
-    `bands.rest[0].offering` and labelling `baseline_source: "runner_up"` on the
+    `bands.rest[0].offering` and setting `baseline.source: "runner_up"` on the
     receipt. If `bands.rest` is empty, it fails closed with
     `unavailable_reason: "missing_baseline_price"`.
 
@@ -174,13 +177,15 @@ integrity failures:
 
 All calculations execute in exact base-10 arithmetic (`decimal.Decimal`), never
 IEEE-754 binary floating point, to avoid representation drift across large token
-volumes.
+volumes. Raw numeric snapshot rates (`FactValue.value`, stored as JSON
+`int | float`) are converted via `Decimal(str(raw_value))` — never
+`Decimal(raw_float)` — before any arithmetic or serialisation.
 
 Let $N_{\text{in}} = \text{volume.input\_tokens}$,
 $N_{\text{out}} = \text{volume.output\_tokens}$, and
 $N_{\text{cache}} = \text{volume.cached\_input\_tokens}$ (default $0$).
 
-**Synchronous mode (`batch == false`):**
+**Standard synchronous mode (`batch == false`, `billing_mode == "standard"`):**
 
 For each offering $k \in \{\text{recommended}, \text{baseline}\}$:
 
@@ -197,7 +202,7 @@ offerings — even if one of $N_{\text{in}}$ or $N_{\text{out}}$ is `0` — matc
 `decision/computed.py::_cost_per_task` and prevents a half-priced offering card
 from emitting a receipt.
 
-**Batch mode (`batch == true`):**
+**Batch mode (`batch == true`, `billing_mode == "batch"`):**
 
 `registry/facets.yaml` defines `offering.price.batch_input` and
 `offering.price.batch_output`, and has **no** `offering.price.batch_cached_input`
@@ -229,25 +234,34 @@ $$\text{savings\_percent} = \begin{cases} \dfrac{\text{savings\_usd}}{\text{cost
 - `savings_usd < 0`: recommended offering is more expensive than baseline by
   $|\text{savings\_usd}|$ USD for the stated `period`.
 
-### Rounding, precision, and currency
+### Rounding, precision, canonical decimal formatting, and currency
 
 - **Currency:** `"USD"` only. Any required price fact whose unit is not
   `usd_per_1m_tokens` (for example `cny_per_billing_period`,
   `usd_per_billing_period`, or a non-token unit) fails closed with
   `unavailable_reason: "unit_mismatch"`. ModelSpec never performs FX conversion.
-- **Canonical machine precision:** compute exact unrounded `Decimal` values for
+- **Canonical rate string formatting (`value_usd_per_1m_tokens`):** convert raw
+  snapshot numeric values via `d = Decimal(str(raw_value))`, strip redundant
+  trailing fractional zeros while retaining at least 2 decimal places, and
+  format in fixed-point notation (never scientific notation): if `d.normalize()`
+  has fewer than 2 fractional digits, quantize to `Decimal("0.01")`; otherwise
+  emit `format(d.normalize(), "f")` (so `1.2` → `"1.20"`, `3` → `"3.00"`,
+  `0.75` → `"0.75"`, `0.075` → `"0.075"`, `0.0005` → `"0.0005"`).
+- **Canonical monetary precision:** compute exact unrounded `Decimal` values for
   $\text{cost}_{\text{recommended}}$, $\text{cost}_{\text{baseline}}$, and
   $\text{savings\_usd} = \text{cost}_{\text{baseline}} - \text{cost}_{\text{recommended}}$,
-  then round each reported USD field using `ROUND_HALF_EVEN` to **6 decimal
-  places** (micro-dollars, `$0.000001`). Round `savings_percent` using
-  `ROUND_HALF_EVEN` to **2 decimal places** (percentage points).
+  then quantize each reported USD field to `Decimal("0.000001")` (**6 decimal
+  places**, micro-dollars) using `ROUND_HALF_EVEN` and emit fixed-point decimal
+  strings (`"114.000000"`, `"-12.500000"`). Quantize `savings_percent` to
+  `Decimal("0.01")` (**2 decimal places**) using `ROUND_HALF_EVEN` (`"60.00"`,
+  `"-15.20"`).
 - **Exact formula transparency:** every available receipt includes human- and
-  machine-readable `formula` strings showing the exact inputs and per-token
-  rates (following `decision/computed.py::_cost_per_task`).
+  machine-readable `formula` strings showing the exact inputs and canonical
+  per-token rates (following `decision/computed.py::_cost_per_task`).
 - **Display precision (human surfaces):** CLI text and summaries may format
   amounts $\ge \$1.00$ to 2 decimal places (`$0.01`) and sub-dollar per-call
   amounts to up to 4–6 significant decimals, while always preserving exact
-  6-decimal-place values in JSON (confirmed in section 7).
+  6-decimal-place strings in JSON (proposed in section 7).
 
 ### Read-date provenance (`price_as_of` and `verified_at`)
 
@@ -257,7 +271,7 @@ under `rates.recommended` and `rates.baseline`:
 | Field | Type | Source in snapshot |
 | --- | --- | --- |
 | `facet` | string | Exact facet ID (e.g. `"offering.price.input"`). |
-| `value_usd_per_1m_tokens` | number | Exact verified numeric rate from `FactValue.value`. |
+| `value_usd_per_1m_tokens` | string (canonical decimal) | Exact verified rate from `FactValue.value`, formatted per the canonical rate rule above. |
 | `unit` | `"usd_per_1m_tokens"` | From `registry/facets.yaml`. |
 | `record_id` | string | `fact.record_id` in the snapshot's `record_table`. |
 | `source_ids` | list[string] | Registered source IDs from `record["sources"]`. |
@@ -274,9 +288,24 @@ At the top level of the receipt:
   date ensures a receipt never presents itself as fresher than its oldest price
   input.
 - `snapshot_as_of`: the snapshot's `as_of` date (`eligibility_as_of`).
-- `max_price_age_days`: the staleness ceiling enforced when the receipt was
-  computed (proposed default: `45`, matching `STALE_DAYS_FAST` in
-  `decision/staleness.py`).
+- `decision_date`: the UTC calendar day (`YYYY-MM-DD`) on which freshness and
+  dated price schedules were evaluated.
+- `max_price_age_days`: the receipt's own dedicated price-age constant
+  (`RECEIPT_MAX_PRICE_AGE_DAYS`, proposed initial value `45`), defined in the
+  savings-receipt module and **not** coupled to display-only
+  `decision/staleness.py::STALE_DAYS_FAST` (which governs UI labels only and
+  may change independently).
+
+**Freshness clock rule (`decision_date`):**
+
+- On live Worker requests (`POST /v1/decide`), `decision_date` is **always** the
+  UTC calendar day of the live request (matching the UTC date of
+  `attestation.issued_at` when attested). Never fall back to `snapshot_as_of` on
+  live requests, because doing so would freeze the clock on an outdated snapshot
+  and hide aged prices.
+- In offline library calls or operator replays, the caller must pass an explicit
+  `as_of: date` (CLI `--as-of YYYY-MM-DD`); the receipt module never reads a
+  wall clock implicitly and never silently substitutes `snapshot_as_of`.
 
 **Prompt-length bands and cache-write qualifiers:** `registry/facets.yaml`
 records lowest-band pricing with the band as a qualifier (for example
@@ -284,60 +313,76 @@ records lowest-band pricing with the band as a qualifier (for example
 `offering.price.cached_input`. Any qualifier present on a used rate is copied
 into `rates.*[].qualifiers` and surfaced in `receipt.warnings` (for example
 `cache_write_fees_excluded` when `cached_input_tokens > 0`, and
-`lowest_prompt_band_rate` when a band qualifier exists). See section 7 for the
-owner decision on hard refusal when a `per_call` input count exceeds a
-structured band ceiling.
+`lowest_prompt_band_rate` when a band qualifier exists). Because a
+`period: "monthly"` aggregate token count masks per-call prompt sizes (a
+monthly total of 50M input tokens could consist of 250K-token calls billed at a
+higher tier), see [section 7](#7-owner-decisions-required-before-implementation)
+for the owner decision on `volume.max_call_input_tokens` and fail-closed band
+handling.
 
 ### Exact null / refusal cases (`unavailable_reason`)
 
-`unavailable_reason` is a **closed enum**. When any failure condition holds,
-the receipt returns `status: "unavailable"`, sets `recommended_cost_usd`,
-`baseline_cost_usd`, `savings_usd`, `savings_percent`, `price_as_of`, and
-`formula` to `null`, emits one `unavailable_reason`, and populates
-`unavailable_detail` naming the specific offering ID(s) and facet(s) that caused
-the refusal.
+When any failure condition holds, the receipt returns `status: "unavailable"`,
+sets `recommended_cost_usd`, `baseline_cost_usd`, `savings_usd`,
+`savings_percent`, `price_as_of`, `rates`, and `formula` to `null`, emits one
+`unavailable_reason`, and populates `unavailable_detail` naming the specific
+offering ID(s) and facet(s) that caused the refusal.
 
-Evaluated in strict deterministic precedence order so multiple simultaneous
+Evaluated in strict deterministic precedence order — resolving both offerings
+before inspecting billing modes or price facts — so multiple simultaneous
 failures always yield the same code:
 
 | Priority | `unavailable_reason` | Trigger condition |
 | --- | --- | --- |
 | 1 | `missing_volume` | Caller volume has `input_tokens + output_tokens + cached_input_tokens == 0`, or a required volume field is absent on an internal call. |
-| 2 | `no_single_recommendation` | Decision did not yield a single recommended offering (`status` is `no_feasible` or `partial`, `answer` is `null`, `answer.kind == "tied"`, or Pareto objective). |
-| 3 | `baseline_is_recommended` | Resolved baseline offering ID equals the resolved recommended offering ID. |
-| 4 | `non_comparable_billing_mode` | Either offering is a subscription plan (`offering.subscription.*` / `offering.plan.price_monthly`), a self-hosted bare model row (`kind == "model"` / `own_hardware`), a zero-marginal estate row, or the request combines `batch: true` with `cached_input_tokens > 0`. |
-| 5 | `missing_recommended_price` | Any required price facet on the recommended offering is not `known` (`unknown`, `not_disclosed`, `requires_contract`, `not_applicable`), holds `not_offered` (e.g. no batch or cache offering), or is non-finite. |
-| 6 | `missing_baseline_price` | `baseline_offering_id` is not present in the loaded snapshot, or any required price facet on the baseline offering is not `known`, holds `not_offered`, or is non-finite. |
-| 7 | `unit_mismatch` | Any required price facet on either offering does not have unit `usd_per_1m_tokens`. |
-| 8 | `stale_or_disputed_price` | Any required price facet on either offering: (a) lacks a two-key `verified_at` date (including cite-only unverified prices under the default strict rule), (b) has `(decision_date - verified_at).days > max_price_age_days`, (c) falls outside its dated `[effective_from, effective_until]` schedule on `decision_date`, or (d) is held, quarantined, or disputed by an uncleared mismatch verdict (`decision/held_list.py`, `decision/quarantine_clearing.py`). |
-
-Note on `decision_date`: the UTC calendar day of `attestation.issued_at` (or
-`snapshot_as_of` in offline/deterministic library calls where no wall clock is
-injected), matching `decision/staleness.py`'s rule that `today` is always passed
-explicitly by the caller.
+| 2 | `no_single_recommendation` | Decision did not yield a single separated banded winner (`status` is `no_feasible` or `partial`, `bands` is `null`, `answer` is `null`, or `answer.kind == "tied"`). |
+| 3 | `baseline_is_recommended` | Requested `baseline_offering_id` equals the resolved recommended offering ID. |
+| 4 | `missing_baseline_price` *(resolution)* | Requested `baseline_offering_id` is not present in the loaded snapshot (checked before billing-mode inspection because a missing offering has no billing mode to inspect). |
+| 5 | `non_comparable_billing_mode` | Either resolved offering is a subscription plan (`offering.subscription.*` / `offering.plan.price_monthly`), a self-hosted bare model row (`kind == "model"` / `own_hardware`), a zero-marginal estate row, or the request combines `batch: true` with `cached_input_tokens > 0` (or exceeds a structured prompt-length band ceiling, if adopted in section 7). |
+| 6 | `missing_recommended_price` | Any required price facet on the recommended offering is not `known` (`unknown`, `not_disclosed`, `requires_contract`, `not_applicable`), holds `not_offered` (e.g. no batch or cache offering), or is non-finite. |
+| 7 | `missing_baseline_price` *(rate)* | Any required price facet on the resolved baseline offering is not `known`, holds `not_offered`, or is non-finite. |
+| 8 | `unit_mismatch` | Any required price facet on either offering does not have unit `usd_per_1m_tokens`. |
+| 9 | `stale_or_disputed_price` | Any required price facet on either offering: (a) lacks a two-key `verified_at` date (including cite-only unverified prices under the proposed strict rule), (b) has `(decision_date - verified_at).days > max_price_age_days`, (c) falls outside its dated `[effective_from, effective_until]` schedule on `decision_date`, or (d) is held, quarantined, or disputed by an uncleared mismatch verdict (`decision/held_list.py`, `decision/quarantine_clearing.py`). |
 
 ---
 
 ## 4. Envelope integration (REV-8)
 
-ModelSpec already signs decision snapshots with Ed25519 verified against pinned
-public keys (`decision/snapshot_keys.json`, `decision/snapshot_loader.py`), and
-uses canonical JSON (`decision.snapshot_loader.canonical_json`: sorted keys,
-compact `,` / `:` separators, UTF-8) for content hashes and signatures.
+### Production trust chain and REV-8 dependency
 
-REV-8 extends this trust chain from the **snapshot** to the **individual
-decision**: the Worker signs a timestamped attestation envelope over the
-decision's inputs, build metadata, snapshot pin, evidence basis, and result
-using a dedicated Ed25519 attestation key.
+Under `DATA_SPLIT_ENABLED`, the production Worker's embedded decision snapshot
+is **private** (built from `modelspec-data`) and verified by the Worker using
+HMAC-SHA256 (`MODELSPEC_SNAPSHOT_KEY`, `decision/snapshot_loader.py` and
+`api/worker/src/decide_service.py`). Public and retained blog snapshots use
+pinned Ed25519 keys (`decision/snapshot_keys.json`), and both paths share
+canonical JSON (`decision.snapshot_loader.canonical_json`: sorted keys, compact
+`,` / `:` separators, UTF-8).
+
+Because production snapshots are private and authenticated with a server-only
+HMAC secret, a third-party auditor cannot download the production snapshot to
+replay a decision locally. **REV-8** closes that gap by having the Worker sign a
+timestamped **decision attestation envelope** with a dedicated Ed25519
+attestation key whose public key is pinned in `modelspec-dev`.
+
+**Rollout relationship with REV-8:**
+
+- **Proposed default (with or after REV-8):** `savings_receipt` rides inside the
+  signed REV-8 `attestation` envelope (and is mirrored at top level on the HTTP
+  response for direct client access), so every issued receipt is
+  cryptographically tamper-evident from day one.
+- **Alternative (before REV-8):** shipping top-level `savings_receipt` on
+  `POST /v1/decide` before REV-8 is built is technically possible behind a
+  feature flag, but such receipts are unsigned and cannot be verified offline by
+  a third party with `modelspec verify`. Whether to wait for REV-8 or allow
+  unsigned receipts first is an explicit owner decision in
+  [section 7](#7-owner-decisions-required-before-implementation).
 
 ### How `savings_receipt` rides inside the REV-8 envelope
 
-The `savings_receipt` object is included **inside the signed attestation
-payload** (and mirrored at top level on the HTTP response for direct client
-consumption). Binding the receipt inside the same Ed25519 signature means a
-third party — an auditor, finance reviewer, or downstream agent — does not have
-to trust the caller's spreadsheet or the caller's claim about what ModelSpec
-recommended.
+Binding `savings_receipt` inside the same Ed25519 signature over the decision
+means a third party — an auditor, finance reviewer, or downstream agent — does
+not have to trust the caller's spreadsheet or the caller's claim about what
+ModelSpec recommended.
 
 ```json
 {
@@ -375,7 +420,7 @@ recommended.
       "unavailable_reason": null,
       "unavailable_detail": null,
       "currency": "USD",
-      "billing_mode": "synchronous_per_token",
+      "billing_mode": "standard",
       "period": "monthly",
       "volume": {
         "input_tokens": 50000000,
@@ -407,6 +452,7 @@ recommended.
       "savings_percent": "60.00",
       "price_as_of": "2026-12-10",
       "snapshot_as_of": "2026-12-16",
+      "decision_date": "2026-12-16",
       "max_price_age_days": 45,
       "rates": {
         "recommended": [
@@ -497,20 +543,22 @@ recommended.
 }
 ```
 
-*(All numeric monetary and rate strings in the signed payload use canonical
-base-10 decimal strings — `"114.000000"`, `"1.20"` — so canonical JSON
-serialisation across Python, TypeScript/JavaScript, and third-party verifiers
-never suffers JSON float-formatting drift.)*
+### Signing boundary, `decision_digest`, and domain separation
 
-### Signing boundary and domain separation
-
-- The signed message is:
+- **Signed message:**
   `b"modelspec.decision-attestation@1\0" + canonical_json(payload_without_signature)`.
-- `signature` is excluded before hashing/signing.
-- If `snapshot.signature_verified` is `false` (for example on the sandbox tier
-  in `api/worker/src/access_sandbox.py`, or in an unsigned local dev run), the
-  Worker **never** signs an attestation with a live Ed25519 key. Sandbox
-  responses omit `attestation.signature` and set
+  `signature` is excluded before hashing and signing.
+- **`decision_digest` exclusion boundary:** `decision_digest` is
+  `"sha256:" + sha256(canonical_json(base_decision)).hexdigest()`, where
+  `base_decision` is the HTTP response body **with top-level `attestation` and
+  top-level `savings_receipt` removed**. Excluding `attestation` prevents
+  self-reference; excluding the top-level `savings_receipt` mirror ensures
+  `decision_digest` commits strictly to the underlying Decision (while the
+  receipt itself is committed verbatim inside `attestation.savings_receipt`).
+- **Unsigned / sandbox guard:** if `snapshot.signature_verified` is `false`
+  (for example on the sandbox tier in `api/worker/src/access_sandbox.py`, or in
+  an unsigned local dev run), the Worker **never** signs an attestation with a
+  live Ed25519 key. Sandbox responses omit `attestation.signature` and set
   `snapshot_signature_verified: false`.
 
 ### Independent third-party verification (`modelspec verify`)
@@ -523,7 +571,8 @@ on `modelspec-dev`, using pinned Ed25519 public keys bundled in the CLI package
 
 Given a saved attestation JSON file (containing a `savings_receipt`),
 `modelspec verify <attestation.json>` performs four deterministic checks with
-**zero network calls and zero API key**:
+**zero network calls, zero API key, and no access to the private production
+snapshot**:
 
 1. **Cryptographic integrity:** verifies the Ed25519 `signature` over
    `b"modelspec.decision-attestation@1\0" + canonical_json(payload)` against the
@@ -534,31 +583,37 @@ Given a saved attestation JSON file (containing a `savings_receipt`),
    matches `evidence_basis.recommended.offering_id`, that
    `snapshot_signature_verified` is `true`, and (when the full decision JSON is
    also supplied via `--decision <file>`) that `decision_digest` equals
-   `sha256(canonical_json(decision))`.
+   `sha256(canonical_json(decision_without_attestation_and_receipt))`.
 3. **Independent math recomputation:** parses every rate in `rates.recommended`
    and `rates.baseline` and every token count in `volume` as exact `Decimal`,
    re-runs the [section 3](#3-exact-calculation-method) formula locally, and
    asserts exact string equality with `recommended_cost_usd`,
    `baseline_cost_usd`, `savings_usd`, and `savings_percent` (or, for
-   `status: "unavailable"`, asserts that all dollar/percent fields are `null`
-   and `unavailable_reason` is a valid closed enum member).
+   `status: "unavailable"`, asserts that all dollar/percent/rates/formula fields
+   are `null` and `unavailable_reason` is a valid member).
 4. **Provenance and freshness consistency:** asserts that every rate carries
    `unit == "usd_per_1m_tokens"`, a non-empty `record_id`, at least one
-   `source_urls` entry, and a `verified_at` date; asserts
-   `price_as_of == min(rate.verified_at)`; and asserts that no rate was older
-   than `max_price_age_days` on the UTC date of `issued_at` nor outside its
-   `[effective_from, effective_until]` window.
+   first-party `source_urls` entry (which the auditor can inspect directly
+   against the provider's published pricing page), and a `verified_at` date;
+   asserts `price_as_of == min(rate.verified_at)`; asserts
+   `decision_date` matches the UTC calendar day of `issued_at`; and asserts that
+   no rate was older than `max_price_age_days` on `decision_date` nor outside
+   its `[effective_from, effective_until]` window.
 
-An auditor who additionally holds the referenced snapshot file
-(`--snapshot <snap.json.gz>`) can optionally verify `snapshot_content_hash` and
-confirm that every `record_id` and rate value in `savings_receipt.rates` matches
-the signed snapshot byte for byte.
+**Operator / internal replay:** an operator holding the referenced snapshot
+artifact (or verifying against a retained public snapshot) can additionally run
+internal snapshot-level replay (`--snapshot <snap.json.gz>`) to confirm
+`snapshot_content_hash` and verify that every `record_id` and rate value in
+`savings_receipt.rates` matches the snapshot byte for byte. Third-party
+customers never need snapshot access; their trust anchor is the pinned Ed25519
+attestation signature, local `Decimal` recomputation, and the cited first-party
+provider URLs.
 
 ---
 
 ## 5. CLI / API / MCP surface
 
-### Contract versioning (MODEL-59)
+### Contract versioning and enum stability (MODEL-59)
 
 Under the [decision contract versioning rule](../decision-contract.md#versioning-model-59),
 widening an existing field's range requires a major bump, while adding an
@@ -569,8 +624,25 @@ backward-compatible:
   top-level response field (absent when not requested).
 - Callers that do not send `savings_receipt` receive byte-identical responses on
   both complete contract `3.0` and bounded representation `2.0`.
-- No existing required field becomes optional, nullable, or gains a new enum
-  value. This is an **additive minor change** with zero contract major bump.
+- No existing required field on Decision `3.0` or BoundedDecision `2.0` becomes
+  optional, nullable, or gains a new enum value. This is an **additive minor
+  change** with zero contract major bump on either existing contract.
+- **`receipt_version` follows MODEL-59 independently** (starting at `"1.0"`),
+  just like `bounded_version` does for `BoundedDecision`. Widening any field
+  inside `savings_receipt` bumps `receipt_version` major without forcing a major
+  bump on Decision `3.0`.
+
+**Proposed enum contract for `receipt_version: "1.0"`** (closed vs open status
+subject to owner approval in section 7):
+
+| Field | Kind | Values in `1.0` | Widening rule |
+| --- | --- | --- | --- |
+| `status` | **closed** | `"available"`, `"unavailable"` | New value bumps `receipt_version` major. |
+| `billing_mode` | **closed** | `"standard"`, `"batch"` | New value bumps `receipt_version` major. |
+| `period` | **closed** | `"per_call"`, `"monthly"` | New value bumps `receipt_version` major. |
+| `baseline.source` | **closed** (pre-reserved) | `"caller_named"`, `"runner_up"` | Both values are reserved in `1.0` (only `"caller_named"` is emitted in v1) so enabling opt-in `runner_up` later requires no `receipt_version` major bump. |
+| `unavailable_reason` | **closed** (proposed; see §7) | The 8 codes listed in [section 3](#exact-null--refusal-cases-unavailable_reason) | Closed lets strict clients branch exhaustively (new code bumps `receipt_version` major); alternative open-set option is listed in section 7. |
+| `warnings` | **open** | Lowercase codes (e.g. `"cache_write_fees_excluded"`, `"lowest_prompt_band_rate"`) | Matches `Decision.warnings`: clients must accept unknown codes; new warning codes are never a widening. |
 
 ### HTTP API (`POST /v1/decide`)
 
@@ -589,7 +661,7 @@ backward-compatible:
     "unavailable_reason": "stale_or_disputed_price",
     "unavailable_detail": "globex-ai/acme/model-b/global/standard: offering.price.output verified_at 2026-10-01 exceeds max_price_age_days (45) on 2026-12-16",
     "currency": "USD",
-    "billing_mode": "synchronous_per_token",
+    "billing_mode": "standard",
     "period": "monthly",
     "volume": {
       "input_tokens": 50000000,
@@ -621,6 +693,7 @@ backward-compatible:
     "savings_percent": null,
     "price_as_of": null,
     "snapshot_as_of": "2026-12-16",
+    "decision_date": "2026-12-16",
     "max_price_age_days": 45,
     "rates": null,
     "formula": null,
@@ -629,22 +702,29 @@ backward-compatible:
 }
 ```
 
-- **Bounded representation (`2.0`) and byte budget:**
-  - `decision/bounded.py` enforces `AGENT_BYTES = 16_384` (compact UTF-8).
-  - Following the `router_config` pattern (`docs/decision-contract.md`), when
-    the caller explicitly requests `savings_receipt` on a bounded response, the
-    receipt is **never** partially stripped of provenance (`rates`, `record_id`,
+- **Bounded representation (`2.0`), contract amendment, and byte budget:**
+  - **Required contract-doc amendment:** [`docs/decision-contract.md`](../decision-contract.md#a-separate-representation-versioned-on-its-own)
+    currently states *"Any non-null control opts into `BoundedDecision`"*. The
+    implementation PR must amend that sentence in `docs/decision-contract.md` to
+    except `savings_receipt`: passing `savings_receipt` alone (without `fields`,
+    `evidence_for`, or `router_config`) keeps the complete `3.0` Decision
+    representation rather than switching to `BoundedDecision`.
+  - **Byte budget:** `decision/bounded.py` enforces `AGENT_BYTES = 16_384`
+    total MCP text bytes and `RESPONSE_BYTES` (`decision/bounded.py:58`,
+    `AGENT_BYTES - MCP_ENVELOPE_BYTES - MCP_CONTENT_RESERVE_BYTES`, or
+    `DRILL_DOWN_BYTES` when `evidence_for` is set) for the compact UTF-8
+    bounded HTTP body. Following the `router_config` pattern, when the caller
+    explicitly requests `savings_receipt` on a bounded response, the receipt is
+    **never** partially stripped of provenance (`rates`, `record_id`,
     `price_as_of`, `formula`, or `warnings`). If the complete receipt cannot fit
-    alongside essential bounded fields within `16,384` bytes, the Worker returns
-    HTTP `400 invalid_spec` naming `savings_receipt` and advising the caller to
-    lower `limit`, narrow `fields`, or request a complete `3.0` Decision.
-  - Passing `savings_receipt` alone (without `fields`, `evidence_for`, or
-    `router_config`) does **not** switch a complete `3.0` response into a
-    bounded `2.0` response.
+    alongside essential bounded fields within `RESPONSE_BYTES` (and total MCP
+    text within `AGENT_BYTES`), the Worker returns HTTP `400 invalid_spec`
+    naming `savings_receipt` and advising the caller to lower `limit`, narrow
+    `fields`, or request a complete `3.0` Decision.
 - **Access control and metering:** inherits `POST /v1/decide`'s existing keyed
   access rules (machine access requires an API key). This design introduces no
   new price, plan, or credit surcharge; any future tier or credit decision is
-  reserved for Jamie ([section 7](#7-owner-decisions-required-before-implementation)).
+  reserved to the owner ([section 7](#7-owner-decisions-required-before-implementation)).
 
 ### CLI (`modelspec-dev`)
 
@@ -657,6 +737,7 @@ modelspec decide --spec FILE.yaml \
   --savings-input-tokens 50000000 \
   --savings-output-tokens 10000000 \
   --savings-cached-input-tokens 20000000 \
+  [--savings-max-call-input-tokens 120000] \
   [--savings-batch] \
   [--attest-out receipt-attestation.json] \
   [--json]
@@ -677,11 +758,15 @@ workload profiles in version control.
 - When `status == "unavailable"`: prints *"Savings receipt unavailable
   (`<unavailable_reason>`): `<unavailable_detail>`"* and prints **no** dollar
   figure.
-- Offline verification (from REV-8):
+- Offline third-party verification (from REV-8; no API key or snapshot file
+  required):
 
 ```sh
-modelspec verify receipt-attestation.json [--decision decision.json] [--snapshot snap.json.gz] [--json]
+modelspec verify receipt-attestation.json [--decision decision.json] [--json]
 ```
+
+*(Operator/internal snapshot replay uses an internal `--snapshot <snap.json.gz>`
+flag in repository tooling, not required for third-party customer audits.)*
 
 ### MCP (`decide` tool on `api.modelspec.dev/mcp`)
 
@@ -721,7 +806,9 @@ modelspec verify receipt-attestation.json [--decision decision.json] [--snapshot
    cache facet is `not_offered` or `unknown`.
 6. **No silent use of stale, unverified, or disputed prices.** Any held,
    quarantined, expired, unverified, or stale price fails closed to
-   `unavailable` (`stale_or_disputed_price`).
+   `unavailable` (`stale_or_disputed_price`), evaluated against the live UTC
+   `decision_date` (or explicit `--as-of` offline), never falling back to
+   `snapshot_as_of`.
 7. **Zero ranking side-effects.** Running `decide` with and without
    `savings_receipt` produces identical `spec_hash`, `decision_id`, `status`,
    `answer`, `bands`, and `results`.
@@ -740,8 +827,8 @@ modelspec verify receipt-attestation.json [--decision decision.json] [--snapshot
 - Cache-write surcharges or prompt-cache storage fees (excluded until/unless
   dedicated verified facets are added to `registry/facets.yaml`).
 - Issuing financial invoices, tax documents, or binding provider billing
-  guarantees: a savings receipt is a cryptographically signed arithmetic
-  comparison of dated published list prices at caller-supplied volume.
+  guarantees: a savings receipt is a verifiable arithmetic comparison of dated
+  published list prices at caller-supplied volume.
 
 ---
 
@@ -750,45 +837,69 @@ modelspec verify receipt-attestation.json [--decision decision.json] [--snapshot
 Before any implementation ticket opens code, Jamie must decide and approve each
 of the following:
 
-1. **Implicit runner-up baseline (`baseline_mode`).** Should v1 require an
+1. **Ship order relative to REV-8.** Should savings receipts wait for REV-8 so
+   every receipt is signed inside the Ed25519 attestation envelope from day one,
+   or may an unsigned top-level `savings_receipt` ship on `POST /v1/decide`
+   behind a default-off feature flag before REV-8 lands?
+   *Proposed:* wait for REV-8 so receipts are cryptographically verifiable from
+   first release.
+2. **Implicit runner-up baseline (`baseline_mode`).** Should v1 require an
    explicit `baseline_offering_id` on every receipt request, or also allow an
    opt-in `baseline_mode: "runner_up"` (restricted to separated answers with
    non-empty `bands.rest`)?
-   *Recommendation:* require `baseline_offering_id` unconditionally in v1;
-   revisit opt-in `runner_up` only if callers explicitly request it.
-2. **Maximum price age (`max_price_age_days`).** How old may a verified
-   `offering.price.*` fact be before the receipt fails closed with
-   `stale_or_disputed_price`?
-   *Recommendation:* `45` days, matching `STALE_DAYS_FAST` in
-   `decision/staleness.py` (already aligned with weekly price re-reads).
-3. **Cite-only prices (`cite_only_not_machine_verified`).** Should a price fact
+   *Proposed:* require `baseline_offering_id` unconditionally in v1; revisit
+   opt-in `runner_up` only if callers explicitly request it.
+3. **Enum closed vs open policy (`receipt_version: "1.0"`).** Confirm that
+   `status`, `billing_mode` (`"standard"`, `"batch"`), `period`, and
+   `baseline.source` (pre-reserving `"caller_named"` and `"runner_up"`) are
+   closed, `warnings` is open, and decide whether `unavailable_reason` should be
+   **closed** (exhaustive client matching; adding a code bumps `receipt_version`
+   major) or **open** (extensible like `Decision.warnings`).
+   *Proposed:* keep `unavailable_reason` closed in `1.0` so strict clients can
+   handle every refusal case explicitly.
+4. **Maximum price age (`RECEIPT_MAX_PRICE_AGE_DAYS`).** What dedicated maximum
+   age in days should govern savings receipts before failing closed with
+   `stale_or_disputed_price` (kept separate from display-only
+   `decision/staleness.py`)?
+   *Proposed:* `45` days, matching the weekly price re-read cadence.
+5. **Cite-only prices (`cite_only_not_machine_verified`).** Should a price fact
    admitted only by citation (no two-key verification; `verified_at: null`) fail
    closed with `stale_or_disputed_price`, or be permitted with a mandatory
    `cite_only_not_machine_verified` warning using `retrieved_at` as
    `price_as_of`?
-   *Recommendation:* fail closed in v1 — receipts accept two-key verified prices
-   only.
-4. **Prompt-length price bands.** When a rate record carries a prompt-length
-   band qualifier (for example `<= 200K input tokens`), should `period: "per_call"`
-   requests whose `input_tokens + cached_input_tokens` exceed a structured band
-   ceiling fail closed (`non_comparable_billing_mode`), and should
-   `period: "monthly"` requests emit with a mandatory `lowest_prompt_band_rate`
-   warning?
-   *Recommendation:* yes to both.
-5. **Rounding and display granularity.** Confirm 6-decimal-place
+   *Proposed:* fail closed in v1 — receipts accept two-key verified prices only.
+6. **Prompt-length price bands and monthly aggregate risk.** When a rate record
+   carries a prompt-length band qualifier (for example `<= 200K input tokens`),
+   a `period: "monthly"` aggregate token count masks individual per-call prompt
+   sizes (a caller sending 250K-token prompts could be billed at a higher tier
+   than the lowest-band list price). Decide between:
+   - *(a)* Fail closed (`non_comparable_billing_mode`) whenever `per_call` input
+     tokens (or optional `volume.max_call_input_tokens` on `monthly` requests)
+     exceed a structured band ceiling, and emit with a mandatory
+     `lowest_prompt_band_rate` warning when `monthly` omits
+     `max_call_input_tokens`; or
+   - *(b)* Fail closed on `monthly` requests against any banded offering unless
+     the caller supplies `volume.max_call_input_tokens` within the band ceiling.
+   *Proposed:* option *(a)* with `volume.max_call_input_tokens` supported from
+   v1 so callers who want strict band checking on monthly volumes get fail-closed
+   guarantees.
+7. **Rounding and display granularity.** Confirm 6-decimal-place
    (`ROUND_HALF_EVEN`) canonical decimal strings in JSON, 2-decimal-place
-   `savings_percent`, and `$0.01` CLI display rounding for amounts $\ge \$1.00$
-   (with up to 4–6 decimals for sub-dollar per-call figures).
-   *Recommendation:* adopt as specified.
-6. **Signing key custody and feature flag (J6 / J10).** Confirm a dedicated
-   Ed25519 attestation key pair (`MODELSPEC_ATTESTATION_ED25519_KEY`, separate
-   from the snapshot signing key) under REV-8, and a default-off Worker switch
+   `savings_percent`, canonical fixed-point rate strings (`>= 2` fractional
+   digits), and `$0.01` CLI display rounding for amounts $\ge \$1.00$ (with up to
+   4–6 decimals for sub-dollar per-call figures).
+   *Proposed:* adopt as specified.
+8. **Signing key custody and feature flag (reserved to the owner: key custody
+   and production switch).** Confirm a dedicated Ed25519 attestation key pair
+   (`MODELSPEC_ATTESTATION_ED25519_KEY`, separate from the HMAC/Ed25519 snapshot
+   signing keys) under REV-8, and a default-off Worker production switch
    (`SAVINGS_RECEIPT_ENABLED = "false"` in `api/worker/wrangler.jsonc`).
-   *Recommendation:* separate key pair and default-off flag.
-7. **Pricing, tier gating, and legal wording (J1 / J10).** Confirm whether
-   savings receipts ship unpriced on all keyed `/v1/decide` calls (matching
-   REV-8's unpriced attestation rollout) or carry a separate plan/credit rule,
-   and confirm whether any list-price-comparison disclaimer is needed in
-   `docs/legal/` before `SAVINGS_RECEIPT_ENABLED` is turned on.
-   *Recommendation:* ship unpriced on keyed `/v1/decide` first; review
-   `docs/legal/` wording prior to activation.
+   *Proposed:* separate key pair and default-off flag.
+9. **Pricing, tier gating, and legal wording (reserved to the owner: pricing,
+   tiers, and legal terms).** Confirm whether savings receipts ship unpriced on
+   all keyed `/v1/decide` calls (matching REV-8's unpriced attestation rollout)
+   or carry a separate plan/credit rule, and confirm whether any
+   list-price-comparison disclaimer is needed in `docs/legal/` before
+   `SAVINGS_RECEIPT_ENABLED` is turned on.
+   *Proposed:* ship unpriced on keyed `/v1/decide` first; review `docs/legal/`
+   wording prior to activation.
