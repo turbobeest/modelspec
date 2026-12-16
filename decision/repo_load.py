@@ -277,11 +277,13 @@ def load_models(root: Path | None = None, *, as_of: date | None = None,
 
     root = root or REPO_ROOT
     directory = root / "models"
-    sources = {sid: str(source.url) for sid, source in
-               load_sources(root / "registry" / "sources.yaml").items()}
+    loaded_sources = load_sources(root / "registry" / "sources.yaml")
+    sources = {sid: str(source.url) for sid, source in loaded_sources.items()}
+    source_kinds = {sid: str(source.kind) for sid, source in loaded_sources.items()}
     rulings = None  # read once, and only when a card claims a ruling
     corrections = None  # read once, and only when a card carries a retained-page correction
     clearing = None  # the clearing lines and their queue history, read once for confirmations
+    refusals: list[str] | None = None  # read once, and only when a card carries a proof
     #: The snapshot build's copy store (``build_from_repo``), so a ruled fact's citation is
     #: decided here exactly as there; other facts keep the registry-only citation.
     store = configured_copy_store()
@@ -352,7 +354,12 @@ def load_models(root: Path | None = None, *, as_of: date | None = None,
                 # its block to its logged line, on both kinds of page; otherwise it is withheld.
                 if corrections is None:
                     corrections = _correction_inputs(root, as_of, private)
-                citation = _proof_citation(fact, str(model_id), corrections, sources)
+                if refusals is None:
+                    from decision.hold_evidence import REFUSALS_FILE, read_refusals
+
+                    refusals = read_refusals(root / REFUSALS_FILE)
+                citation = _proof_citation(fact, str(model_id), corrections, sources,
+                                           refusals=refusals, source_kinds=source_kinds)
                 if citation is None:
                     logger.warning("%s: a fact's proof does not stand; withheld", model_id)
                     withheld.append(str(fact.get("facet")))
@@ -464,15 +471,17 @@ def _held_standing(root: Path, directory: Path, private: bool,
     except AttributeError:
         pass  # a plain mapping carries none: a ruled listing stands
     clearings, history = _clearing_inputs(root)
-    sources = {sid: str(source.url) for sid, source in
-               load_sources(root / "registry" / "sources.yaml").items()}
+    loaded_sources = load_sources(root / "registry" / "sources.yaml")
+    sources = {sid: str(source.url) for sid, source in loaded_sources.items()}
+    source_kinds = {sid: str(source.kind) for sid, source in loaded_sources.items()}
     from decision.hold_evidence import REFUSALS_FILE, read_legacy, read_refusals
 
     listed, problems = standing(entries, fact_at=lambda s, f: facts.get((s, f)), log=log,
                                 verdicts=verdicts, clearings=clearings, sources=sources,
                                 history=history, cutoff=cutoff,
                                 refusals=read_refusals(root / REFUSALS_FILE),
-                                legacy=read_legacy(root), at=cutoff)
+                                legacy=read_legacy(root), at=cutoff,
+                                source_kinds=source_kinds)
     if problems:
         raise LoadError(f"held list: {len(problems)} listing(s) do not resolve "
                         f"({summary(problems)})")
@@ -523,7 +532,8 @@ def _corrected_citation(fact: dict[str, Any], model_id: str, inputs: tuple[Any, 
 
 
 def _proof_citation(fact: dict[str, Any], model_id: str, inputs: tuple[Any, Any, date],
-                    sources: dict[str, str]) -> dict[str, Any] | None:
+                    sources: dict[str, str], *, refusals: Sequence[str] = (),
+                    source_kinds: Mapping[str, str] | None = None) -> dict[str, Any] | None:
     """The snapshot's citation for a proof its test admits (``proof_record.proof_problem``), or
     ``None``."""
     from decision.citation import citation_of
@@ -531,7 +541,8 @@ def _proof_citation(fact: dict[str, Any], model_id: str, inputs: tuple[Any, Any,
 
     log, verdicts, cutoff = inputs
     if proof_problem(fact, model_id, log=log, verdicts=verdicts, sources=sources,
-                     cutoff=cutoff) is not None:
+                     cutoff=cutoff, refusals=refusals,
+                     source_kinds=source_kinds) is not None:
         return None
     try:
         return citation_of(fact, sources)

@@ -378,7 +378,8 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
              history: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
              cutoff: Any = None, refusals: Sequence[str] = (),
              legacy: Sequence[str] = (),
-             at: object = None) -> tuple[set[tuple[str, str]], list[str]]:
+             at: object = None,
+             source_kinds: Mapping[str, str] | None = None) -> tuple[set[tuple[str, str]], list[str]]:
     """``(the (subject, facet) pairs a standing listing holds, problems)``. The latest listing
     of a fact decides. It no longer stands once a clearing releases the fact by the same shared
     test the gate and the build use (``quarantine_clearing.fact_released``), for this fact and
@@ -394,7 +395,8 @@ def standing(entries: Sequence[Mapping[str, Any]], *, fact_at: Callable[[str, st
         # MODEL-603: a listing whose fact was re-filed after it through an admitted record, with
         # the end recorded in the verification log, has ended: it neither stands nor fails.
         common = dict(log=log, verdicts=verdicts, sources=sources or {}, history=history or {},
-                      clearings=clearings, refusals=refusals, legacy=legacy)
+                      clearings=clearings, refusals=refusals, legacy=legacy,
+                      source_kinds=source_kinds)
         if ended(entry, fact, cutoff=cutoff, **common):
             continue
         # A listing that ends only after this build's cutoff (its admitted re-file, its end row, or
@@ -444,6 +446,8 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
                verdicts: Mapping[tuple[str, str, str], Any], sources: Mapping[str, str],
                cutoff: Any, clearings: Sequence[Mapping[str, Any]] = (),
                history: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+               refusals: Sequence[str] = (),
+               source_kinds: Mapping[str, str] | None = None,
                ) -> datetime | None:
     """When the fact, as filed now, was filed through an admitted record (MODEL-603): the time of
     the logged two-reader agreement its ``cited_change`` block rests on, by the test the build
@@ -498,9 +502,22 @@ def refiled_at(fact: Mapping[str, Any], subject: str, *, log: Any,
     try:
         hold = release_block(fact)
         if claims_proof(fact):
-            if proof_problem(fact, subject, **common) is not None:
+            if proof_problem(fact, subject, **common, refusals=refusals,
+                             source_kinds=source_kinds) is not None:
                 return None
-            index = _first_index(log, block.get("confirm") or block.get("agreement"))
+            silences = block.get("silences")
+            if isinstance(silences, list) and silences:
+                dated = [
+                    (ts, i)
+                    for item in silences if isinstance(item, Mapping)
+                    for i in (_first_index(log, item.get("agreement")),)
+                    if i is not None
+                    for ts in (at_of(log.entries[i].get("at")),)
+                    if ts is not None
+                ]
+                index = max(dated, default=(None, None))[1]
+            else:
+                index = _first_index(log, block.get("confirm") or block.get("agreement"))
         elif hold is not None:
             inputs = getattr(verdicts, "release_inputs", None)
             if not isinstance(inputs, ReleaseInputs):
@@ -688,7 +705,8 @@ def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
           verdicts: Mapping[tuple[str, str, str], Any], sources: Mapping[str, str],
           history: Mapping[str, Sequence[Mapping[str, Any]]], cutoff: Any,
           clearings: Sequence[Mapping[str, Any]] = (), refusals: Sequence[str] = (),
-          legacy: Sequence[str] = ()) -> bool:
+          legacy: Sequence[str] = (),
+          source_kinds: Mapping[str, str] | None = None) -> bool:
     """Whether a listing has ended (MODEL-603): its fact, at the listing's location, was
     re-filed through an admitted record (``refiled_at``) whose agreement is later than the
     listing, and the verification log records the end (``end_row``): a row on the listing's
@@ -713,7 +731,8 @@ def ended(entry: Mapping[str, Any], fact: Mapping[str, Any] | None, *, log: Any,
     if listed_at is None:
         return False
     at = refiled_at(fact, subject, log=log, verdicts=verdicts, sources=sources, cutoff=cutoff,
-                    clearings=clearings, history=history)
+                    clearings=clearings, history=history, refusals=refusals,
+                    source_kinds=source_kinds)
     if at is None or at <= listed_at:
         return False
     from datetime import date
@@ -835,7 +854,9 @@ def end_after_refile(data_dir: str | Path, subject: str, facet: str, *, write: b
         return log
 
     log = AttemptLog.read(root / ATTEMPTS_FILE)
-    sources = {sid: str(s.url) for sid, s in load_sources(root / "registry/sources.yaml").items()}
+    loaded_sources = load_sources(root / "registry/sources.yaml")
+    sources = {sid: str(s.url) for sid, s in loaded_sources.items()}
+    source_kinds = {sid: str(s.kind) for sid, s in loaded_sources.items()}
     clearings, history = clearing_inputs(root)
     refusals = read_refusals(root / REFUSALS_FILE)
     legacy = read_legacy(root)
@@ -843,11 +864,12 @@ def end_after_refile(data_dir: str | Path, subject: str, facet: str, *, write: b
     if problem is not None:
         return done("refused", f"the listing's own evidence: {problem}")
     common = dict(log=log, verdicts=ranked(), sources=sources, cutoff=cutoff,
-                  clearings=clearings, history=history, refusals=refusals, legacy=legacy)
+                  clearings=clearings, history=history, refusals=refusals, legacy=legacy,
+                  source_kinds=source_kinds)
     if ended(entry, fact, **common):
         return done("ended")
     at = refiled_at(fact, subject, **{k: v for k, v in common.items()
-                                      if k not in ("refusals", "legacy")})
+                                      if k != "legacy"})
     if at is None:
         return done("refused", "the fact as filed rests on no admitted record")
     listed_at = _at(entry.get("recorded_at"))

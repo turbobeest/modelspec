@@ -201,9 +201,9 @@ def test_prove_upcoming_epoch_files_proof_and_logs_refusal_in_upcoming_epoch(
     sources = {"s1": "https://docs.acme.example/models/widget-7b"}
     with using_data_dir(data.root):
         assert proof_problem(fact, SUBJECT, log=log, verdicts={}, sources=sources,
-                             cutoff=today) is None
+                             cutoff=today, refusals=()) is None
         assert proof_problem(fact, SUBJECT, log=log, verdicts={}, sources=sources,
-                             cutoff=future_open) is None
+                             cutoff=future_open, refusals=()) is None
 
     # On future_open itself, upcoming_epoch=True is refused (no longer upcoming).
     res_on = proof_gate.prove(
