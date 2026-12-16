@@ -3232,3 +3232,311 @@ def test_ancestor_above_different_model_ancestor_and_wrong_year_still_refuse() -
     assert outcome(near_only) == ("proved", None, None) and near_only.value == "2026-09-17"
     assert outcome(both_years) == ("proved", None, None) and both_years.value == "2026-09-17"
     assert both_years.spans == near_only.spans
+
+
+# ── MODEL-708: KV table label preservation, D2 percentage guard, narrow vocab gaps ───────
+
+
+@pytest.mark.parametrize("header", [
+    ["Feature", "Value"],
+    ["Spec", "Value"],
+    ["Feature", "Specification"],
+    ["Spec", "Details"],
+    ["Capability", "Support"],
+])
+@pytest.mark.parametrize("quote_col1_only", [False, True])
+def test_kv_two_column_table_preserves_col0_label_across_rules(
+        header: list[str], quote_col1_only: bool) -> None:
+    header_line = " | ".join(header)
+    cases = [
+        (RELEASE, ["Release date", "2026-03-01"], "2026-03-01"),
+        ("model.input_modalities", ["Input modalities", "Text, image"], ["image", "text"]),
+        ("model.output_modalities", ["Output modalities", "Text"], ["text"]),
+        (CONTEXT, ["Context window", "128,000 tokens"], 128000),
+        ("feature.tool_calling", ["Tool calling", "Yes"], True),
+        ("feature.effort_controls", ["Reasoning effort", "low, medium, high"], True),
+    ]
+    for facet, row_cells, expected in cases:
+        body = f"<h1>Widget 7B</h1>{table(row_cells, header=header)}"
+        quote = row_cells[1] if quote_col1_only else " | ".join(row_cells)
+        got = check_answer(ans(quote, header_line), page(body), ctx(facet))
+        assert outcome(got) == ("proved", None, None) and got.value == expected, (
+            header, facet, quote, got)
+
+
+def test_kv_two_column_table_adversarial_negatives() -> None:
+    # Reseller page still refused for release_date under R4.
+    kv_date = page("<h1>Widget 7B</h1>"
+                   + table(["Release date", "2026-03-01"], header=["Feature", "Value"]))
+    reseller_ctx = Context(facet=RELEASE, names=NAMES, others=OTHERS, lab_source=False,
+                           related={}, today=TODAY, keeps_copies=True)
+    reseller = check_answer(ans("Release date | 2026-03-01", "Feature | Value"),
+                            kv_date, reseller_ctx)
+    assert outcome(reseller) == ("failed", "no_proof", "read")
+
+    # Wrong-label row in KV table refused even when quoting col 1 alone.
+    wrong_row = page("<h1>Widget 7B</h1>"
+                     + table(["Knowledge cutoff", "2026-03-01"], header=["Feature", "Value"]))
+    got_wrong = check_answer(ans("2026-03-01", "Feature | Value"), wrong_row, ctx(RELEASE))
+    assert outcome(got_wrong) == ("failed", "no_proof", "about_fact")
+
+    # Partial col-1 quote cannot hide a qualifier in col 1.
+    qualified = page("<h1>Widget 7B</h1>"
+                     + table(["Release date", "2026-03-01 (expected)"],
+                             header=["Feature", "Value"]))
+    got_qual = check_answer(ans("2026-03-01", "Feature | Value"), qualified, ctx(RELEASE))
+    assert outcome(got_qual) == ("failed", "cannot_tell", "read")
+
+    # D21 twin conflicting row in KV table still refused.
+    twin = page("<h1>Widget 7B</h1>" + table(
+        ["Release date", "2026-03-01"], ["Release date", "2026-04-01"],
+        header=["Feature", "Value"]))
+    got_twin = check_answer(ans("Release date | 2026-03-01", "Feature | Value"), twin, ctx(RELEASE))
+    assert outcome(got_twin) == ("failed", "cannot_tell", "about_model")
+
+    # D25 conflicting KV table row elsewhere on page refuses prose release date.
+    elsewhere = page(
+        "<h1>Widget 7B</h1><p>Widget 7B was released on 2026-04-01.</p>"
+        + table(["Release date", "2026-03-01"], header=["Feature", "Value"]))
+    got_else = check_answer(ans("Widget 7B was released on 2026-04-01."), elsewhere, ctx(RELEASE))
+    assert outcome(got_else) == ("failed", "cannot_tell", "about_model")
+
+    # Multi-column comparison table never lets wrong model's column bleed.
+    cmp = page(table(["Context window", "256,000", "128,000"],
+                     header=["Spec", "Widget 7B Pro", "Widget 7B"]),
+               title="Models - docs.acme.example")
+    got_pro = check_answer(ans("Context window | 256,000", "Spec | Widget 7B Pro | Widget 7B"),
+                           cmp, ctx())
+    assert outcome(got_pro) == ("failed", "no_proof", "about_model")
+    got_own = check_answer(ans("Context window | 256,000 | 128,000",
+                               "Spec | Widget 7B Pro | Widget 7B"), cmp, ctx())
+    assert outcome(got_own) == ("proved", None, None) and got_own.value == 128000
+
+    # 3-column table with Value + Output limit still refuses full-row quote.
+    three = page(table(["Context window", "128,000", "8,192"],
+                       header=["Feature", "Value", "Output limit"]))
+    got_three = check_answer(ans("Context window | 128,000 | 8,192",
+                                 "Feature | Value | Output limit"), three, ctx())
+    assert outcome(got_three) == ("failed", "cannot_tell", "bound")
+
+    # Subject table (Model | Value) and unknown D14 col-0 header (Region | Value) still refuse.
+    subj = page(table(["Widget 7B", "128,000"], header=["Model", "Value"]))
+    assert outcome(check_answer(ans("Widget 7B | 128,000", "Model | Value"), subj, ctx())) \
+        == ("failed", "no_proof", "about_fact")
+    region = page("<h1>Widget 7B</h1>"
+                  + table(["Release date", "2026-03-01"], header=["Region", "Value"]))
+    assert outcome(check_answer(ans("Release date | 2026-03-01", "Region | Value"),
+                                region, ctx(RELEASE))) == ("failed", "cannot_tell", "read")
+
+    # Value-cell-only quote on a KV row NEVER reads a value out of unquoted col 0.
+    for facet, row_cells, col1_quote in (
+        (CONTEXT, ["Context window 128K", "tokens"], "tokens"),
+        (RELEASE, ["Release date 2026-01-15", "GA"], "GA"),
+        ("feature.tool_calling", ["Tool calling supported", "notes"], "notes"),
+        ("model.input_modalities", ["Input modalities: text, image", "details"], "details"),
+    ):
+        kv_leak = page("<h1>Widget 7B</h1>" + table(row_cells, header=["Feature", "Value"]))
+        got_leak = check_answer(ans(col1_quote, "Feature | Value"), kv_leak, ctx(facet))
+        assert got_leak.status == "failed" and got_leak.value is None, (facet, row_cells, got_leak)
+
+
+def test_d2_percentage_guard_exempts_percentages_but_catches_model_versions() -> None:
+    model = ctx("feature.batch")
+    for safe in (
+        "Batch API 50% discount",
+        "Batch API 50%",
+        "Discount 12.5% on async requests",
+        "Save 50 % with batch processing",
+        "Batch-50% savings",
+        "Accuracy 99.5% on internal checks",
+    ):
+        assert not proof._unlisted_name(safe, model), safe
+
+    for unlisted in (
+        "Widget 5",
+        "Model 3.5",
+        "Pro 2.0",
+        "Gizmo 3",
+        "Widget 9X",
+        "Widget 5 (50% faster)",
+        "Gizmo 3, 50% cheaper",
+        "Batch API 50% off for Gizmo 3",
+        "Widget v5% discount",
+        "Widget 5b% discount",
+    ):
+        assert proof._unlisted_name(unlisted, model), unlisted
+
+    # End-to-end: percentage note in lead line no longer trips D2 on feature.batch.
+    p_ok = page(
+        "<h1>Widget 7B</h1>"
+        "<p>Widget 7B supports Batch API 50% pricing reduction.</p>"
+        + table(["Batch API", "Supported"], header=["Feature", "Value"]))
+    got_ok = check_answer(ans("Batch API | Supported", "Feature | Value"), p_ok, model)
+    assert outcome(got_ok) == ("proved", None, None) and got_ok.value is True
+
+    # End-to-end: genuine unlisted model version in lead line still fails D2.
+    p_bad = page(
+        "<h1>Widget 7B</h1>"
+        "<p>Widget 7B alongside Gizmo 3 (50% faster).</p>"
+        + table(["Batch API", "Supported"], header=["Feature", "Value"]))
+    got_bad = check_answer(ans("Batch API | Supported", "Feature | Value"), p_bad, model)
+    assert outcome(got_bad) == ("failed", "cannot_tell", "about_model")
+
+
+def test_bare_context_table_header_proves_context_window_and_blocks_prose() -> None:
+    hdr = ["Model", "Context", "Max output", "Input price"]
+    header_line = " | ".join(hdr)
+    cmp = page(table(["Widget 7B", "1M", "64K", "$1 / MTok"],
+                     ["Widget 7B Pro", "2M", "128K", "$5 / MTok"],
+                     header=hdr),
+               title="Models - docs.acme.example")
+    for quote in ("Widget 7B | 1M | 64K | $1 / MTok", "Widget 7B | 1M", "1M"):
+        got = check_answer(ans(quote, header_line), cmp, ctx(CONTEXT))
+        assert outcome(got) == ("proved", None, None) and got.value == 1_000_000, quote
+
+    # Max output column in the same table still proves max_output_tokens cleanly.
+    got_out = check_answer(ans("Widget 7B | 1M | 64K | $1 / MTok", header_line), cmp, ctx(OUTPUT))
+    assert outcome(got_out) == ("proved", None, None) and got_out.value == 64_000
+
+    # Wrong model row under bare Context header still refuses.
+    got_pro = check_answer(ans("Widget 7B Pro | 2M | 128K | $5 / MTok", header_line),
+                           cmp, ctx(CONTEXT))
+    assert outcome(got_pro) == ("failed", "no_proof", "about_model")
+
+    # Adversarial negatives: bare "context" never proves in prose or non-exact headers.
+    for prose in (
+        "In this context, Widget 7B uses 128,000 tokens.",
+        "Widget 7B context: 128,000 tokens",
+    ):
+        got_prose = check_answer(ans(prose), page(f"<p>{prose}</p>"), ctx(CONTEXT))
+        assert outcome(got_prose) == ("failed", "no_proof", "about_fact"), prose
+
+    for bad_hdr in ("Context (K)", "Context (beta)", "Context caching", "Long context"):
+        t_bad = page(table(["Widget 7B", "128,000"], header=["Model", bad_hdr]),
+                     title="Models - docs.acme.example")
+        got_bad = check_answer(ans("Widget 7B | 128,000", f"Model | {bad_hdr}"),
+                               t_bad, ctx(CONTEXT))
+        assert got_bad.status == "failed" and got_bad.value is None, bad_hdr
+
+    # D16: two context columns ("Context" and "Context window") refuse as ambiguous.
+    dup = page(table(["Widget 7B", "128,000", "256,000"],
+                     header=["Model", "Context", "Context window"]),
+               title="Models - docs.acme.example")
+    got_dup = check_answer(ans("128,000", "Model | Context | Context window"), dup, ctx(CONTEXT))
+    assert outcome(got_dup) == ("failed", "cannot_tell", "bound")
+
+    # max_output_tokens never accepts bare "Context" header.
+    only_ctx = page(table(["Widget 7B", "8,192"], header=["Model", "Context"]),
+                    title="Models - docs.acme.example")
+    assert outcome(check_answer(ans("Widget 7B | 8,192", "Model | Context"),
+                                only_ctx, ctx(OUTPUT))) == ("failed", "no_proof", "about_fact")
+
+    # D25: conflicting value under a bare "Context" table header refuses prose context window.
+    conflict_page = page(
+        "<h1>Widget 7B</h1><p>Context window: 128,000 tokens</p>"
+        + table(["Widget 7B", "256,000"], header=["Model", "Context"]))
+    got_conf = check_answer(ans("Context window: 128,000 tokens"), conflict_page, ctx(CONTEXT))
+    assert outcome(got_conf) == ("failed", "cannot_tell", "about_model")
+
+
+def test_set_arrow_notation_proves_unambiguous_directions_and_blocks_wrong_direction() -> None:
+    inp, out = "model.input_modalities", "model.output_modalities"
+
+    # KV table with combined arrow-delimited modalities (both full-row and col-1-only quotes).
+    for row_label, cell_val, want_in, want_out in (
+        ("Input / Output", "Text, image → Text", ["image", "text"], ["text"]),
+        ("Input → Output", "Text, image, PDF -> Audio", ["document", "image", "text"], ["audio"]),
+        ("Modalities", "Text → Embeddings", ["text"], ["embedding"]),
+        ("Modalities (Input → Output)", "Text, audio → Text, audio",
+         ["audio", "text"], ["audio", "text"]),
+    ):
+        body = f"<h1>Widget 7B</h1>{table([row_label, cell_val], header=['Feature', 'Value'])}"
+        for quote in (f"{row_label} | {cell_val}", cell_val):
+            got_in = check_answer(ans(quote, "Feature | Value"), page(body), ctx(inp))
+            got_out = check_answer(ans(quote, "Feature | Value"), page(body), ctx(out))
+            assert outcome(got_in) == ("proved", None, None) and got_in.value == want_in, (
+                row_label, quote, got_in)
+            assert outcome(got_out) == ("proved", None, None) and got_out.value == want_out, (
+                row_label, quote, got_out)
+
+    # Comparison table with Modalities or Input / Output header.
+    for mod_hdr in ("Modalities", "Input / Output", "Input → Output"):
+        cmp = page(table(["Widget 7B", "Text, image → Audio", "64K"],
+                         header=["Model", mod_hdr, "Max output"]),
+                   title="Models - docs.acme.example")
+        q = "Widget 7B | Text, image → Audio | 64K"
+        h = f"Model | {mod_hdr} | Max output"
+        got_in = check_answer(ans(q, h), cmp, ctx(inp))
+        got_out = check_answer(ans(q, h), cmp, ctx(out))
+        assert outcome(got_in) == ("proved", None, None) and got_in.value == ["image", "text"]
+        assert outcome(got_out) == ("proved", None, None) and got_out.value == ["audio"]
+
+    # Transposed comparison table: never bleeds sibling model's modalities.
+    transposed = page(table(["Modalities", "Text, video → Text, audio", "Text, image → Text"],
+                            header=["Spec", "Widget 7B Pro", "Widget 7B"]),
+                      title="Models - docs.acme.example")
+    th = "Spec | Widget 7B Pro | Widget 7B"
+    tq = "Modalities | Text, video → Text, audio | Text, image → Text"
+    got_tin = check_answer(ans(tq, th), transposed, ctx(inp))
+    got_tout = check_answer(ans(tq, th), transposed, ctx(out))
+    assert outcome(got_tin) == ("proved", None, None) and got_tin.value == ["image", "text"]
+    assert outcome(got_tout) == ("proved", None, None) and got_tout.value == ["text"]
+
+    # Adversarial negatives: reversed labels, wrong arrows, bare prose, non-modality labels.
+    kv_hdr = ["Feature", "Value"]
+    for html, quote, support in (
+        ("<h1>Widget 7B</h1>" + table(["Output → Input", "Text, image → Text"], header=kv_hdr),
+         "Output → Input | Text, image → Text", ("Feature | Value",)),
+        ("<h1>Widget 7B</h1>" + table(["Output / Input", "Text, image → Text"], header=kv_hdr),
+         "Output / Input | Text, image → Text", ("Feature | Value",)),
+        ("<h1>Widget 7B</h1>" + table(["Modalities", "Text, image ← Text"], header=kv_hdr),
+         "Modalities | Text, image ← Text", ("Feature | Value",)),
+        ("<h1>Widget 7B</h1>" + table(["Modalities", "Text, image <-> Text"], header=kv_hdr),
+         "Modalities | Text, image <-> Text", ("Feature | Value",)),
+        ("<h1>Widget 7B</h1>" + table(["Input modalities", "Text → Image"], header=kv_hdr),
+         "Input modalities | Text → Image", ("Feature | Value",)),
+        ("<h1>Widget 7B</h1>" + table(["Modalities", "Text, image"], header=kv_hdr),
+         "Modalities | Text, image", ("Feature | Value",)),
+        ("<h1>Widget 7B</h1><p>Text, image → Text</p>", "Text, image → Text", ()),
+        ("<h1>Widget 7B</h1><p>Pipeline: Text → Image</p>", "Pipeline: Text → Image", ()),
+        ("<h1>Widget 7B</h1><p>Modalities: Text, image (beta) → Text</p>",
+         "Modalities: Text, image (beta) → Text", ()),
+    ):
+        for facet in (inp, out):
+            got = check_answer(ans(quote, *support), page(html), ctx(facet))
+            assert got.status == "failed" and got.value is None, (facet, quote, got)
+
+    # D21 and D25 conflict detection across arrow notation.
+    twin_arrow = page("<h1>Widget 7B</h1>" + table(
+        ["Modalities", "Text, image → Text"], ["Modalities", "Text → Text"],
+        header=["Feature", "Value"]))
+    assert outcome(check_answer(ans("Modalities | Text, image → Text", "Feature | Value"),
+                                twin_arrow, ctx(inp))) == ("failed", "cannot_tell", "about_model")
+
+    elsewhere_arrow = page(
+        "<h1>Widget 7B</h1><p>Input: text, image</p>"
+        + table(["Widget 7B", "Text → Text"], header=["Model", "Modalities"]))
+    assert outcome(check_answer(ans("Input: text, image"), elsewhere_arrow, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # D25 and D21 still catch conflicting modalities on lines holding an unparseable arrow.
+    d25_in = page(
+        "<h1>Widget 7B</h1>"
+        "<p>Input modalities: text, image</p>"
+        "<p>Widget 7B accepts text, image and audio → fast</p>")
+    assert outcome(check_answer(ans("Input modalities: text, image"), d25_in, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    d21_kv = page("<h1>Widget 7B</h1>" + table(
+        ["Input", "Text and image"],
+        ["Input", "Text, image, audio → see guide"],
+        header=["Feature", "Value"]))
+    assert outcome(check_answer(ans("Input | Text and image", "Feature | Value"),
+                                d21_kv, ctx(inp))) == ("failed", "cannot_tell", "about_model")
+
+    d25_out = page(
+        "<h1>Widget 7B</h1>"
+        "<p>Output modalities: text</p>"
+        "<p>Generates text and audio → streaming</p>")
+    assert outcome(check_answer(ans("Output modalities: text"), d25_out, ctx(out))) \
+        == ("failed", "cannot_tell", "about_model")
