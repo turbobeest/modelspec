@@ -3306,6 +3306,9 @@ _PRICE_SUBLABEL_WORDS = frozenset({
     "1m", "m", "k", "tokens", "token", "million", "standard", "batch",
     "usd", "in", "out",
 })
+_UI_ACTION_WORDS = frozenset({
+    "compare", "try", "in", "playground", "open", "api", "docs", "console", "studio",
+})
 _MODALITY_STATUS_PHRASES = frozenset({
     "input only", "output only", "inputs only", "outputs only",
     "input and output", "inputs and outputs", "input & output", "inputs & outputs",
@@ -3318,7 +3321,8 @@ def _is_clean_price_card_line(line: Line, shown_text: str, ctx: Context) -> bool
     if not shown_text or shown_text != fold(line.text):
         return False
     raw = line.text.strip()
-    if not raw or len(raw) > _MAX_ADJACENT_LABEL_CHARS or "?" in raw or "!" in raw or "|" in raw:
+    if not raw or len(raw) > _MAX_ADJACENT_LABEL_CHARS \
+            or any(ch in raw for ch in ("?", "!", "|", "(", ")", "[", "]")):
         return False
     own, other, contrast = _naming(raw, ctx)
     if own or other or contrast or _copied(raw, ctx) or _unlisted_name(raw, ctx) \
@@ -3326,7 +3330,8 @@ def _is_clean_price_card_line(line: Line, shown_text: str, ctx: Context) -> bool
         return False
     folded = fold(raw)
     return not (_DENY.search(folded) or _FUTURE.search(folded)
-                or _spans(folded, STATUS_WORDS) or _spans(folded, QUALIFIERS))
+                or _spans(folded, STATUS_WORDS) or _spans(folded, QUALIFIERS)
+                or _spans(folded, _NARROWING_WORDS))
 
 
 def _is_price_summary_card_above(page: PageLines, top: int, shown: list[str],
@@ -3334,7 +3339,7 @@ def _is_price_summary_card_above(page: PageLines, top: int, shown: list[str],
     """Return the starting line index of a self-contained 2-line ``(Price, $...)`` or 3-line
     ``(Price, $..., Input•Output)`` currency price summary card directly above ``top``, else
     ``None``. Used to recognize sibling price cards on model header strips without admitting
-    bare status/value words or column headers."""
+    bare status/value words, qualified prices, or column headers."""
     def _is_price_label(idx: int) -> bool:
         ln = page.lines[idx]
         if not _is_clean_price_card_line(ln, shown[idx], ctx):
@@ -3345,7 +3350,11 @@ def _is_price_summary_card_above(page: PageLines, top: int, shown: list[str],
         ln = page.lines[idx]
         if not _is_clean_price_card_line(ln, shown[idx], ctx):
             return False
-        return _PRICE_CURRENCY.search(ln.text) is not None
+        if _PRICE_CURRENCY.search(ln.text) is None:
+            return False
+        # Only currency amounts, digits, separators, and compact price unit words are allowed.
+        words = re.findall(r"[a-z]+", fold(ln.text))
+        return all(w in _PRICE_SUBLABEL_WORDS for w in words)
 
     def _is_price_sublabel(idx: int) -> bool:
         ln = page.lines[idx]
@@ -3362,17 +3371,36 @@ def _is_price_summary_card_above(page: PageLines, top: int, shown: list[str],
     return None
 
 
+def _is_ui_action_bar_line(line: Line, shown_text: str, ctx: Context) -> bool:
+    """Narrow fail-closed match for a header UI CTA strip (e.g. ``Compare Try in Playground``)
+    between a model description and its summary cards."""
+    if not _is_clean_price_card_line(line, shown_text, ctx) or ":" in line.text:
+        return False
+    tokens = fold(line.text).split()
+    return 2 <= len(tokens) <= 6 and all(w in _UI_ACTION_WORDS for w in tokens)
+
+
 def _adjacent_block_top(page: PageLines, label_at: int, reg: Registry,
                         ctx: Context, shown: list[str]) -> int:
-    """Walk backward from ``label_at`` over contiguous complete sibling pairs ``(k - 2, k - 1)``
-    (and any directly preceding self-contained price summary card) so boundary and row-aware
-    D22/G2 checks inspect the line directly above the card block."""
+    """Walk backward from ``label_at`` over contiguous complete sibling pairs ``(k - 2, k - 1)``,
+    any directly preceding self-contained currency price summary card, and at most one header
+    UI action strip directly above such a card, so both boundary and row-aware D22/G2 checks
+    anchor on the exact same line directly above the card block."""
     top = label_at
-    while top >= 2 and _is_complete_sibling_pair(page, top - 2, reg, ctx, shown):
-        top -= 2
-    card_top = _is_price_summary_card_above(page, top, shown, ctx)
-    if card_top is not None:
-        return card_top
+    saw_price_card = False
+    while top > 0:
+        if top >= 2 and _is_complete_sibling_pair(page, top - 2, reg, ctx, shown):
+            top -= 2
+            continue
+        card_top = _is_price_summary_card_above(page, top, shown, ctx)
+        if card_top is not None:
+            top = card_top
+            saw_price_card = True
+            continue
+        break
+    if saw_price_card and top > 0 and _is_ui_action_bar_line(
+            page.lines[top - 1], shown[top - 1], ctx):
+        top -= 1
     return top
 
 
@@ -3436,14 +3464,10 @@ def _is_adjacent_label_pair(page: PageLines, label_at: int, value_at: int,
         if nxt.kind != "heading" and nxt.table is None \
                 and not _is_complete_sibling_pair(page, next_at, reg, ctx, shown):
             return False
-    # Above-label boundary: walk past contiguous complete sibling pairs; accept either an allowed
-    # line directly above the pair block OR a clean currency price summary card directly above it.
-    pair_top = label_at
-    while pair_top >= 2 and _is_complete_sibling_pair(page, pair_top - 2, reg, ctx, shown):
-        pair_top -= 2
-    if pair_top > 0 \
-            and not _is_allowed_above_pair_line(page.lines[pair_top - 1], spec, reg, ctx) \
-            and _is_price_summary_card_above(page, pair_top, shown, ctx) is None:
+    # Above-label boundary: reuse _adjacent_block_top so bound and D22/G2 anchor at the exact
+    # same top line and always enforce _is_allowed_above_pair_line above the whole card block.
+    top = _adjacent_block_top(page, label_at, reg, ctx, shown)
+    if top > 0 and not _is_allowed_above_pair_line(page.lines[top - 1], spec, reg, ctx):
         return False
     return True
 
@@ -3882,7 +3906,9 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
                         and not _naming(page.lines[i + 1].text, ctx)[1] \
                         and not (spec.rule == "set@1" and not arrow_pair
                                  and _joined(fold(_strip_label_colon(read.text)))
-                                 in _MODALITY_STATUS_PHRASES):
+                                 in _MODALITY_STATUS_PHRASES
+                                 and i > 0 and page.lines[i - 1].kind == "text"
+                                 and _is_bare_modality_list(page.lines[i - 1].text, reg)):
                     paired_text = f"{_strip_label_colon(read.text)}: {page.lines[i + 1].text}"
                     paired_line = Line(paired_text, "text")
                     res2, told2 = _resolve_other(

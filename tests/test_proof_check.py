@@ -3928,11 +3928,14 @@ def test_adjacent_label_value_boundary_allowlist_and_row_aware_d22() -> None:
 
 def test_adjacent_label_price_summary_card_boundary_and_modality_matrix_d25() -> None:
     inp = "model.input_modalities"
-    # 3-line currency price summary card (Price / $2•$10 / Input•Output) directly above a
-    # separate-line modality pair, plus a downstream modality-status matrix (Image / Input only /
-    # Audio / Not supported), proves without a false-positive D25 conflict on "Input only: Audio".
+    so = "feature.structured_output"
+    # 3-line currency price summary card (Price / $2•$10 / Input•Output) + header UI CTA strip
+    # under a prose description directly above a separate-line modality pair, plus a downstream
+    # modality-status matrix (Image / Input only / Audio / Not supported), proves without a
+    # false-positive D25 conflict on "Input only: Audio".
     header_strip = page(
         "<div>Widget 7B</div>"
+        "<p>Fast frontier performance for complex work at a lower cost.</p>"
         "<div>Compare Try in Playground</div>"
         "<div>Price</div><div>$2•$10</div><div>Input•Output</div>"
         "<div>Input</div><div>Text, Image</div>"
@@ -3947,7 +3950,7 @@ def test_adjacent_label_price_summary_card_boundary_and_modality_matrix_d25() ->
     got = check_answer(ans("Text, Image", "Input"), header_strip, ctx(inp))
     assert got.status == "proved" and got.value == ["image", "text"], got
 
-    # 2-line currency price summary card (Pricing / $2.00 / $10.00) also allows the boundary.
+    # 2-line currency price summary card (Pricing / $2.00 / $10.00) works for set@1 and yes_no@1.
     two_line_price = page(
         "<h1>Widget 7B</h1>"
         "<div>Pricing</div><div>$2.00 / $10.00</div>"
@@ -3956,6 +3959,38 @@ def test_adjacent_label_price_summary_card_boundary_and_modality_matrix_d25() ->
     )
     got_two = check_answer(ans("Text, Image", "Input"), two_line_price, ctx(inp))
     assert got_two.status == "proved" and got_two.value == ["image", "text"], got_two
+
+    yes_no_price = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2•$10</div><div>Input•Output</div>"
+        "<div>Structured outputs</div><div>Supported</div>",
+    )
+    got_yn = check_answer(ans("Supported", "Structured outputs"), yes_no_price, ctx(so))
+    assert got_yn.status == "proved" and got_yn.value is True, got_yn
+
+    # B1 regression 1: bare status/value word above a price card MUST refuse at bound.
+    status_above_price = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Not supported</div>"
+        "<div>Price</div><div>$2•$10</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), status_above_price, ctx(inp))) \
+        == ("failed", "cannot_tell", "bound")
+
+    # B1 regression 2: narrowing lead-in above a sibling pair above a price card MUST refuse D22.
+    narrowed_above_sibling_and_price = page(
+        "<h1>Widget 7B</h1>"
+        "<p>Enterprise plan:</p>"
+        "<div>Context window</div><div>200K</div>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>",
+    )
+    assert outcome(
+        check_answer(ans("Text, Image", "Input"), narrowed_above_sibling_and_price, ctx(inp))
+    ) == ("failed", "cannot_tell", "about_model")
 
     # Narrowing D22 lead-in directly above the price summary card MUST still refuse.
     narrowed_price = page(
@@ -3968,11 +4003,12 @@ def test_adjacent_label_price_summary_card_boundary_and_modality_matrix_d25() ->
     assert outcome(check_answer(ans("Text, Image", "Input"), narrowed_price, ctx(inp))) \
         == ("failed", "cannot_tell", "about_model")
 
-    # Non-currency or status-word lines mimicking a price card MUST refuse at bound.
+    # Non-currency, inverted, or status-word lines mimicking a price card MUST refuse at bound.
     for fake in (
         "<div>Price</div><div>Available</div><div>Input•Output</div>",
         "<div>Price</div><div>$2•$10</div><div>Not supported</div>",
         "<div>Status</div><div>$2•$10</div><div>Input•Output</div>",
+        "<div>$2</div><div>Price</div>",
     ):
         p_fake = page(
             f"<h1>Widget 7B</h1>{fake}"
@@ -3981,6 +4017,20 @@ def test_adjacent_label_price_summary_card_boundary_and_modality_matrix_d25() ->
         )
         assert outcome(check_answer(ans("Text, Image", "Input"), p_fake, ctx(inp))) \
             == ("failed", "cannot_tell", "bound"), fake
+
+    # Qualified price values MUST refuse (either at bound or at D22 about_model).
+    for qualified in (
+        "<div>Price</div><div>$2 (Enterprise)</div>",
+        "<div>Price</div><div>$2 for EU customers</div>",
+    ):
+        p_qual = page(
+            f"<h1>Widget 7B</h1>{qualified}"
+            "<div>Input</div><div>Text, Image</div>"
+            "<div>Output</div><div>Text</div>",
+        )
+        got_qual = check_answer(ans("Text, Image", "Input"), p_qual, ctx(inp))
+        assert got_qual.status == "failed" and got_qual.reason == "cannot_tell" \
+            and got_qual.check in ("bound", "about_model"), (qualified, got_qual)
 
     # Genuine conflicting adjacent Input / Audio pair elsewhere on the page MUST still refuse.
     real_conflict = page(
@@ -3992,4 +4042,17 @@ def test_adjacent_label_price_summary_card_boundary_and_modality_matrix_d25() ->
         "<div>Input</div><div>Audio</div>",
     )
     assert outcome(check_answer(ans("Text, Image", "Input"), real_conflict, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # N1 regression: genuine combined-label arrow card (NOT preceded by a bare modality value)
+    # MUST still trigger D25 conflict rather than being suppressed as a modality-status matrix row.
+    combined_label_conflict = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2•$10</div><div>Input•Output</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Details</h2>"
+        "<div>Inputs and outputs</div><div>Text, Audio → Text</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), combined_label_conflict, ctx(inp))) \
         == ("failed", "cannot_tell", "about_model")
