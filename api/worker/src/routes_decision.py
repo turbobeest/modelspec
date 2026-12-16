@@ -14,6 +14,7 @@ import access
 import access_config
 import access_keys
 import access_sandbox
+import attestation_signer
 import body_json
 import catalogue_store
 import credits
@@ -361,10 +362,46 @@ async def handle_decide(worker, entry_mod, payload, origin: str, expected: str |
             snapshot_id=None,
             endpoint=endpoint,
         )
-    answer = decider.compare_models if compare_models else decider.decide
-    status, body = answer(payload, snapshot, expected_snapshot=expected)
+    if compare_models:
+        status, body = decider.compare_models(payload, snapshot, expected_snapshot=expected)
+    else:
+        receipt_on = attestation_signer.savings_receipt_enabled(worker.env)
+        if receipt_on:
+            status, body = decider.decide(
+                payload,
+                snapshot,
+                expected_snapshot=expected,
+                savings_receipt_enabled=True,
+                service_commit=str(getattr(worker.env, "BUILD_COMMIT", "") or "unknown"),
+            )
+        else:
+            status, body = decider.decide(payload, snapshot, expected_snapshot=expected)
     if status == decider.HTTP_OK and not compare_models:
-        decision_link.attach(body, payload, snapshot, worker.env)
+        if isinstance(body, dict) and "attestation" in body:
+            body["attestation"] = await attestation_signer.sign_envelope(
+                body["attestation"], worker.env
+            )
+            if body.get("representation") == "bounded":
+                from decision import bounded as _bounded
+                from decision import contract as _contract
+
+                try:
+                    _bounded.check_savings_receipt_budget(
+                        body,
+                        evidence_for=bool(
+                            isinstance(payload, dict) and payload.get("evidence_for") is not None
+                        ),
+                    )
+                except _contract.SpecError as exc:
+                    status, body = decider.error_response(
+                        "invalid_spec",
+                        "the request body is not a valid decision spec",
+                        status=decider.HTTP_BAD_REQUEST,
+                        snapshot_id=snapshot.snapshot_id,
+                        issues=decider._issues(exc),
+                    )
+        else:
+            decision_link.attach(body, payload, snapshot, worker.env)
     if status == decider.HTTP_OK and transport is not None:
         transport.body = body
         transport.serialised = decider.serialise(body)

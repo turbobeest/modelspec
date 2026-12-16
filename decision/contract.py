@@ -35,6 +35,9 @@ from pydantic import (
     Field,
     PrivateAttr,
     SerializerFunctionWrapHandler,
+    StrictBool,
+    StrictInt,
+    StrictStr,
     StringConstraints,
     Tag,
     ValidationError,
@@ -2256,16 +2259,52 @@ RowField = Literal[
 ]
 
 
+#: Upper bound per caller token count on a savings receipt (10^15).
+MAX_VOLUME_TOKENS = 1_000_000_000_000_000
+
+
 class RouterConfigOptions(_Strict):
     format: Literal["litellm", "openrouter", "json"]
     include_rest: bool = False
     include_thin: bool = False
 
 
+class SavingsReceiptVolume(_Strict):
+    period: Literal["per_call", "monthly"]
+    input_tokens: StrictInt = Field(ge=0, le=MAX_VOLUME_TOKENS)
+    output_tokens: StrictInt = Field(ge=0, le=MAX_VOLUME_TOKENS)
+    cached_input_tokens: StrictInt = Field(default=0, ge=0, le=MAX_VOLUME_TOKENS)
+    max_call_input_tokens: StrictInt | None = Field(default=None, ge=0, le=MAX_VOLUME_TOKENS)
+
+    @model_validator(mode="after")
+    def _max_call_only_on_monthly(self) -> SavingsReceiptVolume:
+        if self.period == "per_call" and self.max_call_input_tokens is not None:
+            raise ValueError(
+                "max_call_input_tokens is not allowed when volume.period is 'per_call'"
+            )
+        return self
+
+
+class SavingsReceiptRequest(_Strict):
+    baseline_offering_id: StrictStr = Field(min_length=1, max_length=256)
+    volume: SavingsReceiptVolume
+    batch: StrictBool = False
+
+    @field_validator("baseline_offering_id")
+    @classmethod
+    def _non_blank_offering_id(cls, value: str) -> str:
+        if not value.strip() or value != value.strip():
+            raise ValueError(
+                "baseline_offering_id must be a non-empty offering ID without surrounding whitespace"
+            )
+        return value
+
+
 class ResponseOptions(_Strict):
     fields: list[RowField] | None = Field(default=None, min_length=1, max_length=16)
     evidence_for: ModelId | None = None
     router_config: RouterConfigOptions | None = None
+    savings_receipt: SavingsReceiptRequest | None = None
 
 
 class DecideRequest(Spec, ResponseOptions):
@@ -2499,7 +2538,7 @@ CONTRACT_TYPES: tuple[type[BaseModel], ...] = (
     Estate, EstateHold, EstateMark, EstateResult, EstateGap, GainItem, WithEstate,
     Access, PlanPrice, PlanExclusion, PlanCoverage, PlanAllowance, PlanRoute, FeedbackPointer, Reading,
     CoveredClass, CoverageRefusal,
-    ResponseOptions, DecideRequest, ProjectedResult, ModelEvidence, MemberEvidence, NextMove,
+    ResponseOptions, SavingsReceiptVolume, SavingsReceiptRequest, DecideRequest, ProjectedResult, ModelEvidence, MemberEvidence, NextMove,
     BoundedExplanation, BoundedDecision,
     ModelComparisonRequest, ComparisonFact, ComparisonOffering, ComparisonEvidence,
     ComparisonModel, ComparisonSource, ComparisonOmitted, ModelComparison,

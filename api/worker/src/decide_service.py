@@ -16,7 +16,12 @@ from urllib.parse import urlencode
 from pydantic import ValidationError
 
 from decision import contract
-from decision.bounded import project as project_decision
+from decision.attestation import build_attestation_payload
+from decision.bounded import (
+    ATTESTATION_SIGNATURE_RESERVE_BYTES,
+    check_savings_receipt_budget,
+    project as project_decision,
+)
 from decision.compare import compare as compare_decisions
 from decision.coverage import for_spec as coverage_for_spec
 from decision.engine import decide as run_decision
@@ -24,6 +29,7 @@ from decision.registry import facet
 from decision.reading import for_refusal
 from decision.recovery import recovery_hints
 from decision.router_config import EmptyAllowListError
+from decision.savings_receipt import compute_savings_receipt
 from decision.snapshot_loader import (
     SnapshotError,
     SnapshotIntegrityError,
@@ -481,6 +487,10 @@ def snapshot_changed(
 def decide(payload: Any, snapshot, *,
            expected_snapshot: str | None = None,
            profiles: Mapping[str, contract.InventoryProfile] | None = None,
+           savings_receipt_enabled: bool = False,
+           decision_date: date | None = None,
+           issued_at: datetime | None = None,
+           service_commit: str = "unknown",
            ) -> tuple[int, dict[str, Any]]:
     """Validate one decision spec and return the shared engine's Decision.
 
@@ -497,8 +507,11 @@ def decide(payload: Any, snapshot, *,
     raw_spec = payload
     try:
         if isinstance(payload, dict):
-            controls = {key: payload[key] for key in ("fields", "evidence_for", "router_config")
-                        if key in payload}
+            controls = {
+                key: payload[key]
+                for key in ("fields", "evidence_for", "router_config", "savings_receipt")
+                if key in payload
+            }
             try:
                 options = contract.ResponseOptions.model_validate(controls)
             except ValidationError as exc:
@@ -578,15 +591,58 @@ def decide(payload: Any, snapshot, *,
             _capture_evidence=None if options.evidence_for is None else (options.evidence_for, details.append),
             _capture_member_evidence=None if member_rows is None else _take_members,
         )
-        if (options.fields is not None or options.evidence_for is not None
-                or options.router_config is not None):
-            return HTTP_OK, project_decision(
+        bounded_mode = (
+            options.fields is not None
+            or options.evidence_for is not None
+            or options.router_config is not None
+        )
+        if bounded_mode:
+            body = project_decision(
                 decision, options, detail=details[0] if details else None,
                 not_applied=sorted(set(spec.capabilities or {}) - set(snapshot.domain_ids())),
                 spec=spec, profiles=profiles,
                 feasible=surviving[-1] if surviving else None,
                 member_evidence=member_rows,
             )
+        else:
+            body = decision.model_dump(mode="json")
+        if savings_receipt_enabled and options.savings_receipt is not None:
+            now_utc = (
+                issued_at.astimezone(UTC)
+                if issued_at is not None and issued_at.tzinfo is not None
+                else issued_at.replace(tzinfo=UTC)
+                if issued_at is not None
+                else datetime.now(UTC)
+            )
+            today_utc = decision_date if decision_date is not None else now_utc.date()
+            receipt = compute_savings_receipt(
+                decision,
+                snapshot,
+                options.savings_receipt,
+                decision_date=today_utc,
+            )
+            envelope = build_attestation_payload(
+                decision,
+                body,
+                snapshot,
+                issued_at=now_utc,
+                service_commit=service_commit,
+                savings_receipt=receipt,
+            )
+            body["attestation"] = envelope
+            body["savings_receipt"] = receipt
+            if bounded_mode:
+                reserve = (
+                    ATTESTATION_SIGNATURE_RESERVE_BYTES
+                    if getattr(snapshot, "signature_verified", False)
+                    else 0
+                )
+                check_savings_receipt_budget(
+                    body,
+                    evidence_for=options.evidence_for is not None,
+                    signature_reserve=reserve,
+                )
+        return HTTP_OK, body
     except SnapshotError as exc:
         return no_snapshot(str(exc))
     except EmptyAllowListError as exc:
@@ -615,7 +671,6 @@ def decide(payload: Any, snapshot, *,
         # not a 5xx page (MODEL-661). Logged, because it marks a missed limit.
         logging.error("decide could not evaluate an admitted spec: %s", type(exc).__name__)
         return _beyond_limits(snapshot.snapshot_id)
-    return HTTP_OK, decision.model_dump(mode="json")
 
 
 def _beyond_limits(snapshot_id: str) -> tuple[int, dict[str, Any]]:

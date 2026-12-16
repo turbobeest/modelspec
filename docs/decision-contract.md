@@ -1479,10 +1479,21 @@ offering rows, not unique models, and never changes the full `answer.members`.
   with bounded identity and `no_qualifying_models`, `no_bands` or
   `empty_allow_list`; these codes belong only to the new opt-in
   `DecisionRouterConfigRefused` schema. Existing refusal enums are unchanged.
+- `savings_receipt`: opt-in savings receipt request (MODEL-695, gated behind
+  `SAVINGS_RECEIPT_ENABLED`) carrying `baseline_offering_id`, `volume`
+  (`period` `"per_call"` or `"monthly"`, `input_tokens`, `output_tokens`,
+  `cached_input_tokens` defaulting to `0`, optional `max_call_input_tokens`
+  for `"monthly"` volumes), and optional `batch` (default `false`). Passing
+  `savings_receipt` alone keeps the complete 3.0 `Decision` representation
+  rather than opting into `BoundedDecision`, and requires an API key. When
+  combined with a bounded control (`fields`, `evidence_for`, or `router_config`),
+  the complete receipt is never trimmed; if it cannot fit within the bounded
+  byte budget, HTTP 400 `invalid_spec` names `savings_receipt`.
 
 #### A separate representation, versioned on its own
 
-Any non-null control opts into `BoundedDecision`, the **bounded
+Any non-null bounded control (`fields`, `evidence_for`, or `router_config` —
+not `savings_receipt` alone) opts into `BoundedDecision`, the **bounded
 representation, version 2.0**. It is not a 3.x minor version. A bounded body
 omits lists that every 3.x Decision always carries (`by_model`, `eliminated`,
 `number_origins` and the other explanation sections), and its rows omit fields

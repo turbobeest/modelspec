@@ -176,6 +176,17 @@
           "default": null,
           "title": "Save As"
         },
+        "savings_receipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SavingsReceiptRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "snapshot": {
           "anyOf": [
             {
@@ -969,6 +980,84 @@
         "output"
       ],
       "title": "TaskTokens",
+      "type": "object"
+    },
+    "SavingsReceiptRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "baseline_offering_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Baseline Offering Id",
+          "type": "string"
+        },
+        "batch": {
+          "default": false,
+          "title": "Batch",
+          "type": "boolean"
+        },
+        "volume": {
+          "$ref": "#/$defs/SavingsReceiptVolume"
+        }
+      },
+      "required": [
+        "baseline_offering_id",
+        "volume"
+      ],
+      "title": "SavingsReceiptRequest",
+      "type": "object"
+    },
+    "SavingsReceiptVolume": {
+      "additionalProperties": false,
+      "properties": {
+        "cached_input_tokens": {
+          "default": 0,
+          "maximum": 1000000000000000,
+          "minimum": 0,
+          "title": "Cached Input Tokens",
+          "type": "integer"
+        },
+        "input_tokens": {
+          "maximum": 1000000000000000,
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "max_call_input_tokens": {
+          "anyOf": [
+            {
+              "maximum": 1000000000000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Call Input Tokens"
+        },
+        "output_tokens": {
+          "maximum": 1000000000000000,
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "period": {
+          "enum": [
+            "per_call",
+            "monthly"
+          ],
+          "title": "Period",
+          "type": "string"
+        }
+      },
+      "required": [
+        "period",
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "SavingsReceiptVolume",
       "type": "object"
     },
     "RouterConfigOptions": {

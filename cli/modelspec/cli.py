@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import sys
@@ -12,10 +13,12 @@ from typing import Any
 
 import click
 import typer
+import yaml
 from jsonschema import Draft202012Validator
 from typer.core import TyperCommand, TyperGroup
 
 from . import auth, setup
+from . import verify as verify_mod
 from .client import Client
 from .errors import ClientError, fail, guide_version_notice
 from .guidance import BUNDLE, HELP, TEXT, next_steps, orientation, orientation_lines, procurement
@@ -258,6 +261,93 @@ def _spec_body(client: Client, spec: str | None, template: str | None) -> dict[s
     return body
 
 
+def _build_savings_receipt_request(
+    *,
+    savings_file: Path | None,
+    baseline: str | None,
+    period: str | None,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    cached_input_tokens: int | None,
+    max_call_input_tokens: int | None,
+    batch: bool,
+) -> dict[str, Any] | None:
+    individual_set = any(
+        value is not None
+        for value in (baseline, period, input_tokens, output_tokens, cached_input_tokens, max_call_input_tokens)
+    ) or batch
+    if savings_file is not None and individual_set:
+        raise ClientError(
+            "savings_receipt_usage",
+            body={
+                "error": {
+                    "code": "savings_receipt_usage",
+                    "message": "--savings-file cannot be combined with individual --savings-* flags.",
+                }
+            },
+            recovery="usage",
+        )
+    if savings_file is not None:
+        try:
+            text = savings_file.read_text(encoding="utf-8")
+            try:
+                loaded = json.loads(text)
+            except ValueError:
+                loaded = yaml.safe_load(text)
+        except (OSError, UnicodeError, yaml.YAMLError, ValueError):
+            raise ClientError(
+                "savings_file_unreadable",
+                body={
+                    "error": {
+                        "code": "savings_file_unreadable",
+                        "message": f"Could not read savings profile from {savings_file}.",
+                    }
+                },
+                recovery="spec",
+            ) from None
+        if not isinstance(loaded, dict):
+            raise ClientError(
+                "savings_file_unreadable",
+                body={
+                    "error": {
+                        "code": "savings_file_unreadable",
+                        "message": "Savings file must contain a JSON or YAML object.",
+                    }
+                },
+                recovery="spec",
+            )
+        return loaded
+    if not individual_set:
+        return None
+    if baseline is None or period is None or input_tokens is None or output_tokens is None:
+        raise ClientError(
+            "savings_receipt_usage",
+            body={
+                "error": {
+                    "code": "savings_receipt_usage",
+                    "message": (
+                        "Savings receipt flags require --savings-baseline, --savings-period, "
+                        "--savings-input-tokens, and --savings-output-tokens."
+                    ),
+                }
+            },
+            recovery="usage",
+        )
+    volume: dict[str, Any] = {
+        "period": period,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cached_input_tokens": 0 if cached_input_tokens is None else cached_input_tokens,
+    }
+    if max_call_input_tokens is not None:
+        volume["max_call_input_tokens"] = max_call_input_tokens
+    return {
+        "baseline_offering_id": baseline,
+        "volume": volume,
+        "batch": batch,
+    }
+
+
 @app.command("decide", cls=RecoveryCommand, help=HELP["decide"])
 def decide(
     ctx: typer.Context,
@@ -270,6 +360,33 @@ def decide(
     out: Path | None = typer.Option(None, "--out", help=HELP["router_out"]),
     include_rest: bool = typer.Option(False, "--include-rest", help=HELP["include_rest"]),
     include_thin: bool = typer.Option(False, "--include-thin", help=HELP["include_thin"]),
+    savings_file: Path | None = typer.Option(
+        None, "--savings-file", help="YAML or JSON workload profile for savings_receipt."
+    ),
+    savings_baseline: str | None = typer.Option(
+        None, "--savings-baseline", help="Canonical baseline offering ID for a savings receipt."
+    ),
+    savings_period: str | None = typer.Option(
+        None, "--savings-period", help="Volume period: per_call or monthly."
+    ),
+    savings_input_tokens: int | None = typer.Option(
+        None, "--savings-input-tokens", help="Uncached billable input tokens for the period."
+    ),
+    savings_output_tokens: int | None = typer.Option(
+        None, "--savings-output-tokens", help="Billable output tokens for the period."
+    ),
+    savings_cached_input_tokens: int | None = typer.Option(
+        None, "--savings-cached-input-tokens", help="Cached input tokens read for the period."
+    ),
+    savings_max_call_input_tokens: int | None = typer.Option(
+        None, "--savings-max-call-input-tokens", help="Peak per-call input tokens for monthly volumes."
+    ),
+    savings_batch: bool = typer.Option(
+        False, "--savings-batch", help="Price tokens against batch rates instead of standard rates."
+    ),
+    attest_out: Path | None = typer.Option(
+        None, "--attest-out", help="Write the returned decision attestation JSON to this file."
+    ),
 ) -> None:
     client = Client(auth.require_key())
     message = None
@@ -284,12 +401,44 @@ def decide(
         raise ClientError("router_config_usage", body={"error": {
             "code": "router_config_usage", "message": message,
         }}, extra_next=[TEXT["command_help"].format(command=ctx.command_path)])
+    savings_payload = _build_savings_receipt_request(
+        savings_file=savings_file,
+        baseline=savings_baseline,
+        period=savings_period,
+        input_tokens=savings_input_tokens,
+        output_tokens=savings_output_tokens,
+        cached_input_tokens=savings_cached_input_tokens,
+        max_call_input_tokens=savings_max_call_input_tokens,
+        batch=savings_batch,
+    )
     body = bound_decide_request(_spec_body(client, spec, template))
     if router_format is not None:
         body = {**body, "router_config": {
             "format": router_format, "include_rest": include_rest, "include_thin": include_thin,
         }}
+    if savings_payload is not None:
+        body = {**body, "savings_receipt": savings_payload}
     response = client.request("POST", "/v1/decide", body=body)
+    if attest_out is not None:
+        parsed_body = response.json()
+        attestation = parsed_body.get("attestation")
+        if not isinstance(attestation, dict):
+            raise ClientError(
+                "attestation_absent",
+                body={
+                    "error": {
+                        "code": "attestation_absent",
+                        "message": "The response did not include an attestation envelope.",
+                    }
+                },
+                recovery="usage",
+            )
+        try:
+            attest_out.write_text(
+                json.dumps(attestation, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+        except OSError:
+            raise ClientError("unwritable", recovery="usage") from None
     if router_format is not None:
         config = response.json().get("router_config")
         if not isinstance(config, str) or not config:
@@ -306,7 +455,84 @@ def decide(
                 TEXT["router"]["write_next"].format(path=out),
             ]) from None
         typer.echo(TEXT["router"]["written"].format(format=router_format, path=out), err=True)
+    if savings_payload is not None and not _json_mode(ctx, as_json):
+        def _render_with_receipt(payload: dict[str, Any]) -> str:
+            text = json.dumps(payload, indent=2, ensure_ascii=False)
+            receipt = payload.get("savings_receipt")
+            if isinstance(receipt, dict):
+                return text + "\n\n" + verify_mod.render_receipt_text(receipt)
+            return text
+
+        _response(ctx, client, response, as_json, human_renderer=_render_with_receipt)
+        return
     _response(ctx, client, response, as_json)
+
+
+@app.command(
+    "verify",
+    cls=RecoveryCommand,
+    help="Verify a saved REV-8 decision attestation and REV-10 savings receipt offline, without an API key or network calls.",
+)
+def verify(
+    ctx: typer.Context,
+    attestation_file: Path = typer.Argument(..., help="Saved attestation or decision JSON file."),
+    decision: Path | None = typer.Option(
+        None, "--decision", help="Optional full decision JSON file to check decision_digest and mirror consistency."
+    ),
+    keys_file: Path | None = typer.Option(
+        None, "--keys-file", help="Optional JSON file of Ed25519 attestation public keys."
+    ),
+    public_key: list[str] | None = typer.Option(
+        None, "--public-key", help="Optional KEY_ID=BASE64 Ed25519 public key override (repeatable)."
+    ),
+    as_json: bool = typer.Option(False, "--json", help=HELP["json"]),
+) -> None:
+    try:
+        doc = json.loads(attestation_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        raise ClientError(
+            "attestation_unreadable",
+            body={"error": {"code": "attestation_unreadable", "message": f"Could not read JSON from {attestation_file}."}},
+            recovery="usage",
+        ) from None
+    decision_doc = None
+    if decision is not None:
+        try:
+            decision_doc = json.loads(decision.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            raise ClientError(
+                "decision_unreadable",
+                body={"error": {"code": "decision_unreadable", "message": f"Could not read JSON from {decision}."}},
+                recovery="usage",
+            ) from None
+    try:
+        keys = verify_mod.load_pinned_keys(keys_file)
+        for entry in public_key or ():
+            if "=" not in entry:
+                raise ValueError(f"invalid --public-key {entry!r}; expected KEY_ID=BASE64")
+            kid, b64 = entry.split("=", 1)
+            raw_pub = base64.b64decode(b64.strip(), validate=True)
+            if not kid.strip() or len(raw_pub) != 32:
+                raise ValueError(f"invalid Ed25519 public key for {kid!r}")
+            keys[kid.strip()] = raw_pub
+    except (OSError, ValueError) as exc:
+        raise ClientError(
+            "invalid_public_key",
+            body={"error": {"code": "invalid_public_key", "message": str(exc)}},
+            recovery="usage",
+        ) from None
+    report = verify_mod.verify_document(doc, public_keys=keys, decision=decision_doc)
+    if _json_mode(ctx, as_json):
+        typer.echo(json.dumps(report, ensure_ascii=False))
+    else:
+        status_label = "VERIFIED" if report["ok"] else "FAILED"
+        lines = [f"Attestation verification: {status_label}"]
+        for check in report["checks"]:
+            mark = "PASS" if check["passed"] else "FAIL"
+            lines.append(f"  [{mark}] {check['name']}: {check['detail']}")
+        typer.echo("\n".join(lines))
+    if not report["ok"]:
+        raise typer.Exit(code=1)
 
 
 def _not_applicable_value(reason: str | None) -> str:

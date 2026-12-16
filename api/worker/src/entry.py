@@ -436,7 +436,7 @@ class Default(WorkerEntrypoint):
         api_key = access_keys.extract(lambda name: request.headers.get(name))
         require_key = path in ("/v1/compare-models", "/v1/hardware-fit") or (
             path == "/v1/decide" and isinstance(payload, dict)
-            and payload.get("router_config") is not None
+            and (payload.get("router_config") is not None or payload.get("savings_receipt") is not None)
         )
         envelope, _anonymous, _live, _live_unfunded, sandbox, decision_sandboxed = (
             routes_post.build_post_handlers(
@@ -473,6 +473,7 @@ class Default(WorkerEntrypoint):
             limits_for=self._limits_for(api_key),
             anonymous_id=free_visitor,
         )
+        outcome = await routes_post.reseal_post_outcome(outcome, self.env)
         return routes_post.finalize_post_response(
             _MOD, request, path, decider, outcome, x402_trace,
             decision_sandboxed, origin, decision_transport, self.env)

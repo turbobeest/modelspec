@@ -2725,6 +2725,10 @@ components:
           anyOf:
           - {$ref: '#/components/schemas/DecisionRouterConfigOptions'}
           - {type: 'null'}
+        savings_receipt:
+          anyOf:
+          - {$ref: '#/components/schemas/DecisionSavingsReceiptRequest'}
+          - {type: 'null'}
         spec_version: {$ref: '#/components/schemas/DecisionSpec/properties/spec_version'}
         snapshot: {$ref: '#/components/schemas/DecisionSpec/properties/snapshot'}
         profile: {$ref: '#/components/schemas/DecisionSpec/properties/profile'}
@@ -3877,6 +3881,29 @@ components:
         include_rest: {default: false, type: boolean}
         include_thin: {default: false, type: boolean}
       required: [format]
+      type: object
+    DecisionSavingsReceiptRequest:
+      additionalProperties: false
+      properties:
+        baseline_offering_id: {maxLength: 256, minLength: 1, type: string}
+        volume: {$ref: '#/components/schemas/DecisionSavingsReceiptVolume'}
+        batch: {default: false, type: boolean}
+      required: [baseline_offering_id, volume]
+      type: object
+    DecisionSavingsReceiptVolume:
+      additionalProperties: false
+      properties:
+        period:
+          enum: [per_call, monthly]
+          type: string
+        input_tokens: {maximum: 1000000000000000, minimum: 0, type: integer}
+        output_tokens: {maximum: 1000000000000000, minimum: 0, type: integer}
+        cached_input_tokens: {default: 0, maximum: 1000000000000000, minimum: 0, type: integer}
+        max_call_input_tokens:
+          anyOf:
+          - {maximum: 1000000000000000, minimum: 0, type: integer}
+          - {type: 'null'}
+      required: [period, input_tokens, output_tokens]
       type: object
     DecisionSeparatedAnswer:
       additionalProperties: false
