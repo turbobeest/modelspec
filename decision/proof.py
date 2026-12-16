@@ -3381,6 +3381,15 @@ def _modality_matrix_conflict(page: PageLines, status_idx: int, spec: ProofSpec,
     row_count = (end - start) // 2
     if row_count < 2:
         return False, False
+    # Reject status-first layouts (status line directly above the first modality row).
+    if start > 0 and page.lines[start - 1].kind == "text" \
+            and _joined(fold(_strip_label_colon(page.lines[start - 1].text))) \
+            in _MODALITY_MATRIX_ALL_STATUS:
+        return False, False
+    # A lone or unrecognized-status modality row directly after the matrix fails closed (D25).
+    if end < len(page.lines) and page.lines[end].kind == "text" \
+            and _single_modality_value(page.lines[end].text, spec) is not None:
+        return True, True
     is_input = any(fold(w) in _SET_INPUT_LABEL_WORDS for w in spec.io)
     yes_statuses = _MODALITY_MATRIX_INPUT_YES if is_input else _MODALITY_MATRIX_OUTPUT_YES
     implied = sorted({
@@ -3389,7 +3398,10 @@ def _modality_matrix_conflict(page: PageLines, status_idx: int, spec: ProofSpec,
         if (row := _matrix_row(k)) is not None and row[1] in yes_statuses
     })
     expected = sorted(got_value) if isinstance(got_value, list) else None
-    return True, (expected is None or implied != expected)
+    if expected is None or implied != expected:
+        return True, True
+    # Only skip the reversed synthetic pairing when status_idx + 1 lies inside this matrix.
+    return (status_idx + 1 < end), False
 
 
 def _is_clean_price_card_line(line: Line, shown_text: str, ctx: Context) -> bool:
@@ -3464,18 +3476,19 @@ def _adjacent_block_top(page: PageLines, label_at: int, reg: Registry,
     UI action strip directly above such a card, so both boundary and row-aware D22/G2 checks
     anchor on the exact same line directly above the card block."""
     top = label_at
-    saw_price_card = False
+    ended_on_price_card = False
     while top > 0:
         if top >= 2 and _is_complete_sibling_pair(page, top - 2, reg, ctx, shown):
             top -= 2
+            ended_on_price_card = False
             continue
         card_top = _is_price_summary_card_above(page, top, shown, ctx)
         if card_top is not None:
             top = card_top
-            saw_price_card = True
+            ended_on_price_card = True
             continue
         break
-    if saw_price_card and top > 0 and _is_ui_action_bar_line(
+    if ended_on_price_card and top > 0 and _is_ui_action_bar_line(
             page.lines[top - 1], shown[top - 1], ctx):
         top -= 1
     return top

@@ -4134,3 +4134,65 @@ def test_adjacent_label_price_summary_card_boundary_and_modality_matrix_d25() ->
     )
     got_top0 = check_answer(ans("Text, Image", "Input"), p_top0, ctx(inp))
     assert got_top0.status == "proved" and got_top0.value == ["image", "text"], got_top0
+
+
+def test_modality_matrix_d25_last_row_trailing_unrecognized_and_edge_cases() -> None:
+    inp = "model.input_modalities"
+    out = "model.output_modalities"
+    # Round-3 B1 regression: an unrecognized-status modality row directly trailing an agreeing
+    # 2-row matrix (Text / Input and output, Image / Input only, Audio / Input (beta)) MUST refuse.
+    trailing_unrecognized = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Audio</div><div>Input (beta)</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), trailing_unrecognized, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # Agreeing output-direction matrix proves cleanly.
+    agreeing_output = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Audio</div><div>Not supported</div>",
+    )
+    got_out = check_answer(ans("Text", "Output"), agreeing_output, ctx(out))
+    assert got_out.status == "proved" and got_out.value == ["text"], got_out
+
+    # Status-first layout (status line directly before first modality row) is NOT treated as an
+    # agreeing matrix; falls through to normal D25 pairing and refuses on "Input only: Audio".
+    status_first = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Not supported</div>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Audio</div><div>Not supported</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), status_first, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # One-row fallback (not a >= 2-row matrix) falls through to normal D25 and refuses.
+    one_row = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Audio</div><div>Custom status</div>",
+    )
+    assert outcome(check_answer(ans("Text, Image", "Input"), one_row, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
