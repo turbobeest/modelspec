@@ -486,7 +486,7 @@ def _run(root: Path, *, observed_at: date, dry_run: bool, store_root: Path,
                            min_age_days=min_age_days)
     report = Report(observed_at.isoformat(), dry_run, cap, selected=len(window.rows),
                     waiting=window.waiting, unclassed_hosts=dict(window.unclassed))
-    store = CopyStore(store_root)
+    store = CopyStore(store_root, terms=terms if terms else None)
     regions = v.StoredRegions(store, sources, cache_documents=True)
     extractors = [v.StructuredDataExtractor()]
     queue = v.Queue(root / "verification")

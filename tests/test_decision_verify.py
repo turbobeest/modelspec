@@ -40,6 +40,8 @@ from decision.model import (
 from decision.normalise import NORMALISERS, Locator, normalise_document, select_region
 from decision.sources import CopyStore, RecheckReport, SourceSnapshot, SourceState
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 FIXTURES = Path(__file__).parent / "fixtures" / "verification"
 TODAY = date(2026, 9, 24)
 NOW = datetime(2026, 9, 24, 12, tzinfo=UTC)

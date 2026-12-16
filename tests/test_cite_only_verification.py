@@ -16,6 +16,8 @@ from tests.snapshot_records import (
 )
 from tests.test_decision_snapshot import COMPLETENESS_REGISTRY
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 TODAY = date(2026, 10, 19)
 FETCHED = datetime(2026, 10, 18, 16, tzinfo=UTC)
 CITE_URL = "https://docs.x.ai/docs/models"

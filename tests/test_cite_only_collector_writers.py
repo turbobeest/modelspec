@@ -48,7 +48,7 @@ def _mock_response(monkeypatch, fetch):
     "finance", "evidence", "oll", "leaderboards",
 ])
 def collector(request, tmp_path, monkeypatch):
-    store = CopyStore(tmp_path / "copies")
+    store = CopyStore(tmp_path / "copies", terms={"terms-register.invalid": "restricts"})
     body = json.dumps({"excerpt": SENTINEL}).encode()
     name = request.param
     url = URL
@@ -256,7 +256,7 @@ def test_ordinary_collectors_keep_bodies_and_reuse_existing_caches(tmp_path, mon
         return Response(payload, URL + "/final")
 
     _mock_response(monkeypatch, fetch)
-    store = CopyStore(tmp_path / "copies")
+    store = CopyStore(tmp_path / "copies", terms={"terms-register.invalid": "restricts"})
     cache = tmp_path / "rendered"
     cache.mkdir()
     (cache / (hashlib.sha256(URL.encode()).hexdigest() + ".md")).write_text("ordinary markdown")

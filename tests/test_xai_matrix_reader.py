@@ -9,6 +9,8 @@ from decision import verify
 from decision.model import CitedRegion, Source, SourceRef, TargetRef, VerificationActor
 from decision.sources import CopyStore
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 TODAY = date(2026, 10, 18)
 PREFIX = "offering.subscription."
 LITE = "xai/subscription/supergrok-lite"
@@ -46,7 +48,7 @@ def check(tmp_path, page=PAGE, *, plan=LITE, field="models_covered", value=("xai
           url="https://x.ai/pricing", kind="provider_documentation", readers=None,
           normaliser="text-default", region_id="page", damage=None, names=None,
           locator_value="", subject=None):
-    store = CopyStore(tmp_path / "copies")
+    store = CopyStore(tmp_path / "copies", terms={"fixture.example": "permits"})
     ref = store.put(page.encode(), source_url="https://fixture.example/")
     source = Source(
         id="pricing", url=url, kind=kind, normaliser=normaliser,

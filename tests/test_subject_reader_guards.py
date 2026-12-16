@@ -10,6 +10,8 @@ from decision.model import Source, SourceRef, TargetRef, VerificationActor
 from decision.sources import CopyStore
 from decision.verify import Claim, LLMExtractor, StoredRegions, deterministic_extractors, verify
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 TODAY = date(2026, 11, 4)
 COLLECTOR = VerificationActor(agent="collector", model_family="openai", method="read")
 

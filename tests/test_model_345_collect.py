@@ -11,6 +11,10 @@ from decision.sources import CopyStore
 from decision.verify import StoredRegions, licence_is_bound
 from scripts.model_345_collect import BINDING_REGION, FACETS, READINGS, readme_binds_licence
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 
 def test_every_collector_value_names_the_rule_it_applied() -> None:
     assert set(LICENCE_READING_RULES) == set(FACETS)

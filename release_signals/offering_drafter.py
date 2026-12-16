@@ -263,8 +263,11 @@ def main(argv=None):
         with OfferingFetcher(primary, lab=lab, terms=terms,
                              sources=load_sources(args.data_dir / "registry/sources.yaml"),
                              ledger=args.firecrawl_ledger) as fetcher:
-            packet = draft_offering(root=args.data_dir, model_id=args.model, fetcher=fetcher,
-                                    store=CopyStore(cache or temporary), today=datetime.now(UTC).date())
+            packet = draft_offering(
+                root=args.data_dir, model_id=args.model, fetcher=fetcher,
+                store=CopyStore(cache or temporary, terms=terms if terms else None),
+                today=datetime.now(UTC).date(),
+            )
             if args.write:
                 packet.write(args.data_dir, private=args.private_data)
             content = json.dumps(packet.to_dict(), indent=2) + "\n"

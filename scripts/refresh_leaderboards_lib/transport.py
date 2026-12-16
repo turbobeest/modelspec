@@ -93,7 +93,7 @@ class TermsStore(CopyStore):
     """
 
     def __init__(self, root: Path | str | None, terms: Mapping[str, str]) -> None:
-        super().__init__(root)
+        super().__init__(root, terms=terms if terms else None)
         self.terms = dict(terms)
 
     def is_cite_only(self, url: str) -> bool:

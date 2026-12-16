@@ -16,6 +16,8 @@ from decision.log_segments import read_log
 from decision.model import SourceRef, TargetRef, VerificationActor
 from decision.sources import CopyStore, load_sources
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 SOURCES = """\
 schema_version: 1
 sources:

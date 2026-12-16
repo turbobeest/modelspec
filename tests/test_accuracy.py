@@ -22,6 +22,8 @@ from decision.verify import (
 from scripts import accuracy
 from scripts.recall_run import Finding, QuestionResult
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 
 class FakeFact:
     def __init__(self, value=None, state: str = "known"):
@@ -1302,6 +1304,8 @@ def _public_and_private_fidelity(tmp_path: Path, monkeypatch, *, corrected_value
     for claim in claims:
         _file_verified(public, claim, date(2026, 10, 6))
     _file_verified(private, replace(lag, value=corrected_value), corrected_date)
+    (private / "registry").mkdir(parents=True, exist_ok=True)
+    (private / "registry" / "source-terms.json").write_text(json.dumps({"example.test": "permits"}))
     monkeypatch.setattr(source_module, "Fetcher", lambda: _FetchResults({
         "https://example.test/lag": FetchResult(
             "ok", 200, body=f"Model: Model\ncontext: {page_value}\n".encode(), content_type="text/plain"

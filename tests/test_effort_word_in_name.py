@@ -27,6 +27,8 @@ from tests.test_leaderboard_refresh import (
     _verification_log,
 )
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 _COLLECTOR = VerificationActor(agent="fixture-collector", model_family="fixture",
                                method="fixture@1")
 

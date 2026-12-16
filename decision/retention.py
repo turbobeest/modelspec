@@ -37,7 +37,152 @@ FORBIDS = "forbids"
 #: owner's choice, not a reading of the terms, so it is its own class value; for
 #: keeping bytes and for admitting a cited claim it behaves exactly like ``forbids``.
 CITE_ONLY = "cite-only"
+RESTRICTS = "restricts"
+PERMITS = "permits"
 CITE_ONLY_CLASSES = frozenset({FORBIDS, CITE_ONLY})
+#: Classes whose hosts must never trigger automatic proxy escalation (MODEL-694, A13).
+NO_PROXY_ESCALATION_CLASSES = frozenset({FORBIDS, CITE_ONLY, RESTRICTS})
+
+
+def _is_canonical_host_key(host: object) -> bool:
+    return (
+        isinstance(host, str)
+        and bool(host)
+        and host == host.lower().rstrip(".")
+        and not any(char in host for char in "/:@ ")
+    )
+
+
+@cache
+def _register_terms(data_dir: str) -> dict[str, str] | None:
+    path = Path(data_dir) / "registry" / "source-terms.json"
+    try:
+        terms = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        logger.warning("the private source-terms register could not be read")
+        return None
+    if not isinstance(terms, dict):
+        logger.warning("the private source-terms register is not an object")
+        return None
+    return {
+        host: cls
+        for host, cls in terms.items()
+        if _is_canonical_host_key(host) and isinstance(cls, str) and cls
+    }
+
+
+def validate_terms_register(
+    terms: Mapping[str, str], *, allow_empty: bool = False
+) -> dict[str, str]:
+    """Validate an explicitly supplied source-terms register mapping."""
+    if not isinstance(terms, Mapping):
+        raise ValueError("source-terms register must be a mapping")
+    if not allow_empty and not terms:
+        raise ValueError("source-terms register must not be empty")
+    validated: dict[str, str] = {}
+    for host, cls in terms.items():
+        if not _is_canonical_host_key(host) or not isinstance(cls, str) or not cls:
+            raise ValueError("source-terms register requires canonical host keys and non-empty string classes")
+        validated[host] = cls
+    return validated
+
+
+def terms_register() -> dict[str, str] | None:
+    """Host-to-class mapping from the private terms register, or None when no data directory is named.
+
+    With a data directory and no readable register this raises
+    ``TermsRegisterUnreadable``, so callers fail closed.
+    """
+    data_dir = os.environ.get(DATA_DIR_ENV, "").strip()
+    if not data_dir:
+        return None
+    loaded = _register_terms(data_dir)
+    if loaded is None:
+        raise TermsRegisterUnreadable(
+            f"source-terms register is missing or unreadable at "
+            f"{Path(data_dir) / 'registry' / 'source-terms.json'} ({DATA_DIR_ENV} must name the "
+            f"data directory that holds it)"
+        )
+    return dict(loaded)
+
+
+def _lookup_host_class(host: str, terms: Mapping[str, str]) -> str | None:
+    """The class of ``host``: its own entry, else its nearest classed parent domain."""
+    labels = host.split(".")
+    for index in range(len(labels)):
+        value = terms.get(".".join(labels[index:]))
+        if value is not None:
+            return value if isinstance(value, str) else ""
+    return None
+
+
+def _host_has_ancestor_in(host: str, terms: Mapping[str, str], classes: frozenset[str]) -> bool:
+    labels = host.split(".")
+    for index in range(len(labels)):
+        if terms.get(".".join(labels[index:])) in classes:
+            return True
+    return False
+
+
+def terms_host_is_cite_only(url: object, terms: Mapping[str, str]) -> bool:
+    """Whether ``url`` is cite-only under ``terms`` (restrictive: malformed URLs count as cite-only)."""
+    try:
+        host = canonical_host(url)
+    except ValueError:
+        return True
+    return host is not None and _host_has_ancestor_in(host, terms, CITE_ONLY_CLASSES)
+
+
+def host_terms_class(url: object, *, terms: Mapping[str, str] | None = None) -> str | None:
+    """The terms class of ``url``'s host (or nearest parent domain), or None if unclassed/unavailable.
+
+    Raises ``TermsRegisterUnreadable`` if ``terms`` is omitted and ``MODELSPEC_DATA_DIR``
+    points to a missing or unreadable register.
+    """
+    try:
+        host = canonical_host(url)
+    except ValueError:
+        return None
+    if host is None:
+        return None
+    register = (
+        validate_terms_register(terms, allow_empty=True)
+        if terms is not None
+        else terms_register()
+    )
+    if register is None:
+        return None
+    return _lookup_host_class(host, register)
+
+
+def allows_proxy_escalation(url: object, *, terms: Mapping[str, str] | None = None) -> bool:
+    """Whether automatic proxy escalation is permitted for ``url`` (MODEL-694, A13).
+
+    Fails closed: returns False for ``forbids``, ``restricts``, ``cite-only`` (public or
+    private), ``unclear``, unclassed or malformed URLs, and whenever the source-terms
+    register is absent or unreadable. Only an explicit ``permits`` host (with no
+    cite-only/forbids ancestor or public cite-only entry) allows escalation.
+    """
+    try:
+        host = canonical_host(url)
+    except ValueError:
+        return False
+    if host is None:
+        return False
+    if is_cite_only_restrictive(url):
+        return False
+    if terms is not None:
+        register = validate_terms_register(terms, allow_empty=True)
+    else:
+        try:
+            register = terms_register()
+        except TermsRegisterUnreadable:
+            return False
+        if register is None:
+            return False
+    if _host_has_ancestor_in(host, register, CITE_ONLY_CLASSES):
+        return False
+    return _lookup_host_class(host, register) == PERMITS
 
 
 @cache
@@ -200,6 +345,7 @@ def _clear_caches() -> None:
     _public_cite_only_hosts.cache_clear()
     _register_forbidding.cache_clear()
     _register_classes.cache_clear()
+    _register_terms.cache_clear()
     _registered_hosts.cache_clear()
 
 

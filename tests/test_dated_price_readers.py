@@ -19,6 +19,8 @@ from decision.verify import (
 )
 from scripts import price_reread
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 URL = "https://ai.google.dev/gemini-api/docs/pricing"
 SUBJECT = "google-gemini-api/google/gemini-4-argon/global/standard"
 COLLECTOR = VerificationActor(agent="dated-price-collector", model_family="openai", method="read")

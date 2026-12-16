@@ -10,6 +10,8 @@ from decision.model import CitedRegion, Source, SourceRef, TargetRef, Verificati
 from decision.sources import CopyStore
 from decision.verify import Claim, StoredRegions, deterministic_extractors, verify
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 TODAY = date(2026, 10, 14)
 MODEL = "mistral/mistral-small-2603"
 URL = "https://docs.mistral.ai/models/mistral-small-4-0-26-03.md"

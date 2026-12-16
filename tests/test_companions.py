@@ -18,6 +18,8 @@ from decision.model import Source, SourceRef, TargetRef, VerificationActor
 from decision.sources import CopyStore, Fetcher
 from decision.verify import Claim, deterministic_extractors, verify
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 NOW = datetime(2026, 11, 19, 6, tzinfo=UTC)
 TODAY = date(2026, 11, 19)
 RENDERED_URL = "https://lab.example/terms/"

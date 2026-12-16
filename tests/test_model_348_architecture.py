@@ -15,6 +15,8 @@ from decision.sources import CopyStore, FetchResult, load_sources
 from decision.verify import Queue, StoredRegions, VerificationLog, deterministic_extractors, verify
 from scripts.model_348_architecture import collect, resolve_repo
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 SHA = "a" * 40
 API = "https://huggingface.co/api/models/lab/Alpha"
 CONFIG = f"https://huggingface.co/lab/Alpha/resolve/{SHA}/config.json"

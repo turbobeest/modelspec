@@ -128,6 +128,8 @@ def test_raw_html_request_is_fresh_and_disables_per_page_parsers():
         "formats": ["rawHtml"],
         "onlyMainContent": False,
         "maxAge": 0,
+        "storeInCache": False,
+        "proxy": "basic",
         "parsers": [],
         "timeout": 60000,
         "skipTlsVerification": False,

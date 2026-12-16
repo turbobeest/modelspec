@@ -1832,15 +1832,17 @@ def draft_signal(
     from release_signals.offering_drafter import draft_offering
     from release_signals.offering_fetch import OfferingFetcher
 
+    terms = load_source_terms(root)
     pricing = nullcontext(price_fetcher) if price_fetcher is not None else OfferingFetcher(
-        _PriceTransport(fetch), lab=provider, terms=load_source_terms(root),
+        _PriceTransport(fetch), lab=provider, terms=terms,
         sources=load_sources(root / "registry/sources.yaml"), renderer=False,
     )
     with pricing as pricing_fetcher:
         offering = draft_offering(
             root=root, model_id=resolution.model_id, fetcher=pricing_fetcher,
             store=CopyStore(source_cache or os.environ.get("MODELSPEC_SOURCE_CACHE")
-                            or root / "source-copies"),
+                            or root / "source-copies",
+                            terms=terms if terms else None),
             today=read_date,
         )
         offering.write(root)

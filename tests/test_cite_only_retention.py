@@ -89,7 +89,7 @@ def test_new_cite_only_hosts_do_not_include_parents_or_siblings(host):
 
 
 def test_copy_store_requires_origin_and_preserves_unrestricted_hosts(tmp_path):
-    store = CopyStore(tmp_path)
+    store = CopyStore(tmp_path, terms={"example.test": "permits", "x.ai.example": "permits", "notx.ai": "permits"})
     with pytest.raises((TypeError, ValueError)):
         store.put(PAGE)
     for url in ("https://x.ai.example/pricing", "https://notx.ai/pricing", "https://example.test/"):
@@ -99,7 +99,7 @@ def test_copy_store_requires_origin_and_preserves_unrestricted_hosts(tmp_path):
 
 
 def test_copy_store_redirect_is_cite_only_even_with_existing_hash(tmp_path):
-    store = CopyStore(tmp_path)
+    store = CopyStore(tmp_path, terms={"example.test": "permits"})
     ref = store.put(PAGE, source_url="https://example.test/")
     store.put(PAGE, source_url="https://example.test/redirect", resolved_urls=("https://x.ai/",))
     assert store.citation(ref)["resolved_urls"] == ["https://x.ai/"]

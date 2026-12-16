@@ -19,6 +19,8 @@ from scripts.data_trust.catalogue import Catalogue, _records, calibrate, load
 from scripts.data_trust.report import append_defects, summary, write
 from tests.snapshot_records import fact
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 TODAY = date(2026, 9, 20)
 MID = "test/model"
 

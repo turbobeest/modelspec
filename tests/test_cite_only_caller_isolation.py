@@ -25,6 +25,8 @@ from tests.test_cite_only_verification import (
     CITE_URL, CONTEXT, TODAY, claim as make_claim, loaded, rejected, snapshot_input,
 )
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 BAD_URL = "https://example.com:bad/pricing"
 
 

@@ -12,6 +12,8 @@ from decision.log_segments import log_exists
 from decision.registry import Registry, default
 from decision.sources import CopyStore
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 TODAY = date(2026, 10, 20)
 MODEL = "google/fixture-model"
 MODEL_URL = "https://ai.google.dev/gemini-api/docs/models/fixture-model"

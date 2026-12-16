@@ -38,6 +38,8 @@ from decision.sources import (
     recheck,
 )
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).parent / "fixtures" / "sources"
 URL = "https://lab.example.com/pricing"
