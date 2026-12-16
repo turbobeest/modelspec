@@ -372,9 +372,113 @@ def test_benchmark_scrape_payload_disables_escalation_and_vendor_cache(tmp_path,
 
     ok_payload = scrape_payload("https://allowed.example/board", ["markdown"], 4000, None)
     assert ok_payload["proxy"] == "auto"
+    assert ok_payload["maxAge"] == 0
     assert ok_payload["storeInCache"] is False
 
     for url in ("https://restricted.example/board", "https://denied.example/board", "https://unknown.example/board"):
         payload = scrape_payload(url, ["markdown"], 4000, None)
         assert payload["proxy"] == "basic"
+        assert payload["maxAge"] == 0
         assert payload["storeInCache"] is False
+
+
+def test_empty_terms_register_under_data_dir_fails_closed_on_copy_store_put(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty {} source-terms.json under MODELSPEC_DATA_DIR must fail closed (A12/D2)."""
+    data_dir = tmp_path / "data"
+    (data_dir / "registry").mkdir(parents=True)
+    (data_dir / "registry" / "source-terms.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(data_dir))
+    cite_only_hosts.cache_clear()
+
+    store_root = tmp_path / "store"
+    store = CopyStore(store_root)
+    with pytest.raises(TermsRegisterUnreadable):
+        store.put(b"hello", source_url="https://unlisted.example/page")
+    assert not store_root.exists()
+
+
+def test_restricts_parent_blocks_proxy_escalation_on_child_subdomain() -> None:
+    """NO_PROXY_ESCALATION_CLASSES: a restricts parent blocks proxy='auto' even on a permits child."""
+    terms = {"parent.example": "restricts", "docs.parent.example": "permits"}
+    assert allows_proxy_escalation("https://docs.parent.example/page", terms=terms) is False
+    assert firecrawl_proxy_mode("https://docs.parent.example/page", terms=terms) == "basic"
+
+
+def test_fetch_pricing_cli_sets_proxy_and_max_age_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """scripts/fetch_pricing.py passes --proxy <mode> and --max-age 0 to firecrawl scrape."""
+    import subprocess
+    from scripts import fetch_pricing
+
+    data_dir = _write_terms_dir(
+        tmp_path,
+        {
+            "allowed.example": "permits",
+            "restricted.example": "restricts",
+        },
+    )
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(data_dir))
+    cite_only_hosts.cache_clear()
+
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps({"markdown": "ok", "metadata": {"sourceURL": cmd[2]}})
+        )
+
+    monkeypatch.setattr(fetch_pricing.subprocess, "run", fake_run)
+    fetch_pricing.scrape_url("https://restricted.example/pricing", tmp_path / "r.md")
+    fetch_pricing.scrape_url("https://allowed.example/pricing", tmp_path / "a.md")
+    assert seen[0] == [
+        "firecrawl", "scrape", "https://restricted.example/pricing",
+        "--wait-for", "4000", "--only-main-content",
+        "--proxy", "basic", "--max-age", "0", "--json",
+    ]
+    assert seen[1] == [
+        "firecrawl", "scrape", "https://allowed.example/pricing",
+        "--wait-for", "4000", "--only-main-content",
+        "--proxy", "auto", "--max-age", "0", "--json",
+    ]
+
+
+def test_model_160_evidence_fetch_rendered_sends_proxy_max_age_and_no_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """scripts/model_160_evidence.py sends proxy, maxAge=0, and storeInCache=False."""
+    import io
+    from scripts import model_160_evidence
+
+    data_dir = _write_terms_dir(tmp_path, {"restricted.example": "restricts"})
+    monkeypatch.setenv("MODELSPEC_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "synthetic-test-key")
+    cite_only_hosts.cache_clear()
+
+    captured: list[dict] = []
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_open(req, *, timeout):
+        captured.append(json.loads(req.data.decode("utf-8")))
+        return _FakeResp(json.dumps({
+            "data": {"markdown": "hello board", "metadata": {"sourceURL": "https://restricted.example/board"}}
+        }).encode("utf-8"))
+
+    monkeypatch.setattr("decision.retention.open_retained_source", fake_open)
+    reg = model_160_evidence.Registry(CopyStore(tmp_path / "store"), rendered_cache=None)
+    md, ref = reg.fetch_rendered("https://restricted.example/board")
+    assert md == "hello board"
+    assert ref.startswith("sha256:")
+    assert len(captured) == 1
+    assert captured[0]["proxy"] == "basic"
+    assert captured[0]["maxAge"] == 0
+    assert captured[0]["storeInCache"] is False

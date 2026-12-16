@@ -52,7 +52,8 @@ def test_ordinary_pricing_scrape_uses_cli_without_python_credit_or_cache(tmp_pat
     monkeypatch.setattr(benchmark_fetch, "scrape", no_python_scrape)
     fetch_pricing.scrape_url(url, dest)
     assert calls == [([
-        "firecrawl", "scrape", url, "--wait-for", "4000", "--only-main-content", "--json",
+        "firecrawl", "scrape", url, "--wait-for", "4000", "--only-main-content",
+        "--proxy", "basic", "--max-age", "0", "--json",
     ], {"check": True, "stdout": subprocess.PIPE, "text": True})]
     assert dest.read_text() == markdown
     assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*")

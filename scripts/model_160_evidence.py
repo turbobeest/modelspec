@@ -530,6 +530,7 @@ class Registry:
                     "onlyMainContent": False,
                     "waitFor": 4000,
                     "proxy": firecrawl_proxy_mode(url),
+                    "maxAge": 0,
                     "storeInCache": False,
                 }).encode(),
                 headers={"Authorization": f"Bearer {os.environ['FIRECRAWL_API_KEY']}",

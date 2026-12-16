@@ -48,7 +48,8 @@ from decision.retention import (
     DATA_DIR_ENV, TermsRegisterUnreadable, canonical_host, citation_metadata, classified_hosts,
     ending_at_final, cite_only_origin_restrictive, is_cite_only_restrictive, is_classified,
     registered_source_hosts, require_terms_register, cite_only_origin_status,
-    record_origin_status, require_source_url, terms_host_is_cite_only, validate_terms_register,
+    record_origin_status, require_source_url, terms_host_is_cite_only, terms_register,
+    validate_terms_register,
 )
 from decision.normalise import (
     NORMALISERS,
@@ -1190,24 +1191,32 @@ class CopyStore:
     # The cache directory can be restored from another run's artifact, so a file is
     # trusted only when its bytes still hash to its name (MODEL-235).
 
+    def _require_nonempty_env_terms_register(self) -> None:
+        loaded = terms_register()
+        if not loaded:
+            raise TermsRegisterUnreadable(
+                "CopyStore write requires a non-empty, readable registry/source-terms.json "
+                f"under {DATA_DIR_ENV} (or an explicit terms= register)"
+            )
+
     def put(self, body: bytes, *, source_url: str, retrieved_at: datetime | None = None,
             resolved_urls: Iterable[str] = (), shell_check: ShellCheck | None = None) -> str:
         source_url = require_source_url(source_url)
         resolved_urls = tuple(resolved_urls)
         if self._terms is None and os.environ.get(DATA_DIR_ENV, "").strip():
-            # A configured data directory whose terms register is missing or unreadable
-            # must fail closed before writing anything (MODEL-694, A12/D2).
-            require_terms_register()
+            # A configured data directory whose terms register is missing, unreadable,
+            # or empty must fail closed before writing anything (MODEL-694, A12/D2).
+            self._require_nonempty_env_terms_register()
         cite_only = cite_only_origin_status(source_url, resolved_urls)
         if cite_only is None:
             # Neither bytes nor a citation record for a malformed origin (MODEL-420).
             raise ValueError("retaining source bytes requires well-formed HTTP URLs")
         is_cite_only = cite_only or self._origin_is_cite_only(source_url, resolved_urls)
         if not is_cite_only and self._terms is None:
-            # Retaining source bytes requires a readable source-terms register so a
+            # Retaining source bytes requires a non-empty, readable source-terms register so a
             # privately classed forbids/cite-only host never falls back to the public
             # list and gets written to disk (MODEL-694, A12/D2).
-            require_terms_register()
+            self._require_nonempty_env_terms_register()
         ref = fingerprint_bytes(body)
         if shell_check is not None:
             # Refuse a shell before anything is kept (MODEL-519).

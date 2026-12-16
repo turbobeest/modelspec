@@ -299,6 +299,7 @@ def scrape_payload(
         "onlyMainContent": True,
         "waitFor": wait_for_ms,
         "proxy": firecrawl_proxy_mode(url),
+        "maxAge": 0,
         "storeInCache": False,
     }
     if max_pages is not None:

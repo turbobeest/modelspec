@@ -112,7 +112,7 @@ def private_mode_register(monkeypatch: pytest.MonkeyPatch, tmp_path_factory, _cl
     if private_data() and not os.environ.get("MODELSPEC_DATA_DIR"):
         root = tmp_path_factory.mktemp("terms-register")
         (root / "registry").mkdir()
-        (root / "registry" / "source-terms.json").write_text("{}")
+        (root / "registry" / "source-terms.json").write_text('{"terms-register.invalid": "restricts"}')
         monkeypatch.setenv("MODELSPEC_DATA_DIR", str(root))
 
 

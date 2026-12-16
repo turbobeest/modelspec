@@ -180,7 +180,7 @@ def allows_proxy_escalation(url: object, *, terms: Mapping[str, str] | None = No
             return False
         if register is None:
             return False
-    if _host_has_ancestor_in(host, register, CITE_ONLY_CLASSES):
+    if _host_has_ancestor_in(host, register, NO_PROXY_ESCALATION_CLASSES):
         return False
     return _lookup_host_class(host, register) == PERMITS
 

@@ -592,9 +592,12 @@ def credit_remaining() -> int | None:
 
 
 def scrape_url(url: str, dest: Path) -> None:
+    from decision.firecrawl import firecrawl_proxy_mode
     from decision.retention import metadata_origins, refuse_disk_scrape
 
     refuse_disk_scrape(url)
+    # Fail closed on proxy escalation and bypass cached reads (MODEL-694, A13/A28).
+    # Note: the Firecrawl CLI exposes --proxy and --max-age (no store-in-cache flag).
     result = subprocess.run(
         [
             "firecrawl",
@@ -603,6 +606,10 @@ def scrape_url(url: str, dest: Path) -> None:
             "--wait-for",
             "4000",
             "--only-main-content",
+            "--proxy",
+            firecrawl_proxy_mode(url),
+            "--max-age",
+            "0",
             "--json",
         ],
         check=True,
