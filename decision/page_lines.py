@@ -77,6 +77,7 @@ class Line:
     cells: tuple[str, ...] = ()
     continued: bool = False  # heading line emitted after a block break inside an unclosed heading
     struck: bool = False  # line contains non-whitespace text from a struck-out element
+    sidebar: bool = False  # line came from a nav/aside/complementary container
 
 
 @dataclass(frozen=True)
@@ -111,6 +112,7 @@ class _Lines(HTMLParser):
         self.lines: list[Line] = []
         self.buf: list[str] = []
         self.buf_struck = False
+        self.buf_sidebar = False
         self.heading: int | None = None
         self.heading_flushed = False
         self.tables: list[_Table] = []
@@ -128,13 +130,14 @@ class _Lines(HTMLParser):
     def _flush(self) -> None:
         text = _squash("".join(self.buf))
         struck = self.buf_struck
-        self.buf, self.buf_struck = [], False
+        sidebar = self.buf_sidebar or bool(self.stack and self.stack[-1][3])
+        self.buf, self.buf_struck, self.buf_sidebar = [], False, False
         if text:
-            if self.heading is not None and not (self.stack and self.stack[-1][3]):
+            if self.heading is not None and not sidebar:
                 self.lines.append(Line(text, "heading", level=self.heading,
                                        continued=self.heading_flushed, struck=struck))
             else:
-                self.lines.append(Line(text, "text", struck=struck))
+                self.lines.append(Line(text, "text", struck=struck, sidebar=sidebar))
 
     def _end_cell(self) -> None:
         t = self.tables[-1]
@@ -269,11 +272,14 @@ class _Lines(HTMLParser):
                 parts.append(" ")
         self.after_tag = False
         parts.append(data)
-        if data.strip() and self._in_struck():
-            if in_cell:
-                self.tables[-1].row_struck = True
-            else:
-                self.buf_struck = True
+        if data.strip():
+            if self._in_struck():
+                if in_cell:
+                    self.tables[-1].row_struck = True
+                else:
+                    self.buf_struck = True
+            if not in_cell and self.stack and self.stack[-1][3]:
+                self.buf_sidebar = True
 
     def finish(self) -> tuple[Line, ...]:
         while self.tables:
@@ -557,11 +563,12 @@ def _is_markdown(text: str) -> bool:
     return bool(_MD_FRONT.search(text) or _MD_ATX.search(text) or _MD_TABLE_SEP_MULTI.search(text))
 
 
-def _md_inline(raw: str) -> tuple[str, bool]:
+def _md_inline(raw: str) -> tuple[str, bool, bool]:
     """Clean one Markdown line or table cell to plain visible text, keeping inline HTML semantics
-    (G1 digit separation, hidden tags, struck tags) via ``_Lines`` while keeping inline code spans
-    literal."""
+    (G1 digit separation, hidden tags, struck tags, nav/aside containers) via ``_Lines`` while
+    keeping inline code spans literal."""
     struck = False
+    sidebar = False
     text = raw
     if "~~" in text:
         def _strike(match: re.Match[str]) -> str:
@@ -589,6 +596,8 @@ def _md_inline(raw: str) -> tuple[str, bool]:
             parsed = parser.finish()
             if any(line.struck for line in parsed):
                 struck = True
+            if any(line.sidebar for line in parsed):
+                sidebar = True
             text = " ".join(line.text for line in parsed)
         for idx, code in enumerate(code_spans):
             text = text.replace(f"\x00CODE{idx}\x00", code)
@@ -599,7 +608,7 @@ def _md_inline(raw: str) -> tuple[str, bool]:
     text = _MD_BOLD_UNDER.sub(r"\1", text)
     text = _MD_ITALIC_STAR.sub(r"\1", text)
     text = text.replace(r"\|", "|").replace(r"\*", "*").replace(r"\_", "_")
-    return _squash(text), struck
+    return _squash(text), struck, sidebar
 
 
 def _split_md_row(raw: str) -> list[str]:
@@ -756,10 +765,10 @@ def _extract_md_html_headings(
         if close_m is None:
             break
         inner = remaining[inner_start:inner_start + close_m.start()]
-        cleaned, struck = _md_inline(inner)
+        cleaned, struck, inner_sidebar = _md_inline(inner)
         if cleaned:
-            if in_sidebar or head_sidebar or open_sidebar_wrappers > 0:
-                emitted.append(Line(cleaned, "text", struck=struck))
+            if in_sidebar or head_sidebar or open_sidebar_wrappers > 0 or inner_sidebar:
+                emitted.append(Line(cleaned, "text", struck=struck, sidebar=True))
             else:
                 emitted.append(Line(cleaned, "heading", level=lvl, struck=struck))
         remaining = remaining[inner_start + close_m.end():]
@@ -775,9 +784,10 @@ def _extract_md_html_headings(
                     break
             remaining = remaining[wrap_close.end():]
     if remaining.strip():
-        cleaned, struck = _md_inline(remaining)
+        cleaned, struck, rem_sidebar = _md_inline(remaining)
         if cleaned:
-            emitted.append(Line(cleaned, "text", struck=struck))
+            emitted.append(Line(cleaned, "text", struck=struck,
+                                sidebar=in_sidebar or open_sidebar_wrappers > 0 or rem_sidebar))
     return emitted, end_idx + 1
 
 
@@ -849,8 +859,8 @@ def _parse_markdown(text: str) -> PageLines:
             tid = table_count
             table_count += 1
             hdr_parts = [_md_inline(c) for c in _split_md_row(raw)]
-            hdr_cells = tuple(c for c, _ in hdr_parts)
-            hdr_struck = any(s for _, s in hdr_parts)
+            hdr_cells = tuple(c for c, _, _ in hdr_parts)
+            hdr_struck = any(s for _, s, _ in hdr_parts)
             if any(hdr_cells):
                 lines.append(Line(" | ".join(hdr_cells), "header", table=tid, cells=hdr_cells,
                                   struck=hdr_struck))
@@ -867,8 +877,8 @@ def _parse_markdown(text: str) -> PageLines:
                     i += 1
                     continue
                 row_parts = [_md_inline(c) for c in _split_md_row(row_raw)]
-                row_cells = tuple(c for c, _ in row_parts)
-                row_struck = any(s for _, s in row_parts)
+                row_cells = tuple(c for c, _, _ in row_parts)
+                row_struck = any(s for _, s, _ in row_parts)
                 if any(row_cells):
                     lines.append(Line(" | ".join(row_cells), "row", table=tid, cells=row_cells,
                                       struck=row_struck))
@@ -879,10 +889,10 @@ def _parse_markdown(text: str) -> PageLines:
         # ATX heading.
         heading = _MD_HEADING_LINE.match(raw)
         if heading:
-            cleaned, struck = _md_inline(heading.group(2))
+            cleaned, struck, line_sidebar = _md_inline(heading.group(2))
             if cleaned:
-                if in_sidebar:
-                    lines.append(Line(cleaned, "text", struck=struck))
+                if in_sidebar or line_sidebar:
+                    lines.append(Line(cleaned, "text", struck=struck, sidebar=True))
                 else:
                     lines.append(Line(cleaned, "heading", level=len(heading.group(1)),
                                       struck=struck))
@@ -912,9 +922,10 @@ def _parse_markdown(text: str) -> PageLines:
         bullet_m = _MD_BULLET.match(body)
         if bullet_m:
             body = bullet_m.group(1)
-        cleaned, struck = _md_inline(body)
+        cleaned, struck, line_sidebar = _md_inline(body)
         if cleaned:
-            lines.append(Line(cleaned, "text", struck=struck))
+            lines.append(Line(cleaned, "text", struck=struck,
+                              sidebar=in_sidebar or line_sidebar))
         _update_md_sidebar_stack(raw, sidebar_stack)
         i += 1
 
