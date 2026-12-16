@@ -45,9 +45,10 @@ def offline(monkeypatch):
     from tests.test_reader_template_v2 import close_facet
 
     monkeypatch.setattr(socket.socket, "connect", lambda *a: pytest.fail("Network attempted"))
-    # These tests exercise @1 cite-only gate filings on RD (MODEL-603); keep RD on @1 after
-    # 2026-12-20.
+    # These tests exercise @1 gate filings on RD and FACET (MODEL-603); keep both on @1 after
+    # 2026-12-20 / 2026-12-21.
     close_facet(monkeypatch, RD)
+    close_facet(monkeypatch, FACET)
 
 
 @pytest.fixture

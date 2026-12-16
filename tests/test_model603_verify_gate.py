@@ -61,7 +61,11 @@ HEX = "a" * 64
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
+    from tests.test_reader_template_v2 import close_facet
+
     monkeypatch.setattr(socket.socket, "connect", lambda *a: pytest.fail("Network attempted"))
+    # These tests exercise @1 gate reads on FACET (MODEL-603); keep FACET on @1 after 2026-12-21.
+    close_facet(monkeypatch, FACET)
 
 
 def reader(rid, family, value=FILED, version="1.0"):

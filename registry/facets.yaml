@@ -277,6 +277,10 @@ facets:
       structured: Structured data
       text: Text
       video: Video
+    # Version 2 (MODEL-646, 2026-12-21): opens the set@1 proof epoch (template @2).
+    definition_version: 2
+    epoch_versions:
+    - {version: 2, since: 2026-12-21}
     definition: >-
       Every modality the model accepts as input natively, without a separate
       model transcribing or captioning it first. `document` means files such as
@@ -313,6 +317,10 @@ facets:
       score: Scores
       text: Text
       video: Video
+    # Version 2 (MODEL-646, 2026-12-21): opens the set@1 proof epoch (template @2).
+    definition_version: 2
+    epoch_versions:
+    - {version: 2, since: 2026-12-21}
     definition: >-
       Every modality the model emits natively. `embedding` is a vector,
       `score` a relevance or reward number, `label` a class from a fixed or
