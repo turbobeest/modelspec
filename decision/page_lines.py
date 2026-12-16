@@ -631,7 +631,7 @@ def _extract_yaml_title(front_lines: list[str]) -> str:
 
     try:
         data = yaml.load(front_text, Loader=_NoAliasSafeLoader)
-    except yaml.YAMLError:
+    except Exception:
         return ""
     if not isinstance(data, dict):
         return ""
@@ -741,20 +741,24 @@ def _extract_md_html_headings(
 
     emitted: list[Line] = []
     open_wrappers: list[tuple[str, bool]] = []
+    open_sidebar_wrappers = 0
     remaining = combined
     while remaining:
         open_hit = _match_md_html_heading_open(remaining)
         if open_hit is None:
             break
         lvl, inner_start, new_wrappers, head_sidebar = open_hit
-        open_wrappers.extend(new_wrappers)
+        for wtag, wsidebar in new_wrappers:
+            open_wrappers.append((wtag, wsidebar))
+            if wsidebar:
+                open_sidebar_wrappers += 1
         close_m = re.search(rf"</h{lvl}\s*>", remaining[inner_start:], re.I)
         if close_m is None:
             break
         inner = remaining[inner_start:inner_start + close_m.start()]
         cleaned, struck = _md_inline(inner)
         if cleaned:
-            if in_sidebar or head_sidebar or any(flag for _, flag in open_wrappers):
+            if in_sidebar or head_sidebar or open_sidebar_wrappers > 0:
                 emitted.append(Line(cleaned, "text", struck=struck))
             else:
                 emitted.append(Line(cleaned, "heading", level=lvl, struck=struck))
@@ -766,6 +770,7 @@ def _extract_md_html_headings(
             close_tag = wrap_close.group("tag").lower()
             for idx in range(len(open_wrappers) - 1, -1, -1):
                 if open_wrappers[idx][0] == close_tag:
+                    open_sidebar_wrappers -= sum(1 for _, flag in open_wrappers[idx:] if flag)
                     del open_wrappers[idx:]
                     break
             remaining = remaining[wrap_close.end():]

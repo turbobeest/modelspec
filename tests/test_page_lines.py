@@ -805,6 +805,19 @@ def test_markdown_yaml_wrapped_plain_title_and_alias_rejection() -> None:
     )
     assert page_lines(alias_md).title == ""
 
+    # Malformed YAML front matter that triggers non-YAMLError exceptions in PyYAML SafeLoader
+    # (ValueError, AttributeError, RecursionError) must never raise and must fail closed to ""
+    for malformed in (
+        b"title: Widget 7B\ndate: 2024-02-30\n",
+        b"title: Widget 7B\nreleased: 2024-13-45\n",
+        b"title: !!int abc\n",
+        b"title: !!timestamp foo\n",
+        b"title: Widget 7B\nx: " + b"[" * 600 + b"]" * 600 + b"\n",
+    ):
+        got_bad = page_lines(b"---\n" + malformed + b"---\n\n# Body\n")
+        assert got_bad.title == "", malformed
+        assert [ln.text for ln in got_bad.lines if ln.kind == "heading"] == ["Body"]
+
 
 def test_markdown_html_heading_matcher_is_linear_on_long_whitespace() -> None:
     for payload in (
