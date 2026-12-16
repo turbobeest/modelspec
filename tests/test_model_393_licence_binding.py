@@ -11,6 +11,8 @@ from decision.model import Source, SourceRef, TargetRef, VerificationActor
 from decision.normalise import NORMALISERS, normalise_document
 from decision.sources import CopyStore
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 TERMS_URL = "https://example.test/legal/terms"
 POLICY_URL = "https://example.test/legal/model-policy"
 SENTENCE = "Subject to these terms, you may use the Services in your applications."

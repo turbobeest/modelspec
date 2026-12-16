@@ -15,6 +15,8 @@ import yaml
 from decision.sources import CopyStore
 from scripts import purge_cite_only_copies as purge
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 AT = datetime(2026, 10, 1, tzinfo=UTC)
 
 

@@ -520,10 +520,19 @@ class Registry:
         if cache and cache.is_file():
             markdown = cache.read_text(encoding="utf-8")
         else:
+            from decision.firecrawl import firecrawl_proxy_mode
+
             request = urllib.request.Request(
                 "https://api.firecrawl.dev/v2/scrape",
-                data=json.dumps({"url": url, "formats": ["markdown"], "onlyMainContent": False,
-                                 "waitFor": 4000}).encode(),
+                data=json.dumps({
+                    "url": url,
+                    "formats": ["markdown"],
+                    "onlyMainContent": False,
+                    "waitFor": 4000,
+                    "proxy": firecrawl_proxy_mode(url),
+                    "maxAge": 0,
+                    "storeInCache": False,
+                }).encode(),
                 headers={"Authorization": f"Bearer {os.environ['FIRECRAWL_API_KEY']}",
                          "Content-Type": "application/json"},
             )

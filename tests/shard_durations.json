@@ -455,6 +455,7 @@
   "tests/test_social_generator.py": 3.564,
   "tests/test_social_profiles.py": 0.011,
   "tests/test_social_reply.py": 1.838,
+  "tests/test_source_retention_hardening.py": 0.41,
   "tests/test_source_transports.py": 0.102,
   "tests/test_speed_harness.py": 17.986,
   "tests/test_speed_measurement.py": 43.393,

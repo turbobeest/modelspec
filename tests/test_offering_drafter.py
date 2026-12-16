@@ -9,6 +9,8 @@ import yaml
 from decision.log_segments import log_files, read_log, read_log_bytes
 from decision.sources import CopyStore, FetchResult
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 TODAY = date(2026, 11, 4)
 MODEL = "google/fixture-model"
 URL = "https://ai.google.dev/gemini-api/docs/pricing"
@@ -49,8 +51,11 @@ class Pages:
 def draft(root, tmp_path, fetcher=None, model=MODEL):
     from scripts.offering_drafter import draft_offering
 
-    return draft_offering(root=root, model_id=model, fetcher=fetcher or Pages({URL: PRICES}),
-                          store=CopyStore(tmp_path / "copies"), today=TODAY)
+    return draft_offering(
+        root=root, model_id=model, fetcher=fetcher or Pages({URL: PRICES}),
+        store=CopyStore(tmp_path / "copies", terms={"terms-register.invalid": "restricts"}),
+        today=TODAY,
+    )
 
 
 def test_offering_writes_before_model_admission_with_independent_receipts(tmp_path):

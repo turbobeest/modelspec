@@ -674,11 +674,13 @@ def test_an_unreadable_second_record_still_refuses(lists, forbids_data_dir, tmp_
         citation.fact_citation(record, urls, store)
 
 
-def test_copy_store_keeps_bytes_without_a_forbids_data_dir(lists, tmp_path, monkeypatch):
+def test_copy_store_fails_closed_without_a_terms_register(lists, tmp_path, monkeypatch):
     from decision.sources import CopyStore
     monkeypatch.delenv("MODELSPEC_DATA_DIR", raising=False)
     store = CopyStore(tmp_path / "store")
-    assert store.has(store.put(b"page", source_url=f"https://{FORBIDDEN}/page"))
+    with pytest.raises(retention.TermsRegisterUnreadable):
+        store.put(b"page", source_url=f"https://{FORBIDDEN}/page")
+    assert not (tmp_path / "store").exists()
 
 
 def test_trust_line_lost_copies_and_records(root):

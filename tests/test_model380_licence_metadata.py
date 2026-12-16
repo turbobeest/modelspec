@@ -19,6 +19,8 @@ from decision.verify import (
 )
 from scripts.accuracy import verify_fidelity_sample
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 
 TODAY = date(2026, 10, 13)
 

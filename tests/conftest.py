@@ -106,13 +106,13 @@ def private_mode_register(monkeypatch: pytest.MonkeyPatch, tmp_path_factory, _cl
     """A held listing in a private build needs the terms register (MODEL-669). The private data
     checkout and the private recall job are in private mode by environment, so a test that reads
     held listings opts in: with ``private_data()`` true and no data directory named, it names a
-    synthetic one that holds an empty register. Public mode is untouched."""
+    synthetic one that holds a one-line placeholder register. Public mode is untouched."""
     from schema import private_data
 
     if private_data() and not os.environ.get("MODELSPEC_DATA_DIR"):
         root = tmp_path_factory.mktemp("terms-register")
         (root / "registry").mkdir()
-        (root / "registry" / "source-terms.json").write_text("{}")
+        (root / "registry" / "source-terms.json").write_text('{"terms-register.invalid": "restricts"}')
         monkeypatch.setenv("MODELSPEC_DATA_DIR", str(root))
 
 
@@ -131,7 +131,7 @@ def _no_live_cite_only_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def terms_register_present(monkeypatch):
+def terms_register_present(monkeypatch, copy_store_terms_register):
     """``run`` stops without a source-terms register (MODEL-482). Test roots carry none,
     so a refresh test module opts in (``pytest.mark.usefixtures``) to a one-line register that
     holds back no host it reads. The suite as a whole does not get it."""
@@ -141,6 +141,26 @@ def terms_register_present(monkeypatch):
     monkeypatch.setattr(
         refresh, "load_terms", lambda root: real(root) or {"terms-register.invalid": "restricts"}
     )
+
+
+@pytest.fixture
+def copy_store_terms_register(monkeypatch: pytest.MonkeyPatch):
+    """``CopyStore.put`` fails closed without a readable source-terms register (MODEL-694, A12/D2).
+
+    Synthetic unit test modules that write retained copies without a private data checkout
+    opt in via ``pytestmark = pytest.mark.usefixtures("copy_store_terms_register")`` (or pass
+    an explicit ``terms=...`` register to ``CopyStore``). The suite as a whole does not get it.
+    """
+    from decision import sources
+
+    original_init = sources.CopyStore.__init__
+
+    def _init_with_synthetic_terms(self, root=None, *, terms=None):
+        if terms is None and not os.environ.get("MODELSPEC_DATA_DIR", "").strip():
+            terms = {"terms-register.invalid": "restricts"}
+        original_init(self, root, terms=terms)
+
+    monkeypatch.setattr(sources.CopyStore, "__init__", _init_with_synthetic_terms)
 
 
 @pytest.fixture

@@ -11,6 +11,8 @@ from decision.model import SourceRef, TargetRef, VerificationActor
 from scripts import accuracy
 from scripts.accuracy import verify_fidelity_sample
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 
 TODAY = date(2026, 1, 3)
 COLLECTOR = VerificationActor(

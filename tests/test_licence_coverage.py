@@ -16,6 +16,10 @@ from scripts.policy.licence_coverage import (
     main,
 )
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 FACETS = (
     "licence.commercial_use",
     "licence.user_cap",

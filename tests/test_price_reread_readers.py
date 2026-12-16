@@ -27,6 +27,8 @@ from decision.verify import Claim, OfferingPriceExtractor, Queue, VerificationLo
 from scripts import price_reread
 from scripts.price_reread import Status
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 TODAY = date(2026, 11, 13)
 AT = datetime(2026, 11, 13, 7, 41, tzinfo=UTC)
 COLLECTOR = VerificationActor(agent="fixture-collector", model_family="anthropic",

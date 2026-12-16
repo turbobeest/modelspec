@@ -16,6 +16,8 @@ from decision.log_segments import log_exists, read_log
 from decision.model import VerificationActor
 from scripts import refresh_leaderboards as refresh
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 DATASET = refresh.ARENA_DATASET_ROOT
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 OBSERVED = "2026-11-11"

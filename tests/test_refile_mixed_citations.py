@@ -17,6 +17,8 @@ from decision.sources import CopyStore
 from decision.verify import Claim, Queue, Result
 from tests.snapshot_records import fact
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/refile_mixed_citations.py"
 QUEUE = "verification/queue/events.jsonl"
 

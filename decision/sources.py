@@ -45,10 +45,11 @@ from decision.excluded import excluded_sources
 from decision.model import CitedRegion as CitedRegion
 from decision.model import RenderedInteraction, Source, SourceSnapshot
 from decision.retention import (
-    TermsRegisterUnreadable, canonical_host, citation_metadata, classified_hosts, ending_at_final,
-    cite_only_origin_restrictive, is_cite_only_restrictive, is_classified,
-    registered_source_hosts, cite_only_origin_status,
-    record_origin_status, require_source_url,
+    DATA_DIR_ENV, TermsRegisterUnreadable, canonical_host, citation_metadata, classified_hosts,
+    ending_at_final, cite_only_origin_restrictive, is_cite_only_restrictive, is_classified,
+    registered_source_hosts, require_terms_register, cite_only_origin_status,
+    record_origin_status, require_source_url, terms_host_is_cite_only, terms_register,
+    validate_terms_register,
 )
 from decision.normalise import (
     NORMALISERS,
@@ -1162,9 +1163,23 @@ class CopyStore:
     ``~/.cache/modelspec/sources``.
     """
 
-    def __init__(self, root: Path | str | None = None) -> None:
+    def __init__(self, root: Path | str | None = None, *,
+                 terms: Mapping[str, str] | None = None) -> None:
         env = os.environ.get("MODELSPEC_SOURCE_CACHE")
         self.root = Path(root or env or Path.home() / ".cache" / "modelspec" / "sources")
+        self._terms: dict[str, str] | None = (
+            validate_terms_register(terms) if terms is not None else None
+        )
+
+    def _origin_is_cite_only(self, source_url: str, resolved_urls: tuple[str, ...]) -> bool:
+        if cite_only_origin_restrictive(source_url, resolved_urls):
+            return True
+        if self._terms is not None:
+            return any(
+                terms_host_is_cite_only(origin, self._terms)
+                for origin in (source_url, *resolved_urls)
+            )
+        return False
 
     def path(self, ref: str) -> Path:
         m = _REF.match(ref)
@@ -1176,19 +1191,37 @@ class CopyStore:
     # The cache directory can be restored from another run's artifact, so a file is
     # trusted only when its bytes still hash to its name (MODEL-235).
 
+    def _require_nonempty_env_terms_register(self) -> None:
+        loaded = terms_register()
+        if not loaded:
+            raise TermsRegisterUnreadable(
+                "CopyStore write requires a non-empty, readable registry/source-terms.json "
+                f"under {DATA_DIR_ENV} (or an explicit terms= register)"
+            )
+
     def put(self, body: bytes, *, source_url: str, retrieved_at: datetime | None = None,
             resolved_urls: Iterable[str] = (), shell_check: ShellCheck | None = None) -> str:
         source_url = require_source_url(source_url)
         resolved_urls = tuple(resolved_urls)
+        if self._terms is None and os.environ.get(DATA_DIR_ENV, "").strip():
+            # A configured data directory whose terms register is missing, unreadable,
+            # or empty must fail closed before writing anything (MODEL-694, A12/D2).
+            self._require_nonempty_env_terms_register()
         cite_only = cite_only_origin_status(source_url, resolved_urls)
         if cite_only is None:
             # Neither bytes nor a citation record for a malformed origin (MODEL-420).
             raise ValueError("retaining source bytes requires well-formed HTTP URLs")
+        is_cite_only = cite_only or self._origin_is_cite_only(source_url, resolved_urls)
+        if not is_cite_only and self._terms is None:
+            # Retaining source bytes requires a non-empty, readable source-terms register so a
+            # privately classed forbids/cite-only host never falls back to the public
+            # list and gets written to disk (MODEL-694, A12/D2).
+            self._require_nonempty_env_terms_register()
         ref = fingerprint_bytes(body)
         if shell_check is not None:
             # Refuse a shell before anything is kept (MODEL-519).
             self.check_shell(body, ref, source_url, resolved_urls, shell_check)
-        if cite_only or cite_only_origin_restrictive(source_url, resolved_urls):
+        if is_cite_only:
             # Restrictive reading too: a host the private register marks forbids
             # keeps the citation and hash, never the bytes (MODEL-510).
             self.record_citation(ref, source_url=source_url, retrieved_at=retrieved_at,
@@ -1367,7 +1400,8 @@ class CopyStore:
         return records
 
     def get(self, ref: str, *, source_url: str | None = None) -> bytes:
-        if self.citation(ref) is not None or source_url is not None and cite_only_origin_restrictive(source_url):
+        if (self.citation(ref) is not None
+                or source_url is not None and self._origin_is_cite_only(source_url, ())):
             raise ValueError("cite-only source has no readable retained copy")
         body = self.path(ref).read_bytes()
         if fingerprint_bytes(body) != ref:

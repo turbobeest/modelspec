@@ -24,6 +24,8 @@ from decision.verify import (
     verify,
 )
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 CONFIG_URL = "https://huggingface.co/lab/Alpha/resolve/main/config.json"
 API_URL = "https://huggingface.co/api/models/lab/Alpha"
 README_URL = "https://huggingface.co/lab/Alpha/raw/main/README.md"

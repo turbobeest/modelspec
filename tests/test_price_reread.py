@@ -46,6 +46,8 @@ from scripts.price_reread import (
     rewrite_fact,
 )
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = Path(__file__).parent / "fixtures" / "price_reread"
 TODAY = date(2026, 10, 6)
@@ -210,7 +212,15 @@ class ReplayFetcher:
 def estate(tmp_path: Path) -> tuple[Path, CopyStore]:
     """A catalogue whose facts were collected, filed and verified from the fixture pages."""
     root = tmp_path / "repo"
-    store = CopyStore(tmp_path / "copies")
+    store = CopyStore(
+        tmp_path / "copies",
+        terms={
+            "fixture.example": "permits",
+            "plans.example": "permits",
+            "api.example": "permits",
+            "rendered.example": "permits",
+        },
+    )
     refs = {"plans": store.put(page("plans.html"), source_url="https://fixture.example/"), "api": store.put(page("api-pricing.html"), source_url="https://fixture.example/")}
     (root / "registry").mkdir(parents=True)
     (root / "registry" / "sources.yaml").write_text(SOURCES)

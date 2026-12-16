@@ -291,11 +291,16 @@ def scrape_payload(
     wait_for_ms: int,
     max_pages: int | None,
 ) -> dict[str, Any]:
+    from decision.firecrawl import firecrawl_proxy_mode
+
     payload: dict[str, Any] = {
         "url": url,
         "formats": formats,
         "onlyMainContent": True,
         "waitFor": wait_for_ms,
+        "proxy": firecrawl_proxy_mode(url),
+        "maxAge": 0,
+        "storeInCache": False,
     }
     if max_pages is not None:
         payload["parsers"] = [{"type": "pdf", "maxPages": max_pages}]

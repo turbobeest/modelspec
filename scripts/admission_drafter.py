@@ -351,8 +351,9 @@ def main(argv=None):
         parser.error("--write requires --cache-dir or MODELSPEC_SOURCE_CACHE to retain provenance")
     with tempfile.TemporaryDirectory(prefix="admission-") as temporary, httpx.Client() as client:
         today = datetime.now(UTC).date()
+        terms = load_source_terms(args.data_dir)
         fetcher = AdmissionFetcher(
-            client, lab=args.model.split("/")[0], terms=load_source_terms(args.data_dir),
+            client, lab=args.model.split("/")[0], terms=terms,
             retries=0, timeout=20,
         )
         if args.firecrawl_ledger:
@@ -364,7 +365,9 @@ def main(argv=None):
             root=args.data_dir, model_id=args.model,
             fetcher=fetcher,
             store=CopyStore(
-                args.cache_dir or os.environ.get("MODELSPEC_SOURCE_CACHE") or temporary),
+                args.cache_dir or os.environ.get("MODELSPEC_SOURCE_CACHE") or temporary,
+                terms=terms if terms else None,
+            ),
             today=today, private=args.private_data,
         )
         if args.write:

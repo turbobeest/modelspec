@@ -16,6 +16,8 @@ from decision.sources import CopyStore
 from decision.verify import Claim, StructuredDataExtractor, compare
 from scripts import model_192_evidence
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 ROOT = Path(__file__).parents[1]
 REPORT = ROOT / "docs" / "research" / "refinements" / "model-192-coverage.yaml"
 VERIFICATION_LOG = ROOT / "verification" / "log.jsonl"

@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import math
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from html import escape
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
 
 from decision.normalise import canonical_url
+from decision.retention import allows_proxy_escalation, validate_terms_register
 from decision.sources import FetchResult
 
 # Exact canonical registry hosts, never a suffix match or a registry-controlled flag.
@@ -36,11 +38,15 @@ MAX_FIRECRAWL_RESPONSE_BYTES = 20 * 1024 * 1024
 MAX_BALANCE_RESPONSE_BYTES = 64 * 1024
 
 # https://docs.firecrawl.dev/api-reference/endpoint/scrape documents POST /v2/scrape,
-# formats: ["rawHtml"], data.rawHtml, metadata.statusCode, maxAge and parsers: [].
+# formats: ["rawHtml"], data.rawHtml, metadata.statusCode, maxAge, storeInCache,
+# proxy ("basic" | "auto") and parsers: [].
 # https://docs.firecrawl.dev/features/scrape and
-# https://docs.firecrawl.dev/features/enhanced-mode price this
-# request at 1 credit, including automatic proxy escalation. Disable file parsers
-# to prevent per-page PDF charges. No actions or LLM formats are requested.
+# https://docs.firecrawl.dev/features/enhanced-mode price this request at 1 credit.
+# Automatic proxy escalation ("auto") is disabled ("basic") for forbids, restricts,
+# cite-only, unclear, unclassed or unreadable-register hosts (MODEL-694, A13);
+# storeInCache is always False alongside maxAge: 0 so the vendor never caches
+# scraped pages (MODEL-694, A28). Disable file parsers to prevent per-page PDF
+# charges. No actions or LLM formats are requested.
 # https://docs.firecrawl.dev/api-reference/endpoint/credit-usage reports
 # team-wide remainingCredits, shared with other work. This account read does not
 # scrape a page or reserve a credit. Check it before every paid request, fail
@@ -80,6 +86,19 @@ def _unique_response_object(pairs: list[tuple[str, object]]) -> dict[str, object
     return result
 
 
+def firecrawl_proxy_mode(
+    url: str, *, terms: Mapping[str, str] | None = None
+) -> Literal["basic", "auto"]:
+    """Proxy mode for a Firecrawl scrape request (MODEL-694, A13).
+
+    Returns ``"basic"`` (disabling automatic proxy escalation) for any host classed
+    ``forbids``, ``restricts``, ``cite-only``, ``unclear``, or unclassed, and whenever
+    the source-terms register is absent or unreadable. Only hosts explicitly classed
+    ``permits`` (and not on the public cite-only list) use ``"auto"``.
+    """
+    return "auto" if allows_proxy_escalation(url, terms=terms) else "basic"
+
+
 def fallback_needed(result: FetchResult) -> bool:
     return result.outcome != "ok" and (result.outcome == "unreachable" or result.status == 403)
 
@@ -99,10 +118,14 @@ class FirecrawlFetcher:
     credits_per_call = FIRECRAWL_CREDITS_PER_CALL
 
     def __init__(self, *, allowance: int, transport: httpx.BaseTransport | None = None,
-                 allowed: Callable[[str], bool] | None = None) -> None:
+                 allowed: Callable[[str], bool] | None = None,
+                 terms: Mapping[str, str] | None = None) -> None:
         if type(allowance) is not int or allowance < 0:
             raise ValueError("Firecrawl allowance must be a nonnegative integer")
         self._allowed = allowed or firecrawl_allowed
+        self._terms: dict[str, str] | None = (
+            validate_terms_register(terms, allow_empty=True) if terms is not None else None
+        )
         self.allowance = min(allowance, FIRECRAWL_MAX_CREDITS_PER_RUN)
         self.credits_spent = 0
         self.team_balance: int | float | None = None
@@ -197,6 +220,8 @@ class FirecrawlFetcher:
         self._prepared = False
         self.credits_spent += FIRECRAWL_CREDITS_PER_CALL
         try:
+            target_url = canonical_url(url)
+            proxy_mode = firecrawl_proxy_mode(target_url, terms=self._terms)
             with httpx.Client(
                 transport=self._transport,
                 follow_redirects=False,
@@ -208,10 +233,12 @@ class FirecrawlFetcher:
                     FIRECRAWL_ENDPOINT,
                     headers={"Authorization": f"Bearer {self._key}"},
                     json={
-                        "url": canonical_url(url),
+                        "url": target_url,
                         "formats": ["rawHtml"],
                         "onlyMainContent": False,
                         "maxAge": 0,
+                        "storeInCache": False,
+                        "proxy": proxy_mode,
                         "parsers": [],
                         "timeout": 60000,
                         "skipTlsVerification": False,

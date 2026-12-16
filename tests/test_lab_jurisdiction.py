@@ -30,6 +30,8 @@ from decision.snapshot import (
 from decision.verify import Claim, LabJurisdictionExtractor, compare, jurisdiction_codes
 from tests.snapshot_records import SOURCES, fact, model, offering, verification
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 READ = "2026-10-08"
 SOURCE = {
     "source_id": "src-lab-docs",

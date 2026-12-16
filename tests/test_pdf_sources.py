@@ -23,6 +23,8 @@ from pypdf.generic import (
 
 from decision.normalise import RuleSet, UnsupportedContentError, normalise_document
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 RECIPE = "pdf-pypdf-6.19.0-v1"
 RULES = RuleSet(RECIPE, "pdf")
 TEXT = "Example Model\nMaximum output: 256k tokens"
