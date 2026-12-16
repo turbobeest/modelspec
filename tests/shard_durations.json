@@ -280,6 +280,7 @@
   "tests/test_model607_absence_correction.py": 0.956,
   "tests/test_model607_retained_ruling.py": 0.498,
   "tests/test_model610_ruling_vs_held.py": 0.245,
+  "tests/test_model646_remaining_gaps.py": 1.5,
   "tests/test_model656_exact_at1.py": 0.112,
   "tests/test_model660_lab_hold.py": 0.061,
   "tests/test_model_143_facts.py": 23.574,

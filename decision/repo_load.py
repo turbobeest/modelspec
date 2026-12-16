@@ -102,6 +102,22 @@ def split_front_matter(text: str, *, path: Path | None = None,
     return front, match.group(2)
 
 
+def normalize_yaml_dates(obj: Any) -> Any:
+    """Convert bare YAML ``datetime.date`` scalars (never ``datetime``) to ISO strings.
+
+    PyYAML's SafeLoader parses unquoted ``YYYY-MM-DD`` values as ``datetime.date``, whereas
+    ``decision.model.Fact``, ``proof.value_key`` and ``proof_record.proof_problem`` expect ISO
+    date strings (MODEL-646 Controller Note #33).
+    """
+    if type(obj) is date:
+        return obj.isoformat()
+    if isinstance(obj, list):
+        return [normalize_yaml_dates(item) for item in obj]
+    if isinstance(obj, dict):
+        return {key: normalize_yaml_dates(value) for key, value in obj.items()}
+    return obj
+
+
 @dataclass(frozen=True)
 class Model:
     model_id: str
@@ -297,6 +313,8 @@ def load_models(root: Path | None = None, *, as_of: date | None = None,
             # Prose without a model_id is not a card; skip rather than fail, the
             # same rule the PR validator applies.
             continue
+        if isinstance(front.get("facts"), list):
+            front = {**front, "facts": normalize_yaml_dates(front["facts"])}
         cited, withheld = [], []
         for fact in front.get("facts") or []:
             if (str(model_id), str(fact.get("facet"))) in held:
@@ -448,7 +466,7 @@ def _held_standing(root: Path, directory: Path, private: bool,
         model_id = front.get("model_id")
         for fact in front.get("facts") or []:
             if model_id and isinstance(fact, dict):
-                facts[(str(model_id), str(fact.get("facet")))] = fact
+                facts[(str(model_id), str(fact.get("facet")))] = normalize_yaml_dates(fact)
     from decision.sources import load_sources
 
     log, verdicts, cutoff = _correction_inputs(root, as_of, private)
