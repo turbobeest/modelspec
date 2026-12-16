@@ -10,9 +10,13 @@ A fact is eligible for multi-page ``not_disclosed`` only when all five condition
 3. Each of those reads ended in a complete non-stale template @2 agreed silence and was not
    refused as ``page_truncated`` or ``page_too_short``.
 4. No page on the ladder is blocked for a reason that could hide the value (``host_unclassed``,
-   ``new_host``, unclassed open candidate, or an unrecovered value-hiding gate refusal such as
-   ``page_truncated``, ``page_too_short``, ``page_unreadable``, ``host_unclassed``,
-   ``redirect_to_unclassed_host`` or ``login``).
+   ``new_host``, unclassed open candidate, or any unrecovered gate refusal on a ladder page or on
+   an unresolvable/renamed ``source_id``, failing closed). Note that the gate does not log a
+   ``login`` refusal reason today, and every refusal it does log (including
+   ``engine_reader_reads``, ``redirect_to_cite_only_host``, ``redirect_to_retaining_host``,
+   ``host_unreadable``, ``page_reads_exhausted``, ``page_truncated``, ``page_too_short``,
+   ``page_unreadable``, ``host_unclassed``, and ``redirect_to_unclassed_host``) blocks until a
+   strictly later clean silence read of that page clears it.
 5. Nothing is waiting in the epoch: no conflict, no ``found_by_one``, no proved value and no @1
    attempt line.
 """
@@ -23,7 +27,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from decision.cited_change import SILENCE_PAGE_REFUSALS
 from decision.cited_reader import CONFIRM_TEMPLATE, TEMPLATE_V2
 from decision.hold_evidence import REFUSAL_FIELDS, REFUSAL_RULE
 from decision.owner_ruling import loads
@@ -39,13 +42,6 @@ from scripts.fill_loop.states import DISCOVERY, stands
 _OPEN = ("known", "candidate")
 #: Search skip reasons on a ladder rung that could hide the fact's value (condition 4).
 VALUE_HIDING_SKIPS = frozenset({"host_unclassed", "new_host"})
-#: Gate refusal reasons on a ladder page that could hide the fact's value (condition 4).
-VALUE_HIDING_REFUSALS = SILENCE_PAGE_REFUSALS | frozenset({
-    "host_unclassed",
-    "redirect_to_unclassed_host",
-    "page_unreadable",
-    "login",
-})
 
 
 @dataclass(frozen=True)
@@ -107,7 +103,7 @@ def check_not_disclosed(
     search_lines: Sequence[dict],
     attempt_log: AttemptLog,
     refusals: Sequence[str] = (),
-    source_urls: Mapping[str, str] = (),
+    source_urls: Mapping[str, str] | None = None,
     today: date,
 ) -> NotDisclosedCheck:
     """Evaluate all five conditions of ``docs/design/fill-loop.md`` §8.6.
@@ -137,7 +133,7 @@ def check_not_disclosed(
     ladder_entries = record.addresses(search_lines, model, (*scope.ladder, DISCOVERY), today=today)
     url_to_sid: dict[str, str] = {}
     all_sources: dict[str, str] = {}
-    for sid, url in source_urls.items():
+    for sid, url in (source_urls or {}).items():
         if isinstance(sid, str) and isinstance(url, str) and sid and url:
             url_to_sid.setdefault(url, sid)
             all_sources[sid] = url
@@ -201,26 +197,36 @@ def check_not_disclosed(
     if waiting:
         missing.append("waiting_outcome")
 
-    # Condition 3: valid agreed silences (complete, non-stale @2 silence, not cut short/too short).
+    # Condition 3: valid agreed silences (complete, non-stale @2 silence, not cut short/too short,
+    # and not superseded by a later non-silent counted @2 read of the same URL).
     parsed_refusals = _parse_refusals(refusals, model=model, facet=facet, epoch=epoch)
     valid_silent: dict[str, tuple[datetime, str, str]] = {}
     for idx, (raw, entry) in enumerate(epoch_pairs):
         if line_hash(raw) in named_stale or not _counted(entry):
             continue
-        if entry.get("outcome") != "silence" or entry.get("agreed") is not True \
-                or entry.get("kind") != "silent":
-            continue
-        readers = entry.get("readers")
-        if not isinstance(readers, list) or len(readers) != 2 \
-                or not all(isinstance(r, Mapping) and r.get("proof") == "silent"
-                           and r.get("spans") == [] for r in readers):
-            continue
         url = entry.get("url")
+        if not isinstance(url, str):
+            continue
         read_at = _at(entry.get("at"))
+        readers = entry.get("readers")
+        is_silence = (
+            entry.get("outcome") == "silence"
+            and entry.get("agreed") is True
+            and entry.get("kind") == "silent"
+            and isinstance(readers, list)
+            and len(readers) == 2
+            and all(isinstance(r, Mapping) and r.get("proof") == "silent"
+                    and r.get("spans") == [] for r in readers)
+        )
+        if not is_silence:
+            prev = valid_silent.get(url)
+            if prev is not None and (read_at is None or read_at >= prev[0]):
+                valid_silent.pop(url, None)
+            continue
         page_sha = entry.get("page_sha256")
         text_sha = entry.get("text_sha256")
-        if not isinstance(url, str) or read_at is None \
-                or not (_hex(page_sha) and _hex(text_sha)):
+        if read_at is None or not (_hex(page_sha) and _hex(text_sha)):
+            valid_silent.pop(url, None)
             continue
         sid = url_to_sid.get(url, "")
         next_at = _next_url_read_at(epoch_entries, idx, url=url)
@@ -241,15 +247,15 @@ def check_not_disclosed(
         if prev is None or read_at >= prev[0]:
             valid_silent[url] = (read_at, str(page_sha), str(text_sha))
 
-    # Condition 4 (refusal side): any unrecovered value-hiding refusal on a ladder page (or on an
-    # unresolvable/renamed source_id, failing closed) blocks.
+    # Condition 4 (refusal side): fail closed on ANY unrecovered gate refusal for a ladder page
+    # (or for an unresolvable/renamed source_id), unless a strictly later clean silence read of
+    # that URL cleared it.
     for ref in parsed_refusals:
-        reason = str(ref["reason"])
-        if reason not in VALUE_HIDING_REFUSALS:
-            continue
+        reason = str(ref["reason"]) or "unknown"
         sid = str(ref["source_id"])
         ref_at = ref["at"]
-        assert isinstance(ref_at, datetime)
+        if not isinstance(ref_at, datetime):
+            continue
         url = all_sources.get(sid)
         if url is not None and url not in seen_official:
             continue
@@ -259,7 +265,8 @@ def check_not_disclosed(
         blocked.append(f"refusal:{reason}")
 
     # Condition 2: first rung read + >= 2 distinct official ladder pages cleanly silent with
-    # distinct page and text hashes (matching decision.proof_gate.prove_not_disclosed).
+    # distinct page and text hashes and >= 2 distinct resolved source IDs (matching
+    # decision.proof_gate.prove_not_disclosed).
     first_rung_set = set(first_rung_urls)
     candidate_urls = [u for u in first_rung_urls if u in valid_silent and u in seen_official] + [
         u for u in official_urls if u in valid_silent and u not in first_rung_set
@@ -274,14 +281,15 @@ def check_not_disclosed(
         seen_page_shas.add(page_sha)
         seen_text_shas.add(text_sha)
         ordered_urls.append(u)
+    ordered_sids = tuple(dict.fromkeys(url_to_sid[u] for u in ordered_urls if u in url_to_sid))
     if not first_rung_set or not (first_rung_set & set(ordered_urls)):
         missing.append("first_rung_unread")
     if len(ordered_urls) < 2:
         missing.append("fewer_than_two_silences")
+    elif len(ordered_sids) < 2:
+        missing.append("fewer_than_two_source_ids")
     if blocked:
         missing.append("page_blocked")
-
-    ordered_sids = tuple(url_to_sid[u] for u in ordered_urls if u in url_to_sid)
     dedup_blocked = tuple(dict.fromkeys(blocked))
     return NotDisclosedCheck(
         eligible=not missing,

@@ -22,7 +22,7 @@ import pytest
 import yaml
 
 from decision import cited_change as gate
-from decision import hold_evidence, proof_gate, registry, repo_load
+from decision import held_list, hold_evidence, proof_gate, registry, repo_load
 from decision.cited_change import (
     HELD_FOR_OWNER,
     MAX_PAGE_CHARS,
@@ -32,12 +32,14 @@ from decision.cited_change import (
     reread_silences_required,
 )
 from decision.cited_reader import TEMPLATE_V2, sha256, text_sha256
+from decision.model import value_hash
 from decision.proof import STALE_KIND
 from decision.proof_record import PROOF_RULE, proof_problem
 from decision.quarantine_clearing import AttemptLog, line_hash
 from decision.retention import using_data_dir
 from decision.snapshot import build_snapshot, collect_repo, load_snapshot_bytes
-from scripts import cited_offering
+from decision.verify import VerificationLog
+from scripts import check_held_listings, cited_offering
 from scripts.fill_loop import config as fl_config
 from scripts.fill_loop.hosts import Location
 from scripts.fill_loop.not_disclosed import check_not_disclosed
@@ -391,6 +393,244 @@ def test_section_8_6_condition_4_blocked_page_vs_benign_skip(fl_cfg, skip_reason
     assert ("page_blocked" in res.missing_conditions) is blocks
 
 
+@pytest.mark.parametrize("refusal_reason", [
+    "engine_reader_reads",
+    "redirect_to_cite_only_host",
+    "redirect_to_retaining_host",
+    "host_unreadable",
+    "page_reads_exhausted",
+])
+def test_section_8_6_condition_4_fails_closed_on_any_uncleared_refusal(fl_cfg, refusal_reason):
+    kw = _baseline_not_disclosed_inputs(fl_cfg)
+    ref = hold_evidence.refusal_line(
+        subject=SUBJECT,
+        facet=FACET,
+        value_hash="sha256:" + "0" * 64,
+        reason=refusal_reason,
+        epoch=EPOCH,
+        source_id="s2",
+        fetched=True,
+        at=datetime(2026, 12, 15, 12, 5, 0, tzinfo=UTC),
+    )
+    kw["refusals"] = [json.dumps(ref, sort_keys=True, ensure_ascii=False)]
+    res = check_not_disclosed(**kw)
+    assert res.eligible is False
+    assert "page_blocked" in res.missing_conditions
+    assert f"refusal:{refusal_reason}" in res.blocked_reasons
+
+    # A strictly later clean silence read of s2 clears the refusal.
+    kw["attempt_log"] = AttemptLog([
+        *kw["attempt_log"].lines,
+        _silence_line(OTHER_URL, at="2026-12-15T12:15:00+00:00"),
+    ])
+    res_cleared = check_not_disclosed(**kw)
+    assert res_cleared.eligible is True
+    assert res_cleared.blocked_reasons == ()
+
+
+def test_section_8_6_condition_4_unclassed_open_candidate_blocks(fl_cfg):
+    kw = _baseline_not_disclosed_inputs(fl_cfg)
+    kw["search_lines"][2]["addresses"] = [
+        _addr(
+            "https://unclassed.acme.example/models/widget-7b",
+            host="unclassed.acme.example",
+            classed=False,
+            decision="candidate",
+            reason=None,
+        )
+    ]
+    res = check_not_disclosed(**kw)
+    assert res.eligible is False
+    assert "page_blocked" in res.missing_conditions
+    assert "search:host_unclassed" in res.blocked_reasons
+
+
+def test_section_8_6_omitted_source_urls_and_two_resolved_source_ids_required(fl_cfg):
+    # Omitting source_urls must not raise; source_ids on search_lines still resolve cleanly.
+    kw = _baseline_not_disclosed_inputs(fl_cfg)
+    del kw["source_urls"]
+    res_default = check_not_disclosed(**kw)
+    assert res_default.eligible is True
+    assert res_default.silent_source_ids == ("s1", "s2")
+
+    # Two distinct silent URLs where one has no resolved source_id must NOT be eligible.
+    kw_unreg = _baseline_not_disclosed_inputs(fl_cfg)
+    kw_unreg["search_lines"][1]["addresses"] = [_addr(OTHER_URL, source_id=None)]
+    kw_unreg["source_urls"] = {"s1": URL}
+    res_unreg = check_not_disclosed(**kw_unreg)
+    assert res_unreg.eligible is False
+    assert res_unreg.silent_urls == (URL, OTHER_URL)
+    assert res_unreg.silent_source_ids == ("s1",)
+    assert "fewer_than_two_source_ids" in res_unreg.missing_conditions
+
+
+def test_section_8_6_and_prove_not_disclosed_later_nonsilent_read_cancels_silence(
+    fl_cfg, tmp_path, monkeypatch
+):
+    # 1. check_not_disclosed: later counted @2 not_found read on OTHER_URL cancels earlier silence.
+    kw = _baseline_not_disclosed_inputs(fl_cfg)
+    unproved_readers = [
+        {
+            "reader_id": "reader-a",
+            "family": "family-a",
+            "version": "1.0",
+            "value": None,
+            "reader_value": 128000,
+            "proof": "unproved",
+            "reason": "quote_not_on_page",
+            "check": None,
+            "rule": "tokens@1",
+            "spans": [],
+        },
+        {
+            "reader_id": "reader-b",
+            "family": "family-b",
+            "version": "1.0",
+            "value": None,
+            "reader_value": None,
+            "proof": "silent",
+            "reason": None,
+            "check": None,
+            "rule": "tokens@1",
+            "spans": [],
+        },
+    ]
+    later_not_found = _silence_line(
+        OTHER_URL,
+        at="2026-12-15T12:10:00+00:00",
+        outcome="not_found",
+        agreed=False,
+        kind=None,
+        readers=unproved_readers,
+    )
+    kw["attempt_log"] = AttemptLog([*kw["attempt_log"].lines, later_not_found])
+    res_canceled = check_not_disclosed(**kw)
+    assert res_canceled.eligible is False
+    assert "fewer_than_two_silences" in res_canceled.missing_conditions
+    assert res_canceled.silent_urls == (URL,)
+
+    # 2. prove_not_disclosed: later counted @2 not_found read on s2 also cancels earlier silence.
+    data = Acme(tmp_path, monkeypatch)
+    open_facet(monkeypatch, FACET)
+    data.fact = {
+        "facet": FACET,
+        "value": None,
+        "state": "unknown",
+        "sources": [],
+        "checked_sources": [],
+    }
+    data.write()
+    t0 = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
+    t1 = datetime(2026, 12, 15, 12, 5, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 15, 12, 10, 0, tzinfo=UTC)
+    out1 = proof_gate.prove(
+        subject=SUBJECT, facet=FACET, source_id="s1", readers=pair(SILENT, SILENT),
+        request=serve({URL: QUIET_PAGE}), now=t0, accept_not_disclosed=False,
+    )
+    assert out1.reason == "silent"
+    out2 = proof_gate.prove(
+        subject=SUBJECT, facet=FACET, source_id="s2", readers=pair(SILENT, SILENT),
+        request=serve({OTHER_URL: QUIET_PAGE_2}), now=t1, accept_not_disclosed=False,
+    )
+    assert out2.reason == "silent"
+    # Now s2 gets a later counted @2 non-silent read (not_found: bad quote + silence).
+    bad_quote = {"quote": "definitely not on the page", "support": [], "value": 128000}
+    out3 = proof_gate.prove(
+        subject=SUBJECT, facet=FACET, source_id="s2", readers=pair(bad_quote, SILENT),
+        request=serve({OTHER_URL: QUIET_PAGE_2_MOD}), now=t2, accept_not_disclosed=False,
+    )
+    assert out3.reason == "not_found"
+
+    res_gate = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=("s1", "s2"), now=t2,
+    )
+    assert res_gate.outcome == "refused" and res_gate.reason == "silent"
+    assert "latest read" in res_gate.detail
+
+    # Earlier not_found followed by a strictly newer clean silence on s2 succeeds.
+    data_rec = Acme(tmp_path / "rec", monkeypatch)
+    data_rec.fact = {
+        "facet": FACET,
+        "value": None,
+        "state": "unknown",
+        "sources": [],
+        "checked_sources": [],
+    }
+    data_rec.write()
+    assert proof_gate.prove(
+        subject=SUBJECT, facet=FACET, source_id="s1", readers=pair(SILENT, SILENT),
+        request=serve({URL: QUIET_PAGE}), now=t0, accept_not_disclosed=False,
+    ).reason == "silent"
+    assert proof_gate.prove(
+        subject=SUBJECT, facet=FACET, source_id="s2", readers=pair(bad_quote, SILENT),
+        request=serve({OTHER_URL: QUIET_PAGE_2}), now=t1, accept_not_disclosed=False,
+    ).reason == "not_found"
+    assert proof_gate.prove(
+        subject=SUBJECT, facet=FACET, source_id="s2", readers=pair(SILENT, SILENT),
+        request=serve({OTHER_URL: QUIET_PAGE_2_MOD}), now=t2, accept_not_disclosed=False,
+    ).reason == "silent"
+    res_ok = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=("s1", "s2"), now=t2,
+    )
+    assert res_ok.changed is True and res_ok.record is not None
+
+
+def test_section_8_6_condition_5_conflict_and_v1_epoch_block(fl_cfg):
+    # Conflict between two proved values in the epoch blocks with waiting_outcome.
+    kw_conflict = _baseline_not_disclosed_inputs(fl_cfg)
+    conflict_readers = [
+        {
+            "reader_id": "reader-a",
+            "family": "family-a",
+            "version": "1.0",
+            "value": 128000,
+            "reader_value": 128000,
+            "proof": "proved",
+            "reason": None,
+            "check": None,
+            "rule": "tokens@1",
+            "spans": [{"role": "quote", "line": 1, "length": 11}],
+        },
+        {
+            "reader_id": "reader-b",
+            "family": "family-b",
+            "version": "1.0",
+            "value": 256000,
+            "reader_value": 256000,
+            "proof": "proved",
+            "reason": None,
+            "check": None,
+            "rule": "tokens@1",
+            "spans": [{"role": "quote", "line": 2, "length": 11}],
+        },
+    ]
+    conflict_raw = _silence_line(
+        "https://docs.acme.example/models/widget-7b/conflict",
+        at="2026-12-15T12:10:00+00:00",
+        outcome="conflict",
+        agreed=False,
+        kind="conflict",
+        readers=conflict_readers,
+    )
+    kw_conflict["attempt_log"] = AttemptLog([*kw_conflict["attempt_log"].lines, conflict_raw])
+    res_conflict = check_not_disclosed(**kw_conflict)
+    assert res_conflict.eligible is False
+    assert "waiting_outcome" in res_conflict.missing_conditions
+
+    # A template @1 line in the epoch blocks with epoch_not_v2.
+    kw_v1 = _baseline_not_disclosed_inputs(fl_cfg)
+    v1_raw = _silence_line(
+        URL,
+        at="2026-12-15T11:50:00+00:00",
+        template=None,
+        kind=None,
+    )
+    kw_v1["attempt_log"] = AttemptLog([v1_raw, *kw_v1["attempt_log"].lines])
+    res_v1 = check_not_disclosed(**kw_v1)
+    assert res_v1.eligible is False
+    assert "epoch_not_v2" in res_v1.missing_conditions
+
+
 def test_section_8_6_condition_5_waiting_found_by_one_or_conflict_blocks(fl_cfg):
     kw = _baseline_not_disclosed_inputs(fl_cfg)
     fbo_readers = [
@@ -574,6 +814,24 @@ def test_reread_silences_current_changed_confirmed_and_flagged(tmp_path, monkeyp
         for r in logged_refusals
     )
 
+    # 3b. Second page changes to a truncated page -> flagged page_truncated and refusal logged.
+    data_trunc = Acme(tmp_path / "trunc", monkeypatch)
+    ref_trunc = _seed_multi_silence_card(data_trunc)
+    res_trunc = reread_silences(
+        ref_trunc,
+        readers=pair(SILENT, SILENT),
+        request=serve({URL: QUIET_PAGE, OTHER_URL: TRUNCATED_PAGE}),
+    )
+    assert res_trunc.outcome == "flagged" and res_trunc.reason == "page_truncated"
+    trunc_refusals = [
+        json.loads(line) for line in hold_evidence.read_refusals(
+            data_trunc.root / hold_evidence.REFUSALS_FILE)
+    ]
+    assert any(
+        r.get("reason") == "page_truncated" and r.get("source_id") == "s2"
+        for r in trunc_refusals
+    )
+
     # 4. Second page changes and now proves 128000 -> changed with proof record!
     data_fresh = Acme(tmp_path / "fresh", monkeypatch)
     ref_fresh = _seed_multi_silence_card(data_fresh)
@@ -585,7 +843,7 @@ def test_reread_silences_current_changed_confirmed_and_flagged(tmp_path, monkeyp
     assert res_changed.outcome == "changed"
     assert res_changed.record is not None and res_changed.record["value"] == 128000
 
-    # 5. Single-source reread() on s2 compares against s2's text_sha256, not s1's.
+    # 5. Single-source reread() on multi-page silence block: current, confirmed, flagged, changed.
     res_single_cur = reread(
         ref_fresh,
         source_id="s2",
@@ -593,6 +851,173 @@ def test_reread_silences_current_changed_confirmed_and_flagged(tmp_path, monkeyp
         request=serve({OTHER_URL: QUIET_PAGE_2}),
     )
     assert res_single_cur.outcome == "current"
+
+    data_single = Acme(tmp_path / "single", monkeypatch)
+    ref_single = _seed_multi_silence_card(data_single)
+    res_single_conf = reread(
+        ref_single,
+        source_id="s2",
+        readers=pair(SILENT, SILENT),
+        request=serve({OTHER_URL: QUIET_PAGE_2_MOD}),
+    )
+    assert res_single_conf.outcome == "confirmed"
+
+    res_single_short = reread(
+        ref_single,
+        source_id="s2",
+        readers=pair(SILENT, SILENT),
+        request=serve({OTHER_URL: SHORT_PAGE}),
+    )
+    assert res_single_short.outcome == "flagged" and res_single_short.reason == "page_too_short"
+
+    data_single_chg = Acme(tmp_path / "single_chg", monkeypatch)
+    ref_single_chg = _seed_multi_silence_card(data_single_chg)
+    res_single_chg = reread(
+        ref_single_chg,
+        source_id="s2",
+        readers=pair(PROVED, PROVED),
+        request=serve({OTHER_URL: PAGE}),
+    )
+    assert res_single_chg.outcome == "changed"
+    assert res_single_chg.record is not None and res_single_chg.record["value"] == 128000
+
+
+def test_reread_silences_refusal_paths(tmp_path, monkeypatch):
+    # 1. Duplicate source_id in block["silences"] -> flagged not_a_cited_change.
+    data_dup = Acme(tmp_path / "dup", monkeypatch)
+    open_facet(monkeypatch, FACET)
+    ref_dup = _seed_multi_silence_card(data_dup)
+    silences = data_dup.fact["derivation"]["cited_change"]["silences"]
+    silences[1] = {**silences[1], "source_id": "s1"}
+    data_dup.write()
+    res_dup = reread_silences(
+        ref_dup, readers=pair(SILENT, SILENT), request=serve({URL: QUIET_PAGE}),
+    )
+    assert res_dup.outcome == "flagged" and res_dup.reason == "not_a_cited_change"
+
+    # 2. Unregistered source_id -> flagged registry_lookup_failed.
+    data_unreg = Acme(tmp_path / "unreg", monkeypatch)
+    ref_unreg = _seed_multi_silence_card(data_unreg)
+    data_unreg.fact["derivation"]["cited_change"]["silences"][1]["source_id"] = "s-missing"
+    data_unreg.write()
+    res_unreg = reread_silences(
+        ref_unreg, readers=pair(SILENT, SILENT), request=serve({URL: QUIET_PAGE}),
+    )
+    assert res_unreg.outcome == "flagged" and res_unreg.reason == "registry_lookup_failed"
+
+    # 3. Fewer than 2 silence entries -> flagged not_a_cited_change.
+    data_one = Acme(tmp_path / "one", monkeypatch)
+    ref_one = _seed_multi_silence_card(data_one)
+    data_one.fact["derivation"]["cited_change"]["silences"] = [
+        data_one.fact["derivation"]["cited_change"]["silences"][0]
+    ]
+    data_one.write()
+    res_one = reread_silences(
+        ref_one, readers=pair(SILENT, SILENT), request=serve({URL: QUIET_PAGE}),
+    )
+    assert res_one.outcome == "flagged" and res_one.reason == "not_a_cited_change"
+
+    # 4. Template not open on this facet -> flagged template_not_open.
+    data_closed = Acme(tmp_path / "closed", monkeypatch)
+    ref_closed = _seed_multi_silence_card(data_closed)
+    monkeypatch.setattr(gate, "_reads_v2", lambda *a, **kw: False)
+    res_closed = reread_silences(
+        ref_closed,
+        readers=pair(SILENT, SILENT),
+        request=serve({URL: QUIET_PAGE, OTHER_URL: QUIET_PAGE_2}),
+    )
+    assert res_closed.outcome == "flagged" and res_closed.reason == "template_not_open"
+
+
+def test_check_held_listings_propagates_source_kinds_for_multi_silence_end(tmp_path, monkeypatch):
+    """scripts/check_held_listings.inspect passes source_kinds so an ended multi-page
+    not_disclosed proof with an extra non-permitted checked source resolves cleanly."""
+    data = Acme(tmp_path, monkeypatch)
+    open_facet(monkeypatch, FACET)
+    # Add an extra non-permitted source (independent_evaluator) to sources.yaml.
+    data.sources.append({
+        "id": "s-board",
+        "kind": "independent_evaluator",
+        "url": "https://board.example/scores",
+        "publisher": "board",
+        "fetch": "conditional_http",
+        "normaliser": "text-default",
+        "cited_regions": [{"id": "page", "locator": {"kind": "page", "value": ""}}],
+    })
+    data.fact = {
+        "facet": FACET,
+        "value": None,
+        "state": "unknown",
+        "sources": [],
+        "checked_sources": ["s-board"],
+    }
+    data.write()
+
+    # Log a refusal and held listing at t0, then resolve via multi-page not_disclosed at t1.
+    t0 = datetime(2026, 12, 15, 10, 0, 0, tzinfo=UTC)
+    ref = hold_evidence.refusal_line(
+        subject=SUBJECT,
+        facet=FACET,
+        value_hash=value_hash(None),
+        reason="page_unreadable",
+        epoch=EPOCH,
+        source_id="s1",
+        fetched=False,
+        at=t0,
+    )
+    ref_raw = json.dumps(ref, sort_keys=True, ensure_ascii=False)
+    ref_path = data.root / hold_evidence.REFUSALS_FILE
+    ref_path.parent.mkdir(parents=True, exist_ok=True)
+    ref_path.write_text(ref_raw + "\n", encoding="utf-8")
+    listing = {
+        "rule": held_list.RULE,
+        "subject": SUBJECT,
+        "facet": FACET,
+        "fact_id": f"{SUBJECT}#{FACET}",
+        "reason": "refused",
+        "line": line_hash(ref_raw),
+        "value_hash": value_hash(None),
+        "verdicts": [],
+        "recorded_at": t0.isoformat(),
+    }
+    held_path = data.root / held_list.HELD_FILE
+    held_path.write_text(json.dumps(listing, sort_keys=True) + "\n", encoding="utf-8")
+
+    # Log clean silences on s1 and s2 at t1 > t0 and file the multi-page not_disclosed proof.
+    t1 = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 15, 12, 5, 0, tzinfo=UTC)
+    assert proof_gate.prove(
+        subject=SUBJECT, facet=FACET, source_id="s1", readers=pair(SILENT, SILENT),
+        request=serve({URL: QUIET_PAGE}), now=t1, accept_not_disclosed=False,
+    ).reason == "silent"
+    assert proof_gate.prove(
+        subject=SUBJECT, facet=FACET, source_id="s2", readers=pair(SILENT, SILENT),
+        request=serve({OTHER_URL: QUIET_PAGE_2}), now=t2, accept_not_disclosed=False,
+    ).reason == "silent"
+    out = proof_gate.prove_not_disclosed(
+        subject=SUBJECT, facet=FACET, source_ids=("s1", "s2"), now=t2,
+    )
+    assert out.changed and out.record is not None
+    cited_offering.apply(out, data_dir=data.root)
+
+    # Preserve non-permitted checked_sources on the card and append the held-listing end row.
+    card_path = data.root / "models" / "acme" / "widget-7b.md"
+    raw_card = card_path.read_text(encoding="utf-8")
+    front_text, body_text = raw_card.split("---", 2)[1:]
+    front = yaml.safe_load(front_text)
+    fact_row = next(f for f in front["facts"] if f["facet"] == FACET)
+    fact_row["checked_sources"] = ["s-board"]
+    card_path.write_text(
+        f"---\n{yaml.safe_dump(front, sort_keys=False)}---{body_text}",
+        encoding="utf-8",
+    )
+    VerificationLog(data.root / gate.VERIFICATION_LOG).append(
+        held_list.end_row(entry=listing, fact=fact_row, on=date(2026, 12, 15))
+    )
+
+    report = check_held_listings.inspect(data.root, as_of=date(2026, 12, 16))
+    assert report["ended"] == 1
+    assert report["unresolved_count"] == 0
 
 
 # ── 3. Type 3 YAML date normalization (Controller Note #33) ────────────────────────────────────
