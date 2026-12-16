@@ -57,6 +57,7 @@ def test_every_other_facet_keeps_version_1(registry):
         "feature.effort_controls": 2,    # MODEL-646 phase 7 v2 (2026-12-19)
         "feature.batch": 2,              # MODEL-646 phase 7 v2 (2026-12-19)
         "feature.streaming": 2,          # MODEL-646 phase 7 v2 (2026-12-19)
+        "model.release_date": 2,         # MODEL-646 phase 7 v2 (2026-12-20)
     }
 
 

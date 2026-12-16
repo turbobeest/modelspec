@@ -218,7 +218,7 @@ KIND_LABELS = ("embedding model", "embeddings model", "reranker", "reranking mod
                "vision model", "multimodal model", "speech model", "image model", "chat model",
                "text model")
 
-#: Every shipped block, whole. Token-count and yes/no blocks are open; three remain pending.
+#: Every shipped block, whole. Token-count, yes/no and date blocks are open; two remain pending.
 SHIPPED_PROOFS = {
     "model.context_window": reg.ProofSpec(
         opens=3, rule="tokens@1", conventions=("R1",),
@@ -280,23 +280,24 @@ YES_NO_FACETS = (
     "feature.batch",
     "feature.effort_controls",
 )
-OPEN_FACETS = (*TOKEN_FACETS, *YES_NO_FACETS)
+DATE_FACETS = (RELEASE,)
+OPEN_FACETS = (*TOKEN_FACETS, *YES_NO_FACETS, *DATE_FACETS)
 PENDING_FACETS = tuple(f for f in TEN if f not in OPEN_FACETS)
 TOKEN_OPEN_DAY = date(2026, 12, 18)
 YES_NO_OPEN_DAY = date(2026, 12, 19)
+DATE_OPEN_DAY = date(2026, 12, 20)
 
 
-def test_exactly_the_ten_facts_carry_a_proof_and_only_token_counts_and_yes_no_are_open():
-    """The gate that pins which proof blocks are open (MODEL-646 phase 7: token counts and yes/no).
+def test_exactly_the_ten_facts_carry_a_proof_and_only_token_counts_yes_no_and_dates_are_open():
+    """The gate that pins which proof blocks are open (MODEL-646 phase 7: counts, yes/no, dates).
 
-    The loader alone does not keep the remaining three blocks pending: a definition change that
-    opens an epoch on any of the three opens its block too, though the block was not touched.
+    The loader alone does not keep the remaining two blocks pending: a definition change that
+    opens an epoch on either of the two opens its block too, though the block was not touched.
     """
     loaded = reg.load()
     assert {f.id for f in loaded.facets() if f.proof} == set(TEN)
     assert {f for f in TEN if loaded.proof_open(f)} == set(OPEN_FACETS)
-    assert set(PENDING_FACETS) == {
-        "model.release_date", "model.input_modalities", "model.output_modalities"}
+    assert set(PENDING_FACETS) == {"model.input_modalities", "model.output_modalities"}
     for facet_id in OPEN_FACETS:
         facet = loaded.facet(facet_id)
         assert facet.proof.opens == facet.definition_version, facet_id
@@ -360,11 +361,12 @@ def test_nothing_a_reader_sees_changes():
         == READER_DEFINITION_SHA256
 
 
-def test_only_token_count_and_yes_no_epochs_are_scheduled():
+def test_only_token_count_yes_no_and_date_epochs_are_scheduled():
     """With the test above, the gate that pins every definition version and epoch of the ten.
 
-    Phase 7 opened the two token-count epochs on 2026-12-18 and opens the five yes/no feature
-    epochs on 2026-12-19; the other three stay at version 1 with no epoch entries.
+    Phase 7 opened the two token-count epochs on 2026-12-18, the five yes/no feature epochs on
+    2026-12-19, and opens the date epoch on 2026-12-20; the other two stay at version 1 with no
+    epoch entries.
     """
     from decision.cited_reader import epoch_root
     loaded = reg.load()
@@ -380,11 +382,19 @@ def test_only_token_count_and_yes_no_epochs_are_scheduled():
             else "initial"
         )
         for f in TEN}
+    assert {f: epoch_root(f, DATE_OPEN_DAY) for f in TEN} == {
+        f: (
+            "def3" if f == CONTEXT
+            else "def2" if (f == OUTPUT or f in YES_NO_FACETS or f in DATE_FACETS)
+            else "initial"
+        )
+        for f in TEN}
     assert {f: (loaded.facet(f).definition_version, loaded.facet(f).epoch_versions) for f in TEN} == {
         f: (
             (3, ((2, date(2026, 11, 27)), (3, TOKEN_OPEN_DAY))) if f == CONTEXT
             else (2, ((2, TOKEN_OPEN_DAY),)) if f == OUTPUT
             else (2, ((2, YES_NO_OPEN_DAY),)) if f in YES_NO_FACETS
+            else (2, ((2, DATE_OPEN_DAY),)) if f in DATE_FACETS
             else (1, ())
         )
         for f in TEN}
@@ -400,6 +410,7 @@ def test_a_pending_proof_is_not_open_and_an_opened_one_is(tmp_path):
                    epoch_versions=[{"version": 2, "since": "2026-11-27"}]),
         _facet_set(OUTPUT, definition_version=1, epoch_versions=[]),
         _facet_set(TOOLS, definition_version=1, epoch_versions=[]),
+        _facet_set(RELEASE, definition_version=1, epoch_versions=[]),
     ))
     assert pending.facet(CONTEXT).definition_version == 2
     assert pending.facet(CONTEXT).proof.opens == 3
@@ -407,6 +418,7 @@ def test_a_pending_proof_is_not_open_and_an_opened_one_is(tmp_path):
     assert pending.proof_open(OUTPUT) is False
     assert pending.proof_open(TOOLS) is False
     assert pending.proof_open(RELEASE) is False
+    assert pending.proof_open(INPUTS) is False
     assert pending.proof_open("model.weights_openness") is False  # no proof at all
 
     opened = _load(_write(
@@ -416,11 +428,13 @@ def test_a_pending_proof_is_not_open_and_an_opened_one_is(tmp_path):
                                    {"version": 3, "since": "2026-12-10"}]),
         _facet_set(OUTPUT, definition_version=1, epoch_versions=[]),
         _facet_set(TOOLS, definition_version=1, epoch_versions=[]),
+        _facet_set(RELEASE, definition_version=1, epoch_versions=[]),
     ))
     assert opened.proof_open(CONTEXT) is True
     assert opened.proof_open(OUTPUT) is False
     assert opened.proof_open(TOOLS) is False
     assert opened.proof_open(RELEASE) is False
+    assert opened.proof_open(INPUTS) is False
 
 
 def test_proof_open_names_an_unknown_facet_loudly(tmp_path):

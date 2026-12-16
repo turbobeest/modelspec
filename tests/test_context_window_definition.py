@@ -90,7 +90,7 @@ def test_an_attempt_read_under_version_1_stays_evidence_for_its_epoch():
 # --- E6 (MODEL-491): a definition version with epoch_version opens the facet's first epoch ------
 
 
-def test_the_registry_versions_only_token_count_and_yes_no_epochs(registry):
+def test_the_registry_versions_only_token_count_yes_no_and_date_epochs(registry):
     from datetime import date
 
     from decision.cited_reader import epoch_root
@@ -103,7 +103,12 @@ def test_the_registry_versions_only_token_count_and_yes_no_epochs(registry):
         "feature.streaming",
     )
     split = {f.id: f.epoch_version for f in registry.facets() if f.epoch_version != 1}
-    assert split == {FACET: 3, "model.max_output_tokens": 2, **{f: 2 for f in yes_no}}
+    assert split == {
+        FACET: 3,
+        "model.max_output_tokens": 2,
+        **{f: 2 for f in yes_no},
+        "model.release_date": 2,
+    }
     assert epoch_root(FACET, date(2026, 12, 17)) == "def2"
     assert epoch_root(FACET, date(2026, 12, 18)) == "def3"
     assert epoch_root("model.max_output_tokens", date(2026, 12, 17)) == "initial"
@@ -111,6 +116,8 @@ def test_the_registry_versions_only_token_count_and_yes_no_epochs(registry):
     for facet_id in yes_no:
         assert epoch_root(facet_id, date(2026, 12, 18)) == "initial", facet_id
         assert epoch_root(facet_id, date(2026, 12, 19)) == "def2", facet_id
+    assert epoch_root("model.release_date", date(2026, 12, 19)) == "initial"
+    assert epoch_root("model.release_date", date(2026, 12, 20)) == "def2"
     # weights_openness is version 2 (#1198), but its version opens no epoch: its version 2 reads
     # were logged in ``initial`` epochs, and they still count there.
     assert registry.facet("model.weights_openness").definition_version == 2

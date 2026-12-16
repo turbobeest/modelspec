@@ -633,6 +633,10 @@ facets:
     label: Release date
     subject: model
     value_type: {kind: date}
+    # Version 2 (MODEL-646, 2026-12-20): opens the date@1 proof epoch (template @2, convention R4).
+    definition_version: 2
+    epoch_versions:
+    - {version: 2, since: 2026-12-20}
     definition: >-
       The date the lab first made the model generally available to the public,
       by API or download. A preview or waitlist release counts only if anyone

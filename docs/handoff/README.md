@@ -100,7 +100,10 @@ Learned expensively during 2026-09-09/10.
     likewise move to version 2 with
     `epoch_versions: [{version: 2, since: 2026-12-19}]` (MODEL-646 phase 7),
     naming each plain record's first epoch `def2` from 2026-12-19 (UTC) to open
-    its `yes_no@1` proof epoch. Everything is judged by the version in force on
+    its `yes_no@1` proof epoch. `model.release_date` likewise moves to version
+    2 with `epoch_versions: [{version: 2, since: 2026-12-20}]` (MODEL-646 phase
+    7), naming its plain record's first epoch `def2` from 2026-12-20 (UTC) to
+    open its `date@1` proof epoch. Everything is judged by the version in force on
     the day it was made: a verdict by its date, a ruling by its `ruled_at` (a
     ruling is filed and read in its split's epoch), a clearing or
     reconfirmation by its agreement's time. So a record still in its first
