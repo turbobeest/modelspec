@@ -3306,8 +3306,20 @@ _PRICE_SUBLABEL_WORDS = frozenset({
     "1m", "m", "k", "tokens", "token", "million", "standard", "batch",
     "usd", "in", "out",
 })
-_UI_ACTION_WORDS = frozenset({
-    "compare", "try", "in", "playground", "open", "api", "docs", "console", "studio",
+_UI_ACTION_BAR_PHRASES = frozenset({
+    "compare",
+    "try in playground",
+    "open in playground",
+    "open in studio",
+    "open in console",
+    "open docs",
+    "api docs",
+    "compare try in playground",
+    "compare open in playground",
+    "compare open in studio",
+    "compare open in console",
+    "compare open docs",
+    "compare api docs",
 })
 _MODALITY_MATRIX_INPUT_YES = frozenset({
     "input only", "inputs only",
@@ -3399,16 +3411,25 @@ def _modality_matrix_conflict(page: PageLines, status_idx: int, spec: ProofSpec,
         )
         if not prev_allowed:
             return False, False
-    # A lone or unrecognized-status modality row directly after the matrix fails closed (D25).
-    if end < len(page.lines) and page.lines[end].kind == "text" \
-            and _single_modality_value(page.lines[end].text, spec) is not None:
+    # Fail-closed bottom boundary allowlist matching the top edge: admit a matrix only when
+    # end == len(page.lines) or page.lines[end] is a heading or table line (rejects tagged,
+    # compound, or unrecognized-status trailing rows such as "Audio (preview)" or "Audio and video").
+    if end < len(page.lines):
+        nxt = page.lines[end]
+        if nxt.kind != "heading" and nxt.table is None:
+            return True, True
+    rows = [_matrix_row(k) for k in range(start, end, 2)]
+    if any(row is None for row in rows):
+        return True, True
+    seen_modalities = [row[0] for row in rows if row is not None]
+    if len(seen_modalities) != len(set(seen_modalities)):
         return True, True
     is_input = any(fold(w) in _SET_INPUT_LABEL_WORDS for w in spec.io)
     yes_statuses = _MODALITY_MATRIX_INPUT_YES if is_input else _MODALITY_MATRIX_OUTPUT_YES
     implied = sorted({
         row[0]
-        for k in range(start, end, 2)
-        if (row := _matrix_row(k)) is not None and row[1] in yes_statuses
+        for row in rows
+        if row is not None and row[1] in yes_statuses
     })
     expected = sorted(got_value) if isinstance(got_value, list) else None
     if expected is None or implied != expected:
@@ -3474,12 +3495,12 @@ def _is_price_summary_card_above(page: PageLines, top: int, shown: list[str],
 
 
 def _is_ui_action_bar_line(line: Line, shown_text: str, ctx: Context) -> bool:
-    """Narrow fail-closed match for a header UI CTA strip (e.g. ``Compare Try in Playground``)
-    between a model description and its summary cards."""
+    """Narrow fail-closed match for an exact header UI CTA strip (e.g. ``Compare Try in Playground``)
+    between a model description and its summary cards. Rejects scope-narrowing lines such as
+    ``In API``, ``In Playground``, ``In Studio``, or ``API Console``."""
     if not _is_clean_price_card_line(line, shown_text, ctx) or ":" in line.text:
         return False
-    tokens = fold(line.text).split()
-    return 2 <= len(tokens) <= 6 and all(w in _UI_ACTION_WORDS for w in tokens)
+    return _joined(fold(line.text)) in _UI_ACTION_BAR_PHRASES
 
 
 def _adjacent_block_top(page: PageLines, label_at: int, reg: Registry,

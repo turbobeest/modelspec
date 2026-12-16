@@ -4229,3 +4229,48 @@ def test_modality_matrix_d25_last_row_trailing_unrecognized_and_edge_cases() -> 
     assert outcome(
         check_answer(ans("Text, Image", "Input"), trailing_after_not_supported, ctx(inp))
     ) == ("failed", "cannot_tell", "about_model")
+
+    # R3 review regressions: bottom edge of modality matrix fails closed on tagged/compound
+    # trailing rows (with or without following <h2>) and on repeated modalities in one matrix.
+    for trailing_html in (
+        "<div>Audio (preview)</div><div>Input only</div>",
+        "<div>Audio (preview)</div><div>Input only</div><h2>Notes</h2>",
+        "<div>Audio and video</div><div>Input only</div>",
+    ):
+        p_trail = page(
+            "<h1>Widget 7B</h1>"
+            "<div>Price</div><div>$2</div>"
+            "<div>Input</div><div>Text, Image</div>"
+            "<div>Output</div><div>Text</div>"
+            "<h2>Modalities</h2>"
+            "<div>Text</div><div>Input and output</div>"
+            "<div>Image</div><div>Input only</div>"
+            "<div>Video</div><div>Not supported</div>"
+            f"{trailing_html}",
+        )
+        assert outcome(check_answer(ans("Text, Image", "Input"), p_trail, ctx(inp))) \
+            == ("failed", "cannot_tell", "about_model"), trailing_html
+
+    repeated_mod = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input only</div>"
+        "<div>Text</div><div>Not supported</div>",
+    )
+    assert outcome(check_answer(ans("Text", "Input"), repeated_mod, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # R3 review regression: scope-narrowing lines ("In API", "In Playground", "In Studio",
+    # "API Console") above a price card MUST NOT be treated as a UI CTA strip.
+    so = "feature.structured_output"
+    for narrowing in ("In API", "In Playground", "In Studio", "API Console"):
+        p_narrow = page(
+            f"<h1>Widget 7B</h1><div>{narrowing}</div>"
+            "<div>Price</div><div>$2</div>"
+            "<div>Structured outputs</div><div>Supported</div>",
+        )
+        assert outcome(check_answer(ans("Supported", "Structured outputs"), p_narrow, ctx(so))) \
+            == ("failed", "cannot_tell", "bound"), narrowing
