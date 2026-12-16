@@ -1899,31 +1899,26 @@ def _feedback_schemas() -> dict[str, Any]:
 
 def _outcome_paths() -> dict[str, Any]:
     """MODEL-695 (REV-9). Keyless consented outcome upload; ships off, never probed."""
-    errors = {
-        str(status): _json_body(f"`{code}`: {fix}", {"$ref": "#/components/schemas/OutcomeUploadError"})
-        for code, (status, fix) in outcomes.ERRORS.items()
-    }
-    by_status: dict[str, Any] = {}
+    error_content = {"application/json": {"schema": {"$ref": "#/components/schemas/OutcomeUploadError"}}}
+    result_content = {"application/json": {"schema": {"$ref": "#/components/schemas/OutcomeUploadResult"}}}
+    by_status: dict[str, list[str]] = {}
     for code, (status, fix) in outcomes.ERRORS.items():
         by_status.setdefault(str(status), []).append(f"`{code}`: {fix}")
-    for status, lines in by_status.items():
-        errors[status]["description"] = " ".join(lines)
+    errors = {
+        status: {"description": " ".join(lines), "content": error_content}
+        for status, lines in by_status.items()
+    }
     method = _json_body("Use POST to upload and DELETE to withdraw.",
                         {"$ref": "#/components/schemas/TransportError"})
-    example = outcomes.request_schema()["examples"][0]
     return {
         "/v1/outcomes": {
             "post": {
                 "operationId": "outcomeUpload",
-                "summary": "Upload a consented batch of coarsened outcome records. No key.",
+                "summary": "Upload consented coarsened outcome records. No key.",
                 "description": (
-                    "Submit up to 500 coarsened outcome records (`recorded_at` at day precision, "
-                    "`latency_ms` and `cost_usd` at 2 significant figures, no `spec_hash`). "
-                    "The whole batch is refused if any record fails validation. `decision_id` is "
-                    "never stored raw; it is keyed with HMAC-SHA256 using a server pepper. "
-                    "Storage ships off behind `OUTCOME_UPLOAD_ENABLED`: a 200 is `not_recorded` "
-                    "and nothing is kept; a 202 is `recorded` with a 128-bit deletion receipt. "
-                    "Reference: docs/design/outcome-upload.md."
+                    "Up to 500 records (`recorded_at` day precision, 2-sig-fig metrics, no `spec_hash`). "
+                    "Peppers `decision_id`; ships off (`OUTCOME_UPLOAD_ENABLED`: 200 `not_recorded`, "
+                    "202 `recorded` with deletion receipt). See docs/design/outcome-upload.md."
                 ),
                 "security": [{}],
                 "x-modelspec-probe": "skip",
@@ -1931,21 +1926,18 @@ def _outcome_paths() -> dict[str, Any]:
                     "required": True,
                     "content": {"application/json": {
                         "schema": {"$ref": "#/components/schemas/OutcomeUploadRequest"},
-                        "example": example,
                     }},
                 },
                 "responses": {
-                    "200": _json_body("Valid, and storage is off: nothing was kept.",
-                                      {"$ref": "#/components/schemas/OutcomeUploadResult"}),
-                    "202": _json_body("Recorded. Keep `receipt` to delete the batch later.",
-                                      {"$ref": "#/components/schemas/OutcomeUploadResult"}),
+                    "200": {"description": "Storage off (`not_recorded`).", "content": result_content},
+                    "202": {"description": "Recorded with `receipt`.", "content": result_content},
                     **{s: e for s, e in errors.items() if s != "404"},
                     "405": method,
                 },
             },
             "delete": {
                 "operationId": "outcomeWithdraw",
-                "summary": "Delete previously uploaded outcome batches by their receipts.",
+                "summary": "Delete uploaded outcome batches by receipt.",
                 "security": [{}],
                 "x-modelspec-probe": "skip",
                 "requestBody": {
@@ -1955,7 +1947,7 @@ def _outcome_paths() -> dict[str, Any]:
                     }},
                 },
                 "responses": {
-                    "200": _json_body("Deleted.", {"$ref": "#/components/schemas/OutcomeUploadResult"}),
+                    "200": {"description": "Deleted.", "content": result_content},
                     **{s: e for s, e in errors.items() if s in {"400", "403", "404", "413", "429", "503"}},
                     "405": method,
                 },
@@ -3965,6 +3957,38 @@ def compact_schemas(spec: dict[str, Any]) -> dict[str, Any]:
     # deserialize the fingerprint to retain the exact original definition.
     for key, name in names.items():
         spec["components"]["schemas"][name] = replace(json.loads(key), root=True)
+    # Share identical response objects and `content` dicts by object identity so
+    # YAML writes each repeated response or `application/json: {schema: {$ref: ...}}`
+    # block once and aliases it without changing any description, header or rule.
+    shared_responses: dict[str, dict[str, Any]] = {}
+    shared_contents: dict[str, dict[str, Any]] = {}
+    for operations in spec["paths"].values():
+        for operation in operations.values():
+            responses = operation.get("responses")
+            if not isinstance(responses, dict):
+                continue
+            for status, response in list(responses.items()):
+                if not isinstance(response, dict):
+                    continue
+                rkey = fingerprint(response)
+                if rkey in shared_responses:
+                    responses[status] = shared_responses[rkey]
+                    continue
+                shared_responses[rkey] = response
+                content = response.get("content")
+                if isinstance(content, dict) and set(content) == {"application/json"}:
+                    media = content["application/json"]
+                    if (
+                        isinstance(media, dict)
+                        and set(media) == {"schema"}
+                        and isinstance(media["schema"], dict)
+                        and set(media["schema"]) == {"$ref"}
+                    ):
+                        ckey = fingerprint(content)
+                        if ckey in shared_contents:
+                            response["content"] = shared_contents[ckey]
+                        else:
+                            shared_contents[ckey] = content
     return spec
 
 
