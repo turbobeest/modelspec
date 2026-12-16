@@ -1,7 +1,7 @@
 """MODEL-646: a fetched HTML page as lines (headings, table rows with their cells, plain text).
 
-Standard library only: this file may be copied into a Worker. The title is kept apart from the
-lines. ``render`` is the text a reader is shown and the text a quote is checked against.
+Standard library plus PyYAML: this file may be copied into a Worker. The title is kept apart from
+the lines. ``render`` is the text a reader is shown and the text a quote is checked against.
 """
 
 from __future__ import annotations
@@ -31,13 +31,28 @@ _STRUCK_TAGS = frozenset({"del", "s", "strike"})
 VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
                        "meta", "source", "track", "wbr"})
 #: Tags that start a new line of text; text inside any other tag runs on (``user<em>name``),
-#: but a digit after a tag stands apart from a digit before it (G1: ``128000<sup>1</sup>``).
+#: except a digit after a digit across a tag (G1: ``128000<sup>1</sup>``) or a capitalised
+#: badge/word after an alphanumeric character across a tag (``5.1<span>Legacy</span>``).
 BLOCK_TAGS = frozenset({"address", "article", "aside", "blockquote", "br", "dd", "details", "div",
                         "dl", "dt", "figcaption", "figure", "footer", "form", "h1", "h2", "h3",
                         "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre",
                         "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead",
                         "tr", "ul", "body", "html"})
 _HEADINGS = {f"h{n}": n for n in range(1, 7)}
+#: Navigation/sidebar containers whose headings must not scope main-body content.
+_NON_HEADING_TAGS = frozenset({"nav", "aside"})
+_NON_HEADING_ROLES = frozenset({"navigation", "complementary"})
+
+
+def _is_non_heading_container(tag: str, attrs) -> bool:
+    """Whether this element is a navigation/sidebar container whose headings stay plain text."""
+    if tag in _NON_HEADING_TAGS:
+        return True
+    for k, v in attrs:
+        if k.lower() == "role" and v:
+            if any(tok in _NON_HEADING_ROLES for tok in v.lower().split()):
+                return True
+    return False
 
 
 def _attr_hidden(attrs) -> bool:
@@ -90,9 +105,9 @@ class _Table:
 class _Lines(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        # (tag, hidden from body text, outside visible document title structure);
+        # (tag, hidden from body text, outside visible document title structure, inside nav/aside);
         # only document <title> elements in visible document structure populate title.
-        self.stack: list[tuple[str, bool, bool]] = []
+        self.stack: list[tuple[str, bool, bool, bool]] = []
         self.lines: list[Line] = []
         self.buf: list[str] = []
         self.buf_struck = False
@@ -115,7 +130,7 @@ class _Lines(HTMLParser):
         struck = self.buf_struck
         self.buf, self.buf_struck = [], False
         if text:
-            if self.heading is not None:
+            if self.heading is not None and not (self.stack and self.stack[-1][3]):
                 self.lines.append(Line(text, "heading", level=self.heading,
                                        continued=self.heading_flushed, struck=struck))
             else:
@@ -147,15 +162,18 @@ class _Lines(HTMLParser):
 
     # -- parser ------------------------------------------------------------------------
     def handle_starttag(self, tag, attrs):
-        self.after_tag = True
+        if tag != "wbr":
+            self.after_tag = True
         outer_body = self.stack[-1][1] if self.stack else False
         outer_title = self.stack[-1][2] if self.stack else False
+        outer_no_heading = self.stack[-1][3] if self.stack else False
         attr_hidden = _attr_hidden(attrs)
         if tag == "title" and not self.title_done and self.title is None \
                 and not outer_title and not attr_hidden:  # G6: document title in visible structure
             self.title = []
         hidden = tag in SKIP_TAGS or attr_hidden
         title_hidden = tag in _TITLE_SKIP or attr_hidden
+        no_heading = outer_no_heading or _is_non_heading_container(tag, attrs)
         if tag == "table":
             self._flush()
             if self.heading is not None:
@@ -181,7 +199,7 @@ class _Lines(HTMLParser):
             self._flush()
         elif tag in BLOCK_TAGS and not self._in_cell():
             self._flush()
-            if tag in _HEADINGS:
+            if tag in _HEADINGS and not no_heading:
                 self.heading = _HEADINGS[tag]
                 self.heading_flushed = False
             elif self.heading is not None:
@@ -190,11 +208,12 @@ class _Lines(HTMLParser):
             self._cell_text(" ")
         if tag in VOID_TAGS:
             return
-        self.stack.append((tag, outer_body or hidden, outer_title or title_hidden))
+        self.stack.append((tag, outer_body or hidden, outer_title or title_hidden, no_heading))
         self.open[tag] = self.open.get(tag, 0) + 1
 
     def handle_endtag(self, tag):
-        self.after_tag = True
+        if tag != "wbr":
+            self.after_tag = True
         if tag == "title" and self.title is not None:
             self.title_text = _squash("".join(self.title))
             self.title, self.title_done = None, True
@@ -225,7 +244,7 @@ class _Lines(HTMLParser):
             return  # no open element of this name: nothing to close
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
-                for name, _, _ in self.stack[i:]:
+                for name, _, _, _ in self.stack[i:]:
                     self.open[name] -= 1
                 del self.stack[i:]
                 return
@@ -241,9 +260,13 @@ class _Lines(HTMLParser):
             return
         in_cell = self._in_cell()
         parts = self.tables[-1].cell if in_cell else self.buf
-        if self.after_tag and data[:1].isdigit() \
-                and next((part for part in reversed(parts) if part), "")[-1:].isdigit():
-            parts.append(" ")  # G1: a digit after a tag is no digit of the number before it
+        if self.after_tag and data:
+            prev = next((part for part in reversed(parts) if part), "")
+            if prev and (
+                (prev[-1].isdigit() and data[0].isdigit())  # G1: digit after digit across a tag
+                or (prev[-1].isalnum() and data[0].isupper() and data[1:2].isalnum())
+            ):
+                parts.append(" ")
         self.after_tag = False
         parts.append(data)
         if data.strip() and self._in_struck():
@@ -300,6 +323,18 @@ _MD_HTML_TAGS = (
 _MD_HTML_ANY_TAG = re.compile(r"<(/?)([a-zA-Z][^\s/>]*)")
 _MD_HTML_TABLE_OPEN = re.compile(r"(?i)<table\b")
 _MD_HTML_TABLE_CLOSE = re.compile(r"(?i)</table\s*>")
+_MD_HTML_ATTRS_PART = r"(?:\s(?:[^\"'>]|\"[^\"]*\"|'[^']*')*)?"
+_MD_HTML_WRAPPER_OPEN = re.compile(
+    rf"[ \t]*<(?P<tag>div|center|header)(?P<attrs>{_MD_HTML_ATTRS_PART})>",
+    re.I,
+)
+_MD_HTML_HEADING_TAG = re.compile(
+    rf"[ \t]*<h(?P<level>[1-6])(?P<attrs>{_MD_HTML_ATTRS_PART})>",
+    re.I,
+)
+_MD_HTML_WRAPPER_CLOSE_ONE = re.compile(r"[ \t]*</(?P<tag>div|center|header)\s*>", re.I)
+#: Cap YAML front matter size parsed for ``title:`` so pathological input stays bounded.
+_MAX_YAML_FRONT_CHARS = 16384
 _MD_HTML_TOKEN_START = re.compile(
     r"<!--|`[^`\n]+`|<(?P<close>/?)(?P<tag>[a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>]|$)"
 )
@@ -576,20 +611,194 @@ def _split_md_row(raw: str) -> list[str]:
     return _MD_UNESCAPED_PIPE.split(stripped)
 
 
+def _extract_yaml_title(front_lines: list[str]) -> str:
+    """Extract a top-level single-line scalar ``title:`` string from YAML front matter, or ``""``.
+
+    Uses PyYAML's ``SafeLoader`` with aliases disabled so wrapped plain scalars (e.g.
+    ``title: Widget 7B\\n  Pro``) keep all continuation lines, while block scalars containing
+    newlines, non-string scalars, invalid YAML and alias bombs fail closed to ``""``.
+    """
+    front_text = "\n".join(front_lines) + "\n"
+    if not front_text.strip() or len(front_text) > _MAX_YAML_FRONT_CHARS:
+        return ""
+    import yaml
+
+    class _NoAliasSafeLoader(yaml.SafeLoader):
+        def compose_node(self, parent, index):
+            if self.check_event(yaml.AliasEvent):
+                raise yaml.YAMLError("aliases disallowed")
+            return super().compose_node(parent, index)
+
+    try:
+        data = yaml.load(front_text, Loader=_NoAliasSafeLoader)
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    val = data.get("title")
+    if type(val) is not str or "\n" in val or "\r" in val:
+        return ""
+    return _squash(val)
+
+
+def _match_md_html_heading_open(
+    text: str,
+) -> tuple[int, int, list[tuple[str, bool]], bool] | None:
+    """If ``text`` starts with optional wrapper tags (``<div>``/``<center>``/``<header>``)
+    followed by ``<h1>``-``<h6>``, return ``(level, inner_start, wrappers, head_sidebar)``."""
+    pos = 0
+    wrappers: list[tuple[str, bool]] = []
+    while True:
+        wrap_m = _MD_HTML_WRAPPER_OPEN.match(text, pos)
+        if wrap_m is None:
+            break
+        wtag = wrap_m.group("tag").lower()
+        wsidebar = _is_non_heading_container(wtag, _parse_attrs(wrap_m.group("attrs") or ""))
+        wrappers.append((wtag, wsidebar))
+        pos = wrap_m.end()
+    head_m = _MD_HTML_HEADING_TAG.match(text, pos)
+    if head_m is None:
+        return None
+    lvl = int(head_m.group("level"))
+    head_sidebar = _is_non_heading_container(f"h{lvl}", _parse_attrs(head_m.group("attrs") or ""))
+    return lvl, head_m.end(), wrappers, head_sidebar
+
+
+def _update_md_sidebar_stack(line: str, stack: list[tuple[str, bool]]) -> None:
+    """Track open HTML container tags across Markdown lines so headings inside ``<nav>``,
+    ``<aside>``, or ``role="navigation"|"complementary"`` containers stay plain text."""
+    pos = 0
+    length = len(line)
+    while pos < length:
+        match = _MD_HTML_TOKEN_START.search(line, pos)
+        if match is None:
+            break
+        tok = match.group(0)
+        if tok == "<!--":
+            end = line.find("-->", match.end())
+            if end == -1:
+                break
+            pos = end + 3
+            continue
+        if tok.startswith("`"):
+            pos = match.end()
+            continue
+        tag = match.group("tag").lower()
+        if tag not in _MD_HTML_TAGS:
+            pos = match.end()
+            continue
+        gt, _ = _find_tag_end(line, match.end(), None)
+        if gt is None:
+            break
+        full_tok = line[match.start():gt + 1]
+        pos = gt + 1
+        parsed = _MD_HTML_TAG_FULL.match(full_tok)
+        if parsed is None:
+            continue
+        is_close = bool(parsed.group("close"))
+        is_self = bool(parsed.group("self"))
+        if is_close:
+            for idx in range(len(stack) - 1, -1, -1):
+                if stack[idx][0] == tag:
+                    del stack[idx:]
+                    break
+            continue
+        if not is_self and tag not in VOID_TAGS:
+            outer = stack[-1][1] if stack else False
+            attrs = _parse_attrs(parsed.group("attrs") or "")
+            stack.append((tag, outer or _is_non_heading_container(tag, attrs)))
+
+
+def _extract_md_html_headings(
+    raw_lines: list[str], start: int, *, in_sidebar: bool = False
+) -> tuple[list[Line], int] | None:
+    """Parse one or more standalone block HTML ``<h1>``-``<h6>`` headings starting at
+    ``raw_lines[start]`` (single-line or closed within a short multiline span). Returns
+    ``(emitted_lines, next_index)``, or ``None`` if no matching closing tag is found."""
+    raw = raw_lines[start]
+    first_open = _match_md_html_heading_open(raw)
+    if first_open is None:
+        return None
+    first_level, first_inner_start, _, _ = first_open
+    first_close_re = re.compile(rf"</h{first_level}\s*>", re.I)
+    if first_close_re.search(raw, first_inner_start):
+        end_idx = start
+        combined = raw
+    else:
+        end_idx = -1
+        limit = min(len(raw_lines), start + 12)
+        for j in range(start + 1, limit):
+            cand = raw_lines[j]
+            if not cand.strip() or _MD_FENCE.match(cand) or _MD_HEADING_LINE.match(cand) \
+                    or _MD_HTML_TABLE_OPEN.search(cand):
+                break
+            if first_close_re.search(cand):
+                end_idx = j
+                break
+        if end_idx == -1:
+            return None
+        combined = " ".join(raw_lines[start:end_idx + 1])
+
+    emitted: list[Line] = []
+    open_wrappers: list[tuple[str, bool]] = []
+    open_sidebar_wrappers = 0
+    remaining = combined
+    while remaining:
+        open_hit = _match_md_html_heading_open(remaining)
+        if open_hit is None:
+            break
+        lvl, inner_start, new_wrappers, head_sidebar = open_hit
+        for wtag, wsidebar in new_wrappers:
+            open_wrappers.append((wtag, wsidebar))
+            if wsidebar:
+                open_sidebar_wrappers += 1
+        close_m = re.search(rf"</h{lvl}\s*>", remaining[inner_start:], re.I)
+        if close_m is None:
+            break
+        inner = remaining[inner_start:inner_start + close_m.start()]
+        cleaned, struck = _md_inline(inner)
+        if cleaned:
+            if in_sidebar or head_sidebar or open_sidebar_wrappers > 0:
+                emitted.append(Line(cleaned, "text", struck=struck))
+            else:
+                emitted.append(Line(cleaned, "heading", level=lvl, struck=struck))
+        remaining = remaining[inner_start + close_m.end():]
+        while True:
+            wrap_close = _MD_HTML_WRAPPER_CLOSE_ONE.match(remaining)
+            if wrap_close is None:
+                break
+            close_tag = wrap_close.group("tag").lower()
+            for idx in range(len(open_wrappers) - 1, -1, -1):
+                if open_wrappers[idx][0] == close_tag:
+                    open_sidebar_wrappers -= sum(1 for _, flag in open_wrappers[idx:] if flag)
+                    del open_wrappers[idx:]
+                    break
+            remaining = remaining[wrap_close.end():]
+    if remaining.strip():
+        cleaned, struck = _md_inline(remaining)
+        if cleaned:
+            emitted.append(Line(cleaned, "text", struck=struck))
+    return emitted, end_idx + 1
+
+
 def _parse_markdown(text: str) -> PageLines:
-    """Parse a raw Markdown document into ``PageLines`` with ATX headings, GFM pipe tables,
-    embedded HTML tables and newline-delimited text lines. YAML front matter, HTML comments,
+    """Parse a raw Markdown document into ``PageLines`` with ATX and block HTML headings, GFM pipe
+    tables, embedded HTML tables and newline-delimited text lines. YAML front matter is excluded
+    from visible body lines while a scalar ``title:`` populates ``PageLines.title``; HTML comments
     and multiline non-visible HTML blocks are excluded."""
     raw_lines = text.splitlines()
     start = 0
+    title = ""
     # Optional YAML front matter at top of file: metadata only, never visible body lines.
     if len(raw_lines) >= 2 and raw_lines[0].strip() == "---":
         close = next((j for j in range(1, len(raw_lines)) if raw_lines[j].strip() == "---"), None)
         if close is not None:
+            title = _extract_yaml_title(raw_lines[1:close])
             start = close + 1
 
     raw_lines = _strip_md_nonvisible(raw_lines[start:])
     lines: list[Line] = []
+    sidebar_stack: list[tuple[str, bool]] = []
     table_count = 0
     i = 0
     n = len(raw_lines)
@@ -613,6 +822,8 @@ def _parse_markdown(text: str) -> PageLines:
             i += 1
             continue
 
+        in_sidebar = bool(sidebar_stack and sidebar_stack[-1][1])
+
         # Embedded HTML <table>...</table> block.
         if _MD_HTML_TABLE_OPEN.search(raw):
             buf = [raw]
@@ -621,11 +832,15 @@ def _parse_markdown(text: str) -> PageLines:
                 buf.append(raw_lines[j])
                 j += 1
             parser = _Lines()
+            if in_sidebar:
+                parser.stack.append(("aside", False, False, True))
             parser.table_count = table_count
             parser.feed("\n".join(buf))
             parser.close()
             lines.extend(parser.finish())
             table_count = parser.table_count
+            for k in range(i, j):
+                _update_md_sidebar_stack(raw_lines[k], sidebar_stack)
             i = j
             continue
 
@@ -639,11 +854,13 @@ def _parse_markdown(text: str) -> PageLines:
             if any(hdr_cells):
                 lines.append(Line(" | ".join(hdr_cells), "header", table=tid, cells=hdr_cells,
                                   struck=hdr_struck))
+            _update_md_sidebar_stack(raw, sidebar_stack)
             i += 2
             while i < n:
                 row_raw = raw_lines[i]
                 if not row_raw.strip() or _MD_FENCE.match(row_raw) \
                         or _MD_HEADING_LINE.match(row_raw) \
+                        or _match_md_html_heading_open(row_raw) is not None \
                         or not _MD_UNESCAPED_PIPE.search(row_raw):
                     break
                 if _MD_TABLE_SEP.match(row_raw):
@@ -655,6 +872,7 @@ def _parse_markdown(text: str) -> PageLines:
                 if any(row_cells):
                     lines.append(Line(" | ".join(row_cells), "row", table=tid, cells=row_cells,
                                       struck=row_struck))
+                _update_md_sidebar_stack(row_raw, sidebar_stack)
                 i += 1
             continue
 
@@ -663,9 +881,25 @@ def _parse_markdown(text: str) -> PageLines:
         if heading:
             cleaned, struck = _md_inline(heading.group(2))
             if cleaned:
-                lines.append(Line(cleaned, "heading", level=len(heading.group(1)), struck=struck))
+                if in_sidebar:
+                    lines.append(Line(cleaned, "text", struck=struck))
+                else:
+                    lines.append(Line(cleaned, "heading", level=len(heading.group(1)),
+                                      struck=struck))
+            _update_md_sidebar_stack(raw, sidebar_stack)
             i += 1
             continue
+
+        # Block HTML <h1>-<h6> heading inside Markdown.
+        if _match_md_html_heading_open(raw) is not None:
+            html_heading = _extract_md_html_headings(raw_lines, i, in_sidebar=in_sidebar)
+            if html_heading is not None:
+                emitted, next_i = html_heading
+                lines.extend(emitted)
+                for k in range(i, next_i):
+                    _update_md_sidebar_stack(raw_lines[k], sidebar_stack)
+                i = next_i
+                continue
 
         if not raw.strip() or _MD_HR.match(raw):
             i += 1
@@ -681,11 +915,12 @@ def _parse_markdown(text: str) -> PageLines:
         cleaned, struck = _md_inline(body)
         if cleaned:
             lines.append(Line(cleaned, "text", struck=struck))
+        _update_md_sidebar_stack(raw, sidebar_stack)
         i += 1
 
     out = tuple(lines)
-    cut = len(_text("", out)) > MAX_PAGE_CHARS
-    return PageLines("", out, cut)
+    cut = len(_text(title, out)) > MAX_PAGE_CHARS
+    return PageLines(title, out, cut)
 
 
 def _text(title: str, lines: tuple[Line, ...]) -> str:
