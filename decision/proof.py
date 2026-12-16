@@ -101,9 +101,9 @@ NEUTRAL = ("the", "this", "that", "a", "an", "our", "its", "each", "every", "any
 #: Cloud" each narrow the name ("at a glance" passes as one, F3). Any other word joined on makes
 #: it another model's name. A word is here only when no vendor would name a sibling, an edition or
 #: a setup by it: "developer", "deep", "versions", "examples", "runs" and their like stay out on
-#: purpose. Prose lead lines (``above.lead``, ``above.far``) use ``_prose_after_refuses`` instead
-#: so ordinary lower-case prose words pass while variant/narrowing words, capitalised suffixes,
-#: brackets, short colon/dash lead-ins and narrowing prepositional targets still refuse.
+#: purpose. Prose-sentence ``text`` lead lines (``above.lead``, ``above.far``) add only the
+#: closed fail-closed allowlists ``_LEAD_PROSE_AFTER_NAME``, ``_LEAD_MODEL_NOUNS`` (after
+#: "model"), and ``"for"`` with a clean task tail (``_prose_after_allowed``).
 AFTER_NAME = ("overview", "model", "card", "specifications", "specification", "specs", "spec",
               "details", "features", "capabilities", "limits", "pricing", "api", "reference",
               "documentation", "docs", "summary", "information", "info", "family", "parameters",
@@ -241,11 +241,24 @@ _NARROWING_WORDS = frozenset({
     "enterprise", "realtime", "quantized", "fine-tuned", "fine-tuning", "finetuned",
     "provisioned", "dedicated", "batch", "long-context", "extended", "paid", "free",
     "team", "teams"})
-#: Prepositions that can follow a model name in a prose lead sentence ("Use Widget 7B for coding
-#: tasks."), where only a narrowing target, release stage, or capitalised host/platform refuses.
-_LEAD_PREPS = frozenset({"for", "on", "in", "at", "with", "via", "under"})
-_LEAD_ARTICLES = frozenset({"the", "a", "an", "our", "this", "that"})
-_STAGE_WORDS = frozenset({"preview", "beta", "alpha", "exp", "experimental"})
+#: Closed fail-closed prose-lead allowlists (MODEL-707, C2): permitted ONLY on prose-sentence
+#: ``text`` lead lines (``above.lead`` / ``above.far``) when lower-case and the rest of the
+#: sentence holds no narrowing audience, tier, stage, surface, or host/platform scope.
+_LEAD_PROSE_AFTER_NAME = frozenset({
+    "are", "were", "have", "may", "should", "works", "remains", "makes", "enables",
+    "helps", "adds", "improves", "extends", "targets", "performs"})
+#: Documentation nouns that may follow "<Model> model" in a prose-sentence ``text`` lead line.
+_LEAD_MODEL_NOUNS = frozenset({
+    "guidance", "documentation", "overview", "reference", "card", "family"})
+#: Audience, tier, stage, and surface words that narrow a prose lead sentence.
+_PROSE_NARROWING_WORDS = _NARROWING_WORDS | frozenset({
+    "business", "education", "government", "pro", "plus", "subscribers", "subscriber",
+    "users", "user", "customers", "customer", "clients", "client",
+    "preview", "beta", "alpha", "exp", "experimental", "limited", "early",
+    "internal", "private", "api", "web", "app", "mobile", "desktop", "cloud"})
+_PROSE_ARTICLES = frozenset({"the", "a", "an", "our", "this", "that"})
+_PROSE_HOST_PREPS = frozenset({"on", "in", "at", "with"})
+_PROSE_CHANNEL_PREPS = frozenset({"via", "through"})
 #: Neutral or model words that may bridge a model name and a following qualifier word.
 _MODEL_BRIDGE = frozenset({"model", "base", "standard", "default", "latest", "current"})
 _SEP_AFTER_NAME = re.compile(r"\s*(?:[,-]|/|&)\s*")
@@ -588,37 +601,75 @@ _OPEN_DELIMS = {"(": ")", "[": "]", "{": "}", "<": ">", '"': '"', "'": "'"}
 _CLOSE_DELIMS = {v: k for k, v in _OPEN_DELIMS.items()}
 
 
-def _prose_after_refuses(text: str, folded: str, begin: int, word: str,
-                         after: frozenset[str], own: frozenset[tuple[int, int]],
-                         strict: bool) -> bool:
-    """In a prose lead line (``above.lead`` or ``above.far``), an unknown word directly after
-    this model's name (or after a neutral bridge word) refuses only when it marks a variant,
-    build or narrowing scope: a word in ``_VARIANT_MODIFIERS`` or ``_NARROWING_WORDS``, a
-    capitalised or digit-starting word (a proper variant suffix like "Realtime" or "Reranker"),
-    a short colon/dash lead-in ("Widget 7B for teams:"), or a preposition directly followed by
-    a narrowing word, release stage, or capitalised host/platform name."""
-    if word in _VARIANT_MODIFIERS or word in _NARROWING_WORDS \
-            or not _begins_lower(text, folded, begin):
-        return True
-    if not strict:
-        return False
+def _is_prose_sentence(folded: str) -> bool:
+    """Whether a ``kind == "text"`` lead line has prose-sentence shape (not a short label or
+    colon/dash lead-in): does not end with ``:``/``：``/``-`` and holds at least five words."""
     trimmed = folded
     while trimmed and _no_mark(trimmed[-1]):
         trimmed = trimmed[:-1]
-    if trimmed.endswith((":", "\uff1a", "-")) and _count_words(_blank(trimmed, own)) <= 4:
-        return True
-    if word in _LEAD_PREPS:
-        p_begin, p_word = _word_after(folded, begin + len(word))
-        if p_word in _LEAD_ARTICLES:
-            p_begin, p_word = _word_after(folded, p_begin + len(p_word))
-        if p_word:
-            if p_word in _NARROWING_WORDS and p_word not in after:
-                return True
-            if word in {"in", "on", "at"} and p_word in _STAGE_WORDS:
-                return True
-            if word in {"on", "at"} and p_word not in after \
-                    and not _begins_lower(text, folded, p_begin):
-                return True
+    if not trimmed or trimmed.endswith((":", "\uff1a", "-")):
+        return False
+    return _count_words(trimmed) >= 5
+
+
+def _prose_tail_clean(text: str, folded: str, start: int,
+                      own: frozenset[tuple[int, int]], for_object: bool) -> bool:
+    """Verify the rest of a prose lead sentence (from ``start`` onward) holds no narrowing
+    audience, tier, stage, surface, or host/platform scope. When ``for_object`` is true, the
+    immediate word after ``for`` must exist, begin lower-case, and lie outside
+    ``_VARIANT_MODIFIERS`` and ``_PROSE_NARROWING_WORDS``."""
+    own_spans = _Overlap(tuple((left, right, None) for left, right in own))
+    words: list[tuple[int, int, str]] = []
+    at = start
+    while at < len(folded):
+        if not _in_word(folded[at]):
+            at += 1
+            continue
+        begin, word = _word_after(folded, at)
+        end = begin + len(word)
+        if not own_spans.any(begin, end):
+            words.append((begin, end, word))
+        at = max(end, at + 1)
+    if for_object:
+        if not words:
+            return False
+        first_begin, _, first_word = words[0]
+        if first_word in _PROSE_ARTICLES:
+            if len(words) < 2:
+                return False
+            first_begin, _, first_word = words[1]
+        if not _begins_lower(text, folded, first_begin) \
+                or first_word in _VARIANT_MODIFIERS \
+                or first_word in _PROSE_NARROWING_WORDS:
+            return False
+    for idx, (_, _, word) in enumerate(words):
+        if word in _PROSE_NARROWING_WORDS or word in _PROSE_CHANNEL_PREPS:
+            return False
+        if word in _PROSE_HOST_PREPS or word == "for":
+            nxt = idx + 1
+            if nxt < len(words) and words[nxt][2] in _PROSE_ARTICLES:
+                nxt += 1
+            if nxt < len(words):
+                n_begin, _, n_word = words[nxt]
+                if not _begins_lower(text, folded, n_begin) \
+                        or n_word in _VARIANT_MODIFIERS \
+                        or n_word in _PROSE_NARROWING_WORDS:
+                    return False
+    return True
+
+
+def _prose_after_allowed(text: str, folded: str, begin: int, word: str,
+                         own: frozenset[tuple[int, int]], *, after_bridge: bool) -> bool:
+    """Closed fail-closed allowlist (MODEL-707, C2) for a lower-case word outside ``after``
+    directly after this model's name (or after ``model``) in a prose-sentence ``text`` lead
+    line (``above.lead`` or ``above.far``). Any word outside the closed allowlists refuses."""
+    if not _is_prose_sentence(folded) or not _begins_lower(text, folded, begin):
+        return False
+    allowed = _LEAD_PROSE_AFTER_NAME | (_LEAD_MODEL_NOUNS if after_bridge else frozenset())
+    if word == "for":
+        return _prose_tail_clean(text, folded, begin + len(word), own, for_object=True)
+    if word in allowed:
+        return _prose_tail_clean(text, folded, begin + len(word), own, for_object=False)
     return False
 
 
@@ -626,14 +677,14 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
                  own: frozenset[tuple[int, int]], strict: bool = True,
                  prose: bool = False) -> bool:
     """D19: the match of this model's name at ``folded[left:right]`` is joined to no word the
-    check does not know. In a heading or title (``prose=False``), the word directly after it,
-    with only spaces between, is absent (the text ends or a mark follows) or one of ``after``;
-    "at a glance" passes as one (F3). In a prose lead line (``prose=True``, ``above.lead`` or
-    ``above.far``), an unknown word after the name or a bridge word refuses only when it marks
-    a variant, narrowing scope, short lead-in or capitalised suffix (``_prose_after_refuses``).
-    The word directly before it is absent, is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins
-    with a lower-case letter in ``text``. A bracket directly beside the name is looked into
-    (D20). With ``strict``, also refuses an unknown word after a neutral/model bridge word, a
+    check does not know. In a heading, title, or non-prose line (``prose=False``), the word
+    directly after it, with only spaces between, is absent (the text ends or a mark follows) or
+    one of ``after``; "at a glance" passes as one (F3). In a prose-sentence ``text`` lead line
+    (``prose=True``, ``above.lead`` or ``above.far``), only the closed fail-closed allowlists
+    in ``_prose_after_allowed`` may additionally pass (with a clean sentence tail). The word
+    directly before it is absent, is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins with a
+    lower-case letter in ``text``. A bracket directly beside the name is looked into (D20).
+    With ``strict``, also refuses an unknown word after a neutral/model bridge word, a
     variant/build modifier after a separator, an unknown word in curly/angle brackets or
     quotes, and a lower-case variant modifier or hyphenated prefix before the name."""
     begin, word = _word_after(folded, right)
@@ -642,8 +693,8 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
         next_begin, next_word = _word_after(folded, begin + len(word))
         if next_word and next_word not in after and not (
                 next_word == "at" and _GLANCE.match(folded, next_begin) is not None):
-            if not prose or _prose_after_refuses(
-                    text, folded, next_begin, next_word, after, own, strict):
+            if not (prose and word == "model" and _prose_after_allowed(
+                    text, folded, next_begin, next_word, own, after_bridge=True)):
                 return False
     if not word:
         opener = folded[begin:begin + 1]
@@ -668,8 +719,8 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
                     return False
     if word and word not in after and not (
             word == "at" and _GLANCE.match(folded, begin) is not None):
-        if from_bracket or not prose or _prose_after_refuses(
-                text, folded, begin, word, after, own, strict):
+        if from_bracket or not (prose and _prose_after_allowed(
+                text, folded, begin, word, own, after_bridge=False)):
             return False
     start, word, end = _word_before(folded, left)
     closers = _CLOSE_DELIMS if strict else {")": "(", "]": "["}
@@ -804,16 +855,18 @@ def _verdict(texts: tuple[str | None, ...], ctx: Context,
 
 
 def _above_verdict(lead: str | None, naming: str, ctx: Context,
-                   after: frozenset[str], strict: bool = True) -> str | None:
+                   after: frozenset[str], strict: bool = True,
+                   lead_prose: bool = False) -> str | None:
     """Step 4 verdict for a place above (A20, D19): ``naming`` (the naming heading or title)
-    gets D19's full ``after`` allowlist, while ``lead`` (a prose lead line: ``above.lead`` or
-    ``above.far``) runs ``_stands_free(..., prose=True)``."""
+    gets D19's strict ``after`` allowlist, while ``lead`` (``above.lead`` or ``above.far``)
+    enables the closed prose-sentence allowlist only when ``lead_prose`` is true
+    (``line.kind == "text"``)."""
     texts = tuple(t for t in (lead, naming) if t)
     if any(_referenced(text, _A19_REFERENCES) for text in texts):
         return "cannot_tell"  # A22: it outranks a sibling's name in the same place
     found: list[tuple[bool, bool, bool]] = []
     if lead:
-        found.append(_naming(lead, ctx, after, strict=strict, prose=True))
+        found.append(_naming(lead, ctx, after, strict=strict, prose=lead_prose))
     if naming:
         found.append(_naming(naming, ctx, after, strict=strict))
     own, other = any(f[0] for f in found), any(f[1] for f in found)
@@ -838,6 +891,8 @@ class _Above(NamedTuple):
     far: str | None         # D8 (c): the lead line, when it stands in a section above
     side: str | None = None  # G4: the nearest heading below `naming` that names a model
     hazard: bool = False    # an unclosed or struck-out ancestor heading stands above
+    lead_text: bool = False  # True only when `lead` came from a `kind == "text"` line
+    far_text: bool = False   # True only when `far` came from a `kind == "text"` line
 
     @property
     def read(self) -> tuple[str, ...]:
@@ -862,9 +917,10 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
     for one model (D25 checks many lines of a page; each walks up through the same lines)."""
     table = page.lines[at].table if page.lines[at].kind == "row" else None
     lead = far = near = side = None
+    lead_text = far_text = False
     lowest: int | None = None
     headings: list[str] = []
-    opening: list[str] = []  # the lines met since the last heading, nearest first
+    opening: list[tuple[str, bool]] = []  # (text, is_text) met since last heading, nearest first
     hazard = False
 
     def names(text: str) -> bool:
@@ -874,10 +930,10 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
             memo[text] = _names_a_model(text, ctx)
         return memo[text]
 
-    def far_lead() -> str | None:
+    def far_lead() -> tuple[str | None, bool]:
         if lead is not None or far is not None or lowest is None:
-            return far
-        return next((text for text in opening if names(text)), None)
+            return far, far_text
+        return next(((text, is_text) for text, is_text in opening if names(text)), (None, False))
 
     for i in range(at - 1, -1, -1):
         line = page.lines[i]
@@ -886,7 +942,7 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
         if line.kind == "heading":
             level = line.level if line.level is not None else 7
             if lowest is None or level < lowest:  # an ancestor
-                far = far_lead()
+                far, far_text = far_lead()
                 if line.continued or line.struck:
                     hazard = True
                     if line.continued:
@@ -894,7 +950,8 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
                         continue  # an unclosed heading continuation never scopes as a heading
                 lowest = level
                 if names(line.text):
-                    return _Above(lead, line.text, near, tuple(headings), far, side, hazard)
+                    return _Above(lead, line.text, near, tuple(headings), far, side, hazard,
+                                  lead_text, far_text)
                 headings.append(line.text)
             elif side is None and names(line.text):
                 side = line.text
@@ -905,9 +962,12 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
                 near = line.text
             if lead is None and names(line.text):
                 lead = line.text
+                lead_text = line.kind == "text"
         else:
-            opening.append(line.text)
-    return _Above(lead, page.title, near, tuple(headings), far_lead(), side, hazard)
+            opening.append((line.text, line.kind == "text"))
+    far, far_text = far_lead()
+    return _Above(lead, page.title, near, tuple(headings), far, side, hazard,
+                  lead_text, far_text)
 
 
 class _Tables(NamedTuple):
@@ -3440,7 +3500,8 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
         strict_attr = beside is None
         after = spec_after if strict_attr else _words(reg).after
         verdict = _above_verdict(above.lead, above.naming, ctx, after,
-                                 strict=strict_attr) or "no_proof"
+                                 strict=strict_attr,
+                                 lead_prose=above.lead_text) or "no_proof"
         if beside is None:
             if verdict == "pass" and _verdict((above.naming,), ctx, after) != "pass":
                 verdict = "no_proof"  # this model is named by the lead line only
@@ -3449,7 +3510,8 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             # Fail-closed second-value attribution: an unattributed line in this model's
             # section (or under an opening lead line naming this model) still belongs to it.
             if (above.far is not None
-                    and _above_verdict(above.far, "", ctx, after, strict=False) == "pass") \
+                    and _above_verdict(above.far, "", ctx, after, strict=False,
+                                       lead_prose=above.far_text) == "pass") \
                     or (beside.quote_at >= 0
                         and tables.heading_above[at] == tables.heading_above[beside.quote_at]):
                 verdict = "pass"
@@ -3487,7 +3549,8 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
                            for t in (above.lead, above.naming, above.far))
                     or any(_points_away(t, ctx) for t in above.read)
                     or (above.far is not None
-                        and _above_verdict(above.far, above.naming, ctx, after) != "pass")):
+                        and _above_verdict(above.far, above.naming, ctx, after,
+                                           lead_prose=above.far_text) != "pass")):
                 verdict = "cannot_tell"  # D5, D7 in the place above; D8 (a) to (c)
             elif above is not None and (
                     any(_unknown_word(t, ctx, spec_known, spec=spec) for t in above.headings)
