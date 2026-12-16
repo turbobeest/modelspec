@@ -341,11 +341,20 @@ def build_prompt_v2(*, url: str, facet_id: str, subject_name: str, page_bytes: b
         _head(i)
         + f"Rules: {i['conventions'] or 'none'}\n"
         "Copy the words that state this fact for this exact model, exactly as they appear, from "
-        "ONE line, at most 300 characters, starting and ending on a whole word or number. Add the "
-        "header row of their table whenever the words are in a table row, and the nearest heading "
-        "above them if the words need it: at most two more lines, each copied whole. If the page "
-        "does not state the fact for this model, the quote and the value are null and support is "
-        "empty. Never guess. When you give a quote, also give the value you read from it.\n"
+        "ONE line, at most 300 characters, starting and ending on a whole word or number; never "
+        "join two page lines with \\n or |; keep a table line's own ' | ' cell separators "
+        "verbatim. "
+        "In support, give at most 2 verbatim single lines from the page (each copied whole as it "
+        "appears on ONE line, never joining two page lines with \\n or |; keep a table line's "
+        "own ' | ' cell separators verbatim): include ONLY the header row of the quote's table "
+        "when the quote is in a table row, and the single nearest heading above the quote only "
+        "when strictly necessary to name the model or supply a year that the quote omits. Leave "
+        "support empty when the quote needs neither. Never echo the quote line itself, sibling "
+        "spec lines or table rows, or an ancestor h1 page heading when the nearest section "
+        "heading or table header already binds the quote. "
+        "If the page does not state the fact for this model, the quote and the value are null "
+        "and support is empty. Never guess. When you give a quote, also give the value you read "
+        "from it.\n"
         'Answer with exactly one JSON object {"quote": <text or null>, "support": [<lines>], '
         '"value": <value or null>} between the markers <<<JSON and JSON>>>, and nothing else.\n'
         + _page_block(i)
@@ -850,6 +859,35 @@ def _found_by_one(url: str, facet_id: str, epoch: str, read_line: object, page_b
            for e in logged_lines):
         raise ValueError("read_line has its confirmation line: a read is confirmed once")
     return entry
+
+
+def bound_support(answer: ProofAnswer, page_bytes: bytes) -> tuple[str, ...]:
+    """The support lines from ``answer`` that bound a non-quote span on ``page_bytes``, in span
+    order. Ignores redundant support lines that ``check_answer`` did not bind as spans."""
+    from decision.page_lines import fold, page_lines
+
+    held = [span for span in answer.checked.spans if span.role != "quote"]
+    if not held:
+        return ()
+    if len(held) == len(answer.answer.support):
+        return tuple(answer.answer.support)
+    lines = page_lines(page_bytes).lines
+    out: list[str] = []
+    for span in held:
+        if not 1 <= span.line <= len(lines):
+            return tuple(answer.answer.support)
+        shown = fold(lines[span.line - 1].text)
+        matched = next(
+            (line for line in answer.answer.support
+             if len(fold(line)) == span.length
+             and shown.startswith(fold(line))
+             and (span.sha256 is None or sha256(fold(line)) == span.sha256)),
+            None,
+        )
+        if matched is None:
+            return tuple(answer.answer.support)
+        out.append(matched)
+    return tuple(out)
 
 
 def _the_proved_words(proved: Mapping[str, Any], page_bytes: bytes, quote: str,

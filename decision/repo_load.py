@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -100,6 +101,36 @@ def split_front_matter(text: str, *, path: Path | None = None,
     if not isinstance(front, dict):
         raise LoadError("front matter is not a mapping")
     return front, match.group(2)
+
+
+_FACT_JSON_FIELDS = ("value", "derivation")
+
+
+def normalize_yaml_dates(obj: Any) -> Any:
+    """Convert bare YAML ``datetime.date`` scalars (never ``datetime``) to ISO strings.
+
+    PyYAML's SafeLoader parses unquoted ``YYYY-MM-DD`` values as ``datetime.date``, whereas
+    ``decision.model.Fact`` JSON fields (``value``, ``derivation``), ``proof.value_key`` and
+    ``proof_record.proof_problem`` expect ISO date strings (MODEL-646 Controller Note #33).
+    """
+    if type(obj) is date:
+        return obj.isoformat()
+    if isinstance(obj, list):
+        return [normalize_yaml_dates(item) for item in obj]
+    if isinstance(obj, dict):
+        return {key: normalize_yaml_dates(value) for key, value in obj.items()}
+    return obj
+
+
+def normalize_fact_dates(fact: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize bare YAML ``datetime.date`` scalars inside a fact's JSON-typed fields
+    (``value`` and ``derivation``) while preserving ``datetime.date`` metadata fields such as
+    ``effective_from`` and ``effective_until``."""
+    out = dict(fact)
+    for key in _FACT_JSON_FIELDS:
+        if key in out:
+            out[key] = normalize_yaml_dates(out[key])
+    return out
 
 
 @dataclass(frozen=True)
@@ -299,6 +330,14 @@ def load_models(root: Path | None = None, *, as_of: date | None = None,
             # Prose without a model_id is not a card; skip rather than fail, the
             # same rule the PR validator applies.
             continue
+        if isinstance(front.get("facts"), list):
+            front = {
+                **front,
+                "facts": [
+                    normalize_fact_dates(f) if isinstance(f, dict) else f
+                    for f in front["facts"]
+                ],
+            }
         cited, withheld = [], []
         for fact in front.get("facts") or []:
             if (str(model_id), str(fact.get("facet"))) in held:
@@ -455,7 +494,7 @@ def _held_standing(root: Path, directory: Path, private: bool,
         model_id = front.get("model_id")
         for fact in front.get("facts") or []:
             if model_id and isinstance(fact, dict):
-                facts[(str(model_id), str(fact.get("facet")))] = fact
+                facts[(str(model_id), str(fact.get("facet")))] = normalize_fact_dates(fact)
     from decision.sources import load_sources
 
     log, verdicts, cutoff = _correction_inputs(root, as_of, private)

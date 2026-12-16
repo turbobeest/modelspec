@@ -35,7 +35,7 @@ from decision.hold_evidence import REFUSALS_FILE, read_legacy, read_refusals
 from decision.labs import load_labs
 from decision.owner_ruling import read_json_log, read_ruling_inputs
 from decision.quarantine_clearing import AttemptLog, line_hash
-from decision.repo_load import NOT_CONTENT, split_front_matter
+from decision.repo_load import NOT_CONTENT, normalize_fact_dates, split_front_matter
 from decision.retained_correction import clearing_inputs
 from decision.retention import TermsRegisterUnreadable, require_terms_register, using_data_dir
 from decision.snapshot_compiler import _Compiler, _fact_yaml, _offering_id
@@ -160,11 +160,11 @@ def _load_facts(data_dir: Path) -> dict[tuple[str, str], dict[str, Any]]:
                 continue
             for f in front.get("facts") or ():
                 if isinstance(f, dict):
-                    facts[(mid, str(f.get("facet")))] = {
+                    facts[(mid, str(f.get("facet")))] = normalize_fact_dates({
                         "subject": {"kind": "model", "id": mid},
                         "id": f"{mid}#{f.get('facet')}",
                         **f,
-                    }
+                    })
     offerings_dir = data_dir / "offerings"
     if offerings_dir.is_dir():
         for path in sorted(offerings_dir.glob("*/*/*.yaml")):
@@ -218,10 +218,9 @@ def inspect(data_dir: Path, *, as_of: date | None = None,
                 latest[(str(entry.get("subject")), str(entry.get("facet")))] = dict(entry)
 
             facts = _load_facts(data_dir)
-            sources = {
-                sid: str(source.url)
-                for sid, source in load_sources(data_dir / "registry" / "sources.yaml").items()
-            }
+            loaded_sources = load_sources(data_dir / "registry" / "sources.yaml")
+            sources = {sid: str(source.url) for sid, source in loaded_sources.items()}
+            source_kinds = {sid: str(source.kind) for sid, source in loaded_sources.items()}
             log = AttemptLog.read(data_dir / ATTEMPTS_FILE)
             verifications = read_json_log(data_dir / VERIFICATION_LOG)
             verdicts = attach(
@@ -237,6 +236,7 @@ def inspect(data_dir: Path, *, as_of: date | None = None,
                 log=log,
                 verdicts=verdicts,
                 sources=sources,
+                source_kinds=source_kinds,
                 history=history,
                 clearings=clearings,
                 refusals=refusals,

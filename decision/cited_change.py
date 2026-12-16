@@ -355,7 +355,9 @@ def lookup(subject: str, facet: str, data_dir: str | Path | None = None) -> Look
         else:
             path = root / "models" / f"{subject}.md"
             front = load_yaml_unique(path.read_text(encoding="utf-8").split("---", 2)[1])
-            facts = [f for f in front["facts"] if f.get("facet") == facet]
+            from decision.repo_load import normalize_fact_dates
+
+            facts = [normalize_fact_dates(f) for f in front["facts"] if f.get("facet") == facet]
             if len(facts) != 1:
                 raise KeyError("card fact")
             sources, redirects = _registry(root)
@@ -3225,16 +3227,57 @@ def fact_epoch(fact: Mapping[str, Any], *, at: object = None) -> str:
 REREAD_INTERVAL = timedelta(days=7)
 
 
-def reread_required(fact: Mapping[str, Any], page_bytes: bytes) -> bool:
+def reread_required(fact: Mapping[str, Any], page_bytes: bytes, *,
+                    source_id: str | None = None, url: str | None = None) -> bool:
     """Whether the page's visible text differs from the text the readers read.
 
     The test hashes the normalised visible text in memory, so byte churn between two
     fetches (embedded timestamps, script bodies) does not count. True for a cited-change
     fact whose recorded ``text_sha256`` differs from the page's now (a missing one counts
     as a difference). False for a fact that is not a cited change.
+
+    For a multi-page silence proof block (``block["silences"]``), passing ``source_id`` or
+    ``url`` compares against that specific silent page's ``text_sha256``.
     """
     block = cited_change_block(fact)
-    return block is not None and block.get("text_sha256") != text_sha256(page_bytes)
+    if block is None:
+        return False
+    silences = block.get("silences")
+    if isinstance(silences, list) and (source_id is not None or url is not None):
+        matched = next(
+            (item for item in silences if isinstance(item, Mapping)
+             and ((source_id is not None and item.get("source_id") == source_id)
+                  or (url is not None and item.get("url") == url))),
+            None,
+        )
+        if matched is None:
+            return True
+        return matched.get("text_sha256") != text_sha256(page_bytes)
+    return block.get("text_sha256") != text_sha256(page_bytes)
+
+
+def reread_silences_required(fact: Mapping[str, Any],
+                             pages_by_source: Mapping[str, bytes]) -> tuple[str, ...]:
+    """Return the ``source_id``s of a multi-page silence proof block whose visible text changed
+    (or whose bytes are missing from ``pages_by_source``). Empty tuple when every silent page is
+    unchanged (or when ``fact`` is not a multi-page silence proof)."""
+    block = cited_change_block(fact)
+    if block is None:
+        return ()
+    silences = block.get("silences")
+    if not isinstance(silences, list) or not silences:
+        return ()
+    changed: list[str] = []
+    for item in silences:
+        if not isinstance(item, Mapping):
+            continue
+        sid = item.get("source_id")
+        if not isinstance(sid, str) or not sid:
+            continue
+        body = pages_by_source.get(sid)
+        if body is None or item.get("text_sha256") != text_sha256(body):
+            changed.append(sid)
+    return tuple(changed)
 
 
 def reread_due(fact: Mapping[str, Any], page_bytes: bytes, *, now: datetime,
@@ -3453,12 +3496,96 @@ def _reread_proof(found: Lookup, subject: str, facet: str, source_id: str,
     fetched = _fetch(url, request or _http_once, retaining=retaining)
     if isinstance(fetched, CitedChange):
         return Reread("flagged", fetched.reason, None, fetched.detail)
-    if not reread_required(found.fact, fetched[0]):
+    block = cited_change_block(found.fact) or {}
+    multi_silence = isinstance(block.get("silences"), list) and bool(block["silences"])
+    if not reread_required(found.fact, fetched[0],
+                           source_id=source_id if multi_silence else None):
         return Reread("current")
+    if multi_silence:
+        outcome = prove(subject=subject, facet=facet, source_id=source_id, readers=readers,
+                        request=request, page=fetched, now=now, own_page=request is None,
+                        accept_not_disclosed=False)
+        if outcome.changed:
+            return _proved(outcome, found.fact, facet)
+        if outcome.reason == "silent":
+            bad = _silence_page_refusal(fetched[0], v2=True)
+            if bad is not None:
+                return Reread("flagged", bad.reason, None, bad.detail)
+            return Reread("confirmed", None, None, "changed silent page remains silent")
+        return _proved(outcome, found.fact, facet)
     outcome = prove(subject=subject, facet=facet, source_id=source_id, readers=readers,
                     request=request, page=fetched, now=now, own_page=request is None,
                     accept_not_disclosed=is_state(found.fact.get("state"), "not_disclosed"))
     return _proved(outcome, found.fact, facet)
+
+
+@_states_private
+def reread_silences(fact: Mapping[str, Any], *, readers: Sequence[Reader],
+                    request: Request | None = None) -> Reread:
+    """Re-read every page of a multi-page silence proof block (``block["silences"]``).
+
+    Fetches each cited silent page under its own host class:
+    - ``current`` iff every cited silent page's visible text hash is unchanged;
+    - ``changed`` if any changed page proves a value through ``proof_gate.prove``;
+    - ``flagged`` if any page fails fetch, is unclassed, conflicts, is found by one, is
+      truncated/too short, or fails reading;
+    - ``confirmed`` if every changed page remains cleanly silent.
+    """
+    subject, facet = str(fact.get("subject")), str(fact.get("facet"))
+    try:
+        found = lookup(subject, facet)
+    except LookupFailed as error:
+        return Reread("flagged", "registry_lookup_failed", None, str(error))
+    block = cited_change_block(found.fact)
+    if block is None or not isinstance(block.get("silences"), list) or len(block["silences"]) < 2:
+        return Reread("flagged", "not_a_cited_change", None,
+                      "the filed fact does not carry a multi-page silence block")
+    now = datetime.now(UTC)
+    proved = _reads_v2(found.fact, subject, facet, now)
+    if isinstance(proved, Reread):
+        return proved
+    if not proved:
+        return Reread("flagged", "template_not_open", None,
+                      "multi-page silence re-read requires template @2")
+    fetched_pages: dict[str, tuple[bytes, tuple[str, ...]]] = {}
+    for item in block["silences"]:
+        sid = item.get("source_id") if isinstance(item, Mapping) else None
+        if (not isinstance(sid, str) or sid not in found.sources
+                or not found.sources[sid].get("url")):
+            return Reread("flagged", "registry_lookup_failed", None,
+                          f"silent source {sid!r} is not registered")
+        if sid in fetched_pages:
+            return Reread("flagged", "not_a_cited_change", None,
+                          f"duplicate silent source {sid!r}")
+        url = str(found.sources[sid]["url"])
+        status = cite_only_status(url)
+        if status is None:
+            return Reread("flagged", "host_unreadable", None,
+                          f"silent source {sid!r} has an unreadable host")
+        fetched = _fetch(url, request or _http_once, retaining=(status is False))
+        if isinstance(fetched, CitedChange):
+            return Reread("flagged", fetched.reason, None, fetched.detail)
+        fetched_pages[sid] = fetched
+    changed_sids = reread_silences_required(
+        found.fact, {sid: page[0] for sid, page in fetched_pages.items()})
+    if not changed_sids:
+        return Reread("current")
+    from decision.proof_gate import prove
+
+    for sid in changed_sids:
+        outcome = prove(subject=subject, facet=facet, source_id=sid, readers=readers,
+                        request=request, page=fetched_pages[sid], now=now,
+                        own_page=request is None, accept_not_disclosed=False)
+        if outcome.changed:
+            return _proved(outcome, found.fact, facet)
+        if outcome.reason == "silent":
+            bad = _silence_page_refusal(fetched_pages[sid][0], v2=True)
+            if bad is not None:
+                return Reread("flagged", bad.reason, None, bad.detail)
+            continue
+        return _proved(outcome, found.fact, facet)
+    return Reread("confirmed", None, None,
+                  f"{len(changed_sids)} changed silent page(s) remain silent")
 
 
 def _reread_ruled(found: Lookup, subject: str, facet: str, source_id: str,

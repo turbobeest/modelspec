@@ -2439,6 +2439,49 @@ def _is_group_row(line: Line) -> bool:
         and all(not cell.strip() for cell in line.cells[1:])
 
 
+def _safe_ancestor_headings(page: PageLines, heading_at: int | None, tables: _Tables,
+                            shown: list[str], ctx: Context, after: frozenset[str],
+                            spec: ProofSpec) -> set[str]:
+    """Folded text of safe strict ancestor headings above ``heading_at``.
+
+    Walks the enclosing heading chain strictly above ``heading_at`` (strictly decreasing heading
+    level). Stops immediately on any hazardous, copied, unlisted-model, other-model,
+    narrowing, status-word, or pointing-away heading (including ``heading_at`` itself), so an
+    ancestor heading that names another model or sits above a different-model heading is never
+    ignored."""
+    if heading_at is None:
+        return set()
+    narrow = _NARROWING_WORDS - _label_words(spec)
+
+    def unsafe(h_line: Line) -> bool:
+        if h_line.continued or h_line.struck:
+            return True
+        if _copied(h_line.text, ctx) or _unlisted_name(h_line.text, ctx):
+            return True
+        if _points_away(h_line.text, ctx, after=after):
+            return True
+        folded = _without_names(fold(h_line.text), ctx)
+        return bool(_spans(folded, STATUS_WORDS) or _spans(folded, narrow))
+
+    nearest = page.lines[heading_at]
+    if unsafe(nearest):
+        return set()
+    lowest = nearest.level if nearest.level is not None else 7
+    out: set[str] = set()
+    h = tables.heading_above[heading_at]
+    while h is not None and lowest > 1:
+        h_line = page.lines[h]
+        level = h_line.level if h_line.level is not None else 7
+        if level < lowest:
+            if unsafe(h_line):
+                break
+            if shown[h]:
+                out.add(shown[h])
+            lowest = level
+        h = tables.heading_above[h]
+    return out
+
+
 def _ancestor_headings(page: PageLines, heading_at: int | None, tables: _Tables) -> list[Line]:
     """The nearest heading above a line and every higher ancestor heading above it, nearest first."""
     out: list[Line] = []
@@ -3270,16 +3313,45 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     heading_at = tables.heading_above[at]
     bound: dict[str, int] = {}  # role -> line index, in support order; at most one of each
     unbound = False
+    extras: list[str] = []
     for s in support:
-        if header_at is not None and "header" not in bound and s == shown[header_at]:
+        if header_at is not None and s == shown[header_at]:
+            if "header" in bound:
+                unbound = True
+                continue
             role, i = "header", header_at
-        elif heading_at is not None and "heading" not in bound and s == shown[heading_at]:
+        elif heading_at is not None and s == shown[heading_at]:
+            if "heading" in bound:
+                unbound = True
+                continue
             role, i = "heading", heading_at
-        else:  # another line, or a role given twice
-            unbound = True
+        else:  # another line (checked below for genuinely redundant quote echo / ancestor heading)
+            extras.append(s)
             continue
         bound[role] = i
         spans.append(_span(role, i, shown[i], ctx))
+    spec_after, spec_known = _spec_words(spec)
+    if not unbound and extras:
+        redundant_ancestor_ok = (
+            "heading" in bound
+            or "header" in bound
+            or (heading_at is not None
+                and _verdict((page.lines[heading_at].text,), ctx, spec_after) == "pass")
+            or _verdict((line.text,), ctx) == "pass"
+        )
+        safe_ancestors = _safe_ancestor_headings(
+            page, heading_at, tables, shown, ctx, spec_after, spec) \
+            if redundant_ancestor_ok else set()
+        seen_quote = False
+        seen_ancestors: set[str] = set()
+        for s in extras:
+            if not seen_quote and s == shown[at]:
+                seen_quote = True
+            elif s in safe_ancestors and s not in seen_ancestors:
+                seen_ancestors.add(s)
+            else:
+                unbound = True
+                break
     if unbound or (beside is None and line.kind == "header") \
             or (header_at is not None and "header" not in bound):
         return failed("cannot_tell", "bound")
@@ -3356,7 +3428,6 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
         return failed("cannot_tell", "bound", spec.rule)
     if no_column is not None and header_cell is None:
         return failed(no_column, "about_model", spec.rule)
-    spec_after, spec_known = _spec_words(spec)
     here = (line.text, header_cell)
     verdict = _verdict(here, ctx)
     above = None
