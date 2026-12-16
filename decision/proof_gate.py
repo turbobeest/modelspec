@@ -45,6 +45,7 @@ from decision.cited_reader import (
     _attempts_path,
     _dumped,
     attempts,
+    bound_support,
     confirm_quote,
     read_page_v2,
     sha256,
@@ -625,7 +626,7 @@ class _Reading:
                     reader=reader, subject=self.subject, url=self.url, facet_id=self.facet,
                     subject_name=self.found.subject_name, page_bytes=self.page_bytes,
                     epoch=self.epoch, read_line=line, quote=proved[0].answer.quote,
-                    support=proved[0].answer.support, own_fetch=self.own_fetch)
+                    support=bound_support(proved[0], self.page_bytes), own_fetch=self.own_fetch)
                 break
             except ReaderError:
                 continue

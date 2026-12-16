@@ -320,12 +320,14 @@ def _confirmation_problem(confirm_line: str, agreement_line: str, *, subject: st
                           subject_name: str, facet_id: str, url: str, epoch: str,
                           page_bytes: bytes, answers: Sequence[ProofAnswer]) -> str | None:
     """Why ``confirm_line`` is not the text ``confirm_quote`` appends when the reader of
-    ``answers`` that did not prove says yes to the proved reader's quote and support lines, as
-    it gave them, for the read whose line is ``agreement_line``. ``at`` and ``own_fetch`` are
-    taken from the line once they have the shape ``confirm_quote`` writes."""
+    ``answers`` that did not prove says yes to the proved reader's quote and bound support lines
+    (``bound_support``), as it gave them, for the read whose line is ``agreement_line``. ``at``
+    and ``own_fetch`` are taken from the line once they have the shape ``confirm_quote``
+    writes."""
     from decision.cited_reader import (
         CONFIRM_TEMPLATE,
         _dumped,
+        bound_support,
         build_confirm_prompt,
         sha256,
         text_sha256,
@@ -343,7 +345,7 @@ def _confirmation_problem(confirm_line: str, agreement_line: str, *, subject: st
     missed = next(a for a in answers if a.checked.status != "proved")
     prompt = build_confirm_prompt(url=url, facet_id=facet_id, subject_name=subject_name,
                                   page_bytes=page_bytes, quote=proved.answer.quote,
-                                  support=proved.answer.support)
+                                  support=bound_support(proved, page_bytes))
     expected: dict[str, Any] = {
         "template": CONFIRM_TEMPLATE, "kind": "confirm", "subject": subject, "facet": facet_id,
         "url": url, "epoch": epoch, "page_sha256": sha256(page_bytes),
