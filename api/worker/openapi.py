@@ -155,6 +155,7 @@ access_config = importlib.import_module("access_config")
 billing_mod = importlib.import_module("billing")
 signals = importlib.import_module("signals_service")
 feedback = importlib.import_module("feedback_service")
+outcomes = importlib.import_module("outcome_service")
 #: Same reason as `access`: `x402.Config` is a dataclass, and `_load` does not
 #: put the module in `sys.modules` before the decorator runs.
 x402 = importlib.import_module("x402")
@@ -618,6 +619,7 @@ WORKER_ENTRY_MODULES = (
     "routes_credits",
     "routes_decision",
     "routes_feedback",
+    "routes_outcomes",
     "routes_post",
     "routes_rank",
     "routes_signals",
@@ -1774,6 +1776,8 @@ def _feedback_openapi(schema: dict[str, Any]) -> dict[str, Any]:
     if "properties" in node:
         node["properties"] = {name: _feedback_openapi(child)
                               for name, child in node["properties"].items()}
+    if isinstance(node.get("items"), dict):
+        node["items"] = _feedback_openapi(node["items"])
     return node
 
 
@@ -1884,6 +1888,130 @@ def _feedback_schemas() -> dict[str, Any]:
                     "required": ["code", "message"],
                     "properties": {
                         "code": {"type": "string", "enum": sorted(feedback.ERRORS)},
+                        "message": {"type": "string"},
+                        "retry_after": {"type": "integer"},
+                    },
+                },
+            },
+        },
+    }
+
+
+def _outcome_paths() -> dict[str, Any]:
+    """MODEL-695 (REV-9). Keyless consented outcome upload; ships off, never probed."""
+    errors = {
+        str(status): _json_body(f"`{code}`: {fix}", {"$ref": "#/components/schemas/OutcomeUploadError"})
+        for code, (status, fix) in outcomes.ERRORS.items()
+    }
+    by_status: dict[str, Any] = {}
+    for code, (status, fix) in outcomes.ERRORS.items():
+        by_status.setdefault(str(status), []).append(f"`{code}`: {fix}")
+    for status, lines in by_status.items():
+        errors[status]["description"] = " ".join(lines)
+    method = _json_body("Use POST to upload and DELETE to withdraw.",
+                        {"$ref": "#/components/schemas/TransportError"})
+    example = outcomes.request_schema()["examples"][0]
+    return {
+        "/v1/outcomes": {
+            "post": {
+                "operationId": "outcomeUpload",
+                "summary": "Upload a consented batch of coarsened outcome records. No key.",
+                "description": (
+                    "Submit up to 500 coarsened outcome records (`recorded_at` at day precision, "
+                    "`latency_ms` and `cost_usd` at 2 significant figures, no `spec_hash`). "
+                    "The whole batch is refused if any record fails validation. `decision_id` is "
+                    "never stored raw; it is keyed with HMAC-SHA256 using a server pepper. "
+                    "Storage ships off behind `OUTCOME_UPLOAD_ENABLED`: a 200 is `not_recorded` "
+                    "and nothing is kept; a 202 is `recorded` with a 128-bit deletion receipt. "
+                    "Reference: docs/design/outcome-upload.md."
+                ),
+                "security": [{}],
+                "x-modelspec-probe": "skip",
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/OutcomeUploadRequest"},
+                        "example": example,
+                    }},
+                },
+                "responses": {
+                    "200": _json_body("Valid, and storage is off: nothing was kept.",
+                                      {"$ref": "#/components/schemas/OutcomeUploadResult"}),
+                    "202": _json_body("Recorded. Keep `receipt` to delete the batch later.",
+                                      {"$ref": "#/components/schemas/OutcomeUploadResult"}),
+                    **{s: e for s, e in errors.items() if s != "404"},
+                    "405": method,
+                },
+            },
+            "delete": {
+                "operationId": "outcomeWithdraw",
+                "summary": "Delete previously uploaded outcome batches by their receipts.",
+                "security": [{}],
+                "x-modelspec-probe": "skip",
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/OutcomeWithdrawal"},
+                    }},
+                },
+                "responses": {
+                    "200": _json_body("Deleted.", {"$ref": "#/components/schemas/OutcomeUploadResult"}),
+                    **{s: e for s, e in errors.items() if s in {"400", "403", "404", "413", "429", "503"}},
+                    "405": method,
+                },
+            },
+        },
+    }
+
+
+def _outcome_schemas() -> dict[str, Any]:
+    envelope = {
+        "schema_version": {"type": "string", "enum": [outcomes.SCHEMA_VERSION]},
+        "service_commit": {"type": "string"},
+        "endpoint": {"type": "string", "enum": ["outcomes"]},
+    }
+    return {
+        "OutcomeUploadRequest": _feedback_openapi(outcomes.request_schema()),
+        "OutcomeWithdrawal": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["receipts"],
+            "properties": {
+                "receipts": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": outcomes.MAX_DELETE_RECEIPTS,
+                    "items": {"type": "string", "pattern": outcomes.RECEIPT_RE.pattern},
+                },
+            },
+        },
+        "OutcomeUploadResult": {
+            "type": "object",
+            "required": ["schema_version", "service_commit", "endpoint", "status", "recorded"],
+            "properties": {
+                **envelope,
+                "status": {"type": "string", "enum": ["recorded", "not_recorded", "deleted"]},
+                "recorded": {"type": "boolean"},
+                "accepted": {"type": "integer", "minimum": 0},
+                "receipt": {"type": "string", "nullable": True,
+                            "pattern": outcomes.RECEIPT_RE.pattern},
+                "retention_days": {"type": "integer", "nullable": True},
+                "deleted_records": {"type": "integer", "minimum": 0},
+                "deleted_batches": {"type": "integer", "minimum": 0},
+                "message": {"type": "string"},
+                "privacy": {"type": "string", "format": "uri"},
+            },
+        },
+        "OutcomeUploadError": {
+            "type": "object",
+            "required": ["schema_version", "service_commit", "endpoint", "error"],
+            "properties": {
+                **envelope,
+                "error": {
+                    "type": "object",
+                    "required": ["code", "message"],
+                    "properties": {
+                        "code": {"type": "string", "enum": sorted(outcomes.ERRORS)},
                         "message": {"type": "string"},
                         "retry_after": {"type": "integer"},
                     },
@@ -3065,7 +3193,8 @@ def build_spec() -> dict[str, Any]:
                                     "/v1/policy-check": policy.MAX_BODY_BYTES,
                                     "/v1/signals": signals.MAX_BODY_BYTES,
                                     "/v1/signals/discovered": signals.MAX_BODY_BYTES,
-                                    "/v1/feedback": feedback.MAX_BODY_BYTES},
+                                    "/v1/feedback": feedback.MAX_BODY_BYTES,
+                                    "/v1/outcomes": outcomes.MAX_BODY_BYTES},
         },
         "x-modelspec-access": _access(),
         "x-modelspec-billing": {
@@ -3541,6 +3670,7 @@ def build_spec() -> dict[str, Any]:
                 },
             },
             **_feedback_paths(),
+            **_outcome_paths(),
             **_signal_paths(),
             **_billing_paths(),
             "/v1/auth-check": {
@@ -3613,6 +3743,7 @@ def build_spec() -> dict[str, Any]:
                 }),
                 **_signal_schemas(),
                 **_feedback_schemas(),
+                **_outcome_schemas(),
             },
         },
     }

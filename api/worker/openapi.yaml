@@ -47,7 +47,7 @@ info:
     human_intent_limit: 429, human_origin_required: 401, human_sweep_limit: 429, method_not_allowed: 405, not_found: 404, origin_not_allowed: 404, visit_token_expired: 401,
     visit_token_invalid: 401}
   x-max-request-bytes: {/v1/rank: 16384, /v1/decide: 65536, /v1/compare: 65536, /v1/compare-models: 65536, /v1/hardware-fit: 65536, /v1/policy-check: 262144, /v1/signals: 4096,
-    /v1/signals/discovered: 4096, /v1/feedback: 4096}
+    /v1/signals/discovered: 4096, /v1/feedback: 4096, /v1/outcomes: 262144}
 x-modelspec-access:
   status: wired; enforced
   ticket: MODEL-69
@@ -988,6 +988,106 @@ paths:
         '429': *id016
         '503': *id017
         '405': *id018
+  /v1/outcomes:
+    post:
+      operationId: outcomeUpload
+      summary: Upload a consented batch of coarsened outcome records. No key.
+      description: 'Submit up to 500 coarsened outcome records (`recorded_at` at day precision, `latency_ms` and `cost_usd` at 2 significant figures, no `spec_hash`).
+        The whole batch is refused if any record fails validation. `decision_id` is never stored raw; it is keyed with HMAC-SHA256 using a server pepper. Storage
+        ships off behind `OUTCOME_UPLOAD_ENABLED`: a 200 is `not_recorded` and nothing is kept; a 202 is `recorded` with a 128-bit deletion receipt. Reference: docs/design/outcome-upload.md.'
+      security:
+      - {}
+      x-modelspec-probe: skip
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OutcomeUploadRequest'}
+            example:
+              records:
+              - {record_version: 1, decision_id: dec_0123456789abcdef01234567, snapshot: snap_0123456789abcdef, contract_version: '3.0', adopted_model: anthropic/claude-sonnet-4-6,
+                adopted_offering: anthropic, was_leader: true, in_best_band: true, result: success, task_kind: bug_fix, latency_ms: 1200, cost_usd: 0.042, recorded_at: '2026-12-16',
+                cli_version: 0.3.0}
+      responses:
+        '200':
+          description: 'Valid, and storage is off: nothing was kept.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OutcomeUploadResult'}
+          headers: *id001
+        '202':
+          description: Recorded. Keep `receipt` to delete the batch later.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OutcomeUploadResult'}
+          headers: *id001
+        '400': &id019
+          description: '`invalid_request`: Fix the body against the outcome upload schema and send it again. `unknown_snapshot`: Every record must reference a published
+            ModelSpec snapshot ID.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OutcomeUploadError'}
+          headers: *id001
+        '403': &id020
+          description: '`origin_not_allowed`: Send it from modelspec.dev, or from a client with no Origin header.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OutcomeUploadError'}
+          headers: *id001
+        '413': &id021
+          description: '`payload_too_large`: Keep the body under 262144 bytes and at most 500 records.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OutcomeUploadError'}
+          headers: *id001
+        '429': &id022
+          description: '`rate_limited`: Wait retry_after seconds, then send it once.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OutcomeUploadError'}
+          headers: *id001
+        '503': &id023
+          description: '`outcome_store_unavailable`: Returned when storage is not configured or when a storage read, write or delete fails. Retry later.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OutcomeUploadError'}
+          headers: *id001
+        '405': &id024
+          description: Use POST to upload and DELETE to withdraw.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TransportError'}
+          headers: *id001
+    delete:
+      operationId: outcomeWithdraw
+      summary: Delete previously uploaded outcome batches by their receipts.
+      security:
+      - {}
+      x-modelspec-probe: skip
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OutcomeWithdrawal'}
+      responses:
+        '200':
+          description: Deleted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OutcomeUploadResult'}
+          headers: *id001
+        '400': *id019
+        '403': *id020
+        '404':
+          description: '`receipt_not_found`: Nothing is stored under those receipt(s); they were deleted or never kept.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OutcomeUploadError'}
+          headers: *id001
+        '413': *id021
+        '429': *id022
+        '503': *id023
+        '405': *id024
   /v1/signals:
     post:
       operationId: releaseSignalIntake
@@ -1013,18 +1113,18 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/SignalMutation'}
           headers: *id001
-        '400': &id019
+        '400': &id025
           description: The feature is off, authentication failed, the request is invalid, or storage is unavailable.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/SignalError'}
           headers: *id001
-        '401': *id019
-        '404': *id019
-        '409': *id019
-        '413': *id019
-        '503': *id019
-        '405': &id020
+        '401': *id025
+        '404': *id025
+        '409': *id025
+        '413': *id025
+        '503': *id025
+        '405': &id026
           description: Wrong method for this path.
           content:
             application/json:
@@ -1055,12 +1155,12 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/SignalMutation'}
           headers: *id001
-        '400': *id019
-        '401': *id019
-        '404': *id019
-        '413': *id019
-        '503': *id019
-        '405': *id020
+        '400': *id025
+        '401': *id025
+        '404': *id025
+        '413': *id025
+        '503': *id025
+        '405': *id026
   /v1/signals/pending:
     get:
       operationId: releaseSignalsPending
@@ -1075,10 +1175,10 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/SignalsPending'}
           headers: *id001
-        '401': *id019
-        '404': *id019
-        '503': *id019
-        '405': *id020
+        '401': *id025
+        '404': *id025
+        '503': *id025
+        '405': *id026
   /v1/signals/ack:
     post:
       operationId: releaseSignalAcknowledge
@@ -1098,11 +1198,11 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/SignalMutation'}
           headers: *id001
-        '400': *id019
-        '401': *id019
-        '404': *id019
-        '503': *id019
-        '405': *id020
+        '400': *id025
+        '401': *id025
+        '404': *id025
+        '503': *id025
+        '405': *id026
   /v1/billing/checkout:
     post:
       operationId: billingCheckout
@@ -1575,7 +1675,7 @@ components:
             used: {type: integer}
             window: {type: string}
             window_seconds: {type: integer}
-            windows: &id021
+            windows: &id027
               type: array
               items: {$ref: '#/components/schemas/Sharedddf01cbae5c7'}
           required: [code, message]
@@ -1609,7 +1709,7 @@ components:
             used: {type: integer}
             window: {type: string}
             window_seconds: {type: integer}
-            windows: *id021
+            windows: *id027
           required: [code, message]
         result:
           type: array
@@ -1706,14 +1806,14 @@ components:
                 sections:
                   type: object
                   properties:
-                    failure_modes: &id022
+                    failure_modes: &id028
                       type: array
                       items: {$ref: '#/components/schemas/Sharedcdda5f3578d1'}
-                    formatting: *id022
-                    prompt_shape: *id022
-                    reasoning_and_tools: *id022
-                    retry_advice: *id022
-                    system_message: *id022
+                    formatting: *id028
+                    prompt_shape: *id028
+                    reasoning_and_tools: *id028
+                    retry_advice: *id028
+                    system_message: *id028
                   additionalProperties: false
                 status: {type: string}
               required: [applies_to, as_of, sections, status]
@@ -2130,7 +2230,7 @@ components:
 
         devices. A spec may give the bare kind as a string.'
       properties:
-        kind: &id053
+        kind: &id059
           enum: [chat_app, coding_tool, own_software, own_hardware]
           type: string
         harness:
@@ -2142,8 +2242,8 @@ components:
     DecisionAllOf:
       additionalProperties: false
       properties:
-        all: &id023
-          items: &id050
+        all: &id029
+          items: &id056
             anyOf:
             - {type: string}
             - {$ref: '#/components/schemas/DecisionCompare'}
@@ -2154,11 +2254,11 @@ components:
             - {$ref: '#/components/schemas/DecisionAllOf'}
             - {$ref: '#/components/schemas/DecisionNotOf'}
           type: array
-        soft: &id024
+        soft: &id030
           anyOf:
           - {$ref: '#/components/schemas/DecisionSoft'}
           - {type: 'null'}
-        unknown: &id025
+        unknown: &id031
           anyOf:
           - enum: [list, fail, pass]
             type: string
@@ -2168,19 +2268,19 @@ components:
     DecisionAnyOf:
       additionalProperties: false
       properties:
-        any: *id023
-        soft: *id024
-        unknown: *id025
+        any: *id029
+        soft: *id030
+        unknown: *id031
       required: [any]
       type: object
     DecisionBandEntry:
       additionalProperties: false
       description: One model in a band, through its best offering. Added in 2.7 (MODEL-206).
       properties:
-        model: &id026 {pattern: '^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$', type: string}
+        model: &id032 {pattern: '^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$', type: string}
         offering: {$ref: '#/components/schemas/DecisionOfferingRef'}
         score: {type: number}
-        score_interval: &id032
+        score_interval: &id038
           maxItems: 2
           minItems: 2
           prefixItems:
@@ -2202,7 +2302,7 @@ components:
         estimates:
           items: {$ref: '#/components/schemas/DecisionDimensionEstimate'}
           type: array
-        warnings: &id043
+        warnings: &id049
           description: Assurance warnings for this row.
           items: {pattern: '^[a-z0-9_]+$', type: string}
           type: array
@@ -2228,29 +2328,29 @@ components:
         basis: {type: string}
         band_probability: {exclusiveMaximum: 1, exclusiveMinimum: 0, type: number}
         thin_interval_width: {exclusiveMinimum: 0, type: number}
-        leader: &id029
+        leader: &id035
           anyOf:
-          - *id026
+          - *id032
           - {type: 'null'}
-        best: &id027
+        best: &id033
           items: {$ref: '#/components/schemas/DecisionBandEntry'}
           type: array
-        rest: *id027
-        thin: *id027
+        rest: *id033
+        thin: *id033
       required: [basis, band_probability, thin_interval_width]
       type: object
     DecisionBenchmarkEstimateChange:
       additionalProperties: false
       description: How one model's domain estimate changed after removing evidence. Added in 1.12.
       properties:
-        model: *id026
+        model: *id032
         domain: {pattern: '^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*$', type: string}
-        before: &id028
+        before: &id034
           anyOf:
           - {$ref: '#/components/schemas/DecisionEstimate'}
           - {type: 'null'}
-        after: *id028
-        removed_drivers: &id035
+        after: *id034
+        removed_drivers: &id041
           items: {$ref: '#/components/schemas/DecisionEvidenceItem'}
           type: array
       required: [model, domain]
@@ -2259,7 +2359,7 @@ components:
       additionalProperties: false
       description: Benchmarks a spec distrusted and their visible estimate effects. Added in 1.12.
       properties:
-        benchmarks: &id031
+        benchmarks: &id037
           items: {pattern: '^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*$', type: string}
           type: array
         estimate_changes:
@@ -2291,12 +2391,12 @@ components:
 
         when they share the best value.'
       properties:
-        dimension: &id036 {pattern: '^-?[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*(/[a-z][a-z0-9_]*)?$', type: string}
+        dimension: &id042 {pattern: '^-?[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*(/[a-z][a-z0-9_]*)?$', type: string}
         weight: {type: number}
         share: {maximum: 1, minimum: 0, type: number}
         estimated: {type: boolean}
-        leaders: &id030
-          items: *id026
+        leaders: &id036
+          items: *id032
           type: array
         value:
           anyOf:
@@ -2306,13 +2406,13 @@ components:
           anyOf:
           - {maximum: 1, minimum: 0, type: number}
           - {type: 'null'}
-        runner_up: *id029
+        runner_up: *id035
         p_runner_up:
           anyOf:
           - {maximum: 1, minimum: 0, type: number}
           - {type: 'null'}
-        order: *id030
-        thin: *id030
+        order: *id036
+        thin: *id036
       required: [dimension, weight, share, estimated]
       type: object
     DecisionBoundedDecision:
@@ -2328,7 +2428,7 @@ components:
         explain: {$ref: '#/components/schemas/DecisionResponse/properties/explain'}
         status: {$ref: '#/components/schemas/DecisionResponse/properties/status'}
         answer: {$ref: '#/components/schemas/DecisionResponse/properties/answer'}
-        pick: *id029
+        pick: *id035
         warnings: {$ref: '#/components/schemas/DecisionResponse/properties/warnings'}
         truncated: {$ref: '#/components/schemas/DecisionResponse/properties/truncated'}
         out_of_lineup: {type: integer}
@@ -2398,14 +2498,14 @@ components:
         facts:
           items: {$ref: '#/components/schemas/DecisionShownFact'}
           type: array
-        contributions: &id048
+        contributions: &id054
           items: {$ref: '#/components/schemas/DecisionContribution'}
           type: array
-        evidence: &id044
+        evidence: &id050
           items: {$ref: '#/components/schemas/DecisionDomainEvidence'}
           type: array
-        unknown_facets: *id031
-        not_applicable_facets: &id049
+        unknown_facets: *id037
+        not_applicable_facets: &id055
           items: {$ref: '#/components/schemas/DecisionNotApplicableFacet'}
           type: array
         hardware_estimates:
@@ -2463,12 +2563,12 @@ components:
           - {type: number}
           - {format: date, type: string}
           - {type: string}
-        qualifiers: &id055
+        qualifiers: &id061
           anyOf:
           - {$ref: '#/components/schemas/DecisionEvidenceQualifiers'}
           - {type: 'null'}
-        soft: *id024
-        unknown: *id025
+        soft: *id030
+        unknown: *id031
       required: [facet, op, value]
       type: object
     DecisionComparisonEvidence:
@@ -2508,15 +2608,15 @@ components:
           anyOf:
           - {type: string}
           - {type: 'null'}
-        interval: &id039
+        interval: &id045
           anyOf:
-          - *id032
+          - *id038
           - {type: 'null'}
         n:
           anyOf:
           - {type: integer}
           - {type: 'null'}
-        citation: &id033
+        citation: &id039
           anyOf:
           - {$ref: '#/components/schemas/DecisionFactCitation'}
           - {type: 'null'}
@@ -2541,7 +2641,7 @@ components:
         source_ids:
           items: {type: string}
           type: array
-        citation: *id033
+        citation: *id039
         verified_at:
           anyOf:
           - {format: date, type: string}
@@ -2555,11 +2655,11 @@ components:
     DecisionComparisonModel:
       additionalProperties: false
       properties:
-        model: *id026
+        model: *id032
         lifecycle:
           enum: [active, deprecated, retired]
           type: string
-        facts: &id034
+        facts: &id040
           items: {$ref: '#/components/schemas/DecisionComparisonFact'}
           type: array
         offerings:
@@ -2574,7 +2674,7 @@ components:
       additionalProperties: false
       properties:
         offering: {$ref: '#/components/schemas/DecisionOfferingRef'}
-        facts: *id034
+        facts: *id040
       required: [offering, facts]
       type: object
     DecisionComparisonOmitted:
@@ -2646,12 +2746,12 @@ components:
           anyOf:
           - {type: string}
           - {type: 'null'}
-        evidence: *id035
+        evidence: *id041
         formula:
           anyOf:
           - {type: string}
           - {type: 'null'}
-        preferred_value: &id047
+        preferred_value: &id053
           anyOf:
           - {type: boolean}
           - {type: integer}
@@ -2664,7 +2764,7 @@ components:
           - enum: [satisfied, not_satisfied, unknown, not_applicable]
             type: string
           - {type: 'null'}
-        refinement: &id038
+        refinement: &id044
           anyOf:
           - {pattern: '^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*$', type: string}
           - {type: 'null'}
@@ -2720,7 +2820,7 @@ components:
             minItems: 1
             type: array
           - {type: 'null'}
-        evidence_for: *id029
+        evidence_for: *id035
         router_config:
           anyOf:
           - {$ref: '#/components/schemas/DecisionRouterConfigOptions'}
@@ -2778,7 +2878,7 @@ components:
         status:
           enum: [answered, partial, no_feasible]
           type: string
-        answer: &id041
+        answer: &id047
           anyOf:
           - discriminator:
               mapping: {separated: '#/components/schemas/DecisionSeparatedAnswer', tied: '#/components/schemas/DecisionTiedAnswer'}
@@ -2800,7 +2900,7 @@ components:
         by_model:
           items: {$ref: '#/components/schemas/DecisionModelRow'}
           type: array
-        may_qualify: &id056
+        may_qualify: &id062
           items: {$ref: '#/components/schemas/DecisionMayQualify'}
           type: array
         eliminated: {$ref: '#/components/schemas/DecisionEliminated'}
@@ -2833,7 +2933,7 @@ components:
           anyOf:
           - {$ref: '#/components/schemas/DecisionWithEstate'}
           - {type: 'null'}
-        excluded_plans: &id057
+        excluded_plans: &id063
           items: {$ref: '#/components/schemas/DecisionPlanExclusion'}
           type: array
         feedback: {$ref: '#/components/schemas/DecisionFeedbackPointer'}
@@ -2851,9 +2951,9 @@ components:
       additionalProperties: false
       description: A band entry's estimate on one weighted capability. Added in 2.7 (MODEL-206).
       properties:
-        dimension: *id036
+        dimension: *id042
         value: {type: number}
-        interval: *id032
+        interval: *id038
         benchmarks: {minimum: 0, type: integer}
         direct_benchmarks: {minimum: 0, type: integer}
       required: [dimension, value, interval, benchmarks, direct_benchmarks]
@@ -2862,7 +2962,7 @@ components:
       additionalProperties: false
       properties:
         domain: {pattern: '^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*$', type: string}
-        items: *id035
+        items: *id041
       required: [domain, items]
       type: object
     DecisionEliminated:
@@ -2891,20 +2991,20 @@ components:
 
         takes its key and its plans with it.'
       properties:
-        providers: &id037
+        providers: &id043
           items: {maxLength: 120, minLength: 1, type: string}
           maxItems: 64
           type: array
-        plans: *id037
-        devices: *id037
-        exhausted: *id037
+        plans: *id043
+        devices: *id043
+        exhausted: *id043
       type: object
     DecisionEstateGap:
       additionalProperties: false
       description: Why the two answers differ, or that they do not.
       properties:
         same_answer: {type: boolean}
-        unreachable_models: *id030
+        unreachable_models: *id036
         summary: {type: string}
       required: [same_answer, summary]
       type: object
@@ -2957,8 +3057,8 @@ components:
       properties:
         domain: {pattern: '^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*$', type: string}
         value: {type: number}
-        interval: *id032
-        harness: &id040
+        interval: *id038
+        harness: &id046
           anyOf:
           - {pattern: '^[a-z0-9][a-z0-9-]*@[0-9]+\.[0-9]+$', type: string}
           - {type: 'null'}
@@ -2971,7 +3071,7 @@ components:
     DecisionEvidenceItem:
       additionalProperties: false
       properties:
-        requested_domain: *id038
+        requested_domain: *id044
         record_id:
           anyOf:
           - {type: string}
@@ -2994,7 +3094,7 @@ components:
           anyOf:
           - {minimum: 1, type: integer}
           - {type: 'null'}
-        interval: *id039
+        interval: *id045
         quality_flags:
           items:
             enum: [deprecated, contamination_warning]
@@ -3007,7 +3107,7 @@ components:
           anyOf:
           - {pattern: '^[a-z0-9_-]+$', type: string}
           - {type: 'null'}
-        harness: *id040
+        harness: *id046
         harness_unregistered: {default: false, type: boolean}
         date: {format: date, type: string}
         date_type:
@@ -3033,7 +3133,7 @@ components:
           anyOf:
           - {maximum: 1, minimum: 0, type: number}
           - {type: 'null'}
-        citation: *id033
+        citation: *id039
       required: [benchmark, value, measured_by, date, date_type, source, directness]
       type: object
     DecisionEvidenceQualifiers:
@@ -3049,7 +3149,7 @@ components:
           anyOf:
           - {pattern: '^[a-z0-9_-]+$', type: string}
           - {type: 'null'}
-        harness: *id040
+        harness: *id046
         measured_after:
           anyOf:
           - {format: date, type: string}
@@ -3116,8 +3216,8 @@ components:
         status:
           enum: [answered, partial, no_feasible]
           type: string
-        leader: *id029
-        answer: *id041
+        leader: *id035
+        answer: *id047
       required: [add, status]
       type: object
     DecisionHardware:
@@ -3168,10 +3268,10 @@ components:
       description: '``facet in {a, b}`` or ``facet not in {a, b}``. Values are kept sorted and unique.'
       properties:
         facet: {pattern: '^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*$', type: string}
-        in: &id042
+        in: &id048
           anyOf:
-          - &id045
-            items: &id051
+          - &id051
+            items: &id057
               anyOf:
               - {type: boolean}
               - {type: integer}
@@ -3180,9 +3280,9 @@ components:
               - {type: string}
             type: array
           - {type: 'null'}
-        not_in: *id042
-        soft: *id024
-        unknown: *id025
+        not_in: *id048
+        soft: *id030
+        unknown: *id031
       required: [facet]
       type: object
     DecisionInventoryProfile:
@@ -3202,7 +3302,7 @@ components:
         harnesses:
           items: {pattern: '^[a-z0-9][a-z0-9-]*@[0-9]+\.[0-9]+$', type: string}
           type: array
-        rules: *id023
+        rules: *id029
         budget:
           anyOf:
           - {$ref: '#/components/schemas/DecisionBudget'}
@@ -3214,14 +3314,14 @@ components:
       description: '``known(facet)``: passes when the facet is known. It is never unknown itself.'
       properties:
         known: {pattern: '^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*$', type: string}
-        soft: *id024
+        soft: *id030
       required: [known]
       type: object
     DecisionLexStep:
       additionalProperties: false
       properties:
-        max: *id038
-        min: *id038
+        max: *id044
+        min: *id044
         within:
           anyOf:
           - {$ref: '#/components/schemas/DecisionTolerance'}
@@ -3230,7 +3330,7 @@ components:
     DecisionLocalModel:
       additionalProperties: false
       properties:
-        model: *id026
+        model: *id032
         hardware:
           anyOf:
           - {$ref: '#/components/schemas/DecisionHardware'}
@@ -3244,21 +3344,21 @@ components:
     DecisionMayQualify:
       additionalProperties: false
       properties:
-        model: *id026
-        offering: &id046
+        model: *id032
+        offering: &id052
           anyOf:
           - {$ref: '#/components/schemas/DecisionOfferingRef'}
           - {type: 'null'}
-        unknown: *id031
-        warnings: *id043
+        unknown: *id037
+        warnings: *id049
       required: [model, unknown]
       type: object
     DecisionMemberEvidence:
       additionalProperties: false
       description: Objective evidence for one answer member. Added in bounded 1.1 (MODEL-354).
       properties:
-        model: *id026
-        evidence: *id044
+        model: *id032
+        evidence: *id050
         omitted_items: {minimum: 0, type: integer}
       required: [model, evidence, omitted_items]
       type: object
@@ -3282,7 +3382,7 @@ components:
       description: Two to four distinct model IDs, in the caller's display order.
       properties:
         models:
-          items: *id026
+          items: *id032
           maxItems: 4
           minItems: 2
           type: array
@@ -3292,8 +3392,8 @@ components:
     DecisionModelElimination:
       additionalProperties: false
       properties:
-        values: *id045
-        offering: *id046
+        values: *id051
+        offering: *id052
         unit:
           anyOf:
           - {type: string}
@@ -3301,22 +3401,22 @@ components:
         records:
           items: {type: string}
           type: array
-        model: *id026
+        model: *id032
         condition: {type: string}
-        value: *id047
+        value: *id053
         formula:
           anyOf:
           - {type: string}
           - {type: 'null'}
-        warnings: *id043
-        not_applicable: *id031
+        warnings: *id049
+        not_applicable: *id037
       required: [model, condition]
       type: object
     DecisionModelEliminationGroup:
       additionalProperties: false
       description: One eliminated model, with its model row or offering rows. Added in 1.6.
       properties:
-        model: *id026
+        model: *id032
         model_elimination:
           anyOf:
           - {$ref: '#/components/schemas/DecisionModelElimination'}
@@ -3329,7 +3429,7 @@ components:
     DecisionModelEvidence:
       additionalProperties: false
       properties:
-        model: *id026
+        model: *id032
         status:
           enum: [ranked, may_qualify, eliminated]
           type: string
@@ -3338,8 +3438,8 @@ components:
           anyOf:
           - {type: integer}
           - {type: 'null'}
-        evidence: *id044
-        contributions: *id048
+        evidence: *id050
+        contributions: *id054
         unknown:
           items: {type: string}
           type: array
@@ -3349,7 +3449,7 @@ components:
         warnings:
           items: {pattern: '^[a-z0-9_]+$', type: string}
           type: array
-        not_applicable_facets: *id049
+        not_applicable_facets: *id055
       required: [model, status, offering]
       type: object
     DecisionModelOffering:
@@ -3368,20 +3468,20 @@ components:
           anyOf:
           - {type: number}
           - {type: 'null'}
-        unknown: *id031
+        unknown: *id037
         reason:
           anyOf:
           - {type: string}
           - {type: 'null'}
-        warnings: *id043
-        not_applicable_facets: *id049
+        warnings: *id049
+        not_applicable_facets: *id055
       required: [offering, status]
       type: object
     DecisionModelRef:
       additionalProperties: false
       description: 'The right-hand side of a relative condition: ``coding >= model(lab/example-model)``.'
       properties:
-        model: *id026
+        model: *id032
       required: [model]
       type: object
     DecisionModelRow:
@@ -3395,7 +3495,7 @@ components:
 
         Eliminated models appear only when the explanation carries eliminations.'
       properties:
-        model: *id026
+        model: *id032
         status:
           enum: [ranked, may_qualify, eliminated]
           type: string
@@ -3415,14 +3515,14 @@ components:
     DecisionNearMiss:
       additionalProperties: false
       properties:
-        values: *id045
+        values: *id051
         offering: {$ref: '#/components/schemas/DecisionOfferingRef'}
         condition: {type: string}
         facet:
           anyOf:
           - {type: string}
           - {type: 'null'}
-        value: *id047
+        value: *id053
         distance:
           anyOf:
           - {type: number}
@@ -3455,7 +3555,7 @@ components:
           items: {type: string}
           type: array
         candidates:
-          items: *id026
+          items: *id032
           maxItems: 8
           type: array
         candidates_total: {minimum: 0, type: integer}
@@ -3472,9 +3572,9 @@ components:
     DecisionNotOf:
       additionalProperties: false
       properties:
-        not: *id050
-        soft: *id024
-        unknown: *id025
+        not: *id056
+        soft: *id030
+        unknown: *id031
       required: [not]
       type: object
     DecisionNumberOrigin:
@@ -3497,8 +3597,8 @@ components:
       additionalProperties: false
       description: Exactly one of ``max``, ``min``, ``lexicographic``, ``weights``, ``pareto``.
       properties:
-        max: *id038
-        min: *id038
+        max: *id044
+        min: *id044
         lexicographic:
           anyOf:
           - items: {$ref: '#/components/schemas/DecisionLexStep'}
@@ -3527,7 +3627,7 @@ components:
       additionalProperties: false
       description: Why one offering of an eliminated model left the lineup. Added in 1.6.
       properties:
-        values: *id045
+        values: *id051
         offering: {$ref: '#/components/schemas/DecisionOfferingRef'}
         unit:
           anyOf:
@@ -3537,19 +3637,19 @@ components:
           items: {type: string}
           type: array
         condition: {type: string}
-        value: *id047
+        value: *id053
         formula:
           anyOf:
           - {type: string}
           - {type: 'null'}
-        warnings: *id043
-        not_applicable: *id031
+        warnings: *id049
+        not_applicable: *id037
       required: [offering, condition]
       type: object
     DecisionOfferingRef:
       additionalProperties: false
       properties:
-        model: *id026
+        model: *id032
         provider:
           anyOf:
           - {type: string}
@@ -3614,7 +3714,7 @@ components:
           anyOf:
           - {type: string}
           - {type: 'null'}
-        resolves_to: *id030
+        resolves_to: *id036
         rule: {type: string}
       required: [rule]
       type: object
@@ -3674,14 +3774,14 @@ components:
       additionalProperties: false
       description: A weighted preference for one value of a boolean or enum facet.
       properties:
-        prefer: *id051
+        prefer: *id057
         weight: {exclusiveMinimum: 0, type: number}
       required: [prefer, weight]
       type: object
     DecisionProfileOffering:
       additionalProperties: false
       properties:
-        model: *id026
+        model: *id032
         provider: {type: string}
         region:
           anyOf:
@@ -3723,7 +3823,7 @@ components:
 
         or estimated response fields; they never repeat a free-text task.'
       properties:
-        tied: *id030
+        tied: *id036
         not_applied:
           items: {type: string}
           type: array
@@ -3750,7 +3850,7 @@ components:
         domain: {pattern: '^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*$', type: string}
         refinement: {pattern: '^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*$', type: string}
         value: {type: number}
-        interval: *id032
+        interval: *id038
         evidence_count: {minimum: 0, type: integer}
       required: [key, domain, refinement, value, interval, evidence_count]
       type: object
@@ -3825,7 +3925,7 @@ components:
       properties:
         rank: {minimum: 1, type: integer}
         offering: {$ref: '#/components/schemas/DecisionOfferingRef'}
-        model: *id029
+        model: *id035
         model_rank:
           anyOf:
           - {minimum: 1, type: integer}
@@ -3834,12 +3934,12 @@ components:
           anyOf:
           - {type: number}
           - {type: 'null'}
-        harness: *id040
+        harness: *id046
         effort:
           anyOf:
           - {pattern: '^[a-z0-9_-]+$', type: string}
           - {type: 'null'}
-        evidence: *id044
+        evidence: *id050
         estimates:
           anyOf:
           - items: {$ref: '#/components/schemas/DecisionEstimate'}
@@ -3859,7 +3959,7 @@ components:
           - {maximum: 1, minimum: 0, type: number}
           - {type: 'null'}
         soft_penalty: {default: 0.0, minimum: 0, type: number}
-        contributions: *id048
+        contributions: *id054
         warnings:
           items: {pattern: '^[a-z0-9_]+$', type: string}
           type: array
@@ -3882,29 +3982,29 @@ components:
       additionalProperties: false
       properties:
         kind: {const: separated, type: string}
-        members: &id052
-          items: *id026
+        members: &id058
+          items: *id032
           maxItems: 1
           minItems: 1
           type: array
-        leader: *id026
+        leader: *id032
         basis: {type: string}
         tie_breakers: {$ref: '#/components/schemas/DecisionTieBreakers'}
-        deterministic_order: *id052
+        deterministic_order: *id058
       required: [kind, members, leader, basis, tie_breakers, deterministic_order]
       type: object
     DecisionShownFact:
       additionalProperties: false
       properties:
         facet: {type: string}
-        value: &id061
+        value: &id067
           anyOf:
           - {type: boolean}
           - {type: integer}
           - {type: number}
           - {format: date, type: string}
           - {type: string}
-          - *id045
+          - *id051
           - {type: 'null'}
         unit:
           anyOf:
@@ -3924,7 +4024,7 @@ components:
         source_ids:
           items: {type: string}
           type: array
-        citation: *id033
+        citation: *id039
         verified_at:
           anyOf:
           - {format: date, type: string}
@@ -3984,12 +4084,12 @@ components:
                 type: string
             type: object
           - {type: 'null'}
-        exclude_benchmarks: *id031
+        exclude_benchmarks: *id037
         task_tokens:
           anyOf:
           - {$ref: '#/components/schemas/DecisionTaskTokens'}
           - {type: 'null'}
-        where: *id023
+        where: *id029
         optimize: {$ref: '#/components/schemas/DecisionObjective'}
         unknowns: {const: default, default: default, type: string}
         explain:
@@ -4008,7 +4108,7 @@ components:
         access:
           anyOf:
           - {$ref: '#/components/schemas/DecisionAccess'}
-          - *id053
+          - *id059
           - {type: 'null'}
       required: [spec_version, optimize]
       type: object
@@ -4044,22 +4144,22 @@ components:
     DecisionTieBreakers:
       additionalProperties: false
       properties:
-        cheapest: *id029
-        open_weights: *id029
-        most_independently_measured: *id029
-        fastest: *id029
+        cheapest: *id035
+        open_weights: *id035
+        most_independently_measured: *id035
+        fastest: *id035
       type: object
     DecisionTiedAnswer:
       additionalProperties: false
       properties:
         kind: {const: tied, type: string}
-        members: &id054
-          items: *id026
+        members: &id060
+          items: *id032
           minItems: 2
           type: array
         basis: {type: string}
         tie_breakers: {$ref: '#/components/schemas/DecisionTieBreakers'}
-        deterministic_order: *id054
+        deterministic_order: *id060
       required: [kind, members, basis, tie_breakers, deterministic_order]
       type: object
     DecisionTippingPoint:
@@ -4074,8 +4174,8 @@ components:
           anyOf:
           - {type: number}
           - {type: 'null'}
-        new_top: *id029
-        refinement: *id038
+        new_top: *id035
+        refinement: *id044
       required: [description]
       type: object
     DecisionTolerance:
@@ -4107,12 +4207,12 @@ components:
           maxItems: 2
           minItems: 2
           prefixItems:
-          - *id051
-          - *id051
+          - *id057
+          - *id057
           type: array
-        qualifiers: *id055
-        soft: *id024
-        unknown: *id025
+        qualifiers: *id061
+        soft: *id030
+        unknown: *id031
       required: [facet, between]
       type: object
     DecisionWithEstate:
@@ -4122,11 +4222,11 @@ components:
         status:
           enum: [answered, partial, no_feasible]
           type: string
-        answer: *id041
+        answer: *id047
         results:
           items: {$ref: '#/components/schemas/DecisionEstateResult'}
           type: array
-        may_qualify: *id056
+        may_qualify: *id062
         truncated: {$ref: '#/components/schemas/DecisionTruncated'}
         gap: {$ref: '#/components/schemas/DecisionEstateGap'}
         gain:
@@ -4135,7 +4235,7 @@ components:
         warnings:
           items: {pattern: '^[a-z0-9_]+$', type: string}
           type: array
-        excluded_plans: *id057
+        excluded_plans: *id063
       required: [status, gap]
       type: object
     DecisionRecovery:
@@ -4160,7 +4260,7 @@ components:
         endpoint:
           type: string
           enum: [decide]
-        snapshot: &id058
+        snapshot: &id064
           anyOf:
           - {type: string, pattern: '^snap_[A-Za-z0-9:._-]+$'}
           - {type: 'null'}
@@ -4178,8 +4278,8 @@ components:
               items: {type: object}
               description: Each issue has path, condition, field and reason. An issue about a value outside the facet's vocabulary also has value, value_type, allowed_values
                 (when the list is finite) and next, the vocabulary lookup for that facet.
-            requested: &id059 {type: string, description: 'snapshot_changed only: the X-ModelSpec-Snapshot sent.'}
-            current: &id060 {type: string, description: 'snapshot_changed only: the snapshot that answers now.'}
+            requested: &id065 {type: string, description: 'snapshot_changed only: the X-ModelSpec-Snapshot sent.'}
+            current: &id066 {type: string, description: 'snapshot_changed only: the snapshot that answers now.'}
             recovery:
               type: array
               maxItems: 5
@@ -4253,7 +4353,7 @@ components:
         endpoint:
           type: string
           enum: [decide]
-        snapshot: *id058
+        snapshot: *id064
         error:
           type: object
           additionalProperties: false
@@ -4267,8 +4367,8 @@ components:
             issues:
               type: array
               items: {type: object}
-            requested: *id059
-            current: *id060
+            requested: *id065
+            current: *id066
     DecisionSnapshotUnavailable:
       type: object
       additionalProperties: false
@@ -4296,7 +4396,7 @@ components:
         endpoint:
           type: string
           enum: [compare]
-        snapshot: *id058
+        snapshot: *id064
         error:
           type: object
           additionalProperties: false
@@ -4310,8 +4410,8 @@ components:
             issues:
               type: array
               items: {type: object}
-            requested: *id059
-            current: *id060
+            requested: *id065
+            current: *id066
     ComparisonSnapshotUnavailable:
       type: object
       additionalProperties: false
@@ -4339,7 +4439,7 @@ components:
         endpoint:
           type: string
           enum: [compare-models]
-        snapshot: *id058
+        snapshot: *id064
         error:
           type: object
           additionalProperties: false
@@ -4352,8 +4452,8 @@ components:
             issues:
               type: array
               items: {type: object}
-            requested: *id059
-            current: *id060
+            requested: *id065
+            current: *id066
     ModelComparisonSnapshotUnavailable:
       type: object
       additionalProperties: false
@@ -4382,7 +4482,7 @@ components:
       additionalProperties: false
       required: [model, provider, region, tier]
       properties:
-        model: *id026
+        model: *id032
         provider:
           anyOf:
           - {type: string}
@@ -4414,7 +4514,7 @@ components:
         additionalProperties: false
         required: [value, unit, records]
         properties:
-          value: *id061
+          value: *id067
           unit:
             anyOf:
             - {type: string}
@@ -4461,7 +4561,7 @@ components:
           type: string
           enum: [facet]
         facet: {type: string}
-        offering: &id062
+        offering: &id068
           oneOf:
           - {$ref: '#/components/schemas/ComparisonOfferingRef'}
           - {$ref: '#/components/schemas/ComparisonOfferingChange'}
@@ -4475,7 +4575,7 @@ components:
         kind:
           type: string
           enum: [cost_per_task]
-        offering: *id062
+        offering: *id068
         old: {$ref: '#/components/schemas/ComparisonCostValue'}
         new: {$ref: '#/components/schemas/ComparisonCostValue'}
     ComparisonCapabilityChange:
@@ -4487,7 +4587,7 @@ components:
           type: string
           enum: [capability]
         domain: {type: string}
-        offering: *id062
+        offering: *id068
         old: {$ref: '#/components/schemas/ComparisonCapabilityValue'}
         new: {$ref: '#/components/schemas/ComparisonCapabilityValue'}
     ComparisonValueChange:
@@ -4503,7 +4603,7 @@ components:
       additionalProperties: false
       required: [model, entered, left, rank_changed, may_qualify, values]
       properties:
-        model: *id026
+        model: *id032
         entered: {type: boolean}
         left:
           type: object
@@ -4548,7 +4648,7 @@ components:
           additionalProperties: false
           required: [old, new]
           properties:
-            old: &id063
+            old: &id069
               type: object
               additionalProperties: false
               required: [id, as_of]
@@ -4558,7 +4658,7 @@ components:
                   anyOf:
                   - {type: string}
                   - {type: 'null'}
-            new: *id063
+            new: *id069
         status:
           type: object
           additionalProperties: false
@@ -4659,11 +4759,11 @@ components:
         kv_bytes_per_token: {$ref: '#/components/schemas/HardwareFitSourcedNumber'}
         runtime_headroom_bytes: {$ref: '#/components/schemas/HardwareFitSourcedNumber'}
         device: {minimum: 0, type: integer}
-        kv_cache_bytes: &id064
+        kv_cache_bytes: &id070
           anyOf:
           - {minimum: 0, type: integer}
           - {minimum: 0, type: number}
-        required_bytes: *id064
+        required_bytes: *id070
         margin_bytes:
           anyOf:
           - {type: integer}
@@ -4695,10 +4795,10 @@ components:
         endpoint: {const: hardware-fit, default: hardware-fit, type: string}
         snapshot: {type: string}
         request: {$ref: '#/components/schemas/HardwareFitRequest'}
-        sources: &id066
+        sources: &id072
           items: {$ref: '#/components/schemas/HardwareFitCitation'}
           type: array
-        credits: &id067
+        credits: &id073
           anyOf:
           - {$ref: '#/components/schemas/HardwareFitExhaustedCredits'}
           - {type: 'null'}
@@ -4730,11 +4830,11 @@ components:
     HardwareFitRequest:
       additionalProperties: false
       properties:
-        model: &id065
+        model: &id071
           anyOf:
           - {maxLength: 512, minLength: 1, pattern: \S, type: string}
           - {type: 'null'}
-        sku: *id065
+        sku: *id071
         device_count:
           anyOf:
           - {maximum: 1024, minimum: 1, type: integer}
@@ -4743,8 +4843,8 @@ components:
           anyOf:
           - {exclusiveMinimum: 0, maximum: 1000000, type: number}
           - {type: 'null'}
-        runtime: *id065
-        quantisation: *id065
+        runtime: *id071
+        quantisation: *id071
         batch:
           anyOf:
           - {maximum: 1000000, minimum: 1, type: integer}
@@ -4770,8 +4870,8 @@ components:
           anyOf:
           - {$ref: '#/components/schemas/HardwareFitSourcedNumber'}
           - {$ref: '#/components/schemas/HardwareFitHeadroomNotRequired'}
-        kv_cache_bytes: *id064
-        lower_bound_bytes: *id064
+        kv_cache_bytes: *id070
+        lower_bound_bytes: *id070
         margin_bytes:
           anyOf:
           - {type: integer}
@@ -4785,8 +4885,8 @@ components:
         endpoint: {const: hardware-fit, default: hardware-fit, type: string}
         snapshot: {type: string}
         request: {$ref: '#/components/schemas/HardwareFitRequest'}
-        sources: *id066
-        credits: *id067
+        sources: *id072
+        credits: *id073
         status: {const: estimated, type: string}
         margin_bytes:
           anyOf:
@@ -4817,8 +4917,8 @@ components:
         endpoint: {const: hardware-fit, default: hardware-fit, type: string}
         snapshot: {type: string}
         request: {$ref: '#/components/schemas/HardwareFitRequest'}
-        sources: *id066
-        credits: *id067
+        sources: *id072
+        credits: *id073
         status: {const: measured, type: string}
         measured_fit: {type: boolean}
         measurement: {$ref: '#/components/schemas/HardwareFitMeasurement'}
@@ -4830,7 +4930,7 @@ components:
       additionalProperties: false
       properties:
         record_id: {maxLength: 512, minLength: 1, pattern: \S, type: string}
-        source_ids: &id068
+        source_ids: &id074
           items: {maxLength: 512, minLength: 1, pattern: \S, type: string}
           type: array
         observed_at: {format: date, type: string}
@@ -4851,9 +4951,9 @@ components:
     HardwareFitProvenance:
       additionalProperties: false
       properties:
-        value: *id064
-        record_id: *id065
-        source_ids: *id068
+        value: *id070
+        record_id: *id071
+        source_ids: *id074
         provenance:
           enum: [sourced, caller]
           type: string
@@ -4866,7 +4966,7 @@ components:
     HardwareFitSourcedNumber:
       additionalProperties: false
       properties:
-        value: *id064
+        value: *id070
         record_id: {maxLength: 512, minLength: 1, pattern: \S, type: string}
         source_ids:
           items: {maxLength: 512, minLength: 1, pattern: \S, type: string}
@@ -4881,8 +4981,8 @@ components:
         endpoint: {const: hardware-fit, default: hardware-fit, type: string}
         snapshot: {type: string}
         request: {$ref: '#/components/schemas/HardwareFitRequest'}
-        sources: *id066
-        credits: *id067
+        sources: *id072
+        credits: *id073
         status: {const: undetermined, type: string}
         missing:
           items: {$ref: '#/components/schemas/HardwareFitMissingInput'}
@@ -5001,11 +5101,11 @@ components:
                 properties:
                   prohibited: {type: array, minItems: 1}
               properties:
-                allowed: &id069
+                allowed: &id075
                   type: array
                   nullable: true
                   items: {type: string, minLength: 1}
-                prohibited: *id069
+                prohibited: *id075
             origin:
               description: Country codes, as the card records origin_country. A blank country is undetermined, never allowed.
               type: object
@@ -5018,8 +5118,8 @@ components:
                 properties:
                   prohibited_countries: {type: array, minItems: 1}
               properties:
-                permitted_countries: *id069
-                prohibited_countries: *id069
+                permitted_countries: *id075
+                prohibited_countries: *id075
             residency:
               description: 'Regions spelled as the platform publishes them. Matched literally: no country is mapped onto a cloud region.'
               type: object
@@ -5076,7 +5176,7 @@ components:
     PolicyCheckResponse:
       type: object
       properties:
-        build: &id072
+        build: &id078
           type: object
           properties:
             built_at: {type: string}
@@ -5128,7 +5228,7 @@ components:
             constraints:
               type: object
               properties:
-                commercial_use: &id073
+                commercial_use: &id079
                   type: object
                   properties:
                     accept_restricted: {type: boolean}
@@ -5154,7 +5254,7 @@ components:
                       type: array
                       items: {type: string}
                   required: [permitted_countries, prohibited_countries]
-                residency: &id074
+                residency: &id080
                   type: object
                   required: [match, required_regions]
                   properties:
@@ -5193,21 +5293,21 @@ components:
             by_constraint:
               type: object
               properties:
-                commercial_use: &id070
+                commercial_use: &id076
                   type: object
                   properties:
                     satisfied: {type: integer}
                     undetermined: {type: integer}
                     violated: {type: integer}
                   required: [satisfied, undetermined, violated]
-                licence: *id070
-                origin: *id070
-                residency: *id070
+                licence: *id076
+                origin: *id076
+                residency: *id076
             models_checked: {type: integer}
             models_undetermined_somewhere: {type: integer}
             models_with_a_passing_platform: {description: 'Counted over models, not rows: passes somewhere, not everywhere.', type: integer}
             rows: {type: integer}
-            verdicts: &id075
+            verdicts: &id081
               type: object
               properties:
                 fail: {type: integer}
@@ -5283,7 +5383,7 @@ components:
             also_violated:
               type: array
               items: {type: string}
-            constraint: &id071
+            constraint: &id077
               type: string
               enum: [licence, origin, commercial_use, residency]
             eliminated_by: {$ref: '#/components/schemas/ViolatedCheck'}
@@ -5338,7 +5438,7 @@ components:
     SatisfiedCheck:
       type: object
       properties:
-        constraint: *id071
+        constraint: *id077
         requirement: {$ref: '#/components/schemas/Shared4ff9f6a29ddb'}
         satisfied:
           type: object
@@ -5380,7 +5480,7 @@ components:
     ViolatedCheck:
       type: object
       properties:
-        constraint: *id071
+        constraint: *id077
         requirement: {$ref: '#/components/schemas/Shared4ff9f6a29ddb'}
         state:
           type: string
@@ -5437,7 +5537,7 @@ components:
     UndeterminedCheck:
       type: object
       properties:
-        constraint: *id071
+        constraint: *id077
         requirement: {$ref: '#/components/schemas/Shared4ff9f6a29ddb'}
         state:
           type: string
@@ -5518,7 +5618,7 @@ components:
     UndeterminedPresent:
       type: object
       properties:
-        build: *id072
+        build: *id078
         determinations:
           type: object
           properties:
@@ -5563,8 +5663,8 @@ components:
             constraints:
               type: object
               properties:
-                commercial_use: *id073
-                residency: *id074
+                commercial_use: *id079
+                residency: *id080
             name: {nullable: true}
             require_no_undetermined: {type: boolean}
           required: [constraints, name, require_no_undetermined]
@@ -5590,20 +5690,20 @@ components:
             by_constraint:
               type: object
               properties:
-                commercial_use: *id070
-                residency: *id070
+                commercial_use: *id076
+                residency: *id076
             models_checked: {type: integer}
             models_undetermined_somewhere: {type: integer}
             models_with_a_passing_platform: {type: integer}
             rows: {type: integer}
-            verdicts: *id075
+            verdicts: *id081
           required: [by_constraint, models_checked, models_undetermined_somewhere, models_with_a_passing_platform, rows, verdicts]
       required: [build, determinations, endpoint, error, export_origin, policy, provenance, result, schema_version, service_commit, summary]
     DeterminationsUnavailable:
       type: object
       required: [build, endpoint, error, export_origin, result, schema_version, service_commit]
       properties:
-        build: *id072
+        build: *id078
         endpoint: {type: string}
         error:
           type: object
@@ -5744,12 +5844,12 @@ components:
       additionalProperties: false
       required: [model_name, provider, first_seen_url, timestamp, confidence, signal_id]
       properties:
-        model_name: &id076 {type: string, minLength: 1, maxLength: 300, pattern: '^\S(?:[\s\S]*\S)?$'}
-        provider: *id076
+        model_name: &id082 {type: string, minLength: 1, maxLength: 300, pattern: '^\S(?:[\s\S]*\S)?$'}
+        provider: *id082
         first_seen_url: {type: string, maxLength: 300, format: uri, pattern: '^https://(www\.)?(x\.com|twitter\.com)/'}
         timestamp: {type: string, maxLength: 300, format: date-time}
         confidence: {type: number, minimum: 0, maximum: 1}
-        signal_id: &id077 {type: string, minLength: 1, maxLength: 128, pattern: '^(?!watch:)[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}
+        signal_id: &id083 {type: string, minLength: 1, maxLength: 128, pattern: '^(?!watch:)[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}
     ReleaseDiscovery:
       description: 'A primary-source watcher discovery (MODEL-216). The same six fields as release-signal v1; the signal ID starts with watch: and first_seen_url
         is the lab or provider page that listed the model. A discovery is a trigger, never evidence.'
@@ -5757,8 +5857,8 @@ components:
       additionalProperties: false
       required: [model_name, provider, first_seen_url, timestamp, confidence, signal_id]
       properties:
-        model_name: *id076
-        provider: *id076
+        model_name: *id082
+        provider: *id082
         first_seen_url:
           type: string
           maxLength: 300
@@ -5773,7 +5873,7 @@ components:
       additionalProperties: false
       required: [signal_id, result]
       properties:
-        signal_id: *id077
+        signal_id: *id083
         result: {type: string, nullable: true}
         pr_url: {type: string, nullable: true, format: uri}
         recheck_due: {type: string, format: date}
@@ -5792,7 +5892,7 @@ components:
         status:
           type: string
           enum: [accepted, duplicate, acknowledged]
-        signal_id: *id077
+        signal_id: *id083
         recheck_days:
           type: array
           items:
@@ -5827,7 +5927,7 @@ components:
           enum: ['1']
         service_commit: {type: string}
         endpoint: {type: string}
-        error: &id078
+        error: &id084
           type: object
           required: [code, message]
           properties:
@@ -5901,6 +6001,99 @@ components:
             code:
               type: string
               enum: [feedback_store_unavailable, invalid_request, origin_not_allowed, payload_too_large, rate_limited, receipt_not_found]
+            message: {type: string}
+            retry_after: {type: integer}
+    OutcomeUploadRequest:
+      description: POST this to https://api.modelspec.dev/v1/outcomes. No key. Strict schema with no spec_hash and no free text. Storage ships off behind OUTCOME_UPLOAD_ENABLED.
+      type: object
+      additionalProperties: false
+      required: [records]
+      properties:
+        records:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: object
+            additionalProperties: false
+            required: [record_version, decision_id, snapshot, adopted_model, result, recorded_at]
+            properties:
+              record_version:
+                type: integer
+                enum: [1]
+                description: Outcome record format version (1).
+              decision_id: {type: string, pattern: '^dec_[0-9a-f]{24}$', maxLength: 128, description: Decision ID (dec_<24 hex>). Stored only as a server-peppered
+                  HMAC-SHA256.}
+              snapshot: {type: string, pattern: '^snap_[0-9a-f]{16}$', maxLength: 128, description: Published ModelSpec snapshot ID (snap_<16 hex>).}
+              contract_version: {type: string, pattern: '^[0-9]{1,3}\.[0-9]{1,3}$', maxLength: 16, description: Optional decision contract major.minor version., nullable: true}
+              adopted_model: {type: string, maxLength: 128, description: 'Catalogued lab/model identifier, or literal ''other''.'}
+              adopted_offering: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$', maxLength: 64, description: Optional lowercase provider slug., nullable: true}
+              was_leader: {type: boolean, description: Whether adopted_model was the decision leader., nullable: true}
+              in_best_band: {type: boolean, description: Whether adopted_model was in the decision best band., nullable: true}
+              result:
+                type: string
+                enum: [success, partial, failure]
+                description: 'Task outcome: success, partial, or failure.'
+              task_kind:
+                type: string
+                enum: [new_feature, bug_fix, refactor, test_writing, docs, migration, performance, security_fix, review, analysis, data_transform, config_infra, null]
+                description: Optional closed task category.
+                nullable: true
+              latency_ms: {type: integer, minimum: 0, maximum: 86400000, description: 'Optional latency in milliseconds, rounded to 2 significant figures.', nullable: true}
+              cost_usd: {type: number, minimum: 0, maximum: 10000.0, description: 'Optional cost in USD, rounded to 2 significant figures.', nullable: true}
+              recorded_at: {type: string, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$', description: UTC date at day precision (YYYY-MM-DD).}
+              cli_version: {type: string, pattern: '^[0-9]{1,4}(\.[0-9]{1,4}){1,3}((a|b|rc)[0-9]{1,4})?(\.post[0-9]{1,4})?(\.dev[0-9]{1,4})?$', maxLength: 64, description: Optional
+                  public CLI release number., nullable: true}
+    OutcomeWithdrawal:
+      type: object
+      additionalProperties: false
+      required: [receipts]
+      properties:
+        receipts:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items: {type: string, pattern: '^ocr_(\d{8})_([0-9a-f]{32})$'}
+    OutcomeUploadResult:
+      type: object
+      required: [schema_version, service_commit, endpoint, status, recorded]
+      properties:
+        schema_version:
+          type: string
+          enum: ['1.0']
+        service_commit: {type: string}
+        endpoint:
+          type: string
+          enum: [outcomes]
+        status:
+          type: string
+          enum: [recorded, not_recorded, deleted]
+        recorded: {type: boolean}
+        accepted: {type: integer, minimum: 0}
+        receipt: {type: string, nullable: true, pattern: '^ocr_(\d{8})_([0-9a-f]{32})$'}
+        retention_days: {type: integer, nullable: true}
+        deleted_records: {type: integer, minimum: 0}
+        deleted_batches: {type: integer, minimum: 0}
+        message: {type: string}
+        privacy: {type: string, format: uri}
+    OutcomeUploadError:
+      type: object
+      required: [schema_version, service_commit, endpoint, error]
+      properties:
+        schema_version:
+          type: string
+          enum: ['1.0']
+        service_commit: {type: string}
+        endpoint:
+          type: string
+          enum: [outcomes]
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [invalid_request, origin_not_allowed, outcome_store_unavailable, payload_too_large, rate_limited, receipt_not_found, unknown_snapshot]
             message: {type: string}
             retry_after: {type: integer}
     AuthCheckRefused:
@@ -6016,7 +6209,7 @@ components:
     Sharede25eeefc86ea:
       properties:
         endpoint: {type: string}
-        error: *id078
+        error: *id084
         result:
           items: {}
           type: array

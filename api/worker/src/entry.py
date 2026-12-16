@@ -48,12 +48,14 @@ import entry_http
 import feedback_service  # noqa: F401 — re-exported on entry
 import human_gate  # noqa: F401 — re-exported on entry
 import kv_value
+import outcome_service  # noqa: F401 — re-exported on entry
 import policy_service
 import rank_service as service
 import routes_billing
 import routes_credits
 import routes_decision
 import routes_feedback
+import routes_outcomes
 import routes_post
 import routes_rank
 import routes_signals
@@ -85,6 +87,10 @@ FEEDBACK_ENABLED_VAR = "FEEDBACK_ENABLED"
 FEEDBACK_BINDING = "FEEDBACK"
 FEEDBACK_PEPPER_VAR = "FEEDBACK_LIMIT_PEPPER"
 FEEDBACK_DEV_ORIGINS_VAR = "FEEDBACK_DEV_ORIGINS"
+OUTCOME_UPLOAD_ENABLED_VAR = "OUTCOME_UPLOAD_ENABLED"
+OUTCOMES_BINDING = "OUTCOMES"
+OUTCOME_PEPPER_VAR = "OUTCOME_PEPPER"
+OUTCOME_DEV_ORIGINS_VAR = "OUTCOME_DEV_ORIGINS"
 
 KV_MANIFEST = "determinations/manifest"
 KV_COMMERCIAL_USE = "determinations/commercial_use"
@@ -98,7 +104,8 @@ STRIPE_SECRET_KEY_VAR = "STRIPE_SECRET_KEY"
 
 ACCEPTED_ENDPOINTS = (
     "POST /v1/rank", "POST /v1/decide", "POST /v1/compare", "POST /v1/compare-models",
-    "POST /v1/policy-check", "POST /v1/hardware-fit", "POST /v1/feedback", "DELETE /v1/feedback", "GET /v1/health",
+    "POST /v1/policy-check", "POST /v1/hardware-fit", "POST /v1/feedback", "DELETE /v1/feedback",
+    "POST /v1/outcomes", "DELETE /v1/outcomes", "GET /v1/health",
     "POST /v1/signals", "POST /v1/signals/discovered",
     "GET /v1/signals/pending", "POST /v1/signals/ack",
     "GET /v1/credits", "GET /v1/human-status", "GET /v1/auth-check",
@@ -390,6 +397,8 @@ class Default(WorkerEntrypoint):
                 self, _MOD, request, path, method, service_commit, origin)
         if path == "/v1/feedback":
             return await self._feedback(request, method, service_commit)
+        if path == "/v1/outcomes":
+            return await routes_outcomes.handle_outcomes(self, _MOD, request, method, service_commit)
         if path == "/v1/human-status":
             return await self._human_status(request, method)
         if path == "/v1/health":

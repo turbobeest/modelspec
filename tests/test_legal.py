@@ -1502,3 +1502,103 @@ def test_terms_v18_covers_all_endpoints_refunds_licensing_and_venue() -> None:
     ):
         assert needle in FLAT_TERMS, needle
     assert "to another address you prove you control" not in FLAT_TERMS
+
+
+# ── MODEL-695 Part B: REV-9 outcome upload privacy guard ─────────────────────
+
+def _d1_bindings(config: dict) -> set[str]:
+    entries = list(config.get("d1_databases", []))
+    for env in config.get("env", {}).values():
+        entries.extend(env.get("d1_databases", []))
+    return {str(entry.get("binding", "")) for entry in entries}
+
+
+def _assert_outcome_upload_privacy_coupling(
+    enabled: bool,
+    bound: bool,
+    privacy_doc: str,
+    stored_fields: tuple[str, ...],
+) -> None:
+    """MODEL-695 (REV-9): fail if OUTCOME_UPLOAD_ENABLED is turned on or D1 OUTCOMES
+    is bound without updating docs/legal/privacy.md to disclose the live store."""
+    body = privacy_doc.split("## Changes", 1)[0]
+    live, not_live = body.split("## Not yet live", 1)
+    flat_live = flat(live)
+    flat_not_live = flat(not_live)
+    if enabled or bound:
+        assert "`OUTCOMES`" in flat_live, (
+            "outcome upload storage is switched on or D1 OUTCOMES is bound, and "
+            "docs/legal/privacy.md does not disclose the live `OUTCOMES` store; "
+            "Jamie must adopt the updated privacy statement first (docs/design/outcome-upload.md)"
+        )
+        assert "No D1 database" not in flat_live, (
+            "D1 OUTCOMES is enabled or bound while docs/legal/privacy.md still claims "
+            "'No D1 database'"
+        )
+        assert "OUTCOME_UPLOAD_ENABLED is not built" not in flat(body), (
+            "outcome upload is enabled or bound while privacy.md still says "
+            "'OUTCOME_UPLOAD_ENABLED is not built'"
+        )
+        assert "Outcome logging by the service" not in flat_not_live, (
+            "outcome upload is enabled or bound while privacy.md still lists "
+            "'Outcome logging by the service' under Not yet live"
+        )
+        for field_name in stored_fields:
+            assert f"`{field_name}`" in flat_live, (
+                f"an uploaded outcome row holds {field_name!r} and docs/legal/privacy.md "
+                "does not disclose it"
+            )
+    else:
+        assert "Outcome logging by the service" in flat_not_live
+        assert "No D1 database, queue or analytics dataset is bound." in flat_live
+
+
+def test_outcome_upload_storage_is_unreachable_until_the_statement_covers_it() -> None:
+    """MODEL-695 (REV-9): OUTCOME_UPLOAD_ENABLED ships off and OUTCOMES D1 stays
+    unbound until Jamie signs off on the rewritten privacy statement."""
+    import sys
+
+    from pipeline.worker_flags import OFF_VALUES, parse_jsonc
+
+    worker = REPO_ROOT / "api" / "worker"
+    config = parse_jsonc((worker / "wrangler.jsonc").read_text(encoding="utf-8"))
+    flags = [config["vars"].get("OUTCOME_UPLOAD_ENABLED", "false")] + [
+        env.get("vars", {}).get("OUTCOME_UPLOAD_ENABLED", "false")
+        for env in config.get("env", {}).values()
+    ]
+    on = any(str(flag).strip().lower() not in OFF_VALUES for flag in flags)
+    bound = "OUTCOMES" in _d1_bindings(config)
+
+    # A deploy-time `--var OUTCOME_UPLOAD_ENABLED:true` must not bypass this check.
+    for workflow in (REPO_ROOT / ".github" / "workflows").glob("*.y*ml"):
+        assert "OUTCOME_UPLOAD_ENABLED" not in workflow.read_text(encoding="utf-8"), workflow.name
+
+    worker_src = str(worker / "src")
+    added = worker_src not in sys.path
+    if added:
+        sys.path.insert(0, worker_src)
+    try:
+        import outcome_service  # type: ignore[import-not-found]
+    finally:
+        if added and worker_src in sys.path:
+            sys.path.remove(worker_src)
+
+    # Approved owner decisions (MODEL-695): no spec_hash, peppered decision_id,
+    # 180-day retention, >= 20 records and >= 5 distinct batches.
+    assert "spec_hash" not in outcome_service.UPLOAD_FIELDS
+    assert "spec_hash" not in outcome_service.STORED_FIELDS
+    assert "decision_id" not in outcome_service.STORED_FIELDS
+    assert "decision_id_hash" in outcome_service.STORED_FIELDS
+    assert outcome_service.RETENTION_DAYS == 180
+    assert outcome_service.MIN_AGGREGATE_RECORDS == 20
+    assert outcome_service.MIN_AGGREGATE_BATCHES == 5
+
+    _assert_outcome_upload_privacy_coupling(on, bound, PRIVACY, outcome_service.STORED_FIELDS)
+
+    # Prove the guard fails if OUTCOME_UPLOAD_ENABLED is flipped on or OUTCOMES D1
+    # is bound without updating docs/legal/privacy.md.
+    with pytest.raises(AssertionError):
+        _assert_outcome_upload_privacy_coupling(True, False, PRIVACY, outcome_service.STORED_FIELDS)
+    with pytest.raises(AssertionError):
+        _assert_outcome_upload_privacy_coupling(False, True, PRIVACY, outcome_service.STORED_FIELDS)
+
