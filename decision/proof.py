@@ -3320,6 +3320,9 @@ _MODALITY_MATRIX_OUTPUT_YES = frozenset({
 _MODALITY_MATRIX_NO = frozenset({
     "not supported", "unsupported", "no", "none", "unavailable",
 })
+_MODALITY_MATRIX_SECTION_TITLES = frozenset({
+    "modalities", "modality", "supported modalities", "input and output modalities",
+})
 _MODALITY_DIRECTION_STATUS = _MODALITY_MATRIX_INPUT_YES | _MODALITY_MATRIX_OUTPUT_YES
 _MODALITY_MATRIX_ALL_STATUS = _MODALITY_DIRECTION_STATUS | _MODALITY_MATRIX_NO
 
@@ -3381,11 +3384,21 @@ def _modality_matrix_conflict(page: PageLines, status_idx: int, spec: ProofSpec,
     row_count = (end - start) // 2
     if row_count < 2:
         return False, False
-    # Reject status-first layouts (status line directly above the first modality row).
-    if start > 0 and page.lines[start - 1].kind == "text" \
-            and _joined(fold(_strip_label_colon(page.lines[start - 1].text))) \
-            in _MODALITY_MATRIX_ALL_STATUS:
-        return False, False
+    # Fail-closed top boundary allowlist: admit a matrix only when start == 0 or start - 1 is
+    # a heading, table line, full prose sentence, or exact modality section title (rejects
+    # status-first layouts even when the leading status is unrecognized, e.g. "Preview").
+    if start > 0:
+        prev = page.lines[start - 1]
+        prev_allowed = (
+            prev.kind == "heading"
+            or prev.table is not None
+            or (prev.kind == "text" and (
+                _is_prose_sentence(fold(prev.text))
+                or _joined(fold(_strip_label_colon(prev.text))) in _MODALITY_MATRIX_SECTION_TITLES
+            ))
+        )
+        if not prev_allowed:
+            return False, False
     # A lone or unrecognized-status modality row directly after the matrix fails closed (D25).
     if end < len(page.lines) and page.lines[end].kind == "text" \
             and _single_modality_value(page.lines[end].text, spec) is not None:

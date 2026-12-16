@@ -4196,3 +4196,36 @@ def test_modality_matrix_d25_last_row_trailing_unrecognized_and_edge_cases() -> 
     )
     assert outcome(check_answer(ans("Text, Image", "Input"), one_row, ctx(inp))) \
         == ("failed", "cannot_tell", "about_model")
+
+    # Round-4 B-1 regression: status-first layout with an unrecognized leading status ("Preview")
+    # and decorated trailing modality ("Audio (beta)") MUST NOT be treated as an agreeing matrix.
+    unrecognized_status_first = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Preview</div>"
+        "<div>Text</div><div>Input only</div>"
+        "<div>Image</div><div>Not supported</div>"
+        "<div>Audio (beta)</div>",
+    )
+    assert outcome(check_answer(ans("Text", "Input"), unrecognized_status_first, ctx(inp))) \
+        == ("failed", "cannot_tell", "about_model")
+
+    # Explicit trailing-row check isolation: matrix ending on "Not supported" followed by an
+    # unrecognized-status modality row ("Video / Input (beta)") MUST refuse.
+    trailing_after_not_supported = page(
+        "<h1>Widget 7B</h1>"
+        "<div>Price</div><div>$2</div>"
+        "<div>Input</div><div>Text, Image</div>"
+        "<div>Output</div><div>Text</div>"
+        "<h2>Modalities</h2>"
+        "<div>Text</div><div>Input and output</div>"
+        "<div>Image</div><div>Input only</div>"
+        "<div>Audio</div><div>Not supported</div>"
+        "<div>Video</div><div>Input (beta)</div>",
+    )
+    assert outcome(
+        check_answer(ans("Text, Image", "Input"), trailing_after_not_supported, ctx(inp))
+    ) == ("failed", "cannot_tell", "about_model")
