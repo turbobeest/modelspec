@@ -329,6 +329,7 @@
   "tests/test_operator_key_state.py": 0.074,
   "tests/test_orchestrators.py": 306.354,
   "tests/test_outcome.py": 2.996,
+  "tests/test_outcome_upload.py": 1.2,
   "tests/test_overage_durability.py": 1.403,
   "tests/test_owner_ruling.py": 2.485,
   "tests/test_page_lines.py": 0.681,

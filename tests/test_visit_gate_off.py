@@ -81,6 +81,9 @@ def test_flag_off_response_equals_main(worker, name):
     if expected["status"] == 404:
         accepted = expected["body"]["error"]["accepted"]
         accepted.insert(accepted.index("POST /v1/feedback"), "POST /v1/hardware-fit")
+        after_feedback = accepted.index("DELETE /v1/feedback") + 1
+        accepted.insert(after_feedback, "POST /v1/outcomes")
+        accepted.insert(after_feedback + 1, "DELETE /v1/outcomes")
         accepted.insert(accepted.index("POST /v1/billing/checkout"), "GET /v1/auth-check")
         accepted.append("GET /v1/models/{model_id}")
         # The rank and policy envelope is 2.0. These 404 bodies use that envelope.

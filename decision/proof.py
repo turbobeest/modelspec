@@ -250,6 +250,13 @@ _PROSE_PREFIXES = frozenset({
     ("learn", "about"), ("read", "about"), ("read", "our"), ("see", "our"),
     ("see", "the"), ("use", "the"),
 })
+#: Closed documentation-link prefixes permitted ONLY before "<Model> model <doc_noun>"
+#: (``after_bridge=True`` and ``word in _LEAD_MODEL_NOUNS``) in a prose lead sentence.
+_PROSE_DOC_PREFIXES = frozenset({
+    ("learn", "more", "in", "our"), ("learn", "more", "in", "the"),
+    ("read", "more", "in", "our"), ("read", "more", "in", "the"),
+    ("see", "more", "in", "our"), ("see", "more", "in", "the"),
+})
 _LEAD_PROSE_AFTER_NAME = frozenset({
     "are", "were", "have", "may", "should", "works", "remains", "makes", "enables",
     "helps", "adds", "improves", "extends", "targets", "performs"})
@@ -262,11 +269,15 @@ _PROSE_FOR_WORDS = frozenset({
     "developers", "development", "general", "complex", "multi", "step",
     "analysis", "writing", "math", "workflows", "workflow", "building",
     "everyday", "fast", "high", "volume", "most", "your", "all", "work",
+    "computer", "use", "professional",
     "and", "or", "the", "a", "an", "of", "to"})
 #: Closed vocabulary allowed anywhere in a rescued prose tail before "for" (or with no "for").
 _PROSE_TAIL_WORDS = _PROSE_FOR_WORDS | frozenset({
     "for", "well", "best", "our", "model", "models", "fastest", "latest", "new",
     "powerful", "capable", "efficient", "versatile", "built", "designed", "optimized"})
+#: Model-referring nouns refused in sibling-sentence and self-flagship tails once the bridge or
+#: self-predication phrase has already been consumed.
+_PROSE_MODEL_TAIL_WORDS = frozenset({"model", "models"})
 #: Channel, host, and location prepositions forbidden anywhere in a rescued prose tail.
 _PROSE_FORBIDDEN_PREPS = frozenset({
     "on", "in", "at", "via", "through", "by", "from", "inside", "within",
@@ -277,6 +288,21 @@ _PROSE_NARROWING_WORDS = _NARROWING_WORDS | frozenset({
     "users", "user", "customers", "customer", "clients", "client",
     "preview", "beta", "alpha", "exp", "experimental", "limited", "early",
     "internal", "private", "api", "web", "app", "mobile", "desktop", "cloud"})
+#: Self-predicating "<Model> is a/our/the (new/latest) flagship [model]" patterns for prose
+#: ``above.lead`` / ``above.far`` lines (MODEL-707, C2); anaphoric "our flagship" still refuses.
+_SELF_FLAGSHIP_PREFIXES = frozenset({(), ("the",), ("our",)})
+_SELF_FLAGSHIP_BEFORE = re.compile(
+    r"^\s+is\s+(?:a|our|the)\s+(?:(?:new|latest)\s+)?flagship$")
+_SELF_FLAGSHIP_AFTER_IS = re.compile(
+    r"^\s+(?:a|our|the)\s+(?:(?:new|latest)\s+)?flagship(?:\s+model)?(?![\w-])")
+_SELF_FLAGSHIP_MODEL = re.compile(r"^\s+model(?![\w-])")
+#: Closed effort-parameter level sentence allowed beside this model's sentence in a
+#: multi-sentence prose lead paragraph (MODEL-707, C2).
+_EFFORT_SENTENCE = re.compile(
+    r"^([a-z]+(?:[._-][a-z]+)*)\s+(?:supports|accepts)\s*:?\s+([a-z(),\s]+?)[.!?]?$")
+_PROSE_EFFORT_PARAM_PARTS = frozenset({"reasoning", "thinking", "effort", "level", "levels",
+                                       "mode"})
+_PROSE_EFFORT_EXTRA = frozenset({"none", "default", "and", "or"})
 #: Neutral or model words that may bridge a model name and a following qualifier word.
 _MODEL_BRIDGE = frozenset({"model", "base", "standard", "default", "latest", "current"})
 _SEP_AFTER_NAME = re.compile(r"\s*(?:[,-]|/|&)\s*")
@@ -630,19 +656,50 @@ def _is_prose_sentence(folded: str) -> bool:
     return _count_words(trimmed) >= 5
 
 
-def _prose_prefix_ok(folded: str, left: int) -> bool:
+def _prose_sentences(folded: str) -> list[tuple[int, int]]:
+    """Split ``folded`` into non-empty trimmed ``(start, end)`` sentence spans on
+    ``_SENTENCE_END`` (``.``, ``!``, ``?`` followed by whitespace or end of string)."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for m in _SENTENCE_END.finditer(folded):
+        end = m.end()
+        s = start
+        while s < end and folded[s].isspace():
+            s += 1
+        e = end
+        while e > s and folded[e - 1].isspace():
+            e -= 1
+        if s < e:
+            spans.append((s, e))
+        start = end
+    if start < len(folded):
+        s = start
+        while s < len(folded) and folded[s].isspace():
+            s += 1
+        e = len(folded)
+        while e > s and folded[e - 1].isspace():
+            e -= 1
+        if s < e:
+            spans.append((s, e))
+    return spans
+
+
+def _prose_prefix_ok(folded: str, left: int, *, doc_link: bool = False) -> bool:
     """Closed prefix check (MODEL-707): text before the model name in a rescued prose lead
-    sentence must be empty or one of the 1-2 word intro prefixes in ``_PROSE_PREFIXES``."""
+    sentence must be empty or one of the intro prefixes in ``_PROSE_PREFIXES`` (or
+    ``_PROSE_DOC_PREFIXES`` when ``doc_link`` is true for ``<Model> model <doc_noun>``)."""
     prefix = folded[:left].strip()
     if not prefix:
         return True
     parts = prefix.split()
-    return all(part.isalpha() for part in parts) and tuple(parts) in _PROSE_PREFIXES
+    allowed = _PROSE_PREFIXES | (_PROSE_DOC_PREFIXES if doc_link else frozenset())
+    return all(part.isalpha() for part in parts) and tuple(parts) in allowed
 
 
-def _prose_casing_ok(text: str, folded: str, own: frozenset[tuple[int, int]]) -> bool:
-    """Casing check (MODEL-707): no character outside the sentence's first character (index 0)
-    and this model's own name spans may be uppercase."""
+def _prose_casing_ok(text: str, folded: str, own: frozenset[tuple[int, int]],
+                     sent_starts: frozenset[int] = frozenset({0})) -> bool:
+    """Casing check (MODEL-707): no character outside sentence-initial positions
+    (``sent_starts``) and this model's own name spans may be uppercase."""
     cased = _SPACES.sub(" ", text).strip()
     widths = [len(char.casefold()) for char in cased]
     if sum(widths) != len(folded):
@@ -650,18 +707,105 @@ def _prose_casing_ok(text: str, folded: str, own: frozenset[tuple[int, int]]) ->
     own_spans = _Overlap(tuple((left, right, None) for left, right in own))
     at = 0
     for char, width in zip(cased, widths):
-        if char.isupper() and at != 0 and not own_spans.any(at, at + width):
+        if char.isupper() and at not in sent_starts and not own_spans.any(at, at + width):
             return False
         at += width
     return True
 
 
+def _is_effort_levels_sentence(sent_folded: str) -> bool:
+    """Closed sibling-sentence allowlist (MODEL-707, C2): a plain effort-parameter level
+    listing such as ``reasoning.effort supports: none (default), low, medium, high and xhigh.``
+    with only known effort parameter parts, ``supports``/``accepts``, and effort level words."""
+    match = _EFFORT_SENTENCE.fullmatch(sent_folded)
+    if match is None:
+        return False
+    param_parts = re.split(r"[._-]", match.group(1))
+    if not (1 <= len(param_parts) <= 3) or "effort" not in param_parts \
+            or not all(part in _PROSE_EFFORT_PARAM_PARTS for part in param_parts):
+        return False
+    words = _WORDS.findall(match.group(2))
+    if not words:
+        return False
+    level_words = frozenset(EFFORT_LEVEL_WORDS)
+    allowed = level_words | _PROSE_EFFORT_EXTRA
+    if any(w not in allowed for w in words):
+        return False
+    return len({w for w in words if w in level_words or w == "none"}) >= 2
+
+
+def _is_clean_own_prose_sentence(folded: str, s_start: int, s_end: int,
+                                 own: frozenset[tuple[int, int]]) -> bool:
+    """Closed sibling-sentence allowlist (MODEL-707, C2): another single-model prose sentence
+    about this model gated strictly to ``_LEAD_PROSE_AFTER_NAME``, ``for``,
+    ``model <doc_noun>`` (with ``_PROSE_DOC_PREFIXES``), or ``is`` strictly when
+    ``_SELF_FLAGSHIP_AFTER_IS`` matches, refusing ``model``/``models`` in the remaining tail."""
+    sent = folded[s_start:s_end]
+    if not _is_prose_sentence(sent):
+        return False
+    sent_own = sorted((lo, hi) for lo, hi in own if s_start <= lo and hi <= s_end)
+    if len(sent_own) != 1:
+        return False
+    left, right = sent_own[0]
+    sent_own_rel = frozenset({(left - s_start, right - s_start)})
+    begin, word = _word_after(folded, right)
+    if not word or begin + len(word) > s_end:
+        return False
+    if word == "model":
+        next_begin, next_word = _word_after(folded, begin + len(word))
+        if not next_word or next_begin + len(next_word) > s_end:
+            return False
+        if next_word in _LEAD_MODEL_NOUNS:
+            return _prose_prefix_ok(sent, left - s_start, doc_link=True) and _prose_tail_clean(
+                sent, next_begin + len(next_word) - s_start, sent_own_rel,
+                for_object=False, allow_model_words=False)
+        if next_word == "for":
+            return _prose_prefix_ok(sent, left - s_start) and _prose_tail_clean(
+                sent, next_begin + len(next_word) - s_start, sent_own_rel,
+                for_object=True, allow_model_words=False)
+        if next_word in _LEAD_PROSE_AFTER_NAME:
+            return _prose_prefix_ok(sent, left - s_start) and _prose_tail_clean(
+                sent, next_begin + len(next_word) - s_start, sent_own_rel,
+                for_object=False, allow_model_words=False)
+        return False
+    if word == "for":
+        return _prose_prefix_ok(sent, left - s_start) and _prose_tail_clean(
+            sent, begin + len(word) - s_start, sent_own_rel,
+            for_object=True, allow_model_words=False)
+    if word in _LEAD_PROSE_AFTER_NAME:
+        return _prose_prefix_ok(sent, left - s_start) and _prose_tail_clean(
+            sent, begin + len(word) - s_start, sent_own_rel,
+            for_object=False, allow_model_words=False)
+    if word == "is":
+        if tuple(sent[:left - s_start].strip().split()) not in _SELF_FLAGSHIP_PREFIXES:
+            return False
+        tail_at = begin + len(word)
+        match = _SELF_FLAGSHIP_AFTER_IS.match(folded[tail_at:s_end])
+        if match is None:
+            return False
+        return _prose_tail_clean(
+            sent, tail_at + match.end() - s_start, sent_own_rel,
+            for_object=False, allow_model_words=False)
+    return False
+
+
+def _prose_sibling_sentence_ok(folded: str, s_start: int, s_end: int,
+                               own: frozenset[tuple[int, int]]) -> bool:
+    """Every sibling sentence in a rescued multi-sentence prose lead paragraph must itself pass
+    either the closed single-model prose sentence allowlist or the closed effort-parameter level
+    sentence allowlist."""
+    if any(s_start < hi and lo < s_end for lo, hi in own):
+        return _is_clean_own_prose_sentence(folded, s_start, s_end, own)
+    return _is_effort_levels_sentence(folded[s_start:s_end])
+
+
 def _prose_tail_clean(folded: str, start: int, own: frozenset[tuple[int, int]],
-                      for_object: bool) -> bool:
+                      for_object: bool, *, allow_model_words: bool = True) -> bool:
     """Tail check (MODEL-707): every word in the rest of a rescued prose lead sentence (split
     on ``-``) must belong to the closed ``_PROSE_TAIL_WORDS`` set (with no forbidden
-    channel/host/location preposition or narrowing word), and every word after ``for`` must
-    belong to the narrower closed ``_PROSE_FOR_WORDS`` set."""
+    channel/host/location preposition or narrowing word, and without ``model``/``models`` when
+    ``allow_model_words`` is false), and every word after ``for`` must belong to the narrower
+    closed ``_PROSE_FOR_WORDS`` set."""
     own_spans = _Overlap(tuple((left, right, None) for left, right in own))
     words: list[str] = []
     at = start
@@ -674,6 +818,8 @@ def _prose_tail_clean(folded: str, start: int, own: frozenset[tuple[int, int]],
         if not own_spans.any(begin, end):
             words.append(word)
         at = max(end, at + 1)
+    tail_words = _PROSE_TAIL_WORDS if allow_model_words \
+        else (_PROSE_TAIL_WORDS - _PROSE_MODEL_TAIL_WORDS)
     in_for = for_object
     for_count = 0
     for word in words:
@@ -687,27 +833,46 @@ def _prose_tail_clean(folded: str, start: int, own: frozenset[tuple[int, int]],
             for_count += 1
         elif word == "for":
             in_for = True
-        elif any(p not in _PROSE_TAIL_WORDS for p in parts):
+        elif any(p not in tail_words for p in parts):
             return False
     return not in_for or for_count > 0
 
 
 def _prose_after_allowed(text: str, folded: str, left: int, begin: int, word: str,
-                         own: frozenset[tuple[int, int]], *, after_bridge: bool) -> bool:
+                         own: frozenset[tuple[int, int]], *,
+                         after_bridge: bool) -> bool:
     """Whole-sentence closed fail-closed allowlist (MODEL-707, C2) for a lower-case word
     outside ``after`` directly after this model's name (or after ``model``) in a prose-sentence
-    ``text`` lead line (``above.lead`` or ``above.far``)."""
-    if not _is_prose_sentence(folded) \
-            or not _prose_prefix_ok(folded, left) \
-            or not _prose_casing_ok(text, folded, own) \
+    ``text`` lead line (``above.lead`` or ``above.far``). In a multi-sentence paragraph, the
+    hit's own sentence and every sibling sentence must each pass the closed allowlist."""
+    sentences = _prose_sentences(folded)
+    hit_sent = next(((s, e) for s, e in sentences
+                     if s <= left and begin + len(word) <= e), None)
+    if hit_sent is None:
+        return False
+    h_start, h_end = hit_sent
+    sent_starts = frozenset(s for s, _ in sentences)
+    sent = folded[h_start:h_end]
+    doc_link = after_bridge and word in _LEAD_MODEL_NOUNS
+    if not _is_prose_sentence(sent) \
+            or not _prose_prefix_ok(sent, left - h_start, doc_link=doc_link) \
+            or not _prose_casing_ok(text, folded, own, sent_starts) \
             or not _begins_lower(text, folded, begin):
         return False
     allowed = _LEAD_PROSE_AFTER_NAME | (_LEAD_MODEL_NOUNS if after_bridge else frozenset())
+    sent_own_rel = frozenset((lo - h_start, hi - h_start)
+                             for lo, hi in own if h_start <= lo and hi <= h_end)
     if word == "for":
-        return _prose_tail_clean(folded, begin + len(word), own, for_object=True)
-    if word in allowed:
-        return _prose_tail_clean(folded, begin + len(word), own, for_object=False)
-    return False
+        if not _prose_tail_clean(sent, begin + len(word) - h_start, sent_own_rel, for_object=True):
+            return False
+    elif word in allowed:
+        if not _prose_tail_clean(sent, begin + len(word) - h_start, sent_own_rel,
+                                 for_object=False):
+            return False
+    else:
+        return False
+    return all(_prose_sibling_sentence_ok(folded, s, e, own)
+               for s, e in sentences if (s, e) != hit_sent)
 
 
 def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset[str],
@@ -846,6 +1011,75 @@ def _referenced(text: str | None, words: tuple[str, ...] = REFERENCE_WORDS) -> b
     return any(_whole(tuple(phrase.split())).search(folded) for phrase in words)
 
 
+def _is_self_flagship_text(text: str, ctx: Context) -> bool:
+    """Closed self-predication check (MODEL-707, C2): every occurrence of ``flagship`` in a
+    prose ``text`` lead line predicates this model directly (``<Model> is a/our/the
+    [new/latest] flagship [model] ...``), with clean casing and every sentence in the paragraph
+    passing the closed prose-lead allowlist. Anaphoric ``our flagship``, negated/contrasted
+    uses, narrowing tails, and non-allowlisted sibling sentences all return ``False``."""
+    folded = fold(text)
+    own, other, contrast = _naming(text, ctx)
+    if not own or other or contrast:
+        return False
+    hits = _name_hits(folded, ctx)
+    if not hits or any(not is_own for _, _, is_own in hits):
+        return False
+    ours = frozenset((left, right) for left, right, is_own in hits if is_own)
+    sentences = _prose_sentences(folded)
+    if not sentences:
+        return False
+    sent_starts = frozenset(s for s, _ in sentences)
+    if not _prose_casing_ok(text, folded, ours, sent_starts):
+        return False
+    matches = list(_whole(("flagship",)).finditer(folded))
+    if not matches:
+        return False
+    for match in matches:
+        hit_sent = next(((s, e) for s, e in sentences
+                         if s <= match.start() and match.end() <= e), None)
+        if hit_sent is None:
+            return False
+        s_start, s_end = hit_sent
+        sent = folded[s_start:s_end]
+        if not _is_prose_sentence(sent):
+            return False
+        sent_own = sorted((lo, hi) for lo, hi in ours if s_start <= lo and hi <= s_end)
+        if len(sent_own) != 1:
+            return False
+        left, right = sent_own[0]
+        if right > match.start():
+            return False
+        if tuple(sent[:left - s_start].strip().split()) not in _SELF_FLAGSHIP_PREFIXES:
+            return False
+        if _SELF_FLAGSHIP_BEFORE.fullmatch(folded[right:match.end()]) is None:
+            return False
+        tail_at = match.end()
+        model_after = _SELF_FLAGSHIP_MODEL.match(folded[tail_at:s_end])
+        if model_after is not None:
+            tail_at += model_after.end()
+        sent_own_rel = frozenset({(left - s_start, right - s_start)})
+        if not _prose_tail_clean(sent, tail_at - s_start, sent_own_rel,
+                                 for_object=False, allow_model_words=False):
+            return False
+    return all(_prose_sibling_sentence_ok(folded, s, e, ours) for s, e in sentences)
+
+
+def _referenced_above(text: str | None, ctx: Context, words: tuple[str, ...], *,
+                      prose_lead: bool = False) -> bool:
+    """``_referenced`` for a place above: on a prose ``text`` lead line (``prose_lead=True``),
+    a clean self-predicating ``<Model> is a/our/the flagship [model]`` does not trigger D5."""
+    if not text:
+        return False
+    if not prose_lead or "flagship" not in words:
+        return _referenced(text, words)
+    other_words = tuple(w for w in words if w != "flagship")
+    if other_words and _referenced(text, other_words):
+        return True
+    if not _referenced(text, ("flagship",)):
+        return False
+    return not _is_self_flagship_text(text, ctx)
+
+
 _QUALIFIED = re.compile(r"(?<!\w)([^\W_]+)(?=(?:\s+|-)(?:" + "|".join(QUALIFIED_NOUNS)
                         + r")(?!\w))")
 
@@ -942,6 +1176,7 @@ class _Above(NamedTuple):
     hazard: bool = False    # an unclosed or struck-out ancestor heading stands above
     lead_text: bool = False  # True only when `lead` came from a `kind == "text"` line
     far_text: bool = False   # True only when `far` came from a `kind == "text"` line
+    near_is_lead: bool = False  # True only when `near` is the exact same line as `lead`
 
     @property
     def read(self) -> tuple[str, ...]:
@@ -966,7 +1201,7 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
     for one model (D25 checks many lines of a page; each walks up through the same lines)."""
     table = page.lines[at].table if page.lines[at].kind == "row" else None
     lead = far = near = side = None
-    lead_text = far_text = False
+    lead_text = far_text = near_is_lead = False
     lowest: int | None = None
     headings: list[str] = []
     opening: list[tuple[str, bool]] = []  # (text, is_text) met since last heading, nearest first
@@ -1000,7 +1235,7 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
                 lowest = level
                 if names(line.text):
                     return _Above(lead, line.text, near, tuple(headings), far, side, hazard,
-                                  lead_text, far_text)
+                                  lead_text, far_text, near_is_lead)
                 headings.append(line.text)
             elif side is None and names(line.text):
                 side = line.text
@@ -1009,6 +1244,7 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
         if lowest is None:
             if near is None and (table is None or line.table != table):
                 near = line.text
+                near_is_lead = lead is None and names(line.text)
             if lead is None and names(line.text):
                 lead = line.text
                 lead_text = line.kind == "text"
@@ -1016,7 +1252,7 @@ def _place_above(page: PageLines, at: int, skip_table: int | None, ctx: Context,
             opening.append((line.text, line.kind == "text"))
     far, far_text = far_lead()
     return _Above(lead, page.title, near, tuple(headings), far, side, hazard,
-                  lead_text, far_text)
+                  lead_text, far_text, near_is_lead)
 
 
 class _Tables(NamedTuple):
@@ -1091,13 +1327,15 @@ def _note_refuses(below: str | None, ctx: Context, after: frozenset[str],
 
 
 def _points_away(text: str | None, ctx: Context, own_too: bool = True,
-                 after: frozenset[str] | None = None) -> bool:
+                 after: frozenset[str] | None = None, *,
+                 prose_lead: bool = False) -> bool:
     """D8, D9: a place read only to refuse points at another model: a reference word (A19, D5),
     a qualifier (D7), or another model's name (a marker with its noun is one: A19, D6).
     ``own_too`` False: another model's name counts only where this model's is not (D9).
     ``after``: this model's name is read as step 4 reads it in a place above (D19, D20)."""
     own, other, _ = _naming(text, ctx, after)
-    return _referenced(text) or _qualifier(text) or (other and (own_too or not own))
+    referenced = _referenced_above(text, ctx, REFERENCE_WORDS, prose_lead=prose_lead)
+    return referenced or _qualifier(text) or (other and (own_too or not own))
 
 
 def _without_names(folded: str, ctx: Context) -> str:
@@ -3299,13 +3537,232 @@ def _is_complete_sibling_pair(page: PageLines, label_at: int, reg: Registry,
     return False
 
 
+_PRICE_CARD_LABELS = frozenset({"price", "pricing", "cost", "api price", "api pricing"})
+_PRICE_CURRENCY = re.compile(r"[$€£]\s*\d")
+_PRICE_SUBLABEL_WORDS = frozenset({
+    "input", "inputs", "output", "outputs", "cached", "cache", "per",
+    "1m", "m", "k", "tokens", "token", "million", "standard", "batch",
+    "usd", "in", "out",
+})
+_UI_ACTION_BAR_PHRASES = frozenset({
+    "compare",
+    "try in playground",
+    "open in playground",
+    "open in studio",
+    "open in console",
+    "open docs",
+    "api docs",
+    "compare try in playground",
+    "compare open in playground",
+    "compare open in studio",
+    "compare open in console",
+    "compare open docs",
+    "compare api docs",
+})
+_MODALITY_MATRIX_INPUT_YES = frozenset({
+    "input only", "inputs only",
+    "input and output", "inputs and outputs", "input & output", "inputs & outputs",
+})
+_MODALITY_MATRIX_OUTPUT_YES = frozenset({
+    "output only", "outputs only",
+    "input and output", "inputs and outputs", "input & output", "inputs & outputs",
+})
+_MODALITY_MATRIX_NO = frozenset({
+    "not supported", "unsupported", "no", "none", "unavailable",
+})
+_MODALITY_MATRIX_SECTION_TITLES = frozenset({
+    "modalities", "modality", "supported modalities", "input and output modalities",
+})
+_MODALITY_DIRECTION_STATUS = _MODALITY_MATRIX_INPUT_YES | _MODALITY_MATRIX_OUTPUT_YES
+_MODALITY_MATRIX_ALL_STATUS = _MODALITY_DIRECTION_STATUS | _MODALITY_MATRIX_NO
+
+
+def _single_modality_value(text: str, spec: ProofSpec) -> str | None:
+    """Return the canonical modality value when ``text`` holds a single bare modality word."""
+    folded = fold(text)
+    chosen = _set_hits(folded, spec)
+    if len(chosen) != 1 or _ONLY_MARKS.fullmatch(folded[:chosen[0][0]]) is None \
+            or _ONLY_MARKS.fullmatch(folded[chosen[0][1]:]) is None:
+        return None
+    return chosen[0][2]
+
+
+def _modality_matrix_conflict(page: PageLines, status_idx: int, spec: ProofSpec,
+                              shown: list[str], got_value: object,
+                              ctx: Context) -> tuple[bool, bool]:
+    """Recognize a contiguous modality-status matrix (at least 2 consecutive
+    ``(single modality, direction/support status)`` text rows) containing ``status_idx``.
+
+    Returns ``(in_matrix, conflicts)``:
+    - ``(False, False)`` when ``status_idx`` is not part of a >= 2-row modality-status matrix.
+    - ``(True, True)`` when the matrix's implied set for ``spec``'s direction disagrees with
+      ``got_value`` (a genuine D25 conflict).
+    - ``(True, False)`` when the matrix's implied set agrees with ``got_value`` (safe to skip
+      the broken reversed ``status_line: next_modality_line`` synthetic pairing).
+    """
+    def _matrix_row(mod_at: int) -> tuple[str, str] | None:
+        st_at = mod_at + 1
+        if mod_at < 0 or st_at >= len(page.lines):
+            return None
+        ml, sl = page.lines[mod_at], page.lines[st_at]
+        if ml.kind != "text" or sl.kind != "text" \
+                or ml.table is not None or sl.table is not None \
+                or ml.struck or sl.struck or ml.sidebar or sl.sidebar:
+            return None
+        if not shown[mod_at] or shown[mod_at] != fold(ml.text) \
+                or not shown[st_at] or shown[st_at] != fold(sl.text):
+            return None
+        if _naming(ml.text, ctx)[1] or _naming(sl.text, ctx)[1]:
+            return None
+        val = _single_modality_value(ml.text, spec)
+        if val is None:
+            return None
+        st = _joined(fold(_strip_label_colon(sl.text)))
+        if st not in _MODALITY_MATRIX_ALL_STATUS:
+            return None
+        return val, st
+
+    row_here = _matrix_row(status_idx - 1)
+    if row_here is None:
+        return False, False
+    start = status_idx - 1
+    while start >= 2 and _matrix_row(start - 2) is not None:
+        start -= 2
+    end = status_idx + 1
+    while end + 1 < len(page.lines) and _matrix_row(end) is not None:
+        end += 2
+    row_count = (end - start) // 2
+    if row_count < 2:
+        return False, False
+    # Fail-closed top boundary allowlist: admit a matrix only when start == 0 or start - 1 is
+    # a heading, table line, full prose sentence, or exact modality section title (rejects
+    # status-first layouts even when the leading status is unrecognized, e.g. "Preview").
+    if start > 0:
+        prev = page.lines[start - 1]
+        prev_allowed = (
+            prev.kind == "heading"
+            or prev.table is not None
+            or (prev.kind == "text" and (
+                _is_prose_sentence(fold(prev.text))
+                or _joined(fold(_strip_label_colon(prev.text))) in _MODALITY_MATRIX_SECTION_TITLES
+            ))
+        )
+        if not prev_allowed:
+            return False, False
+    # Fail-closed bottom boundary allowlist matching the top edge: admit a matrix only when
+    # end == len(page.lines) or page.lines[end] is a heading or table line (rejects tagged,
+    # compound, or unrecognized-status trailing rows such as "Audio (preview)" or "Audio and video").
+    if end < len(page.lines):
+        nxt = page.lines[end]
+        if nxt.kind != "heading" and nxt.table is None:
+            return True, True
+    rows = [_matrix_row(k) for k in range(start, end, 2)]
+    if any(row is None for row in rows):
+        return True, True
+    seen_modalities = [row[0] for row in rows if row is not None]
+    if len(seen_modalities) != len(set(seen_modalities)):
+        return True, True
+    is_input = any(fold(w) in _SET_INPUT_LABEL_WORDS for w in spec.io)
+    yes_statuses = _MODALITY_MATRIX_INPUT_YES if is_input else _MODALITY_MATRIX_OUTPUT_YES
+    implied = sorted({
+        row[0]
+        for row in rows
+        if row is not None and row[1] in yes_statuses
+    })
+    expected = sorted(got_value) if isinstance(got_value, list) else None
+    if expected is None or implied != expected:
+        return True, True
+    # Only skip the reversed synthetic pairing when status_idx + 1 lies inside this matrix.
+    return (status_idx + 1 < end), False
+
+
+def _is_clean_price_card_line(line: Line, shown_text: str, ctx: Context) -> bool:
+    if line.kind != "text" or line.table is not None or line.struck or line.sidebar:
+        return False
+    if not shown_text or shown_text != fold(line.text):
+        return False
+    raw = line.text.strip()
+    if not raw or len(raw) > _MAX_ADJACENT_LABEL_CHARS \
+            or any(ch in raw for ch in ("?", "!", "|", "(", ")", "[", "]")):
+        return False
+    own, other, contrast = _naming(raw, ctx)
+    if own or other or contrast or _copied(raw, ctx) or _unlisted_name(raw, ctx) \
+            or _referenced(raw) or _qualifier(raw):
+        return False
+    folded = fold(raw)
+    return not (_DENY.search(folded) or _FUTURE.search(folded)
+                or _spans(folded, STATUS_WORDS) or _spans(folded, QUALIFIERS)
+                or _spans(folded, _NARROWING_WORDS))
+
+
+def _is_price_summary_card_above(page: PageLines, top: int, shown: list[str],
+                                 ctx: Context) -> int | None:
+    """Return the starting line index of a self-contained 2-line ``(Price, $...)`` or 3-line
+    ``(Price, $..., Input•Output)`` currency price summary card directly above ``top``, else
+    ``None``. Used to recognize sibling price cards on model header strips without admitting
+    bare status/value words, qualified prices, or column headers."""
+    def _is_price_label(idx: int) -> bool:
+        ln = page.lines[idx]
+        if not _is_clean_price_card_line(ln, shown[idx], ctx):
+            return False
+        return _joined(fold(_strip_label_colon(ln.text))) in _PRICE_CARD_LABELS
+
+    def _is_price_value(idx: int) -> bool:
+        ln = page.lines[idx]
+        if not _is_clean_price_card_line(ln, shown[idx], ctx):
+            return False
+        if _PRICE_CURRENCY.search(ln.text) is None:
+            return False
+        # Only currency amounts, digits, separators, and compact price unit words are allowed.
+        words = re.findall(r"[a-z]+", fold(ln.text))
+        return all(w in _PRICE_SUBLABEL_WORDS for w in words)
+
+    def _is_price_sublabel(idx: int) -> bool:
+        ln = page.lines[idx]
+        if not _is_clean_price_card_line(ln, shown[idx], ctx) or len(ln.text.strip()) > 40:
+            return False
+        tokens = [w for w in re.split(r"[\s•·/&,]+", fold(ln.text)) if w]
+        return len(tokens) >= 2 and all(w in _PRICE_SUBLABEL_WORDS for w in tokens)
+
+    if top >= 3 and _is_price_label(top - 3) and _is_price_value(top - 2) \
+            and _is_price_sublabel(top - 1):
+        return top - 3
+    if top >= 2 and _is_price_label(top - 2) and _is_price_value(top - 1):
+        return top - 2
+    return None
+
+
+def _is_ui_action_bar_line(line: Line, shown_text: str, ctx: Context) -> bool:
+    """Narrow fail-closed match for an exact header UI CTA strip (e.g. ``Compare Try in Playground``)
+    between a model description and its summary cards. Rejects scope-narrowing lines such as
+    ``In API``, ``In Playground``, ``In Studio``, or ``API Console``."""
+    if not _is_clean_price_card_line(line, shown_text, ctx) or ":" in line.text:
+        return False
+    return _joined(fold(line.text)) in _UI_ACTION_BAR_PHRASES
+
+
 def _adjacent_block_top(page: PageLines, label_at: int, reg: Registry,
                         ctx: Context, shown: list[str]) -> int:
-    """Walk backward from ``label_at`` over contiguous complete sibling pairs ``(k - 2, k - 1)``
-    so boundary and row-aware D22/G2 checks inspect the line directly above the card block."""
+    """Walk backward from ``label_at`` over contiguous complete sibling pairs ``(k - 2, k - 1)``,
+    any directly preceding self-contained currency price summary card, and at most one header
+    UI action strip directly above such a card, so both boundary and row-aware D22/G2 checks
+    anchor on the exact same line directly above the card block."""
     top = label_at
-    while top >= 2 and _is_complete_sibling_pair(page, top - 2, reg, ctx, shown):
-        top -= 2
+    ended_on_price_card = False
+    while top > 0:
+        if top >= 2 and _is_complete_sibling_pair(page, top - 2, reg, ctx, shown):
+            top -= 2
+            ended_on_price_card = False
+            continue
+        card_top = _is_price_summary_card_above(page, top, shown, ctx)
+        if card_top is not None:
+            top = card_top
+            ended_on_price_card = True
+            continue
+        break
+    if ended_on_price_card and top > 0 and _is_ui_action_bar_line(
+            page.lines[top - 1], shown[top - 1], ctx):
+        top -= 1
     return top
 
 
@@ -3369,7 +3826,8 @@ def _is_adjacent_label_pair(page: PageLines, label_at: int, value_at: int,
         if nxt.kind != "heading" and nxt.table is None \
                 and not _is_complete_sibling_pair(page, next_at, reg, ctx, shown):
             return False
-    # Above-label boundary: walk past contiguous complete sibling pairs and check top - 1.
+    # Above-label boundary: reuse _adjacent_block_top so bound and D22/G2 anchor at the exact
+    # same top line and always enforce _is_allowed_above_pair_line above the whole card block.
     top = _adjacent_block_top(page, label_at, reg, ctx, shown)
     if top > 0 and not _is_allowed_above_pair_line(page.lines[top - 1], spec, reg, ctx):
         return False
@@ -3775,6 +4233,13 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
             support: tuple[str, ...] = ()
             synthetic: Line | None = None
             if read.kind in ("text", "heading"):
+                if read.kind == "text" and n == 0 and spec.rule == "set@1":
+                    in_matrix, matrix_conflicts = _modality_matrix_conflict(
+                        page, i, spec, shown, got.value, ctx)
+                    if in_matrix:
+                        if matrix_conflicts:
+                            return True
+                        continue
                 arrow_pair = (
                     read.kind == "text"
                     and n == 0
@@ -4175,9 +4640,16 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
                     above.hazard
                     or _unlisted_name(above.naming, ctx)
                     or _unlisted_name(above.lead, ctx)
-                    or any(_referenced(t, _D5_REFERENCES) or _qualifier(t)
-                           for t in (above.lead, above.naming, above.far))
-                    or any(_points_away(t, ctx) for t in above.read)
+                    or _referenced_above(above.lead, ctx, _D5_REFERENCES,
+                                         prose_lead=above.lead_text)
+                    or _referenced(above.naming, _D5_REFERENCES)
+                    or _referenced_above(above.far, ctx, _D5_REFERENCES,
+                                         prose_lead=above.far_text)
+                    or any(_qualifier(t) for t in (above.lead, above.naming, above.far))
+                    or (above.near is not None and _points_away(
+                        above.near, ctx,
+                        prose_lead=(above.near_is_lead and above.lead_text)))
+                    or any(_points_away(t, ctx) for t in above.headings)
                     or (above.far is not None
                         and _above_verdict(above.far, above.naming, ctx, after,
                                            lead_prose=above.far_text) != "pass")):

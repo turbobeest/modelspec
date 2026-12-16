@@ -1,7 +1,7 @@
 {
   "source_hashes": {
     "api/worker/openapi.yaml":
-      "b01eb154ad5dbfc3e46b3cb2ff226f0a1281c69901592bdd16183b65557c489f",
+      "92faabc7fc6efc224ffdcab13c73fc96169098a5ccebe774730f1ba09dc1fa67",
     "docs/agents.md":
       "c04761518dd8779d4d59a164e7cee4ca14af302b13f658c517fc9e63b7e2f486",
     "docs/decision-contract.schema.json":
@@ -342,8 +342,8 @@
             "maximum": 500
           },
           "offset": {
-            "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
