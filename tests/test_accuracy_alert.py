@@ -1685,7 +1685,6 @@ def _private_reference_exceptions() -> dict:
     exceptions = {}
     for filename, job, path, writer in (
         ("curation-gate.yml", "dispatch", "/steps[0]", "curation-benchmarks.yml"),
-        ("release-signals-gate.yml", "pending", "/steps[1]", "release-signals.yml"),
         ("release-watch.yml", "dispatch", "/steps[0]", "release-signals.yml"),
     ):
         exceptions[(filename, job)] = frozenset({
@@ -1701,6 +1700,18 @@ def _private_reference_exceptions() -> dict:
                 'state="$(gh api repos/turbobeest/modelspec-data/actions/workflows/'
                 f'{writer} -q .state)"',
             )}
+    # MODEL-626 pilot: release-signals-gate mints a short-lived GitHub App installation
+    # token scoped to modelspec-data (Actions: write, Metadata: read) instead of a user PAT.
+    exceptions[("release-signals-gate.yml", "pending")] = frozenset({
+        ("/steps[1]/with/client-id", "${{ vars.MODELSPEC_DATA_DISPATCH_APP_CLIENT_ID }}"),
+        ("/steps[1]/with/private-key", "${{ secrets.MODELSPEC_DATA_DISPATCH_APP_PRIVATE_KEY }}"),
+        ("/steps[1]/with/repositories", "modelspec-data"),
+        ("/steps[2]/run",
+         'state="$(gh api repos/turbobeest/modelspec-data/actions/workflows/'
+         'release-signals.yml -q .state)"'),
+        ("/steps[2]/run",
+         "gh workflow run release-signals.yml --repo turbobeest/modelspec-data --ref main"),
+    })
     token = ("/steps[3]/env/MODELSPEC_DATA_TOKEN", "${{ secrets.MODELSPEC_DATA_TOKEN }}")
     key = ("/steps[3]/env/<key>MODELSPEC_DATA_TOKEN", "MODELSPEC_DATA_TOKEN")
     exceptions[("coverage-slo.yml", "private-health")] = frozenset({

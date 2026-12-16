@@ -115,6 +115,8 @@ ON = (True, "true")
 REVIEWED_ACTIONS = frozenset(
     {
         "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        # v3.1.1: mints/revokes GitHub App token; no cache (MODEL-626)
+        "actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3",
         "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
         "actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b",
         "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",  # v4: no default cache
