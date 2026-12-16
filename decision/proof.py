@@ -263,6 +263,10 @@ _PROSE_FOR_WORDS = frozenset({
     "analysis", "writing", "math", "workflows", "workflow", "building",
     "everyday", "fast", "high", "volume", "most", "your", "all", "work",
     "and", "or", "the", "a", "an", "of", "to"})
+#: Closed vocabulary allowed anywhere in a rescued prose tail before "for" (or with no "for").
+_PROSE_TAIL_WORDS = _PROSE_FOR_WORDS | frozenset({
+    "for", "well", "best", "our", "model", "models", "fastest", "latest", "new",
+    "powerful", "capable", "efficient", "versatile", "built", "designed", "optimized"})
 #: Channel, host, and location prepositions forbidden anywhere in a rescued prose tail.
 _PROSE_FORBIDDEN_PREPS = frozenset({
     "on", "in", "at", "via", "through", "by", "from", "inside", "within",
@@ -654,10 +658,10 @@ def _prose_casing_ok(text: str, folded: str, own: frozenset[tuple[int, int]]) ->
 
 def _prose_tail_clean(folded: str, start: int, own: frozenset[tuple[int, int]],
                       for_object: bool) -> bool:
-    """Tail check (MODEL-707): the rest of a rescued prose lead sentence (from ``start``
-    onward) holds no forbidden channel/host/location preposition (``_PROSE_FORBIDDEN_PREPS``)
-    and no narrowing word (``_PROSE_NARROWING_WORDS``), and every word after ``for`` (splitting
-    hyphenated words on ``-``) belongs to the closed ``_PROSE_FOR_WORDS`` set."""
+    """Tail check (MODEL-707): every word in the rest of a rescued prose lead sentence (split
+    on ``-``) must belong to the closed ``_PROSE_TAIL_WORDS`` set (with no forbidden
+    channel/host/location preposition or narrowing word), and every word after ``for`` must
+    belong to the narrower closed ``_PROSE_FOR_WORDS`` set."""
     own_spans = _Overlap(tuple((left, right, None) for left, right in own))
     words: list[str] = []
     at = start
@@ -674,15 +678,17 @@ def _prose_tail_clean(folded: str, start: int, own: frozenset[tuple[int, int]],
     for_count = 0
     for word in words:
         parts = [p for p in word.split("-") if p]
-        if any(p in _PROSE_FORBIDDEN_PREPS or p in _PROSE_NARROWING_WORDS for p in parts) \
-                or word in _PROSE_NARROWING_WORDS:
+        if not parts or any(p in _PROSE_FORBIDDEN_PREPS or p in _PROSE_NARROWING_WORDS
+                            for p in parts) or word in _PROSE_NARROWING_WORDS:
             return False
         if in_for:
-            if not parts or any(p not in _PROSE_FOR_WORDS for p in parts):
+            if any(p not in _PROSE_FOR_WORDS for p in parts):
                 return False
             for_count += 1
         elif word == "for":
             in_for = True
+        elif any(p not in _PROSE_TAIL_WORDS for p in parts):
+            return False
     return not in_for or for_count > 0
 
 
