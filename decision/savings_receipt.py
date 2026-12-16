@@ -732,7 +732,10 @@ def compute_savings_receipt(
             active = {k: v for k, v in counts.items() if isinstance(v, int) and v > 0}
             if active:
                 summary = ", ".join(f"{k}={v}" for k, v in sorted(active.items()))
-                return f"{cid}: {facet_id} is held back in snapshot ({summary})"
+                return (
+                    f"{cid}: {facet_id} is unavailable and offering {cid} has "
+                    f"held-back facts in snapshot ({summary})"
+                )
         return None
 
     deferred_disputed: str | None = None

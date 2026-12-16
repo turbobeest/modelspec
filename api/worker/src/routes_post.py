@@ -19,6 +19,7 @@ import decide_service
 import human_gate
 import policy_service
 import rank_service as service
+import telemetry
 import visit_token
 import x402
 from decision import hardware_fit

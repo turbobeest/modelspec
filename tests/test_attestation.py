@@ -245,6 +245,30 @@ def test_worker_attestation_signer_webcrypto_hook_and_sandbox_guard() -> None:
     m2 = signer_mod._cached_key_material(TEST_SEED_B64)
     assert m1 is m2
 
+    # routes_post.reseal_post_outcome fails closed with HTTP 503 attestation_unavailable and logs via telemetry
+    import access
+    import decide_service
+    import routes_post
+
+    outcome = access.Outcome(
+        status=200,
+        body={**response, "credits": {"exhausted": True}},
+    )
+    orig_reseal = routes_post.attestation_signer.reseal_if_mutated
+
+    async def _boom(_body, _env, **_kwargs):
+        raise AttestationError("simulated reseal failure")
+
+    routes_post.attestation_signer.reseal_if_mutated = _boom
+    try:
+        failed = asyncio.run(
+            routes_post.reseal_post_outcome(outcome, SimpleNamespace(), decide_service)
+        )
+    finally:
+        routes_post.attestation_signer.reseal_if_mutated = orig_reseal
+    assert failed.status == 503
+    assert failed.body["error"]["code"] == "attestation_unavailable"
+
     with pytest.raises(AttestationError):
         sign_attestation_payload(sandbox_unsigned, seed=TEST_SEED, key_id="worker-key-1")
 
@@ -389,10 +413,23 @@ def test_cli_modelspec_verify_offline_zero_key_and_json_output(tmp_path: Path) -
     assert "VERIFIED" in r2.output
     assert "Key source: supplied" in r2.output
 
-    # 2b. --public-key refuses to override an already-pinned key_id
+    # 2b. --public-key AND --keys-file both refuse to override an already-pinned key_id
     other_pub_b64 = cli_verify.base64.b64encode(
         ed25519_public_key_from_seed(bytes(range(33, 65)))
     ).decode("ascii")
+    override_keys_path = tmp_path / "override-keys.json"
+    override_keys_path.write_text(
+        json.dumps(
+            {
+                "format": "modelspec.attestation-keys",
+                "version": 1,
+                "keys": [
+                    {"key_id": "att-cli-1", "alg": "ed25519", "public_key": other_pub_b64}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     orig_loader = modelspec_cli.verify_mod.load_pinned_keys
 
     def _pinned_with_att(path=None):
@@ -409,6 +446,14 @@ def test_cli_modelspec_verify_offline_zero_key_and_json_output(tmp_path: Path) -
         )
         assert r_override.exit_code != 0
         assert "pinned_key_override_refused" in r_override.output
+
+        r_keys_override = runner.invoke(
+            modelspec_cli.app,
+            ["verify", str(bundle_path), "--keys-file", str(override_keys_path), "--json"],
+            env=clean_env,
+        )
+        assert r_keys_override.exit_code != 0
+        assert "pinned_key_override_refused" in r_keys_override.output
 
         r_pinned = runner.invoke(
             modelspec_cli.app,

@@ -443,8 +443,8 @@ paths:
               schema: {$ref: '#/components/schemas/DecisionAccessRefused'}
           headers: *id001
         '503':
-          description: 'Snapshot, access store or human gate unavailable. Retry later. explanation_unavailable: evidence_for needs retained verification records this
-            snapshot lacks; retry without evidence_for.'
+          description: 'Snapshot, access store, human gate or attestation signing unavailable. Retry later. explanation_unavailable: evidence_for needs retained verification
+            records this snapshot lacks; retry without evidence_for.'
           content:
             application/json:
               schema:
@@ -456,6 +456,7 @@ paths:
                   - {$ref: '#/components/schemas/DecisionAccessRefused'}
                 - {$ref: '#/components/schemas/HumanGateRefused'}
                 - {$ref: '#/components/schemas/DecisionBoundedRefused'}
+                - {$ref: '#/components/schemas/AttestationUnavailable'}
           headers: &id018
             Retry-After:
               description: Seconds before retrying a no_snapshot response.
@@ -4128,8 +4129,7 @@ components:
           properties:
             code:
               type: string
-              enum: [attestation_unavailable, invalid_request, invalid_spec, origin_not_allowed, payload_too_large, snapshot_changed, snapshot_not_loaded, snapshot_refused,
-                snapshot_unavailable]
+              enum: [invalid_request, invalid_spec, origin_not_allowed, payload_too_large, snapshot_changed, snapshot_not_loaded, snapshot_refused, snapshot_unavailable]
             message: {type: string}
             issues:
               type: array
@@ -4221,6 +4221,32 @@ components:
               type: string
               enum: [human_burst_limit, human_challenge_required, human_day_limit, human_gate_unavailable, human_intent_limit, human_origin_required, human_sweep_limit,
                 visit_token_expired, visit_token_invalid]
+            message: {type: string}
+            issues:
+              type: array
+              items: {type: object}
+            requested: *id084
+            current: *id085
+    AttestationUnavailable:
+      type: object
+      additionalProperties: false
+      required: [contract_version, endpoint, snapshot, error]
+      properties:
+        contract_version:
+          type: string
+          enum: ['3.0']
+        endpoint:
+          type: string
+          enum: [decide]
+        snapshot: *id083
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [attestation_unavailable]
             message: {type: string}
             issues:
               type: array

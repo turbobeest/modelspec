@@ -507,12 +507,23 @@ def verify(
             ) from None
     try:
         pinned_keys = verify_mod.load_pinned_keys(None)
-        if keys_file is None:
-            keys = dict(pinned_keys)
-            key_sources = {kid: "pinned" for kid in pinned_keys}
-        else:
-            keys = verify_mod.load_pinned_keys(keys_file)
-            key_sources = {kid: "supplied" for kid in keys}
+        keys = dict(pinned_keys)
+        key_sources = {kid: "pinned" for kid in pinned_keys}
+        if keys_file is not None:
+            for kid, raw_pub in verify_mod.load_pinned_keys(keys_file).items():
+                if kid in pinned_keys:
+                    raise ClientError(
+                        "pinned_key_override_refused",
+                        body={
+                            "error": {
+                                "code": "pinned_key_override_refused",
+                                "message": f"--keys-file cannot override pinned key_id {kid!r}.",
+                            }
+                        },
+                        recovery="usage",
+                    )
+                keys[kid] = raw_pub
+                key_sources[kid] = "supplied"
         for entry in public_key or ():
             if "=" not in entry:
                 raise ValueError(f"invalid --public-key {entry!r}; expected KEY_ID=BASE64")

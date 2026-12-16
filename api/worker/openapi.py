@@ -2340,8 +2340,7 @@ def _decision_schemas() -> dict[str, Any]:
     schemas["DecisionRequestRefused"] = refused(
         "decide",
         shared_refusals | {
-            "attestation_unavailable", "invalid_request", "invalid_spec",
-            "snapshot_changed", "snapshot_not_loaded",
+            "invalid_request", "invalid_spec", "snapshot_changed", "snapshot_not_loaded",
         },
     )
     schemas["DecisionRequestRefused"]["properties"]["error"]["properties"].update({
@@ -2405,6 +2404,7 @@ def _decision_schemas() -> dict[str, Any]:
         "type": "string", "enum": ["empty_allow_list", "no_bands", "no_qualifying_models"],
     }
     schemas["HumanGateRefused"] = refused("decide", set(human_error_codes()))
+    schemas["AttestationUnavailable"] = refused("decide", {"attestation_unavailable"})
     schemas["DecisionSnapshotUnavailable"] = snapshot_unavailable("decide")
     schemas["ComparisonRequestRefused"] = refused(
         "compare",
@@ -3308,9 +3308,10 @@ def build_spec() -> dict[str, Any]:
                                 decision_unavailable["content"]["application/json"]["schema"],
                                 {"$ref": "#/components/schemas/HumanGateRefused"},
                                 {"$ref": "#/components/schemas/DecisionBoundedRefused"},
+                                {"$ref": "#/components/schemas/AttestationUnavailable"},
                             ]}}},
                             "description": (
-                                "Snapshot, access store or human gate unavailable. Retry later. "
+                                "Snapshot, access store, human gate or attestation signing unavailable. Retry later. "
                                 "explanation_unavailable: evidence_for needs retained verification "
                                 "records this snapshot lacks; retry without evidence_for."),
                         },
