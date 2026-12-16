@@ -109,6 +109,10 @@ def test_every_size_label_and_io_word_of_the_registry_is_known() -> None:
     assert proof.OUTPUT_LABELS == reg.facet(OUTPUT).proof.labels
     words = {w for b in blocks if b.rule == "set@1" for w in b.io}
     assert words <= set(proof.IO_WORDS)
+    assert proof._ARROW_INPUT_VALUES == tuple(
+        w for _, ws in reg.facet(INPUT).proof.values for w in ws)
+    assert proof._ARROW_OUTPUT_VALUES == tuple(
+        w for _, ws in reg.facet(OUTPUTS).proof.values for w in ws)
 
 
 def test_the_listed_constants() -> None:
@@ -1291,3 +1295,47 @@ def test_a_contrast_word_counts_within_three_words_before_the_name() -> None:
     for heading in ("Cheaper than ever: meet the Widget 7B",
                     "Unlike anything so far: the Widget 7B"):
         assert result(under(heading)) == 128000, heading
+
+
+# ── MODEL-708: set@1 arrow notation rule-level tests ─────────────────────────────────────
+
+
+@pytest.mark.parametrize("facet, text, expected", [
+    (INPUT, "Modalities: Text, image → Text", ["image", "text"]),
+    (OUTPUTS, "Modalities: Text, image → Text", ["text"]),
+    (INPUT, "Modalities: Text, image, PDF → Text", ["document", "image", "text"]),
+    (OUTPUTS, "Modalities: Text, image, PDF → Text", ["text"]),
+    (INPUT, "Input → Output: Text → Embeddings", ["text"]),
+    (OUTPUTS, "Input → Output: Text → Embeddings", ["embedding"]),
+    (INPUT, "Input / Output: Text, audio -> Text, audio", ["audio", "text"]),
+    (OUTPUTS, "Input / Output: Text, audio -> Text, audio", ["audio", "text"]),
+    (INPUT, "Modalities (Input → Output): Text, image → Audio", ["image", "text"]),
+    (OUTPUTS, "Modalities (Input → Output): Text, image → Audio", ["audio"]),
+    (INPUT, "Widget 7B modalities: Text, image -> Text", ["image", "text"]),
+    (OUTPUTS, "Widget 7B modalities: Text, image -> Text", ["text"]),
+    # Adversarial negatives: reversed labels, wrong arrows, single-direction labels, qualifiers
+    (INPUT, "Output → Input: Text, image → Text", "cannot_tell"),
+    (OUTPUTS, "Output → Input: Text, image → Text", "cannot_tell"),
+    (INPUT, "Output / Input: Text, image → Text", "cannot_tell"),
+    (OUTPUTS, "Output / Input: Text, image → Text", "cannot_tell"),
+    (INPUT, "Input: Text → Image", "cannot_tell"),
+    (OUTPUTS, "Output: Text → Image", "cannot_tell"),
+    (INPUT, "Modalities: Text, image ← Text", "no_proof"),
+    (OUTPUTS, "Modalities: Text, image <- Text", "no_proof"),
+    (INPUT, "Modalities: Text, image <-> Text", "no_proof"),
+    (INPUT, "Modalities: Text → Image → Audio", "cannot_tell"),
+    (INPUT, "Modalities: Text → ", "cannot_tell"),
+    (OUTPUTS, "Modalities: → Text", "cannot_tell"),
+    (INPUT, "Modalities: Text, image (beta) → Text", "cannot_tell"),
+    (OUTPUTS, "Modalities: Text, image (beta) → Text", "cannot_tell"),
+    (INPUT, "Modalities: Text, image → Text (coming soon)", "cannot_tell"),
+    (OUTPUTS, "Modalities: Text, image → Text (coming soon)", "cannot_tell"),
+    (INPUT, "Modalities: Text, not image → Text", "cannot_tell"),
+    (OUTPUTS, "Modalities: Text, not image → Text", "cannot_tell"),
+    (INPUT, "Modalities: Text, image", "no_proof"),
+    (OUTPUTS, "Modalities: Text, image", "no_proof"),
+    (INPUT, "Pipeline: Text → Image", "cannot_tell"),
+    (OUTPUTS, "Pipeline: Text → Image", "cannot_tell"),
+])
+def test_set_arrow_notation_reading(facet: str, text: str, expected: object) -> None:
+    assert read(facet, text) == expected

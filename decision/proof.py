@@ -710,22 +710,27 @@ def _qualifier(text: str | None) -> bool:
 #: D2: a capitalised word of three letters or more, one space or hyphen, a short version token.
 _NAME_LIKE = re.compile(r"(?<![^\W_])([^\W\d_]{3,})[ -][^\W\d_]?\d{1,2}(?:\.\d{1,2})?"
                         r"[^\W\d_]{0,2}(?!\d|[,.]\d)")
+_PURE_NUMBER = re.compile(r"\d{1,2}(?:\.\d{1,2})?")
+_PERCENT_AFTER = re.compile(r"\s*%")
 _NO_NAMES = frozenset(word.casefold() for word in NOT_A_NAME)
 _DASHES = str.maketrans({"–": "-", "—": "-", "\u00a0": " "})
 
 
 def _unlisted_name(text: str | None, ctx: Context) -> bool:
     """D2: ``text`` holds a name-like run ("Gizmo 3", "Widget 9X") outside every match of a
-    listed name. Its word is capitalised, no month and none of ``NOT_A_NAME``; "Output 8,192"
-    and "Context 128K" are no such run, and neither is a word before the day of a date
-    ("Released 5 March 2026": C2, the earlier tests prove it)."""
+    listed name. Its word is capitalised, no month and none of ``NOT_A_NAME``; "Output 8,192",
+    "Context 128K" and percentage figures ("Batch API 50%") are no such run, and neither is a
+    word before the day of a date ("Released 5 March 2026": C2, the earlier tests prove it)."""
     raw = (text or "").translate(_DASHES)
     hits = _Overlap(_hits(raw, ctx))
     for m in _NAME_LIKE.finditer(raw):
         word = m[1]
+        token = raw[m.end(1) + 1:m.end()]
         if not word[0].isupper() or word.casefold() in _NO_NAMES \
                 or _A_MONTH.fullmatch(word) is not None \
-                or _MONTH_AFTER.match(raw, m.end()) is not None:
+                or _MONTH_AFTER.match(raw, m.end()) is not None \
+                or (_PURE_NUMBER.fullmatch(token) is not None
+                    and _PERCENT_AFTER.match(raw, m.end()) is not None):
             continue
         if not hits.any(m.start(), m.end()):
             return True
@@ -1061,7 +1066,8 @@ def _first_cell(line: Line, ctx: Context) -> str:
 #: both sides is a mark too. Nothing else is.
 MARKS = frozenset(":,.;()|\"'`")
 #: Words a header cell may hold beside the fact's label, for all four rules (B11).
-HEADER_WORDS = ("value", "status", "support", "supports", "supported", "availability")
+HEADER_WORDS = ("value", "status", "support", "supports", "supported", "availability",
+                "specification", "specifications", "details")
 #: Words beside a value that take the plain reading away (B12): the future, a retired value, a
 #: kind of number. A bare denial is not one.
 QUALIFIERS = (
@@ -1190,6 +1196,34 @@ def _row_cells(line: Line, header_cell: str | None) -> list[tuple[str, str]]:
     if line.kind == "row" and line.cells:
         out.append(("first", fold(line.cells[0])))
     return out
+
+
+def _is_kv_value_header(cell: str | None) -> bool:
+    """Header col 1 of a 2-column key-value table is a generic value header."""
+    if not cell:
+        return False
+    folded = fold(cell)
+    if not _WORDS.findall(folded):
+        return False
+    known = _Known(folded)
+    known.take_words(HEADER_WORDS)
+    return known.whole()
+
+
+def _is_bare_context_header(header_cell: str | None, spec: ProofSpec) -> bool:
+    """An exact bare "Context" table column header cell for ``model.context_window``."""
+    if not header_cell or spec.rule != "tokens@1" or "context window" not in spec.labels:
+        return False
+    folded = fold(header_cell)
+    return _WORDS.findall(folded) == ["context"] \
+        and _ONLY_MARKS.fullmatch(_alone("context").sub("", folded)) is not None
+
+
+def _header_has_label(cell: str | None, spec: ProofSpec) -> bool:
+    """A table header cell holds a label of ``spec``, or is a bare "Context" column header."""
+    if spec.rule == "set@1" and _spans(fold(cell or ""), SIZE_LABELS):
+        return False
+    return has_label(cell, spec.labels) or _is_bare_context_header(cell, spec)
 
 
 # ── tokens@1 (R1) ───────────────────────────────────────────────────────────────────────
@@ -1356,7 +1390,9 @@ def _label_words(spec: ProofSpec) -> frozenset[str]:
 
 
 def _tokens_about(quote: str, header_cell: str | None, spec: ProofSpec) -> bool:
-    return bool(_own_labels(fold(quote or ""), spec) or _own_labels(fold(header_cell or ""), spec))
+    return bool(_own_labels(fold(quote or ""), spec)
+                or _own_labels(fold(header_cell or ""), spec)
+                or _is_bare_context_header(header_cell, spec))
 
 
 def _tokens_refuses(text: str, spec: ProofSpec) -> bool:
@@ -1395,7 +1431,7 @@ def _tokens_candidates(line: Line, text: str, header_cell: str | None, spec: Pro
     # On a row, the label may stand over the value's column or in the row's first cell.
     context = False
     if line.kind == "row":
-        if _own_labels(head, spec):
+        if _own_labels(head, spec) or _is_bare_context_header(header_cell, spec):
             if _other_size_label(head, spec) or _other_size_label(first, spec):
                 return None
             context = True
@@ -1532,6 +1568,8 @@ def _tokens_known(text: str, value: int, spec: ProofSpec, ctx: Context, where: s
     if len(seen) != wanted or any(v != value for v in seen):
         return False  # any other digit, a second copy, or a value that is not the one read
     k.take_words(spec.labels)  # the fact's own labels; a parameter name joined by "_" is not one
+    if where == "header" and _is_bare_context_header(text, spec):
+        k.take_words(("context",))
     k.take_words(TOKENS_NEUTRAL + (HEADER_WORDS if where == "header" else ()))
     return k.whole()
 
@@ -1583,7 +1621,11 @@ def _year_placed(line: Line, text: str, value: int, header_cell: str | None,
         return True
     if after_label.search(text):
         return True
-    return _whole_cell(line, text[:bare.start()] + text[bare.end():], header_cell, spec.labels)
+    rest = text[:bare.start()] + text[bare.end():]
+    if _whole_cell(line, rest, header_cell, spec.labels):
+        return True
+    return line.kind == "row" and _ONLY_MARKS.fullmatch(rest) is not None \
+        and _is_bare_context_header(header_cell, spec)
 
 
 # ── yes_no@1 (R2, R3) ───────────────────────────────────────────────────────────────────
@@ -1755,7 +1797,7 @@ def _yes_no_reading(line: Line, text: str, header_cell: str | None, spec: ProofS
             if _names_feature(header_cell, spec) or _names_feature(_first_cell(line, ctx), spec):
                 return _combine([_cell_value(folded, spec)])
             return ("no_proof", None)
-    if line.kind == "row" and header_cell is None:
+    if line.kind == "row" and (header_cell is None or " | " in folded):
         parts = folded.split(" | ")
         named = [i for i, part in enumerate(parts) if _names_feature(part, spec)]
         if len(named) == 1:
@@ -1838,9 +1880,9 @@ def _yes_no_known(text: str, spec: ProofSpec, ctx: Context, where: str,
             k.take(start, end)
     if effort:
         for m in _LEVELS.finditer(k.work):
-            before = k.work[:m.start()].rstrip(" \t:-")
+            before = k.work[:m.start()].rstrip(" \t:-|")
             if (before.endswith(_TAKEN) and any(e == len(before) for _, e, _ in labels)) \
-                    or (where == "text" and cell_names and not before.strip(_TAKEN + " ")):
+                    or (where == "text" and cell_names and not before.strip(_TAKEN + " |")):
                 k.take(*m.span())
                 kinds.add("yes")
         if switch:
@@ -2027,21 +2069,186 @@ def _date_read(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
 
 # ── set@1 ───────────────────────────────────────────────────────────────────────────────
 
+_ARROW = re.compile(r"\s*(?:→|(?<![<-])->(?!>))\s*")
+_ARROW_INPUT_LABEL = ("input", "inputs")
+_ARROW_OUTPUT_LABEL = ("output", "outputs")
+_MODALITY_LABEL = ("modality", "modalities")
+_ARROW_LABEL_WORDS = (
+    _ARROW_INPUT_LABEL + _ARROW_OUTPUT_LABEL + _MODALITY_LABEL
+    + ("and", "the", "a", "an", "this", "it", "model", "types", "type",
+       "supported", "supports", "support"))
+_ARROW_LABEL_JOIN = re.compile(r"\s*[/&]\s*")
+#: Known value words for the opposite side of an arrow modality pair (kept equal to
+#: ``registry/facets.yaml`` by ``tests/test_proof_rules.py``).
+_ARROW_INPUT_VALUES = ("text", "image", "images", "vision", "audio", "speech", "video",
+                       "pdf", "pdfs", "document", "documents", "structured data", "tabular data")
+_ARROW_OUTPUT_VALUES = ("text", "image", "images", "audio", "speech", "video",
+                        "embedding", "embeddings", "vector", "vectors",
+                        "score", "scores", "relevance score",
+                        "label", "labels", "class label",
+                        "action", "actions", "computer use")
+
+
+def _set_direction(spec: ProofSpec) -> str | None:
+    """Whether ``spec`` is the input or output direction of ``set@1``, or ``None``."""
+    mine = set(spec.io)
+    is_in = bool(mine & set(INPUT_WORDS))
+    is_out = bool(mine & set(OUTPUT_WORDS))
+    if is_in and not is_out:
+        return "input"
+    if is_out and not is_in:
+        return "output"
+    return None
+
+
+def _arrow_label_direction_ok(folded: str) -> bool:
+    """``folded`` is an unambiguous combined modality label (either "input" before "output",
+    including "input → output", or bare "modality"/"modalities" with neither direction)."""
+    arrows = list(_ARROW.finditer(folded))
+    if arrows:
+        if len(arrows) != 1:
+            return False
+        left, right = folded[:arrows[0].start()], folded[arrows[0].end():]
+        return bool(_spans(left, _ARROW_INPUT_LABEL)) \
+            and not _spans(left, _ARROW_OUTPUT_LABEL) \
+            and bool(_spans(right, _ARROW_OUTPUT_LABEL)) \
+            and not _spans(right, _ARROW_INPUT_LABEL)
+    ins = _spans(folded, _ARROW_INPUT_LABEL)
+    outs = _spans(folded, _ARROW_OUTPUT_LABEL)
+    mods = _spans(folded, _MODALITY_LABEL)
+    if ins and outs:
+        return max(e for _, e, _ in ins) <= min(s for s, _, _ in outs)
+    return bool(mods) and not ins and not outs
+
+
+def _arrow_label_ok(text: str | None, ctx: Context | None, *, is_header: bool = False) -> bool:
+    """A combined input→output modality label with nothing unknown beside it."""
+    if not text:
+        return False
+    folded = fold(text)
+    if len(folded) > 4 * MAX_QUOTE_CHARS or not _arrow_label_direction_ok(folded):
+        return False
+    cleaned = _ARROW.sub(" ", folded)
+    if _spans(cleaned, _ARROW_INPUT_LABEL) and _spans(cleaned, _ARROW_OUTPUT_LABEL):
+        cleaned = _ARROW_LABEL_JOIN.sub(" ", cleaned)
+    k = _Known(cleaned, ctx)
+    k.take_words(_ARROW_LABEL_WORDS + (HEADER_WORDS if is_header else ()))
+    return k.whole()
+
+
+def _arrow_other_side_ok(text: str, words: tuple[str, ...]) -> bool:
+    """The opposite side of an arrow modality pair holds only known modality words, separators
+    and marks."""
+    hits: list[tuple[int, int]] = []
+    for phrase in words:
+        pattern = _whole(tuple(fold(phrase).split()), r"[\w-]")
+        hits += [(m.start(), m.end()) for m in pattern.finditer(text)]
+    chosen: list[tuple[int, int]] = []
+    for start, end in sorted(hits, key=lambda h: (h[0] - h[1], h[0])):
+        if not any(start < e and s < end for s, e in chosen):
+            chosen.append((start, end))
+    chosen.sort()
+    if not chosen or _ONLY_MARKS.fullmatch(text[:chosen[0][0]]) is None \
+            or _ONLY_MARKS.fullmatch(text[chosen[-1][1]:]) is None:
+        return False
+    return all(_PARTED.fullmatch(text, a_end, b_start) is not None
+               for (_, a_end), (b_start, _) in zip(chosen, chosen[1:]))
+
+
+def _has_arrow_modality(quote: str | None, header_cell: str | None) -> bool:
+    """``quote`` states arrow-delimited modalities under an explicit combined modality label."""
+    folded = fold(quote or "")
+    if not _ARROW.search(folded):
+        return False
+    if header_cell and _arrow_label_direction_ok(fold(header_cell)):
+        return True
+    parting = _PARTING_MARK.search(folded) or _PARTING_VERB.search(folded)
+    if parting is not None:
+        return _ARROW.search(folded[parting.end():]) is not None \
+            and _arrow_label_direction_ok(folded[:parting.start()])
+    return False
+
+
+def _arrow_set_reading(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
+                       ctx: Context) -> tuple[str, JsonValue] | None:
+    """Read an unambiguous ``<inputs> → <outputs>`` (or ``->``) modality statement, returning
+    ``None`` when ``text`` holds no arrow in its value part."""
+    import json
+
+    folded = fold(text or "")
+    if len(folded) > 4 * MAX_QUOTE_CHARS:
+        return None
+    parting = _PARTING_MARK.search(folded) or _PARTING_VERB.search(folded)
+    if parting is not None:
+        label_text = folded[:parting.start()]
+        value_text = folded[parting.end():]
+        label_is_header = False
+    else:
+        value_text = folded
+        head = fold(header_cell or "")
+        if line.kind == "row" and _arrow_label_ok(head, ctx, is_header=True):
+            label_text = head
+            label_is_header = True
+        elif line.kind == "row" and line.cells and (
+                not head or _is_kv_value_header(head) or _Known(head, ctx).whole()):
+            label_text = fold(line.cells[0])
+            label_is_header = False
+        else:
+            label_text = ""
+            label_is_header = False
+    arrows = list(_ARROW.finditer(value_text))
+    if not arrows:
+        return None
+    if len(arrows) != 1 or not _arrow_label_ok(label_text, ctx, is_header=label_is_header):
+        return ("cannot_tell", None)
+    lhs = value_text[:arrows[0].start()].strip()
+    rhs = value_text[arrows[0].end():].strip()
+    if not lhs or not rhs:
+        return ("cannot_tell", None)
+    direction = _set_direction(spec)
+    if direction is None:
+        return ("cannot_tell", None)
+    for side in (lhs, rhs):
+        if _DENY.search(side) or _FUTURE.search(side) \
+                or _spans(side, spec.kind_labels, hyphen_binds=True):
+            return ("cannot_tell", None)
+    own_side, other_side = (lhs, rhs) if direction == "input" else (rhs, lhs)
+    other_words = _ARROW_OUTPUT_VALUES if direction == "input" else _ARROW_INPUT_VALUES
+    if not _set_right(own_side, spec) or not _arrow_other_side_ok(other_side, other_words):
+        return ("cannot_tell", None)
+    found = {v for _, _, v in _set_hits(own_side, spec)}
+    if not found:
+        return ("no_proof", None)
+    return ("value", sorted(found, key=lambda v: json.dumps(v, sort_keys=True)))
+
+
+def _arrow_cell_ok(cell: str, where: str, ctx: Context) -> bool:
+    """Gate check for a row's header or first cell beside an arrow-delimited modality value."""
+    if where == "header":
+        return _arrow_label_ok(cell, ctx, is_header=True) \
+            or _is_kv_value_header(cell) or _Known(cell, ctx).whole()
+    return _arrow_label_ok(cell, ctx) or _Known(cell, ctx).whole()
+
 
 def _set_about(quote: str, header_cell: str | None, spec: ProofSpec) -> bool:
-    return bool(_spans(fold(quote or ""), spec.io) or _spans(fold(header_cell or ""), spec.io))
+    return bool(_spans(fold(quote or ""), spec.io) or _spans(fold(header_cell or ""), spec.io)
+                or _has_arrow_modality(quote, header_cell))
 
 
 def _set_reading(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
                  ctx: Context) -> tuple[str, JsonValue]:
     """Value words, as whole words, in the clauses that hold an ``io`` word of this fact's
     direction, or in the value's cell when the header cell over it or the row's first cell
-    holds one (B3). The other direction's words anywhere, a value word in a clause with a
+    holds one (B3), or in an unambiguous ``<inputs> → <outputs>`` statement under a combined
+    modality label. The other direction's words anywhere, a value word in a clause with a
     negation or about the future, a value word inside a ``kind_labels`` phrase, or a value word
     in a clause that holds no such ``io`` word: ``cannot_tell``. A list of value words is one
     clause."""
     import json
 
+    arrow = _arrow_set_reading(line, text, header_cell, spec, ctx)
+    if arrow is not None:
+        return arrow
     folded = _without_names(fold(text or ""), ctx)
     mine = set(spec.io)
     other = {w for d in _IO_DIRECTIONS if not d & mine for w in d} - mine
@@ -2115,8 +2322,14 @@ def _set_stated(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
     "Accepts text and image input" and "Image input modalities" state no list."""
     parting = _PARTING_MARK.search(text) or _PARTING_VERB.search(text)
     if parting is not None:
+        if _ARROW.search(text[parting.end():]):
+            arrow = _arrow_set_reading(line, text, header_cell, spec, ctx)
+            return arrow is not None and arrow[0] == "value"
         return _set_left(text[:parting.start()], spec, ctx) \
             and _set_right(text[parting.end():], spec)
+    if _ARROW.search(text):
+        arrow = _arrow_set_reading(line, text, header_cell, spec, ctx)
+        return arrow is not None and arrow[0] == "value"
     return _set_right(text, spec) and line.kind == "row" and (
         bool(_spans(fold(header_cell or ""), spec.labels))
         or bool(line.cells) and _set_left(fold(line.cells[0]), spec, ctx))
@@ -2171,6 +2384,17 @@ def _set_known(text: str, value: list, spec: ProofSpec, ctx: Context, where: str
 def _set_read(line: Line, text: str, header_cell: str | None, spec: ProofSpec,
               ctx: Context) -> tuple[str, JsonValue]:
     """B3 (``_set_reading``), then the gate (B10, B11)."""
+    arrow = _arrow_set_reading(line, text, header_cell, spec, ctx)
+    if arrow is not None:
+        result, value = arrow
+        if result != "value":
+            return (result, value)
+        if line.kind == "heading":
+            return ("no_proof", None)  # B15, 3: a heading states no value
+        if any(not _arrow_cell_ok(cell, where, ctx)
+               for where, cell in _row_cells(line, header_cell)):
+            return ("cannot_tell", None)
+        return (result, value)
     result, value = _set_reading(line, text, header_cell, spec, ctx)
     if result != "value":
         return (result, value)
@@ -2839,7 +3063,16 @@ def _told_twice(page: PageLines, at: int, header: Line | None, column: int,
     line = page.lines[at]
     if not line.cells:
         return False
-    is_label = rule.about(line.cells[0], None, spec)
+    is_label = rule.about(line.cells[0], None, spec) or (
+        spec.rule == "set@1" and _arrow_label_ok(line.cells[0], rctx))
+    kv_row = (
+        header is not None
+        and len(line.cells) == 2
+        and column == 1
+        and header_cell is not None
+        and not has_label(header.cells[0], SUBJECT_WORDS)
+        and _is_kv_value_header(header_cell)
+    )
     read_fn = rule.read_other or rule.read
     rctx = dataclasses.replace(rctx, other=True)  # the rows read here are not the quote's
     for i in tables.lines[line.table]:
@@ -2854,10 +3087,11 @@ def _told_twice(page: PageLines, at: int, header: Line | None, column: int,
             cells = (line.cells[0],) + other.cells[1:]
             rows.append(Line(" | ".join(cells), "row", table=other.table, cells=cells))
         for row in [read for each in rows for read in _as_joined(each)]:
+            probe = row.text if kv_row and len(row.cells) == 2 else row.cells[column]
             result, told = _resolve_other(
-                *read_fn(row, row.cells[column], header_cell, spec, rctx), value)
+                *read_fn(row, probe, header_cell, spec, rctx), value)
             if result == "value" and _values_conflict(
-                    spec.rule, value, row, row.cells[column], header_cell, told, spec, rctx):
+                    spec.rule, value, row, probe, header_cell, told, spec, rctx):
                 return True
     return False
 
@@ -3120,8 +3354,11 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
                 own, another, _ = _naming(read.text, ctx)
                 if another:
                     continue
-                under = prev_header is not None and any(rule.about("", cell, spec)
-                                                        for cell in prev_header.cells)
+                under = prev_header is not None and (
+                    any(rule.about("", cell, spec) for cell in prev_header.cells)
+                    or (len(prev_header.cells) == len(read.cells)
+                        and any(rule.about(rc, hc, spec)
+                                for rc, hc in zip(read.cells, prev_header.cells))))
                 if not under and not rule.about(read.text, None, spec):
                     continue
                 if not (own or rule.about(read.text, None, spec)):
@@ -3130,7 +3367,11 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
                 probe_text = read.text
                 if prev_header is not None and len(prev_header.cells) == len(read.cells):
                     labelled = [k for k, c in enumerate(prev_header.cells)
-                                if has_label(c, spec.labels)]
+                                if _header_has_label(c, spec)]
+                    if not labelled and spec.rule == "set@1":
+                        labelled = [k for k, c in enumerate(prev_header.cells)
+                                    if _arrow_label_ok(c, ctx, is_header=True)
+                                    and _ARROW.search(fold(read.cells[k])) is not None]
                     if len(labelled) == 1:
                         header_cell_probe = prev_header.cells[labelled[0]]
                         probe_text = read.cells[labelled[0]]
@@ -3144,8 +3385,11 @@ def _told_elsewhere(got: Checked, page: PageLines, ctx: Context, reg: Registry,
                 support = () if prev_header is None else (prev_header.text,)
             else:
                 header = prev_header
-                under = header is not None and any(rule.about("", cell, spec)
-                                                   for cell in header.cells)
+                under = header is not None and (
+                    any(rule.about("", cell, spec) for cell in header.cells)
+                    or (len(header.cells) == len(read.cells)
+                        and any(rule.about(rc, hc, spec)
+                                for rc, hc in zip(read.cells, header.cells))))
                 if not under and not rule.about(read.text, None, spec):
                     continue
                 own, another, _ = _naming(read.text, ctx)
@@ -3295,12 +3539,14 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
     header_cell = column = None
     no_column = None  # the about_model failure when a comparison table has no column of ours
     comparison = False
+    kv_table = False
     if header_idx is not None:
         header = page.lines[header_idx]
         if (not touched or len(header.cells) != len(line.cells)) and beside is None:
             return failed("cannot_tell", "bound")
         named = [_naming(cell, ctx) for cell in header.cells]
         comparison = any(own or other for own, other, _ in named)
+        labelled: list[int] = []
         if comparison:
             ours = [i for i, (own, other, _) in enumerate(named) if own and not other]
             # a cell that names this model joined to more (D4) or after an owner (D18), or
@@ -3312,7 +3558,12 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
                 column = ours[0]
             no_column = "cannot_tell" if len(ours) + len(loose) > 1 else "no_proof"
         elif header_idx == header_at:
-            labelled = [i for i, cell in enumerate(header.cells) if has_label(cell, spec.labels)]
+            labelled = [i for i, cell in enumerate(header.cells) if _header_has_label(cell, spec)]
+            if not labelled and spec.rule == "set@1":
+                labelled = [i for i, cell in enumerate(header.cells)
+                            if i < len(line.cells)
+                            and _arrow_label_ok(cell, ctx, is_header=True)
+                            and _ARROW.search(fold(line.cells[i])) is not None]
             beyond_first = [i for i in (touched or ()) if i != 0]
             if len(labelled) > 1:  # D16: two columns for one fact; nothing says which is meant
                 if beside is None:
@@ -3335,12 +3586,32 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
                 own_text = line.cells[column]
             wide_text = line.cells[column]
             wide_cells = {column}
+            kv_table = (
+                header_idx == header_at
+                and not comparison
+                and not labelled
+                and len(header.cells) == 2
+                and len(line.cells) == 2
+                and column == 1
+                and not has_label(header.cells[0], SUBJECT_WORDS)
+                and _is_kv_value_header(header.cells[1])
+            )
+            if kv_table:
+                if touched is not None and 0 in touched:
+                    own_text = answer.quote
+                else:
+                    own_text = f"{line.cells[0]} | {own_text}"
+                wide_text = line.text
 
     # 3. About the fact: the quote's own words, or the header cell of the value's column.
     rule = RULES.get(spec.rule)
     if rule is None:  # not built yet: nothing can prove this fact
         return failed("no_proof", "about_fact")
-    if not rule.about(answer.quote, header_cell, spec):
+    about_text = own_text if kv_table else answer.quote
+    if comparison and spec.rule == "set@1" and column is not None and line.cells \
+            and _arrow_label_ok(line.cells[0], ctx) and _ARROW.search(fold(own_text)):
+        about_text = f"{line.cells[0]} | {own_text}"
+    if not rule.about(about_text, header_cell, spec):
         return failed("no_proof", "about_fact", spec.rule)
 
     # 4. About the model (A11, A19, A20, A23): the quote's own line, read with the header cell of
