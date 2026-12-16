@@ -106,7 +106,7 @@ def private_mode_register(monkeypatch: pytest.MonkeyPatch, tmp_path_factory, _cl
     """A held listing in a private build needs the terms register (MODEL-669). The private data
     checkout and the private recall job are in private mode by environment, so a test that reads
     held listings opts in: with ``private_data()`` true and no data directory named, it names a
-    synthetic one that holds an empty register. Public mode is untouched."""
+    synthetic one that holds a one-line placeholder register. Public mode is untouched."""
     from schema import private_data
 
     if private_data() and not os.environ.get("MODELSPEC_DATA_DIR"):

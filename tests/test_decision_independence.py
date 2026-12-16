@@ -29,6 +29,8 @@ from tests.test_decision_verify import (
     store,  # noqa: F401 - pytest fixture
 )
 
+pytestmark = pytest.mark.usefixtures("copy_store_terms_register")
+
 CLAUDE = {"agent": "claude-model-158", "model_family": "anthropic", "method": "read"}
 SONNET = {"agent": "claude-cli", "model_family": "anthropic", "method": "llm-extract:sonnet"}
 MISTRAL = {"agent": "ollama", "model_family": "mistral", "method": "llm-extract:mistral"}
