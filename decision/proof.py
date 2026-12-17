@@ -285,6 +285,19 @@ _PROSE_MODEL_TAIL_WORDS = frozenset({"model", "models"})
 #: allowlist with an unvalidated multi-model tail, while ``strict=False``
 #: second-value conflict checks still attribute those lines to this model.
 _PROSE_EXCLUDED_AFTER = frozenset({"and", "or"})
+#: Punctuation separators after a model name on a prose ``text`` lead line.
+_PROSE_SEP_AFTER_NAME = re.compile(r"\s*(?:[,;-]|/|&|\+)\s*")
+#: Self-predicating copula ``is <det> [<adj> ...] model`` allowed to carry one singular ``model``
+#: in an unvalidated prose ``text`` lead sentence when ``strict=True``; refuses prepositions,
+#: conjunctions, negation, and cross-model adjectives between ``is`` and ``model``.
+_COPULA_SELF_MODEL = re.compile(
+    r"\s+(?:a|an|the|our)\s+"
+    r"(?:(?!(?:and|or|but|not|no|with|without|for|to|of|in|on|at|by|from|as|than|like|via|"
+    r"through|into|over|under|between|among|alongside|against|except|unless|unlike|other|"
+    r"another|different|separate|previous|prior|former|older|newer|earlier|later|next|"
+    r"companion|paired|shared)\b)[a-z0-9]+(?:-[a-z0-9]+)*\s+){0,3}"
+    r"(model)(?![\w-])"
+)
 #: Channel, host, and location prepositions forbidden anywhere in a rescued prose tail.
 _PROSE_FORBIDDEN_PREPS = frozenset({
     "on", "in", "at", "via", "through", "by", "from", "inside", "within",
@@ -886,6 +899,130 @@ def _prose_after_allowed(text: str, folded: str, left: int, begin: int, word: st
                for s, e in sentences if (s, e) != hit_sent)
 
 
+def _sep_refuses(folded: str, at: int, *, prose: bool) -> bool:
+    """Strict D19 separator check: refuse a variant/build modifier after a separator, and on a
+    prose ``text`` lead line also refuse coordinating punctuation (``&``, ``/``, ``+``) or a
+    separator (``,``, ``-``, ``;``) followed by a coordinating conjunction in
+    ``_PROSE_EXCLUDED_AFTER`` (``and``, ``or``)."""
+    sep = (_PROSE_SEP_AFTER_NAME if prose else _SEP_AFTER_NAME).match(folded, at)
+    if sep is None:
+        return False
+    mark = sep.group(0).strip()
+    _, after_sep = _word_after(folded, sep.end())
+    if after_sep in _VARIANT_MODIFIERS:
+        return True
+    return prose and (mark in ("&", "/", "+") or after_sep in _PROSE_EXCLUDED_AFTER)
+
+
+def _prose_unvalidated_has_model_words(folded: str, left: int, begin: int, word: str,
+                                       own: frozenset[tuple[int, int]]) -> bool:
+    """When proving a quote (``strict=True``) on a prose ``text`` lead line that passed via
+    ``allowed_after`` or punctuation rather than ``_prose_after_allowed``, refuse plural
+    ``models`` anywhere in the hit's sentence or any sibling sentence without an own hit, and
+    refuse singular ``model`` except for the immediate ``<Model> model`` bridge token or one
+    direct self-predicating ``<Model> is <det> [<adj> ...] model`` predicate."""
+    sentences = _prose_sentences(folded)
+    hit_sent = next(((s, e) for s, e in sentences if s <= left < e), (0, len(folded)))
+    h_start, h_end = hit_sent
+    allowed_model_span: tuple[int, int] | None = None
+    if word == "model":
+        allowed_model_span = (begin, begin + len(word))
+    elif word == "is":
+        m = _COPULA_SELF_MODEL.match(folded, begin + len(word), h_end)
+        if m is not None:
+            allowed_model_span = (m.start(1), m.end(1))
+    own_spans = _Overlap(tuple((lo, hi, None) for lo, hi in own))
+    check_spans = [hit_sent] + [
+        (s, e) for s, e in sentences
+        if (s, e) != hit_sent and not any(s < hi and lo < e for lo, hi in own)
+    ]
+    for s_start, s_end in check_spans:
+        at = s_start
+        while at < s_end:
+            if not _in_word(folded[at]):
+                at += 1
+                continue
+            w_start, w_text = _word_after(folded, at)
+            w_end = min(w_start + len(w_text), s_end)
+            w_text = folded[w_start:w_end]
+            if not own_spans.any(w_start, w_end):
+                parts = [p for p in w_text.split("-") if p]
+                if "models" in parts:
+                    return True
+                if "model" in parts and not (
+                        w_text == "model" and (w_start, w_end) == allowed_model_span):
+                    return True
+            at = max(w_end, at + 1)
+    return False
+
+
+#: Non-model sentence-initial words permitted before this model's name when attributing an
+#: unclear prose lead during non-strict second-value conflict scans (``beside is not None``).
+_LOOSE_BEFORE_PROSE = frozenset({p[0] for p in _PROSE_PREFIXES if p} | {
+    "select", "configure", "enable", "run", "deploy", "build", "start",
+    "when", "while", "although", "note",
+})
+
+
+def _loose_prose_lead_names_own(text: str, ctx: Context, after: frozenset[str]) -> bool:
+    """Fail-closed second-value conflict attribution (``beside is not None``): whether a
+    prose ``text`` lead line names this model (without contrast and without an attached
+    variant or capitalised unknown modifier), even when extra prose words prevented strict or
+    closed-allowlist attribution."""
+    folded = fold(text)
+    markers = _markers(ctx)
+    hits = _name_hits(folded, ctx)
+    if not hits:
+        return False
+    ours = frozenset((left, right) for left, right, is_own in hits if is_own)
+    words = [m.span() for m in _WORD_RUN.finditer(folded)]
+    starts = [start for start, _ in words]
+    matched_own = False
+    for left, right, is_own in hits:
+        if not is_own or _runs_on(folded[right:], markers):
+            continue
+        last = bisect.bisect_left(starts, left)
+        before = [folded[start:min(end, left)] for start, end in words[max(0, last - 5):last]]
+        if _contrasted(before):
+            return False
+        begin, word = _word_after(folded, right)
+        if word:
+            if word in _VARIANT_MODIFIERS or (
+                    word not in after and not _begins_lower(text, folded, begin)):
+                continue
+            if word in _MODEL_BRIDGE:
+                nb, nw = _word_after(folded, begin + len(word))
+                if nw and (nw in _VARIANT_MODIFIERS or (
+                        nw not in after and not _begins_lower(text, folded, nb))):
+                    continue
+        else:
+            opener = folded[begin:begin + 1]
+            if opener in {"(", "["}:
+                closer = ")" if opener == "(" else "]"
+                probe = begin + 1
+                while (probe < len(folded) and not _in_word(folded[probe])
+                       and folded[probe] != closer):
+                    probe += 1
+                bb, bw = _word_after(folded, probe)
+                if bw and not any(s == bb for s, _ in ours) and not bw[:1].isdigit():
+                    if bw in _VARIANT_MODIFIERS or (
+                            bw not in after and not _begins_lower(text, folded, bb)):
+                        continue
+            else:
+                sep = _SEP_AFTER_NAME.match(folded, begin)
+                if sep is not None:
+                    _, after_sep = _word_after(folded, sep.end())
+                    if after_sep in _VARIANT_MODIFIERS:
+                        continue
+        p_start, p_word, _ = _word_before(folded, left)
+        if p_word and (p_word in _VARIANT_MODIFIERS or (
+                p_word not in _BEFORE_NAME and p_word not in _LOOSE_BEFORE_PROSE
+                and not _begins_lower(text, folded, p_start))):
+            continue
+        matched_own = True
+    return matched_own
+
+
 def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset[str],
                  own: frozenset[tuple[int, int]], strict: bool = True,
                  prose: bool = False) -> bool:
@@ -894,12 +1031,15 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
     directly after it, with only spaces between, is absent (the text ends or a mark follows) or
     one of ``after``; "at a glance" passes as one (F3). On a ``text`` lead line
     (``prose=True``, ``above.lead`` or ``above.far``), when proving a quote (``strict=True``)
-    coordinating conjunctions in ``_PROSE_EXCLUDED_AFTER`` (``and``, ``or``) are excluded from
-    ``after``, and only the closed whole-sentence allowlist in ``_prose_after_allowed`` may
-    additionally pass; when checking for a conflicting second value (``strict=False``), those
-    tightenings are relaxed so conflicting lines still attribute to this model and refuse. The
-    word directly before it is absent, is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins with
-    a lower-case letter in ``text``.
+    coordinating conjunctions in ``_PROSE_EXCLUDED_AFTER`` (``and``, ``or``), coordinating
+    punctuation (``&``, ``/``, ``+``, or ``,``/``-``/``;`` before ``and``/``or``), and
+    unvalidated ``model``/``models`` tails (outside the immediate ``<Model> model`` bridge or
+    a single direct ``<Model> is <det> [<adj> ...] model`` predicate) are refused, and only the
+    closed whole-sentence allowlist in ``_prose_after_allowed`` may additionally pass; when
+    checking for a conflicting second value (``strict=False``), those tightenings are relaxed
+    so conflicting lines still attribute to this model and refuse. The word directly before it
+    is absent, is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins with a lower-case letter in
+    ``text``.
     A bracket directly beside the name is looked into (D20). With ``strict``, also refuses an
     unknown word after a neutral/model bridge word, a variant/build modifier after a separator,
     an unknown word in curly/angle brackets or quotes, and a lower-case variant modifier or
@@ -918,6 +1058,8 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
                 prose_matched = True
             else:
                 return False
+        elif not next_word and _sep_refuses(folded, next_begin, prose=prose):
+            return False
     if not word:
         opener = folded[begin:begin + 1]
         possessive = opener == "'" and folded[begin:begin + 2] == "'s" \
@@ -933,12 +1075,8 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
                 word = ""
             elif word:
                 from_bracket = True
-        elif strict:
-            sep = _SEP_AFTER_NAME.match(folded, begin)
-            if sep is not None:
-                _, after_sep = _word_after(folded, sep.end())
-                if after_sep in _VARIANT_MODIFIERS:
-                    return False
+        elif strict and _sep_refuses(folded, begin, prose=prose):
+            return False
     if word and word not in allowed_after and not (
             word == "at" and _GLANCE.match(folded, begin) is not None):
         if not from_bracket and prose and _prose_after_allowed(
@@ -949,6 +1087,9 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
             return False
     if prose_matched:
         return True
+    if prose and strict and _prose_unvalidated_has_model_words(
+            folded, left, begin, word, own):
+        return False
     start, word, end = _word_before(folded, left)
     closers = _CLOSE_DELIMS if strict else {")": "(", "]": "["}
     if not word and end > 0 and folded[end - 1] in closers:
@@ -4623,11 +4764,21 @@ def _check(answer: Answer, page: PageLines, ctx: Context, reg: Registry, spec: P
             # Fail-closed second-value attribution: an unattributed line in this model's
             # section (or under an opening lead line naming this model) still belongs to it.
             if (above.far is not None
-                    and _above_verdict(above.far, "", ctx, after, strict=False,
-                                       lead_prose=above.far_text) == "pass") \
+                    and (_above_verdict(above.far, "", ctx, after, strict=False,
+                                        lead_prose=above.far_text) == "pass"
+                         or (above.far_text
+                             and _loose_prose_lead_names_own(above.far, ctx, after)))) \
                     or (beside.quote_at >= 0
                         and tables.heading_above[at] == tables.heading_above[beside.quote_at]):
                 verdict = "pass"
+        elif verdict in ("cannot_tell", "no_proof") and above.lead is not None \
+                and above.lead_text \
+                and _verdict((above.naming,), ctx, after, strict=False) in ("pass", None) \
+                and _loose_prose_lead_names_own(above.lead, ctx, after):
+            # Fail-closed second-value attribution: a prose lead naming this model beside
+            # unclear or extra words still counts as a potential conflict when the enclosing
+            # heading/title does not name another model.
+            verdict = "pass"
     # D19 is part of the verdict above: in a place above, this model's name joined to a word
     # the check does not know counts as another model's, with what follows from that (A11).
     # The readings from D1 on are asked only of what passes so far, so each may only refuse

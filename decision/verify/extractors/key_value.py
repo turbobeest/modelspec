@@ -228,39 +228,87 @@ _HTML_TAG = re.compile(r"<[^>]+>")
 _CLAUSE_BREAK = re.compile(r"[.!?](?:\s+|$)|\n+")
 #: Sentence/block break allowing closing quotes/brackets after punctuation (e.g. ``'DataZone.' ``).
 _PROSE_SENTENCE_BREAK = re.compile(r"""[.!?]['"”’)\]]*(?:\s+|$)|\n+""")
+#: Strip trailing non-question sentence terminator (keeping ``)`` before ``.`` intact).
+_SENTENCE_END_NON_QUESTION = re.compile(r"""[.!]['"”’)\]]*$""")
 #: Registered global offering regions that guarantee no country (MODEL-635).
 _GLOBAL_UNBOUNDED_REGIONS: frozenset[str] = frozenset(
     name for name, countries in PROVIDER_REGIONS.items()
     if countries is None and (name == "global" or name.startswith("global-"))
 )
 _GLOBAL_DEPLOYMENT_CUE = re.compile(
-    r"""(?i)\b(?:deployment(?:\s+type)?s?\s+labeled\s+['"‘“]?global['"’”,]?"""
-    r"""|global\s+(?:deployment(?:\s+type)?s?|endpoints?|standard|batch|inference|routing|tier))\b"""
+    r"""(?i)(?:\bdeployment(?:\s+type)?s?\s+labeled\s+['"‘“]?global(?![\w-])['"’”,]*"""
+    r"""|(?<![\w-])global\s+(?:deployment(?:\s+type)?s?|endpoints?|standard|batch|inference|routing|tier)\b)"""
+)
+#: Closed prefix allowlist before the Global deployment cue so unrelated subjects (logs,
+#: telemetry, billing, metadata) or question/conditional lead-ins abstain.
+_GLOBAL_PREFIX = re.compile(
+    r"(?i)^(?:\s*"
+    r"|(?:for|with|in|on|under|using)\s+(?:(?:any|all|a|the)\s+)?"
+    r"|(?:(?:your|customer|user|api|all|the|model)\s+)?"
+    r"(?:prompts?|requests?|inputs?|customer\s+data|data|inference|processing|data\s+processing)"
+    r"(?:\s+and\s+(?:responses?|outputs?|completions?))?"
+    r"\s+(?:for|in|on|from|of|using|with)\s+(?:(?:any|all|a|the)\s+)?"
+    r")$"
+)
+#: Closed bridge allowlist between the Global deployment cue and the processing verb so only
+#: direct processing of the Global deployment/endpoint or explicit data/prompt/request/inference
+#: subjects pass (never logs, telemetry, billing, metadata, or a different deployment subject).
+_GLOBAL_DATA_BRIDGE = re.compile(
+    r"""(?i)^(?:\s*|\s*(?:,|['’]s?)?\s*"""
+    r"""(?:(?:your|customer|user|api|all|the|model)\s+)?"""
+    r"""(?:prompts?|requests?|inputs?|customer\s+data|data|inference|processing|data\s+processing)"""
+    r"""(?:\s+and\s+(?:responses?|outputs?|completions?))?"""
+    r"""\s*)$"""
+)
+#: Single provider-name word inside ``sold by <provider>`` (1-3 words, no scoping prepositions).
+_PROVIDER_WORD = (
+    r"(?!(?:in|for|from|at|within|across|of|to|on|under|by|via)\b)"
+    r"[a-z0-9]+(?:-[a-z0-9]+)*"
 )
 #: Fail-closed allowlist for an unbounded global-processing sentence ending: after ``in any ...``,
-#: accept only end-of-sentence or ``where the [relevant] model [sold by <provider>] is
+#: accept only end-of-sentence or ``where the [relevant] model [sold by <1-3 words>] is
 #: deployed/available`` (with optional benign region-availability link note). Any other trailing
 #: modifier, parenthesis, comma, colon, dash, or bound abstains.
 _UNBOUNDED_ANY_REGION = re.compile(
-    r"(?i)\b(?:(?:may|can|will)\s+(?:be\s+processed|occur)"
-    r"|are\s+processed"
+    r"(?i)\b(?:(?P<verb>(?:may|can|will)\s+(?:be\s+processed|occur)|are\s+processed)"
     r"|(?:may|can|will)\s+process\s+(?:prompts|requests|inputs|customer\s+data|data)"
     r"(?:\s+and\s+(?:responses|outputs|completions))?)"
     r"\s+in\s+any\s+(?:(?:available|supported|commercial|cloud|global|provider)\s+)?"
     r"(?:geograph(?:y|ies)|regions?|countr(?:y|ies)|locations?|data\s*centers?)"
     r"(?:\s+where\s+the\s+(?:relevant\s+)?model"
-    r"(?:\s+sold\s+by\s+[a-z0-9][a-z0-9\s-]{0,30}?)?"
+    rf"(?:\s+sold\s+by\s+{_PROVIDER_WORD}(?:\s+{_PROVIDER_WORD}){{0,2}})?"
     r"\s+is\s+(?:deployed|available)"
     r"(?:\s*\(\s*learn\s+more\s+about\s+region\s+availability"
     r"(?:\s+of\s+models)?\s*\))?)?"
     r"\s*$"
 )
-#: Refuse any negation, restriction, contrast, conditional, or EU/EEA/zone mention in the sentence.
+#: Subject word required before ``occur`` so "Global deployments may occur in any region" abstains.
+_OCCUR_SUBJECT = re.compile(r"(?i)\b(?:inference|processing|prompts?|requests?|inputs?|data)\b")
+#: Refuse any negation, restriction, contrast, conditional, non-inference artifact (logs,
+#: telemetry, billing, metadata), or EU/EEA/zone mention in the sentence.
 _GLOBAL_EU_RESIDENT_REFUSE = re.compile(
-    r"(?i)\b(?:not|never|cannot|can't|won't|only|exclusively|except|unless|"
+    r"(?i)\b(?:not|no|never|cannot|can['’]t|won['’]t|don['’]t|doesn['’]t|isn['’]t|aren['’]t|"
+    r"only|exclusively|except|unless|but|however|although|though|"
     r"data\s*zone|unlike|while|whereas|contrast|compared|if|when|neither|nor|"
-    r"eu|eea|europe(?:an)?|residen\w*|boundary|outside|within|inside)\b"
+    r"eu|eea|europe(?:an)?|residen\w*|boundary|outside|within|inside|"
+    r"logs?|logging|telemetry|billing|metadata|metrics|analytics|audit\w*|diagnostic\w*)\b"
 )
+
+
+def _prose_sentences(prose: str) -> list[str]:
+    """Split prose into sentences while preserving terminating punctuation (e.g. ``?``)."""
+    sentences: list[str] = []
+    start = 0
+    for match in _PROSE_SENTENCE_BREAK.finditer(prose):
+        piece = prose[start:match.end()].strip()
+        if piece:
+            sentences.append(piece)
+        start = match.end()
+    if start < len(prose):
+        piece = prose[start:].strip()
+        if piece:
+            sentences.append(piece)
+    return sentences
 
 
 def _offering_region(subject: str) -> str | None:
@@ -272,23 +320,31 @@ def _offering_region(subject: str) -> str | None:
 
 
 def _has_global_unbounded_processing(text: str) -> bool:
-    """True when a single prose sentence explicitly states Global deployments/endpoints
-    process requests in any geography/region with no bound, contrast, conditional, or
-    EU/residency qualification."""
+    """True when a single declarative prose sentence explicitly states Global deployments/endpoints
+    process prompts/requests/data in any geography/region with no bound, contrast, conditional,
+    question, semicolon split, non-inference artifact subject, or EU/residency qualification."""
     prose = _region_prose(text)
-    for sentence in _PROSE_SENTENCE_BREAK.split(prose):
-        body = " ".join(sentence.split())
-        if not body:
+    for sentence in _prose_sentences(prose):
+        raw = " ".join(sentence.split())
+        if not raw or "?" in raw or ";" in raw:
+            continue
+        body = _SENTENCE_END_NON_QUESTION.sub("", raw).strip()
+        if not body or _GLOBAL_EU_RESIDENT_REFUSE.search(body):
             continue
         cue = _GLOBAL_DEPLOYMENT_CUE.search(body)
         processed = _UNBOUNDED_ANY_REGION.search(body)
-        if (
-            cue is not None
-            and processed is not None
-            and cue.start() < processed.start()
-            and not _GLOBAL_EU_RESIDENT_REFUSE.search(body)
+        if cue is None or processed is None or cue.end() > processed.start():
+            continue
+        if not _GLOBAL_PREFIX.match(body[:cue.start()]):
+            continue
+        if not _GLOBAL_DATA_BRIDGE.match(body[cue.end():processed.start()]):
+            continue
+        verb = processed.group("verb")
+        if verb and verb.casefold().endswith("occur") and not _OCCUR_SUBJECT.search(
+            body[:processed.start()]
         ):
-            return True
+            continue
+        return True
     return False
 
 
