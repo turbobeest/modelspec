@@ -104,7 +104,8 @@ def test_billing_on_keeps_the_purchase_copy_and_columns() -> None:
     assert 'class="plan-renewal"' in html
     assert "Monthly plans renew automatically at the listed monthly rate until you cancel." in html
     # Auto-renewal disclosure sits directly after the Monthly plans table, before the Packs table.
-    plans_end = html.index("</table>")
+    plans_caption = html.index("<caption>Monthly plans")
+    plans_end = html.index("</table>", plans_caption)
     renewal_at = html.index('class="plan-renewal"')
     packs_start = html.index("<caption>Packs")
     assert plans_end < renewal_at < packs_start
