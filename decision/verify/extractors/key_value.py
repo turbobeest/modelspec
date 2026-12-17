@@ -9,6 +9,7 @@ from dataclasses import replace
 from urllib.parse import urlsplit
 
 from decision.model import DETERMINISTIC, VerificationActor
+from decision.regions import PROVIDER_REGIONS
 from ..catalogue import _KEY_LINE, _LIST_ITEM, _hf_bound_subject
 from .licence_binding import _catalogue_ids
 from .metric_price import _OTHER_TIER, _SECTION_WORDS
@@ -225,6 +226,81 @@ _HTML_BLOCK = re.compile(
 )
 _HTML_TAG = re.compile(r"<[^>]+>")
 _CLAUSE_BREAK = re.compile(r"[.!?](?:\s+|$)|\n+")
+#: Sentence/block break allowing closing quotes/brackets after punctuation (e.g. ``'DataZone.' ``).
+_PROSE_SENTENCE_BREAK = re.compile(r"""[.!?]['"”’)\]]*(?:\s+|$)|\n+""")
+#: Registered global offering regions that guarantee no country (MODEL-635).
+_GLOBAL_UNBOUNDED_REGIONS: frozenset[str] = frozenset(
+    name for name, countries in PROVIDER_REGIONS.items()
+    if countries is None and (name == "global" or name.startswith("global-"))
+)
+_GLOBAL_DEPLOYMENT_CUE = re.compile(
+    r"""(?i)\b(?:deployment(?:\s+type)?s?\s+labeled\s+['"‘“]?global['"’”,]?"""
+    r"""|global\s+(?:deployment(?:\s+type)?s?|endpoints?|standard|batch|inference|routing|tier))\b"""
+)
+#: Fail-closed allowlist for an unbounded global-processing sentence ending: after ``in any ...``,
+#: accept only end-of-sentence or ``where the [relevant] model [sold by <provider>] is
+#: deployed/available`` (with optional benign region-availability link note). Any other trailing
+#: modifier, parenthesis, comma, colon, dash, or bound abstains.
+_UNBOUNDED_ANY_REGION = re.compile(
+    r"(?i)\b(?:(?:may|can|will)\s+(?:be\s+processed|occur)"
+    r"|are\s+processed"
+    r"|(?:may|can|will)\s+process\s+(?:prompts|requests|inputs|customer\s+data|data)"
+    r"(?:\s+and\s+(?:responses|outputs|completions))?)"
+    r"\s+in\s+any\s+(?:(?:available|supported|commercial|cloud|global|provider)\s+)?"
+    r"(?:geograph(?:y|ies)|regions?|countr(?:y|ies)|locations?|data\s*centers?)"
+    r"(?:\s+where\s+the\s+(?:relevant\s+)?model"
+    r"(?:\s+sold\s+by\s+[a-z0-9][a-z0-9\s-]{0,30}?)?"
+    r"\s+is\s+(?:deployed|available)"
+    r"(?:\s*\(\s*learn\s+more\s+about\s+region\s+availability"
+    r"(?:\s+of\s+models)?\s*\))?)?"
+    r"\s*$"
+)
+#: Refuse any negation, restriction, contrast, conditional, or EU/EEA/zone mention in the sentence.
+_GLOBAL_EU_RESIDENT_REFUSE = re.compile(
+    r"(?i)\b(?:not|never|cannot|can't|won't|only|exclusively|except|unless|"
+    r"data\s*zone|unlike|while|whereas|contrast|compared|if|when|neither|nor|"
+    r"eu|eea|europe(?:an)?|residen\w*|boundary|outside|within|inside)\b"
+)
+
+
+def _offering_region(subject: str) -> str | None:
+    """The region segment of a five-part offering id, else ``None``."""
+    parts = subject.split("/")
+    if len(parts) != 5 or parts[1] == "subscription":
+        return None
+    return parts[3]
+
+
+def _has_global_unbounded_processing(text: str) -> bool:
+    """True when a single prose sentence explicitly states Global deployments/endpoints
+    process requests in any geography/region with no bound, contrast, conditional, or
+    EU/residency qualification."""
+    prose = _region_prose(text)
+    for sentence in _PROSE_SENTENCE_BREAK.split(prose):
+        body = " ".join(sentence.split())
+        if not body:
+            continue
+        cue = _GLOBAL_DEPLOYMENT_CUE.search(body)
+        processed = _UNBOUNDED_ANY_REGION.search(body)
+        if (
+            cue is not None
+            and processed is not None
+            and cue.start() < processed.start()
+            and not _GLOBAL_EU_RESIDENT_REFUSE.search(body)
+        ):
+            return True
+    return False
+
+
+def _global_non_eu_resident(claim: Claim, text: str) -> Reading | None:
+    """Read ``offering.eu_resident = false`` only for a registered unbounded global-region
+    offering when a single prose sentence explicitly states unbounded global processing."""
+    region = _offering_region(claim.subject)
+    if region not in _GLOBAL_UNBOUNDED_REGIONS:
+        return None
+    if _has_global_unbounded_processing(text):
+        return Reading(claim.names[0], "false")
+    return None
 
 
 def _region_prose(text: str) -> str:
@@ -292,8 +368,10 @@ class GovernanceProseExtractor:
 
     def accepts(self, text: str) -> bool:
         corpus = text.casefold()
-        return any(term in corpus for term in ("train", "retention", "retained", "stored",
-                                                "soc 2", "business associate agreement", "baa"))
+        if any(term in corpus for term in ("train", "retention", "retained", "stored",
+                                           "soc 2", "business associate agreement", "baa")):
+            return True
+        return _has_global_unbounded_processing(text)
 
     def extract(self, claim: Claim, text: str) -> list[Reading]:
         corpus = text.casefold()
@@ -310,6 +388,10 @@ class GovernanceProseExtractor:
                 return [Reading(subject, "true")]
         elif claim.field == "offering.data.retention":
             reading = _retention_days(claim, text)
+            if reading is not None:
+                return [reading]
+        elif claim.field == "offering.eu_resident":
+            reading = _global_non_eu_resident(claim, text)
             if reading is not None:
                 return [reading]
         elif claim.field == "offering.attestation.soc2":
