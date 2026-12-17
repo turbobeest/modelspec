@@ -1019,12 +1019,18 @@ def test_governance_prose_eu_resident_global_deployments() -> None:
         wrong_claim = _eu_resident_claim(subject, value=True)
         assert verify.compare(wrong_claim, readings) != []
 
-    # Active voice and standalone Global endpoint prose also match.
-    active_text = "Global endpoints may process prompts and responses in any available region."
-    assert extractor.accepts(active_text)
-    assert extractor.extract(
-        _eu_resident_claim("acme-cloud/acme/model-1/global/standard"), active_text
-    ) == [verify.Reading("Acme Model 1", "false")]
+    # Active voice, passive "are processed", and region-availability link note all match.
+    for positive in (
+        "Global endpoints may process prompts and responses in any available region.",
+        "Global deployments are processed in any geography.",
+        "For any deployment type labeled 'Global,' prompts and responses may be "
+        "processed in any geography where the relevant model sold by Acme is deployed "
+        "(learn more about region availability of models).",
+    ):
+        assert extractor.accepts(positive), positive
+        assert extractor.extract(
+            _eu_resident_claim("acme-cloud/acme/model-1/global/standard"), positive
+        ) == [verify.Reading("Acme Model 1", "false")], positive
 
     # End-to-end verify() with deterministic extractors admits provider_documentation
     # and logs governance-prose@1 as verified for false, mismatch for true.
@@ -1055,28 +1061,53 @@ def test_governance_prose_eu_resident_refuses_regional_and_bounded_prose() -> No
         "For any deployment type labeled 'Global,' prompts and responses may be "
         "processed in any geography where the model is deployed."
     )
-    # Non-global offerings and subscriptions never take the global-deployment reading.
+    # Non-global offerings, unknown global-* names, and subscriptions never take the reading.
     for non_global in (
         "acme-cloud/acme/model-1/eu-multi-region/standard",
         "acme-cloud/acme/model-1/eu-data-zone/standard",
+        "acme-cloud/acme/model-1/global-eu/standard",
         "acme-cloud/acme/model-1/us-east-1/standard",
         "acme-cloud/subscription/pro",
     ):
         assert extractor.extract(_eu_resident_claim(non_global), global_page) == [], non_global
 
-    # Bounded, negated, contrasted, or non-global-deployment sentences never match.
+    # Generic "data residency" text must not trigger accepts() for unrelated rules.
+    assert not extractor.accepts(
+        "Data residency is available in the EU. Acme does not use your prompts for advertising."
+    )
+
+    # Bounded, negated, contrasted, conditional, or non-global-deployment sentences never match.
     global_claim = _eu_resident_claim("acme-cloud/acme/model-1/global/standard")
     for non_matching in (
         "For any deployment type labeled 'DataZone,' prompts and responses may be "
         "processed in any geography within the specified data zone.",
         "For any deployment type labeled 'Global,' prompts and responses may be "
         "processed in any geography within the specified data zone.",
+        "Global endpoints may process prompts in any region (within the EU).",
+        "Global deployments may be processed in any region of the European Union.",
+        "Global deployments may be processed in any region across the EU.",
+        "Global deployments may be processed in any region located in the EU.",
+        "Global deployments may be processed in any region, all within the EU.",
+        "Global deployments may be processed in any region — within the EU Data Boundary.",
+        "Global deployments may be processed in any region where EU data residency applies.",
+        "Global deployments may be processed in any region, i.e. any EU region.",
         "Global deployments may be processed in any geography, within the EU.",
         "Global deployments may be processed in any geography in the EU.",
         "Global deployments may be processed in any European region.",
         "Global deployments may be processed in any designated region.",
         "Global deployments may not be processed in any geography outside the EU.",
         "Global deployments cannot be processed in any region outside the EEA.",
+        "Neither Global deployments nor Standard deployments may be processed in any "
+        "geography outside the EU.",
+        "Standard deployments may be processed in any region, while Global deployments "
+        "remain in the EU.",
+        "Standard deployments may be processed in any region, and Global deployments are separate.",
+        "Whereas Global deployments stay local, Standard deployments may be processed "
+        "in any region.",
+        "In contrast to Global deployments, Standard deployments may be processed in any region.",
+        "Compared with Global deployments, Standard deployments may be processed in any region.",
+        "If EU residency is disabled, Global endpoints may process data in any region.",
+        "When you opt out of residency, Global endpoints may process data in any region.",
         "Global deployments may be processed in any geography except EU accounts.",
         "Global deployments may be processed in any geography unless EU residency is enabled.",
         "Unlike Global deployments, DataZone prompts may be processed in any geography.",
