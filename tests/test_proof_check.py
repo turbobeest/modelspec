@@ -1611,6 +1611,11 @@ def test_d19_c2_prose_lead_multi_sentence_and_self_flagship() -> None:
         "Widget 7B is our flagship model for coding, computer use, and professional work.",
         "Widget 7B is our latest flagship model for coding and reasoning.",
         "Widget 7B is our flagship.",
+        "Widget 7B is a small, fast model.",
+        "Widget 7B is a fast and cheap model.",
+        "Widget 7B is Acme's fastest model.",
+        "The Widget 7B model is our fastest model.",
+        "Use the Widget 7B model, which supports long reasoning.",
         ("Widget 7B is a flagship model for complex professional work. "
          "Learn more in our Widget 7B model guidance. "
          "Reasoning.effort supports: none (default), low, medium, high and xhigh."),
@@ -1761,6 +1766,17 @@ def test_d19_c2_prose_lead_multi_sentence_and_self_flagship() -> None:
         "Widget 7B is our fastest model. Our new model shares these limits.",
         "Learn more in our Widget 7B model guide and our new model.",
         "Widget 7B, which powers our new models for coding.",
+        "Widget 7B, & our new tools for everyday tasks.",
+        "Widget 7B, Gizmo, and Doohickey share these limits today.",
+        "Widget 7B, nor our other tools share these limits.",
+        "Widget 7B, as well as our other tools share these limits.",
+        "Widget 7B, along with our other tools share these limits.",
+        "Widget 7B, together with our other tools share these limits.",
+        "Widget 7B: and our other tools share these limits.",
+        "Widget 7B | Gizmo limits.",
+        "Widget 7B × Gizmo limits.",
+        "Widget 7B is a fast model and our new model for coding.",
+        "Widget 7B is a fast, and our new model for coding.",
     ):
         got = checked(f"<h1>Widget 7B</h1><p>{bad_lead}</p><p>{WINDOW}</p>", WINDOW)
         assert outcome(got) == ABOUT_BOTH, bad_lead
@@ -1811,6 +1827,7 @@ def test_d19_c2_prose_lead_multi_sentence_and_self_flagship() -> None:
         "Widget 7B works well for our new models and coding.",
         "Choose Widget 7B for our new models and coding.",
         "Use Widget 7B for coding tasks. Widget 7B and its tools share these limits.",
+        "Unlike Widget 7B, Gizmo is slower. Widget 7B has these limits today.",
     ):
         conflict_page = (
             f"<h1>Widget 7B</h1><p>{WINDOW}</p>"
@@ -1825,6 +1842,8 @@ def test_d19_c2_prose_lead_multi_sentence_and_self_flagship() -> None:
         "Widget 7B Realtime has these limits for voice apps.",
         "Widget 7B (Realtime) has these limits for voice apps.",
         "Unlike Widget 7B, Widget 7B Pro has these limits.",
+        "Widget 7B Pro, not Widget 7B, has these limits today.",
+        "Widget 7B Pro (not Widget 7B) has these limits today.",
     ):
         other_page = (
             f"<h1>Widget 7B</h1><p>{WINDOW}</p>"

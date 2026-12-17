@@ -285,17 +285,29 @@ _PROSE_MODEL_TAIL_WORDS = frozenset({"model", "models"})
 #: allowlist with an unvalidated multi-model tail, while ``strict=False``
 #: second-value conflict checks still attribute those lines to this model.
 _PROSE_EXCLUDED_AFTER = frozenset({"and", "or"})
-#: Punctuation separators after a model name on a prose ``text`` lead line.
-_PROSE_SEP_AFTER_NAME = re.compile(r"\s*(?:[,;-]|/|&|\+)\s*")
-#: Self-predicating copula ``is <det> [<adj> ...] model`` allowed to carry one singular ``model``
-#: in an unvalidated prose ``text`` lead sentence when ``strict=True``; refuses prepositions,
-#: conjunctions, negation, and cross-model adjectives between ``is`` and ``model``.
-_COPULA_SELF_MODEL = re.compile(
-    r"\s+(?:a|an|the|our)\s+"
-    r"(?:(?!(?:and|or|but|not|no|with|without|for|to|of|in|on|at|by|from|as|than|like|via|"
+#: Punctuation separator run after a model name on a prose ``text`` lead line.
+_PROSE_SEP_AFTER_NAME = re.compile(r"\s*(?:[,;:\-|/&+×]\s*)+")
+#: Closed appositive/relative clause openers allowed after a benign punctuation separator on a
+#: strict prose ``text`` lead line (refuses comma lists, ``, &``, ``, nor``, ``, as well as``,
+#: ``, along with``, ``: and``, ``|``, ``×``, etc.).
+_PROSE_SEP_OPENERS = frozenset({
+    "which", "that", "who", "whose", "our", "the", "a", "an", "its",
+})
+#: Words forbidden inside the adjective run of ``_COPULA_SELF_MODEL``.
+_COPULA_ADJ_FORBIDDEN = (
+    r"and|or|but|not|no|with|without|for|to|of|in|on|at|by|from|as|than|like|via|"
     r"through|into|over|under|between|among|alongside|against|except|unless|unlike|other|"
     r"another|different|separate|previous|prior|former|older|newer|earlier|later|next|"
-    r"companion|paired|shared)\b)[a-z0-9]+(?:-[a-z0-9]+)*\s+){0,3}"
+    r"companion|paired|shared|a|an|the|our|its|their|this|that|these|those|my|your|model|models"
+)
+_COPULA_ADJ_WORD = rf"(?!(?:{_COPULA_ADJ_FORBIDDEN})\b)[a-z0-9]+(?:-[a-z0-9]+)*"
+#: Self-predicating copula ``is <det> [<adj>[, / and] ...] model`` allowed to carry one singular
+#: ``model`` in an unvalidated prose ``text`` lead sentence when ``strict=True`` (including
+#: possessive determiners such as ``Acme's`` and comma/``and``-joined adjectives up to 4);
+#: refuses determiners, prepositions, negation, and cross-model adjectives inside the run.
+_COPULA_SELF_MODEL = re.compile(
+    r"\s+(?:a|an|the|our|its|[a-z0-9]+(?:'s|’s))\s+"
+    rf"(?:{_COPULA_ADJ_WORD}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s+){_COPULA_ADJ_WORD}){{0,3}}\s+)?"
     r"(model)(?![\w-])"
 )
 #: Channel, host, and location prepositions forbidden anywhere in a rescued prose tail.
@@ -901,17 +913,21 @@ def _prose_after_allowed(text: str, folded: str, left: int, begin: int, word: st
 
 def _sep_refuses(folded: str, at: int, *, prose: bool) -> bool:
     """Strict D19 separator check: refuse a variant/build modifier after a separator, and on a
-    prose ``text`` lead line also refuse coordinating punctuation (``&``, ``/``, ``+``) or a
-    separator (``,``, ``-``, ``;``) followed by a coordinating conjunction in
-    ``_PROSE_EXCLUDED_AFTER`` (``and``, ``or``)."""
+    prose ``text`` lead line also refuse any separator run containing ``&``, ``/``, ``+``,
+    ``|``, or ``×``, or followed by a word outside the closed appositive opener set
+    ``_PROSE_SEP_OPENERS``."""
     sep = (_PROSE_SEP_AFTER_NAME if prose else _SEP_AFTER_NAME).match(folded, at)
     if sep is None:
         return False
-    mark = sep.group(0).strip()
+    mark = sep.group(0)
     _, after_sep = _word_after(folded, sep.end())
     if after_sep in _VARIANT_MODIFIERS:
         return True
-    return prose and (mark in ("&", "/", "+") or after_sep in _PROSE_EXCLUDED_AFTER)
+    if not prose:
+        return False
+    if any(ch in mark for ch in ("&", "/", "+", "|", "×")):
+        return True
+    return bool(after_sep) and after_sep not in _PROSE_SEP_OPENERS
 
 
 def _prose_unvalidated_has_model_words(folded: str, left: int, begin: int, word: str,
@@ -919,18 +935,23 @@ def _prose_unvalidated_has_model_words(folded: str, left: int, begin: int, word:
     """When proving a quote (``strict=True``) on a prose ``text`` lead line that passed via
     ``allowed_after`` or punctuation rather than ``_prose_after_allowed``, refuse plural
     ``models`` anywhere in the hit's sentence or any sibling sentence without an own hit, and
-    refuse singular ``model`` except for the immediate ``<Model> model`` bridge token or one
-    direct self-predicating ``<Model> is <det> [<adj> ...] model`` predicate."""
+    refuse singular ``model`` except for the immediate ``<Model> model`` bridge token and/or one
+    direct self-predicating ``<Model> [model] is <det> [<adj> ...] model`` predicate."""
     sentences = _prose_sentences(folded)
     hit_sent = next(((s, e) for s, e in sentences if s <= left < e), (0, len(folded)))
     h_start, h_end = hit_sent
-    allowed_model_span: tuple[int, int] | None = None
+    allowed_model_spans: set[tuple[int, int]] = set()
     if word == "model":
-        allowed_model_span = (begin, begin + len(word))
+        allowed_model_spans.add((begin, begin + len(word)))
+        nb, nw = _word_after(folded, begin + len(word))
+        if nw == "is":
+            m = _COPULA_SELF_MODEL.match(folded, nb + len(nw), h_end)
+            if m is not None:
+                allowed_model_spans.add((m.start(1), m.end(1)))
     elif word == "is":
         m = _COPULA_SELF_MODEL.match(folded, begin + len(word), h_end)
         if m is not None:
-            allowed_model_span = (m.start(1), m.end(1))
+            allowed_model_spans.add((m.start(1), m.end(1)))
     own_spans = _Overlap(tuple((lo, hi, None) for lo, hi in own))
     check_spans = [hit_sent] + [
         (s, e) for s, e in sentences
@@ -950,7 +971,7 @@ def _prose_unvalidated_has_model_words(folded: str, left: int, begin: int, word:
                 if "models" in parts:
                     return True
                 if "model" in parts and not (
-                        w_text == "model" and (w_start, w_end) == allowed_model_span):
+                        w_text == "model" and (w_start, w_end) in allowed_model_spans):
                     return True
             at = max(w_end, at + 1)
     return False
@@ -983,8 +1004,8 @@ def _loose_prose_lead_names_own(text: str, ctx: Context, after: frozenset[str]) 
             continue
         last = bisect.bisect_left(starts, left)
         before = [folded[start:min(end, left)] for start, end in words[max(0, last - 5):last]]
-        if _contrasted(before):
-            return False
+        if _contrasted(before) or (before and before[-1] == "not"):
+            continue
         begin, word = _word_after(folded, right)
         if word:
             if word in _VARIANT_MODIFIERS or (
@@ -1031,10 +1052,11 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
     directly after it, with only spaces between, is absent (the text ends or a mark follows) or
     one of ``after``; "at a glance" passes as one (F3). On a ``text`` lead line
     (``prose=True``, ``above.lead`` or ``above.far``), when proving a quote (``strict=True``)
-    coordinating conjunctions in ``_PROSE_EXCLUDED_AFTER`` (``and``, ``or``), coordinating
-    punctuation (``&``, ``/``, ``+``, or ``,``/``-``/``;`` before ``and``/``or``), and
-    unvalidated ``model``/``models`` tails (outside the immediate ``<Model> model`` bridge or
-    a single direct ``<Model> is <det> [<adj> ...] model`` predicate) are refused, and only the
+    coordinating conjunctions in ``_PROSE_EXCLUDED_AFTER`` (``and``, ``or``), separator runs
+    holding ``&``/``/``/``+``/``|``/``×`` or opening a word outside ``_PROSE_SEP_OPENERS``, and
+    unvalidated ``model``/``models`` tails (outside the immediate ``<Model> model`` bridge and/or
+    a single direct ``<Model> [model] is <det> [<adj> ...] model`` predicate) are refused, and
+    only the
     closed whole-sentence allowlist in ``_prose_after_allowed`` may additionally pass; when
     checking for a conflicting second value (``strict=False``), those tightenings are relaxed
     so conflicting lines still attribute to this model and refuse. The word directly before it
