@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -13,8 +14,17 @@ from pipeline import render as r  # noqa: E402
 
 CDN_HOSTS = ("fonts.googleapis.com", "fonts.gstatic.com")
 
-_RUNTIME_DIRS = (ROOT / "site", ROOT / "pipeline")
-_RUNTIME_SUFFIXES = {".html", ".css", ".js", ".py"}
+_RUNTIME_DIRS = (ROOT / "site", ROOT / "pipeline", ROOT / "web")
+_RUNTIME_SUFFIXES = {".html", ".css", ".js", ".mjs", ".py", ".svg", ".ts", ".mts", ".tsx"}
+_SKIP_DIRS = frozenset({
+    "node_modules",
+    "dist",
+    "__tests__",
+    "__fixtures__",
+    "browser-tests",
+    "test-results",
+    "playwright-report",
+})
 
 
 def _mentions_cdn(text: str) -> bool:
@@ -23,11 +33,14 @@ def _mentions_cdn(text: str) -> bool:
 
 def _scan_tree(root: Path) -> list[Path]:
     hits: list[Path] = []
-    for path in root.rglob("*"):
-        if not path.is_file() or path.suffix not in _RUNTIME_SUFFIXES:
-            continue
-        if _mentions_cdn(path.read_text(encoding="utf-8", errors="replace")):
-            hits.append(path.resolve())
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [name for name in dirnames if name not in _SKIP_DIRS]
+        for filename in filenames:
+            path = Path(dirpath, filename)
+            if path.suffix not in _RUNTIME_SUFFIXES:
+                continue
+            if _mentions_cdn(path.read_text(encoding="utf-8", errors="replace")):
+                hits.append(path.resolve())
     return hits
 
 

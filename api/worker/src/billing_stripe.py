@@ -106,6 +106,12 @@ def checkout_form(*, price_id: str, success_url: str, cancel_url: str,
     """
     if mode not in {"subscription", "payment"}:
         raise ValueError(f"Checkout mode {mode!r} is not subscription or payment")
+    tos_message = (
+        f"I agree to the ModelSpec terms of service at {terms_url} and authorize "
+        "automatic monthly renewal charges until I cancel."
+        if mode == "subscription"
+        else f"I agree to the ModelSpec terms of service at {terms_url}"
+    )
     fields = {
         "mode": mode,
         "line_items[0][price]": price_id,
@@ -113,9 +119,7 @@ def checkout_form(*, price_id: str, success_url: str, cancel_url: str,
         "success_url": success_url,
         "cancel_url": cancel_url,
         "consent_collection[terms_of_service]": "required",
-        "custom_text[terms_of_service_acceptance][message]": (
-            f"I agree to the ModelSpec terms of service at {terms_url}"
-        ),
+        "custom_text[terms_of_service_acceptance][message]": tos_message,
         "metadata[modelspec_price_id]": price_id,
         "allow_promotion_codes": "true" if allow_promotion_codes else "false",
         # Sparks & Sawdust LLC's tax rule, the same as dev-mux: Stripe Tax on
