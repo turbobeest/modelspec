@@ -1762,6 +1762,19 @@ def test_d19_c2_prose_lead_multi_sentence_and_self_flagship() -> None:
     )
     assert proves(checked(single, WINDOW), 128000)
     assert outcome(checked(f"{single}<p>{BIGGER}</p>", WINDOW)) == ABOUT_BOTH
+    # Second-value conflict detection (strict=False) still attributes "and"/"or" and
+    # "model"/"models"-tail prose leads under another section to this model, so a conflicting
+    # second value is still refused as cannot_tell.
+    for conflict_lead in (
+        "Widget 7B and its tools share these limits today.",
+        "Widget 7B or its tools keep these limits today.",
+        "Widget 7B extends our new models for coding.",
+    ):
+        conflict_page = (
+            f"<h1>Widget 7B</h1><p>{WINDOW}</p>"
+            f"<h2>Limits</h2><p>{conflict_lead}</p><p>{BIGGER}</p>"
+        )
+        assert outcome(checked(conflict_page, WINDOW)) == ABOUT_BOTH, conflict_lead
 
 
 # ── four readings refuse less (F1 to F4); six refuse more (D20 to D24, and more of D9 and

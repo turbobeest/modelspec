@@ -279,9 +279,11 @@ _PROSE_TAIL_WORDS = _PROSE_FOR_WORDS | frozenset({
 #: and self-flagship sentences) across all allowlisted paths (``model <doc_noun>``,
 #: ``model for``, ``model <verb>``, ``for``, ``_LEAD_PROSE_AFTER_NAME``, and self-flagship).
 _PROSE_MODEL_TAIL_WORDS = frozenset({"model", "models"})
-#: Coordinating conjunctions excluded from ``after`` on prose ``text`` lead lines
-#: (``above.lead`` / ``above.far``) so ``<Model> and ...`` / ``<Model> or ...`` cannot
-#: bypass the closed prose-lead allowlist with an unvalidated multi-model tail.
+#: Coordinating conjunctions excluded from ``after`` on ``text`` lead lines
+#: (``above.lead`` / ``above.far``) when proving a quote (``strict=True``) so
+#: ``<Model> and ...`` / ``<Model> or ...`` cannot bypass the closed prose-lead
+#: allowlist with an unvalidated multi-model tail, while ``strict=False``
+#: second-value conflict checks still attribute those lines to this model.
 _PROSE_EXCLUDED_AFTER = frozenset({"and", "or"})
 #: Channel, host, and location prepositions forbidden anywhere in a rescued prose tail.
 _PROSE_FORBIDDEN_PREPS = frozenset({
@@ -846,11 +848,13 @@ def _prose_tail_clean(folded: str, start: int, own: frozenset[tuple[int, int]],
 
 def _prose_after_allowed(text: str, folded: str, left: int, begin: int, word: str,
                          own: frozenset[tuple[int, int]], *,
-                         after_bridge: bool) -> bool:
+                         after_bridge: bool, model_words: bool = False) -> bool:
     """Whole-sentence closed fail-closed allowlist (MODEL-707, C2) for a lower-case word
-    outside ``after`` directly after this model's name (or after ``model``) in a prose-sentence
-    ``text`` lead line (``above.lead`` or ``above.far``). In a multi-sentence paragraph, the
-    hit's own sentence and every sibling sentence must each pass the closed allowlist."""
+    outside ``after`` directly after this model's name (or after ``model``) in a ``text``
+    lead line (``above.lead`` or ``above.far``). In a multi-sentence paragraph, the hit's
+    own sentence and every sibling sentence must each pass the closed allowlist.
+    ``model_words`` is false when proving a quote (``strict=True``) and true only during
+    non-strict second-value conflict attribution (``strict=False``)."""
     sentences = _prose_sentences(folded)
     hit_sent = next(((s, e) for s, e in sentences
                      if s <= left and begin + len(word) <= e), None)
@@ -870,11 +874,11 @@ def _prose_after_allowed(text: str, folded: str, left: int, begin: int, word: st
                              for lo, hi in own if h_start <= lo and hi <= h_end)
     if word == "for":
         if not _prose_tail_clean(sent, begin + len(word) - h_start, sent_own_rel,
-                                 for_object=True, allow_model_words=False):
+                                 for_object=True, allow_model_words=model_words):
             return False
     elif word in allowed:
         if not _prose_tail_clean(sent, begin + len(word) - h_start, sent_own_rel,
-                                 for_object=False, allow_model_words=False):
+                                 for_object=False, allow_model_words=model_words):
             return False
     else:
         return False
@@ -888,17 +892,19 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
     """D19: the match of this model's name at ``folded[left:right]`` is joined to no word the
     check does not know. In a heading, title, or non-prose line (``prose=False``), the word
     directly after it, with only spaces between, is absent (the text ends or a mark follows) or
-    one of ``after``; "at a glance" passes as one (F3). In a prose-sentence ``text`` lead line
-    (``prose=True``, ``above.lead`` or ``above.far``), coordinating conjunctions in
-    ``_PROSE_EXCLUDED_AFTER`` (``and``, ``or``) are excluded from ``after``, and only the
-    closed whole-sentence allowlist in ``_prose_after_allowed`` may additionally pass. The word
-    directly before it is absent, is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins with a
-    lower-case letter in ``text``.
+    one of ``after``; "at a glance" passes as one (F3). On a ``text`` lead line
+    (``prose=True``, ``above.lead`` or ``above.far``), when proving a quote (``strict=True``)
+    coordinating conjunctions in ``_PROSE_EXCLUDED_AFTER`` (``and``, ``or``) are excluded from
+    ``after``, and only the closed whole-sentence allowlist in ``_prose_after_allowed`` may
+    additionally pass; when checking for a conflicting second value (``strict=False``), those
+    tightenings are relaxed so conflicting lines still attribute to this model and refuse. The
+    word directly before it is absent, is one of ``BEFORE_NAME`` or ``NEUTRAL``, or begins with
+    a lower-case letter in ``text``.
     A bracket directly beside the name is looked into (D20). With ``strict``, also refuses an
     unknown word after a neutral/model bridge word, a variant/build modifier after a separator,
     an unknown word in curly/angle brackets or quotes, and a lower-case variant modifier or
     hyphenated prefix before the name."""
-    allowed_after = after - _PROSE_EXCLUDED_AFTER if prose else after
+    allowed_after = after - _PROSE_EXCLUDED_AFTER if (prose and strict) else after
     begin, word = _word_after(folded, right)
     from_bracket = False
     prose_matched = False
@@ -907,7 +913,8 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
         if next_word and next_word not in allowed_after and not (
                 next_word == "at" and _GLANCE.match(folded, next_begin) is not None):
             if prose and word == "model" and _prose_after_allowed(
-                    text, folded, left, next_begin, next_word, own, after_bridge=True):
+                    text, folded, left, next_begin, next_word, own,
+                    after_bridge=True, model_words=False):
                 prose_matched = True
             else:
                 return False
@@ -935,7 +942,8 @@ def _stands_free(text: str, folded: str, left: int, right: int, after: frozenset
     if word and word not in allowed_after and not (
             word == "at" and _GLANCE.match(folded, begin) is not None):
         if not from_bracket and prose and _prose_after_allowed(
-                text, folded, left, begin, word, own, after_bridge=False):
+                text, folded, left, begin, word, own,
+                after_bridge=False, model_words=not strict):
             prose_matched = True
         else:
             return False
