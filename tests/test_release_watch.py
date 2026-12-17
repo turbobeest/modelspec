@@ -693,7 +693,10 @@ def test_the_workflow_alerts_on_outage_and_holds_no_pr_credential() -> None:
     # Source watching holds only the signal read key; dispatch is a separate job.
     assert set(re.findall(r"secrets\.(\w+)", json.dumps(job))) == {"MODELSPEC_SIGNALS_READ_KEY"}
     dispatch = workflow["jobs"]["dispatch"]
-    assert set(re.findall(r"secrets\.(\w+)", json.dumps(dispatch))) == {"MODELSPEC_DATA_DISPATCH_TOKEN"}
+    assert set(re.findall(r"secrets\.(\w+)", json.dumps(dispatch))) == {
+        "MODELSPEC_DATA_DISPATCH_APP_PRIVATE_KEY",
+    }
+    assert "MODELSPEC_DATA_DISPATCH_TOKEN" not in text
     assert "--repo turbobeest/modelspec-data" in json.dumps(dispatch)
     assert not any("gh issue create --label release-watch" in step.get("run", "") for step in job["steps"])
     assert 'select(.filed == true)' in text
