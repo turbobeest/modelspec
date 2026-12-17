@@ -225,6 +225,59 @@ _HTML_BLOCK = re.compile(
 )
 _HTML_TAG = re.compile(r"<[^>]+>")
 _CLAUSE_BREAK = re.compile(r"[.!?](?:\s+|$)|\n+")
+#: Sentence/block break allowing closing quotes/brackets after punctuation (e.g. ``'DataZone.' ``).
+_PROSE_SENTENCE_BREAK = re.compile(r"""[.!?]['"”’)\]]*(?:\s+|$)|\n+""")
+_GLOBAL_DEPLOYMENT_CUE = re.compile(
+    r"""(?i)\b(?:deployment(?:\s+type)?s?\s+labeled\s+['"‘“]?global['"’”,]?"""
+    r"""|global\s+(?:deployment(?:\s+type)?s?|endpoints?|standard|batch|inference|routing|tier))\b"""
+)
+_UNBOUNDED_ANY_REGION = re.compile(
+    r"(?i)\b(?:(?:may|can|are|will)\s+(?:be\s+processed|occur)"
+    r"|(?:may|can|will)\s+process\s+(?:prompts|requests|inputs|customer\s+data|data)"
+    r"(?:\s+and\s+(?:responses|outputs|completions))?)"
+    r"\s+in\s+any\s+(?:(?:available|supported|commercial|cloud|global|provider)\s+)?"
+    r"(?:geograph(?:y|ies)|regions?|countr(?:y|ies)|locations?|data\s*centers?)\b"
+    r"(?!\s*,?\s*(?:within|inside)\b)"
+)
+_GLOBAL_EU_RESIDENT_REFUSE = re.compile(
+    r"(?i)\b(?:not|never|cannot|can't|won't|only|exclusively|except|unless|"
+    r"data\s*zone|unlike\s+global)\b"
+)
+_GLOBAL_EU_RESIDENT_QUALIFIED_ANY = re.compile(
+    r"(?i)\bin\s+any\s+(?:(?:available|supported|commercial|cloud|global|provider)\s+)?"
+    r"(?:geograph(?:y|ies)|regions?|countr(?:y|ies)|locations?|data\s*centers?)\s*,?\s*"
+    r"(?:within|inside|in\s+(?:the\s+)?(?:eu|europe(?:an)?|eea|specified|selected|designated|customer))\b"
+)
+
+
+def _offering_region(subject: str) -> str | None:
+    """The region segment of a five-part offering id, else ``None``."""
+    parts = subject.split("/")
+    if len(parts) != 5 or parts[1] == "subscription":
+        return None
+    return parts[3]
+
+
+def _global_non_eu_resident(claim: Claim, text: str) -> Reading | None:
+    """Read ``offering.eu_resident = false`` only for a global-region offering when a single
+    prose sentence explicitly states that Global deployments/endpoints may process requests
+    in any geography/region without zone, EU, or exception bounds."""
+    region = _offering_region(claim.subject)
+    if region is None or not (region == "global" or region.startswith("global-")):
+        return None
+    prose = _region_prose(text)
+    for sentence in _PROSE_SENTENCE_BREAK.split(prose):
+        body = " ".join(sentence.split())
+        if not body:
+            continue
+        if (
+            _GLOBAL_DEPLOYMENT_CUE.search(body)
+            and _UNBOUNDED_ANY_REGION.search(body)
+            and not _GLOBAL_EU_RESIDENT_REFUSE.search(body)
+            and not _GLOBAL_EU_RESIDENT_QUALIFIED_ANY.search(body)
+        ):
+            return Reading(claim.names[0], "false")
+    return None
 
 
 def _region_prose(text: str) -> str:
@@ -292,8 +345,15 @@ class GovernanceProseExtractor:
 
     def accepts(self, text: str) -> bool:
         corpus = text.casefold()
-        return any(term in corpus for term in ("train", "retention", "retained", "stored",
-                                                "soc 2", "business associate agreement", "baa"))
+        if any(term in corpus for term in ("train", "retention", "retained", "stored",
+                                           "soc 2", "business associate agreement", "baa",
+                                           "data residency")):
+            return True
+        prose = _region_prose(text)
+        return (
+            _GLOBAL_DEPLOYMENT_CUE.search(prose) is not None
+            and _UNBOUNDED_ANY_REGION.search(prose) is not None
+        )
 
     def extract(self, claim: Claim, text: str) -> list[Reading]:
         corpus = text.casefold()
@@ -310,6 +370,10 @@ class GovernanceProseExtractor:
                 return [Reading(subject, "true")]
         elif claim.field == "offering.data.retention":
             reading = _retention_days(claim, text)
+            if reading is not None:
+                return [reading]
+        elif claim.field == "offering.eu_resident":
+            reading = _global_non_eu_resident(claim, text)
             if reading is not None:
                 return [reading]
         elif claim.field == "offering.attestation.soc2":
