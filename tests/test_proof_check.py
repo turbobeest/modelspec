@@ -1601,11 +1601,14 @@ def test_d19_c2_prose_lead_multi_sentence_and_self_flagship() -> None:
     # "<Model> is a/our/the flagship [model]" on prose lead lines prove on both direct
     # above.near == above.lead, above.lead with intervening line, and above.far.
     for lead in (
+        "Use Widget 7B for coding tasks.",
         "Use Widget 7B for complex coding, computer use, and professional work.",
         "Use Widget 7B for computer-use workflows and professional tasks.",
+        "Learn more in our Widget 7B model guide.",
         "Learn more in our Widget 7B model guidance.",
         "Read more in the Widget 7B model documentation for developers.",
         "Widget 7B is a flagship model for complex professional work.",
+        "Widget 7B is our flagship model for coding, computer use, and professional work.",
         "Widget 7B is our latest flagship model for coding and reasoning.",
         "Widget 7B is our flagship.",
         ("Widget 7B is a flagship model for complex professional work. "
@@ -1710,6 +1713,21 @@ def test_d19_c2_prose_lead_multi_sentence_and_self_flagship() -> None:
         ("Use Widget 7B for coding tasks. "
          "Widget 7B and our new model for coding."),
         "Widget 7B is our flagship model and our new model for coding.",
+        # Single-sentence hit-sentence model/models tails and coordinating "and"/"or" leads
+        "Widget 7B extends our new models for coding.",
+        "Widget 7B or our latest model for coding.",
+        ("Widget 7B extends our new models for coding. "
+         "Reasoning.effort supports: low, medium, high."),
+        ("Widget 7B or our latest model for coding. "
+         "Reasoning.effort supports: low, medium, high."),
+        "Widget 7B and our fast models for everyday tasks.",
+        ("Widget 7B and our fast models for everyday tasks. "
+         "Reasoning.effort supports: low, medium, high."),
+        "Widget 7B model and our fast models for everyday tasks.",
+        "Widget 7B model or our latest model for coding.",
+        "Widget 7B model extends our new models for coding.",
+        "Learn more in our Widget 7B model guidance and our new model.",
+        "Widget 7B works well and our new model for coding.",
     ):
         got = checked(f"<h1>Widget 7B</h1><p>{bad_lead}</p><p>{WINDOW}</p>", WINDOW)
         assert outcome(got) == ABOUT_BOTH, bad_lead
