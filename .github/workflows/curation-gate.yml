@@ -30,9 +30,19 @@ jobs:
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
+      - name: Mint a scoped dispatch token when due
+        id: dispatch-token
+        uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+        with:
+          client-id: ${{ vars.MODELSPEC_DATA_DISPATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MODELSPEC_DATA_DISPATCH_APP_PRIVATE_KEY }}
+          owner: turbobeest
+          repositories: modelspec-data
+          permission-actions: write
+          permission-metadata: read
       - name: Dispatch private curation when due
         env:
-          GH_TOKEN: ${{ secrets.MODELSPEC_DATA_DISPATCH_TOKEN }}
+          GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
         run: |
           test -n "$GH_TOKEN"
           gh workflow run curation-benchmarks.yml --repo turbobeest/modelspec-data --ref main

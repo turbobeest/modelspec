@@ -118,9 +118,19 @@ jobs:
     if: ${{ !cancelled() && vars.DATA_SPLIT_ENABLED == 'true' && vars.SIGNALS_ENABLED == 'true' && needs.watch.outputs.discoveries != '' && needs.watch.outputs.discoveries != '0' }}
     runs-on: ubuntu-latest
     steps:
+      - name: Mint a scoped dispatch token for discovered releases
+        id: dispatch-token
+        uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+        with:
+          client-id: ${{ vars.MODELSPEC_DATA_DISPATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MODELSPEC_DATA_DISPATCH_APP_PRIVATE_KEY }}
+          owner: turbobeest
+          repositories: modelspec-data
+          permission-actions: write
+          permission-metadata: read
       - name: Dispatch the private release writer
         env:
-          GH_TOKEN: ${{ secrets.MODELSPEC_DATA_DISPATCH_TOKEN }}
+          GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
         run: |
           test -n "$GH_TOKEN"
           # MODEL-572: a disabled target refuses the dispatch with HTTP 422. Read its

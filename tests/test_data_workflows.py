@@ -313,29 +313,7 @@ def test_public_writer_workflows_do_not_exist_in_public_workflows(name):
 
 def test_public_watchers_dispatch_private_workflows_with_only_dispatch_credentials():
     root = WORKFLOWS[0].parent
-    for name in ("release-watch", "curation-gate"):
-        workflow = yaml.safe_load((root / (name + ".yml")).read_text())
-        steps = [step for job in workflow["jobs"].values() for step in job.get("steps", [])]
-        dispatch = [step for step in steps if "gh workflow run" in step.get("run", "")]
-        assert dispatch
-        for step in dispatch:
-            assert step["env"]["GH_TOKEN"] == "${{ secrets.MODELSPEC_DATA_DISPATCH_TOKEN }}"
-            assert "--repo turbobeest/modelspec-data --ref main" in step["run"]
-    gate_text = (root / "release-signals-gate.yml").read_text()
-    gate = yaml.safe_load(gate_text)
-    gate_steps = gate["jobs"]["pending"]["steps"]
-    token_steps = [
-        step for step in gate_steps
-        if str(step.get("uses", "")).startswith("actions/create-github-app-token@")
-    ]
-    assert len(token_steps) == 1
-    token_step = token_steps[0]
-    assert token_step["id"] == "dispatch-token"
-    assert token_step["if"] == "steps.pending.outputs.count != '0'"
-    assert token_step["uses"] == (
-        "actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3"
-    )
-    assert token_step["with"] == {
+    expected_with = {
         "client-id": "${{ vars.MODELSPEC_DATA_DISPATCH_APP_CLIENT_ID }}",
         "private-key": "${{ secrets.MODELSPEC_DATA_DISPATCH_APP_PRIVATE_KEY }}",
         "owner": "turbobeest",
@@ -343,13 +321,34 @@ def test_public_watchers_dispatch_private_workflows_with_only_dispatch_credentia
         "permission-actions": "write",
         "permission-metadata": "read",
     }
-    gate_dispatch = [step for step in gate_steps if "gh workflow run" in step.get("run", "")]
-    assert len(gate_dispatch) == 1
-    assert gate_dispatch[0]["env"]["GH_TOKEN"] == "${{ steps.dispatch-token.outputs.token }}"
-    assert "--repo turbobeest/modelspec-data --ref main" in gate_dispatch[0]["run"]
-    assert "MODELSPEC_DATA_DISPATCH_TOKEN" not in gate_text
-    assert "actions/upload-artifact" not in gate_text
-    assert "steps.pending.outputs.count != '0'" in gate_text
+    for name, job_name in (
+        ("release-watch", "dispatch"),
+        ("curation-gate", "dispatch"),
+        ("release-signals-gate", "pending"),
+    ):
+        text = (root / (name + ".yml")).read_text()
+        workflow = yaml.safe_load(text)
+        job_steps = workflow["jobs"][job_name]["steps"]
+        token_steps = [
+            step for step in job_steps
+            if str(step.get("uses", "")).startswith("actions/create-github-app-token@")
+        ]
+        assert len(token_steps) == 1, name
+        token_step = token_steps[0]
+        assert token_step["id"] == "dispatch-token", name
+        assert token_step["uses"] == (
+            "actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3"
+        ), name
+        assert token_step["with"] == expected_with, name
+        if name == "release-signals-gate":
+            assert token_step["if"] == "steps.pending.outputs.count != '0'"
+            assert "actions/upload-artifact" not in text
+            assert "steps.pending.outputs.count != '0'" in text
+        dispatch = [step for step in job_steps if "gh workflow run" in step.get("run", "")]
+        assert len(dispatch) == 1, name
+        assert dispatch[0]["env"]["GH_TOKEN"] == "${{ steps.dispatch-token.outputs.token }}", name
+        assert "--repo turbobeest/modelspec-data --ref main" in dispatch[0]["run"], name
+        assert "MODELSPEC_DATA_DISPATCH_TOKEN" not in text, name
 
 
 @pytest.mark.parametrize("body", [
