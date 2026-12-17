@@ -328,13 +328,14 @@ def test_public_watchers_dispatch_private_workflows_with_only_dispatch_credentia
     ):
         text = (root / (name + ".yml")).read_text()
         workflow = yaml.safe_load(text)
-        job_steps = workflow["jobs"][job_name]["steps"]
-        token_steps = [
-            step for step in job_steps
+        job = workflow["jobs"][job_name]
+        job_steps = job["steps"]
+        token_indices = [
+            i for i, step in enumerate(job_steps)
             if str(step.get("uses", "")).startswith("actions/create-github-app-token@")
         ]
-        assert len(token_steps) == 1, name
-        token_step = token_steps[0]
+        assert len(token_indices) == 1, name
+        token_step = job_steps[token_indices[0]]
         assert token_step["id"] == "dispatch-token", name
         assert token_step["uses"] == (
             "actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3"
@@ -342,12 +343,26 @@ def test_public_watchers_dispatch_private_workflows_with_only_dispatch_credentia
         assert token_step["with"] == expected_with, name
         if name == "release-signals-gate":
             assert token_step["if"] == "steps.pending.outputs.count != '0'"
-            assert "actions/upload-artifact" not in text
             assert "steps.pending.outputs.count != '0'" in text
-        dispatch = [step for step in job_steps if "gh workflow run" in step.get("run", "")]
-        assert len(dispatch) == 1, name
-        assert dispatch[0]["env"]["GH_TOKEN"] == "${{ steps.dispatch-token.outputs.token }}", name
-        assert "--repo turbobeest/modelspec-data --ref main" in dispatch[0]["run"], name
+        elif name == "curation-gate":
+            assert job["if"] == "needs.gate.outputs.run == 'true'"
+        elif name == "release-watch":
+            assert "needs.watch.outputs.discoveries != '0'" in job["if"]
+            assert "vars.DATA_SPLIT_ENABLED == 'true'" in job["if"]
+            assert "vars.SIGNALS_ENABLED == 'true'" in job["if"]
+        assert all(
+            not str(step.get("uses", "")).startswith("actions/upload-artifact")
+            for step in job_steps
+        ), name
+        dispatch_indices = [
+            i for i, step in enumerate(job_steps)
+            if "gh workflow run" in step.get("run", "")
+        ]
+        assert len(dispatch_indices) == 1, name
+        assert token_indices[0] < dispatch_indices[0], name
+        dispatch_step = job_steps[dispatch_indices[0]]
+        assert dispatch_step["env"]["GH_TOKEN"] == "${{ steps.dispatch-token.outputs.token }}", name
+        assert "--repo turbobeest/modelspec-data --ref main" in dispatch_step["run"], name
         assert "MODELSPEC_DATA_DISPATCH_TOKEN" not in text, name
 
 
