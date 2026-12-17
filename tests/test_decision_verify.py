@@ -1019,13 +1019,18 @@ def test_governance_prose_eu_resident_global_deployments() -> None:
         wrong_claim = _eu_resident_claim(subject, value=True)
         assert verify.compare(wrong_claim, readings) != []
 
-    # Active voice, passive "are processed", and region-availability link note all match.
+    # Active voice, passive "are processed", multi-word provider name, and link note all match.
     for positive in (
         "Global endpoints may process prompts and responses in any available region.",
         "Global deployments are processed in any geography.",
+        "Global inference may occur in any region.",
+        "For Global deployments, customer data may be processed in any geography.",
+        "Prompts and responses for Global deployments may be processed in any region.",
         "For any deployment type labeled 'Global,' prompts and responses may be "
         "processed in any geography where the relevant model sold by Acme is deployed "
         "(learn more about region availability of models).",
+        "For any deployment type labeled 'Global,' prompts and responses may be "
+        "processed in any geography where the relevant model sold by Acme Cloud is available.",
     ):
         assert extractor.accepts(positive), positive
         assert extractor.extract(
@@ -1113,6 +1118,60 @@ def test_governance_prose_eu_resident_refuses_regional_and_bounded_prose() -> No
         "Unlike Global deployments, DataZone prompts may be processed in any geography.",
         "Globally, prompts are processed in the region selected by the customer.",
         "Prompts may be processed in any geography where the service operates.",
+        # F1: contrast words, additional negations (ASCII and curly apostrophe), and semicolons.
+        "Global deployments are restricted, but Standard deployments may be processed "
+        "in any region.",
+        "However, Global deployments stay local while Standard endpoints may process "
+        "prompts in any region.",
+        "Although Global deployments stay local, prompts may be processed in any region.",
+        "Though Global deployments stay local, prompts may be processed in any region.",
+        "Global deployments don't process prompts in any region.",
+        "Global routing doesn't process prompts in any region.",
+        "Global inference isn't processed in any region.",
+        "Global deployments aren't processed in any region.",
+        "Global deployments aren’t processed in any region.",
+        "No Global deployments are processed in any region.",
+        "Global deployments are restricted; Standard deployments may be processed in any region.",
+        # F2: hyphenated non-Global cues and suffixed Global-* labels.
+        "Non-Global deployments may be processed in any region.",
+        "Sub-global deployments may be processed in any region.",
+        "For any deployment type labeled 'Non-Global,' prompts and responses may be "
+        "processed in any geography.",
+        "For any deployment type labeled 'Global-US,' prompts and responses may be "
+        "processed in any geography.",
+        # F3: prepositions or >3 words inside "sold by ...".
+        "For any deployment type labeled 'Global,' prompts and responses may be "
+        "processed in any geography where the model sold by Acme in Germany is available.",
+        "For any deployment type labeled 'Global,' prompts and responses may be "
+        "processed in any geography where the model sold by Acme for Germany is available.",
+        "For any deployment type labeled 'Global,' prompts and responses may be "
+        "processed in any geography where the model sold by Acme from Frankfurt is available.",
+        "For any deployment type labeled 'Global,' prompts and responses may be "
+        "processed in any geography where the model sold by Acme at Frankfurt is available.",
+        "For any deployment type labeled 'Global,' prompts and responses may be "
+        "processed in any geography where the model sold by Acme within Germany is available.",
+        "For any deployment type labeled 'Global,' prompts and responses may be "
+        "processed in any geography where the model sold by Acme across Germany is available.",
+        "For any deployment type labeled 'Global,' prompts and responses may be "
+        "processed in any geography where the model sold by Acme of Germany is available.",
+        "For any deployment type labeled 'Global,' prompts and responses may be "
+        "processed in any geography where the model sold by Acme One Two Three Four is available.",
+        # F4: non-inference artifact subjects (logs, telemetry, billing, metadata), bare "occur",
+        # and questions ending with "?".
+        "Global deployments' logs are processed in any region.",
+        "Global deployments' telemetry may be processed in any region.",
+        "Global deployments' billing data may be processed in any region.",
+        "Global deployments' metadata is processed in any region.",
+        "Global deployment logs may be processed in any region.",
+        "Logs for Global deployments may be processed in any region.",
+        "Telemetry for Global deployments may be processed in any region.",
+        "Billing for Global deployments may be processed in any region.",
+        "Metadata for Global deployments may be processed in any region.",
+        "Global deployments may occur in any region.",
+        "Is it true that Global deployments may be processed in any geography?",
+        "Can Global endpoints process prompts and responses in any available region?",
+        "Global deployments are processed in any geography?",
+        "Global endpoints may process prompts in any region? Yes, with customer consent.",
     ):
         assert extractor.extract(global_claim, non_matching) == [], non_matching
 

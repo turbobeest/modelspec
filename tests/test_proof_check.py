@@ -1611,6 +1611,11 @@ def test_d19_c2_prose_lead_multi_sentence_and_self_flagship() -> None:
         "Widget 7B is our flagship model for coding, computer use, and professional work.",
         "Widget 7B is our latest flagship model for coding and reasoning.",
         "Widget 7B is our flagship.",
+        "Widget 7B is a small, fast model.",
+        "Widget 7B is a fast and cheap model.",
+        "Widget 7B is Acme's fastest model.",
+        "The Widget 7B model is our fastest model.",
+        "Use the Widget 7B model, which supports long reasoning.",
         ("Widget 7B is a flagship model for complex professional work. "
          "Learn more in our Widget 7B model guidance. "
          "Reasoning.effort supports: none (default), low, medium, high and xhigh."),
@@ -1728,6 +1733,50 @@ def test_d19_c2_prose_lead_multi_sentence_and_self_flagship() -> None:
         "Widget 7B model extends our new models for coding.",
         "Learn more in our Widget 7B model guidance and our new model.",
         "Widget 7B works well and our new model for coding.",
+        # Punctuation before coordinating "and"/"or", "&", "/", "+", ";" on prose leads
+        "Widget 7B, and our fast models for everyday tasks.",
+        "Widget 7B, or our fast models for everyday tasks.",
+        "Widget 7B & our fast models for everyday tasks.",
+        "Widget 7B / our fast models for everyday tasks.",
+        "Widget 7B + our fast models for everyday tasks.",
+        "Widget 7B - and our fast models for everyday tasks.",
+        "Widget 7B – and our fast models for everyday tasks.",
+        "Widget 7B — and our fast models for everyday tasks.",
+        "Widget 7B; and our fast models for everyday tasks.",
+        "Widget 7B, and our fast tools for everyday tasks.",
+        "Widget 7B & our fast tools for everyday tasks.",
+        "Widget 7B / our fast tools for everyday tasks.",
+        "Widget 7B - and our fast tools for everyday tasks.",
+        "Widget 7B model, and our fast models for everyday tasks.",
+        "Widget 7B model & our fast models for everyday tasks.",
+        "Widget 7B model / our fast models for everyday tasks.",
+        "Widget 7B model - and our fast tools for everyday tasks.",
+        # Unvalidated AFTER_NAME prose leads with multi-model / extra "model"/"models" tails
+        "Widget 7B also powers our new models for coding.",
+        "Widget 7B also powers our new model for coding.",
+        "Widget 7B now powers our new models for coding.",
+        "Widget 7B has our new models for coding.",
+        "Widget 7B will power our new models for coding.",
+        "Widget 7B lets our new models run faster.",
+        "Widget 7B powers our new models for coding.",
+        "Widget 7B supports our new models for coding.",
+        "Widget 7B is paired with our new model for coding.",
+        "Widget 7B is our fastest model and our new model for coding.",
+        "Widget 7B is our fastest model. Our new models share these limits.",
+        "Widget 7B is our fastest model. Our new model shares these limits.",
+        "Learn more in our Widget 7B model guide and our new model.",
+        "Widget 7B, which powers our new models for coding.",
+        "Widget 7B, & our new tools for everyday tasks.",
+        "Widget 7B, Gizmo, and Doohickey share these limits today.",
+        "Widget 7B, nor our other tools share these limits.",
+        "Widget 7B, as well as our other tools share these limits.",
+        "Widget 7B, along with our other tools share these limits.",
+        "Widget 7B, together with our other tools share these limits.",
+        "Widget 7B: and our other tools share these limits.",
+        "Widget 7B | Gizmo limits.",
+        "Widget 7B × Gizmo limits.",
+        "Widget 7B is a fast model and our new model for coding.",
+        "Widget 7B is a fast, and our new model for coding.",
     ):
         got = checked(f"<h1>Widget 7B</h1><p>{bad_lead}</p><p>{WINDOW}</p>", WINDOW)
         assert outcome(got) == ABOUT_BOTH, bad_lead
@@ -1762,19 +1811,45 @@ def test_d19_c2_prose_lead_multi_sentence_and_self_flagship() -> None:
     )
     assert proves(checked(single, WINDOW), 128000)
     assert outcome(checked(f"{single}<p>{BIGGER}</p>", WINDOW)) == ABOUT_BOTH
-    # Second-value conflict detection (strict=False) still attributes "and"/"or" and
-    # "model"/"models"-tail prose leads under another section to this model, so a conflicting
+    # Second-value conflict detection (strict=False) still attributes "and"/"or", punctuation
+    # coordinating leads, multi-model AFTER_NAME leads, and unclear prose leads naming this
+    # model under another section (including cannot_tell leads) to this model, so a conflicting
     # second value is still refused as cannot_tell.
     for conflict_lead in (
         "Widget 7B and its tools share these limits today.",
         "Widget 7B or its tools keep these limits today.",
         "Widget 7B extends our new models for coding.",
+        "Widget 7B, and our fast models for everyday tasks.",
+        "Widget 7B & our fast models for everyday tasks.",
+        "Widget 7B / our fast models for everyday tasks.",
+        "Widget 7B - and our fast models for everyday tasks.",
+        "Widget 7B also powers our new models for coding.",
+        "Widget 7B works well for our new models and coding.",
+        "Choose Widget 7B for our new models and coding.",
+        "Use Widget 7B for coding tasks. Widget 7B and its tools share these limits.",
+        "Unlike Widget 7B, Gizmo is slower. Widget 7B has these limits today.",
     ):
         conflict_page = (
             f"<h1>Widget 7B</h1><p>{WINDOW}</p>"
             f"<h2>Limits</h2><p>{conflict_lead}</p><p>{BIGGER}</p>"
         )
         assert outcome(checked(conflict_page, WINDOW)) == ABOUT_BOTH, conflict_lead
+
+    # Non-strict second-value fallback must NOT falsely refuse when the other section's lead
+    # names only another model, a variant modifier, or contrasts against this model.
+    for other_model_lead in (
+        "Widget 7B Pro has these limits for coding tasks.",
+        "Widget 7B Realtime has these limits for voice apps.",
+        "Widget 7B (Realtime) has these limits for voice apps.",
+        "Unlike Widget 7B, Widget 7B Pro has these limits.",
+        "Widget 7B Pro, not Widget 7B, has these limits today.",
+        "Widget 7B Pro (not Widget 7B) has these limits today.",
+    ):
+        other_page = (
+            f"<h1>Widget 7B</h1><p>{WINDOW}</p>"
+            f"<h2>Comparison</h2><p>{other_model_lead}</p><p>{BIGGER}</p>"
+        )
+        assert proves(checked(other_page, WINDOW), 128000), other_model_lead
 
 
 # ── four readings refuse less (F1 to F4); six refuse more (D20 to D24, and more of D9 and
