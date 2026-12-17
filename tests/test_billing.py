@@ -1341,12 +1341,21 @@ def test_checkout_always_asks_stripe_tax_for_a_billing_address():
         assert fields["automatic_tax[enabled]"] == "true"
         assert fields["billing_address_collection"] == "required"
         if mode == "subscription":
+            tos_msg = fields["custom_text[terms_of_service_acceptance][message]"]
+            assert len(tos_msg) <= 500
+            assert "https://modelspec.dev/legal/terms/" in tos_msg
+            assert "automatic monthly renewal" in tos_msg.lower()
+            assert "cancel" in tos_msg.lower()
             msg = fields["custom_text[submit][message]"]
             assert len(msg) <= 500
             assert "Renews monthly" in msg
             assert "https://modelspec.dev/pricing#cancel" in msg
             assert "sales@modelspec.dev" in msg
         else:
+            tos_msg = fields["custom_text[terms_of_service_acceptance][message]"]
+            assert tos_msg == (
+                "I agree to the ModelSpec terms of service at https://modelspec.dev/legal/terms/"
+            )
             assert "custom_text[submit][message]" not in fields
 
 

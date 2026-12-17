@@ -101,6 +101,13 @@ def test_billing_on_keeps_the_purchase_copy_and_columns() -> None:
     assert html.count('role="columnheader">Purchase</th>') == 2
     assert "Checkout is hosted by Stripe; card details never reach ModelSpec." in html
     assert "Cancel any time." in html
+    assert 'class="plan-renewal"' in html
+    assert "Monthly plans renew automatically at the listed monthly rate until you cancel." in html
+    # Auto-renewal disclosure sits directly after the Monthly plans table, before the Packs table.
+    plans_end = html.index("</table>")
+    renewal_at = html.index('class="plan-renewal"')
+    packs_start = html.index("<caption>Packs")
+    assert plans_end < renewal_at < packs_start
     assert 'id="cancel"' in html
     assert 'href="mailto:sales@modelspec.dev?subject=Cancel%20my%20ModelSpec%20plan' in html
     assert "Cancel my plan" in html

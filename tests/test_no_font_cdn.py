@@ -13,8 +13,9 @@ from pipeline import render as r  # noqa: E402
 
 CDN_HOSTS = ("fonts.googleapis.com", "fonts.gstatic.com")
 
-_RUNTIME_DIRS = (ROOT / "site", ROOT / "pipeline")
-_RUNTIME_SUFFIXES = {".html", ".css", ".js", ".py"}
+_RUNTIME_DIRS = (ROOT / "site", ROOT / "pipeline", ROOT / "web")
+_RUNTIME_SUFFIXES = {".html", ".css", ".js", ".py", ".ts", ".tsx"}
+_SKIP_DIRS = frozenset({"node_modules", "dist", "__tests__", "__fixtures__", "browser-tests"})
 
 
 def _mentions_cdn(text: str) -> bool:
@@ -24,6 +25,8 @@ def _mentions_cdn(text: str) -> bool:
 def _scan_tree(root: Path) -> list[Path]:
     hits: list[Path] = []
     for path in root.rglob("*"):
+        if any(part in _SKIP_DIRS for part in path.relative_to(root).parts):
+            continue
         if not path.is_file() or path.suffix not in _RUNTIME_SUFFIXES:
             continue
         if _mentions_cdn(path.read_text(encoding="utf-8", errors="replace")):
