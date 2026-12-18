@@ -4370,3 +4370,24 @@ def test_frontiercode_not_published_since_rows_are_skipped_by_left_stale_rows() 
     unmarked_cards = {"lab/example": {"benchmarks": {"evidence": [unmarked]}}}
     stale = refresh.left_stale_rows(unmarked_cards, set(), registered, observed_at="2026-12-18")
     assert [(f.model_id, f.benchmark) for f in stale] == [("lab/example", "frontiercode_v1_1")]
+
+
+def test_retired_derived_sources_records_frontiercode_for_provenance() -> None:
+    import ast
+
+    assert refresh.RETIRED_DERIVED_SOURCES == ("model-160-frontiercode",)
+    tree = ast.parse(Path(refresh.__file__).read_text(encoding="utf-8"))
+    bound = {
+        node.value
+        for stmt in tree.body
+        if (
+            (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+             and stmt.target.id == "RETIRED_DERIVED_SOURCES")
+            or (isinstance(stmt, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "RETIRED_DERIVED_SOURCES"
+                        for t in stmt.targets))
+        )
+        for node in ast.walk(stmt)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    assert bound == {"model-160-frontiercode"}

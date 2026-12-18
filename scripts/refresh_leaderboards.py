@@ -142,6 +142,12 @@ from scripts.refresh_leaderboards_lib.transport import (
     read_in_memory,
 )
 
+#: Rendered text-projection sources previously written by ``collect_readings`` whose
+#: live collection is now retired (MODEL-423 / MODEL-493-F). Kept as a top-level
+#: binding so ``registry/derived-copies.json`` retains machine-checked provenance
+#: for historical derived copies without re-enabling live fetches.
+RETIRED_DERIVED_SOURCES: tuple[str, ...] = ("model-160-frontiercode",)
+
 
 def choose_arena_revision(latest: bool) -> readers.ArenaRevision:
     """The pinned Arena revision, unless ``latest`` asks the dataset API.
