@@ -25,8 +25,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import billing  # noqa: E402
 import credits  # noqa: E402
+import decide_service  # noqa: E402
 import feedback_service  # noqa: E402
 import human_gate  # noqa: E402
+import outcome_service  # noqa: E402
 import telemetry  # noqa: E402
 import x402  # noqa: E402
 from tests.test_x402 import _Req, _decision_worker, _entry_env, entry  # noqa: F401, E402
@@ -467,6 +469,207 @@ def test_billing_expect_pack_store_unconfigured_logs_structured_error(caplog) ->
     assert records[0]["exc_type"] == "StoreNotConfigured"
     assert "cs_secret_session_id" not in raw
     assert "pi_secret_payment_intent" not in raw
+
+
+def test_decide_service_beyond_limits_emits_structured_telemetry(caplog, monkeypatch) -> None:
+    snapshot = SimpleNamespace(
+        snapshot_id="snap_0123456789abcdef",
+        domain_ids=lambda: (),
+        benchmark_ids=lambda: (),
+        candidates=lambda: (),
+    )
+    monkeypatch.setattr(decide_service, "_facets", lambda _snap: {})
+
+    # 1) parse_spec OverflowError / RecursionError path
+    def _parse_overflow(*_args: Any, **_kwargs: Any) -> Any:
+        raise OverflowError("live_secret_parse_must_not_log")
+
+    monkeypatch.setattr(decide_service.contract, "parse_spec", _parse_overflow)
+    with caplog.at_level(logging.ERROR):
+        with telemetry.request_context(
+            cf_ray="ray-decide-parse", route="/v1/decide", method="POST"
+        ):
+            status, body = decide_service.decide({"spec_version": 1}, snapshot)
+
+    assert status == 400
+    assert body["error"]["code"] == "invalid_spec"
+    assert body["error"]["issues"][0]["reason"] == decide_service.UNEVALUABLE_REASON
+    assert all(r.name == telemetry.LOGGER_NAME for r in caplog.records)
+    records, raw = _caplog_telemetry(caplog)
+    assert len(records) == 1
+    assert records[0]["event"] == "decide_spec_beyond_limits"
+    assert records[0]["where"] == "decide_service.decide.parse_spec"
+    assert records[0]["exc_type"] == "OverflowError"
+    assert records[0]["error_code"] == "invalid_spec"
+    assert records[0]["cf_ray"] == "ray-decide-parse"
+    assert records[0]["route"] == "/v1/decide"
+    assert records[0]["method"] == "POST"
+    assert "detail" not in records[0]
+    assert "live_secret_parse_must_not_log" not in raw
+
+    # 2) run_decision RecursionError / OverflowError path
+    caplog.clear()
+    monkeypatch.setattr(
+        decide_service.contract,
+        "parse_spec",
+        lambda *_args, **_kwargs: SimpleNamespace(snapshot="latest", capabilities={}),
+    )
+
+    def _eval_recursion(*_args: Any, **_kwargs: Any) -> Any:
+        raise RecursionError("live_secret_eval_must_not_log")
+
+    monkeypatch.setattr(decide_service, "run_decision", _eval_recursion)
+    with caplog.at_level(logging.ERROR):
+        with telemetry.request_context(cf_ray="ray-decide-eval", route="/v1/decide", method="POST"):
+            status, body = decide_service.decide({"spec_version": 1}, snapshot)
+
+    assert status == 400
+    assert body["error"]["code"] == "invalid_spec"
+    assert body["error"]["issues"][0]["reason"] == decide_service.UNEVALUABLE_REASON
+    assert all(r.name == telemetry.LOGGER_NAME for r in caplog.records)
+    records, raw = _caplog_telemetry(caplog)
+    assert len(records) == 1
+    assert records[0]["event"] == "decide_spec_beyond_limits"
+    assert records[0]["where"] == "decide_service.decide.run_decision"
+    assert records[0]["exc_type"] == "RecursionError"
+    assert records[0]["error_code"] == "invalid_spec"
+    assert records[0]["cf_ray"] == "ray-decide-eval"
+    assert "detail" not in records[0]
+    assert "live_secret_eval_must_not_log" not in raw
+
+
+def test_outcome_service_d1_failures_emit_structured_telemetry(caplog) -> None:
+    class FailingDB:
+        def __init__(self, fail_on: str) -> None:
+            self.fail_on = fail_on
+
+        async def fetch_all(self, _sql: str, _params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+            if self.fail_on == "fetch_all":
+                raise RuntimeError("d1 snapshot read failed live_secret_read")
+            return [{"snapshot_id": "snap_0123456789abcdef"}]
+
+        async def execute_batch(self, _statements: list[tuple[str, tuple[Any, ...]]]) -> None:
+            if self.fail_on == "execute_batch":
+                raise OSError("d1 batch write failed live_secret_write")
+
+        async def execute(self, _sql: str, _params: tuple[Any, ...] = ()) -> int:
+            if self.fail_on == "execute":
+                raise TimeoutError("d1 delete failed ocr_20261216_deadbeef")
+            return 1
+
+    now = datetime(2026, 12, 16, 15, 30, tzinfo=UTC)
+    pepper = b"outcome-pepper-secret-0123456789"
+    record_payload = {
+        "records": [
+            {
+                "record_version": 1,
+                "decision_id": "dec_0123456789abcdef01234567",
+                "snapshot": "snap_0123456789abcdef",
+                "adopted_model": "anthropic/claude-sonnet-4-6",
+                "result": "success",
+                "recorded_at": "2026-12-16",
+            }
+        ]
+    }
+    raw_post = json.dumps(record_payload).encode("utf-8")
+    raw_delete = json.dumps({"receipts": ["ocr_20261216_" + "a" * 32]}).encode("utf-8")
+    client_ip = "198.51.100.77"
+
+    cases = (
+        (
+            "fetch_all",
+            "post",
+            "outcome_service._verify_snapshots",
+            "RuntimeError",
+            "live_secret_read",
+        ),
+        (
+            "execute_batch",
+            "post",
+            "outcome_service.submit.execute_batch",
+            "OSError",
+            "live_secret_write",
+        ),
+        (
+            "execute",
+            "delete",
+            "outcome_service.withdraw.execute",
+            "TimeoutError",
+            "ocr_20261216_deadbeef",
+        ),
+    )
+    for fail_on, action, expected_where, expected_exc, secret_probe in cases:
+        outcome_service._memory.clear()
+        caplog.clear()
+        known = frozenset() if fail_on == "fetch_all" else frozenset({"snap_0123456789abcdef"})
+        store = outcome_service.Store(
+            enabled=True,
+            db=FailingDB(fail_on),
+            pepper=pepper,
+            known_snapshots=known,
+        )
+        method = "POST" if action == "post" else "DELETE"
+        with caplog.at_level(logging.ERROR, logger=telemetry.LOGGER_NAME):
+            with telemetry.request_context(
+                cf_ray=f"ray-oc-{fail_on}", route="/v1/outcomes", method=method
+            ):
+                if action == "post":
+                    resp = asyncio.run(
+                        outcome_service.submit(
+                            raw=raw_post,
+                            address=client_ip,
+                            origin=SITE_ORIGIN,
+                            allowed_origins=frozenset({SITE_ORIGIN}),
+                            store=store,
+                            now=now,
+                        )
+                    )
+                else:
+                    resp = asyncio.run(
+                        outcome_service.withdraw(
+                            raw=raw_delete,
+                            address=client_ip,
+                            origin=SITE_ORIGIN,
+                            allowed_origins=frozenset({SITE_ORIGIN}),
+                            store=store,
+                            now=now,
+                        )
+                    )
+        assert resp.status == 503
+        assert resp.body["error"]["code"] == "outcome_store_unavailable"
+        records, raw_logs = _caplog_telemetry(caplog)
+        assert len(records) == 1
+        assert records[0]["event"] == "outcome_store_unavailable"
+        assert records[0]["where"] == expected_where
+        assert records[0]["exc_type"] == expected_exc
+        assert records[0]["error_code"] == "outcome_store_unavailable"
+        assert records[0]["cf_ray"] == f"ray-oc-{fail_on}"
+        assert records[0]["route"] == "/v1/outcomes"
+        assert records[0]["method"] == method
+        assert "detail" not in records[0]
+        assert secret_probe not in raw_logs
+        assert client_ip not in raw_logs
+        assert "outcome-pepper-secret" not in raw_logs
+        assert "a" * 32 not in raw_logs
+
+
+def test_no_raw_logging_outside_telemetry_in_worker_src() -> None:
+    """AST guard: Worker modules outside `telemetry.py` must not import stdlib `logging`."""
+    offenders: list[str] = []
+    for path in sorted(WORKER_SRC.glob("*.py")):
+        if path.name == "telemetry.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "logging" or alias.name.startswith("logging."):
+                        offenders.append(f"{path.name}:{node.lineno}")
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if mod == "logging" or mod.startswith("logging."):
+                    offenders.append(f"{path.name}:{node.lineno}")
+    assert offenders == [], f"raw logging imports remain outside telemetry.py: {offenders}"
 
 
 def test_no_silent_broad_except_or_print_in_worker_src() -> None:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
@@ -36,6 +35,23 @@ from decision.snapshot_loader import (
     load_snapshot_bytes,
     verify_hmac_signature,
 )
+
+try:
+    import telemetry
+except ModuleNotFoundError as _exc:
+    if _exc.name != "telemetry":
+        raise
+    import importlib.util as _importlib_util
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    _telemetry_spec = _importlib_util.spec_from_file_location(
+        "telemetry", _Path(__file__).resolve().with_name("telemetry.py")
+    )
+    assert _telemetry_spec is not None and _telemetry_spec.loader is not None
+    telemetry = _importlib_util.module_from_spec(_telemetry_spec)
+    _sys.modules["telemetry"] = telemetry
+    _telemetry_spec.loader.exec_module(telemetry)
 
 HTTP_OK = 200
 HTTP_BAD_REQUEST = 400
@@ -558,7 +574,12 @@ def decide(payload: Any, snapshot, *,
             coverage=coverage,
         )
     except (OverflowError, RecursionError) as exc:
-        logging.error("decide could not parse a spec: %s", type(exc).__name__)
+        telemetry.log_error(
+            event="decide_spec_beyond_limits",
+            where="decide_service.decide.parse_spec",
+            exc=exc,
+            error_code="invalid_spec",
+        )
         return _beyond_limits(snapshot.snapshot_id)
     if spec.snapshot not in ("latest", snapshot.snapshot_id):
         return error_response(
@@ -687,7 +708,12 @@ def decide(payload: Any, snapshot, *,
     except (OverflowError, RecursionError) as exc:
         # A spec the engine still cannot evaluate gets the contract's refusal,
         # not a 5xx page (MODEL-661). Logged, because it marks a missed limit.
-        logging.error("decide could not evaluate an admitted spec: %s", type(exc).__name__)
+        telemetry.log_error(
+            event="decide_spec_beyond_limits",
+            where="decide_service.decide.run_decision",
+            exc=exc,
+            error_code="invalid_spec",
+        )
         return _beyond_limits(snapshot.snapshot_id)
 
 
