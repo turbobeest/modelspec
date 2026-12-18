@@ -118,6 +118,42 @@ def test_compile_dossier_bundle_runs_cleanly_on_repo_snapshot(tmp_path: Path) ->
     assert len(parsed["models"]) == len(models)
 
 
+def test_compile_dossier_bundle_preserves_zero_ci_and_blended_best_price(tmp_path: Path) -> None:
+    model = Model(
+        model_id="openai/gpt-test-1",
+        path=tmp_path / "models" / "openai" / "gpt-test-1.md",
+        front={
+            "model_id": "openai/gpt-test-1",
+            "display_name": "GPT Test 1",
+            "provider": "openai",
+            "provider_display": "OpenAI",
+            "offerings": [
+                # Cheaper on raw (in + out) = 14.0, more expensive on 10:1 blend = 4*10 + 10 = 50.
+                {"provider": "Provider A", "pricing": {"input_per_million_usd": 4.0, "output_per_million_usd": 10.0}},
+                # Higher on raw (in + out) = 17.0, cheaper on 10:1 blend = 2*10 + 15 = 35.
+                {"provider": "Provider B", "pricing": {"input_per_million_usd": 2.0, "output_per_million_usd": 15.0}},
+            ],
+            "benchmarks": {
+                "evidence": [
+                    {"benchmark_id": "aime_2026", "score": 90.0, "ci": 0.0, "verified_at": "2026-12-16"},
+                    {"benchmark_id": "gpqa", "score": 85.0, "date": "2026-12-10"},
+                ],
+            },
+        },
+        body="> Quoted text from cite-only host should be skipped.\n\nClean ModelSpec synopsis paragraph for GPT Test 1.\n",
+    )
+    catalogue = Catalogue(as_of="2026-12-17", dispositions={})
+    bundle = dossier.compile_dossier_bundle([model], [], catalogue, "2026-12-17")
+    entry = bundle["models"][0]
+    assert entry["price"] == {"in": 2.0, "out": 15.0}
+    assert entry["scores"]["aime_2026"]["ci"] == 0.0
+    assert entry["scores"]["aime_2026"]["kind"] == "verified"
+    assert entry["scores"]["gpqa"]["kind"] == "reported"
+    assert entry["scores"]["gpqa"]["verified"] is None
+    assert "Quoted text" not in entry["synopsis"]
+    assert "Clean ModelSpec synopsis" in entry["synopsis"]
+
+
 def test_live_routes_expose_m_dossier_and_no_longer_redirect_m_to_decide() -> None:
     assert "/m/" in live.PAGES
     assert "/m/" in live.PAGE_SOURCES

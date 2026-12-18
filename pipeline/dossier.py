@@ -83,7 +83,10 @@ def _first_body_paragraph(body: str) -> str:
         return ""
     for block in re.split(r"\n\s*\n", body.strip()):
         text = block.strip()
-        if not text or text.startswith("#") or text.startswith("|") or text.startswith("```"):
+        if (
+            not text
+            or text.startswith(("#", "|", "```", ">"))
+        ):
             continue
         # Strip simple Markdown links [label](url) -> label and bold/italic markers.
         text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
@@ -92,6 +95,27 @@ def _first_body_paragraph(body: str) -> str:
         if len(text) >= 24 and not _is_banned_source(text):
             return text[:420]
     return ""
+
+
+def _scrub_banned(value: Any) -> Any:
+    """Standing rule S1: drop any emitted string that names a banned source."""
+    if isinstance(value, str):
+        return "" if _is_banned_source(value) else value
+    if isinstance(value, list):
+        out = []
+        for item in value:
+            cleaned = _scrub_banned(item)
+            if isinstance(item, str) and not cleaned:
+                continue
+            out.append(cleaned)
+        return out
+    if isinstance(value, dict):
+        return {
+            k: _scrub_banned(v)
+            for k, v in value.items()
+            if not _is_banned_source(str(k))
+        }
+    return value
 
 
 def _extract_editorial_nuance(front: dict[str, Any]) -> dict[str, Any] | None:
@@ -179,7 +203,14 @@ def _extract_offerings(front: dict[str, Any]) -> tuple[list[dict[str, Any]], dic
             "checked": _clean_str(item.get("last_verified") or item.get("as_of")),
         })
         if p_in is not None and p_out is not None:
-            if best_price is None or (p_in + p_out) < (best_price["in"] + best_price["out"]):
+            blend = p_in * DEFAULT_TASK_TOKENS.input + p_out * DEFAULT_TASK_TOKENS.output
+            best_blend = (
+                best_price["in"] * DEFAULT_TASK_TOKENS.input
+                + best_price["out"] * DEFAULT_TASK_TOKENS.output
+                if best_price is not None
+                else None
+            )
+            if best_blend is None or blend < best_blend:
                 best_price = {"in": p_in, "out": p_out}
 
     # Fall back to top-level pricing block if card carries one without offerings[].
@@ -241,12 +272,17 @@ def _extract_scores(
         val = _as_float(rec.get("score"))
         if val is None:
             continue
+        raw_ci = rec["ci"] if rec.get("ci") is not None else rec.get("confidence_interval")
+        verified_at = _clean_str(rec.get("verified_at"))
+        as_of = _clean_str(rec.get("date") or rec.get("as_of"))
+        is_verified = bool(verified_at or rec.get("verified") is True)
         out[canonical] = {
             "value": round(val, 2),
-            "ci": _as_float(rec.get("ci") or rec.get("confidence_interval")),
-            "verified": _clean_str(rec.get("verified_at") or rec.get("date") or rec.get("as_of")) or None,
+            "ci": _as_float(raw_ci),
+            "verified": (verified_at or as_of) if is_verified else None,
+            "as_of": (verified_at or as_of) or None,
             "source": source or None,
-            "kind": "verified",
+            "kind": "verified" if is_verified else "reported",
         }
     for bid, raw_val in model.scores.items():
         if _is_banned_source(bid):
@@ -350,21 +386,27 @@ def compile_dossier_bundle(
 
     in_tok = DEFAULT_TASK_TOKENS.input
     out_tok = DEFAULT_TASK_TOKENS.output
-    ratio = in_tok // out_tok if out_tok else 10
+    if out_tok and in_tok % out_tok == 0:
+        ratio_text = f"{in_tok // out_tok}:1"
+    elif out_tok:
+        ratio_text = f"{in_tok / out_tok:.2f}:1"
+    else:
+        ratio_text = f"{in_tok}:{out_tok}"
 
-    return {
+    bundle = {
         "schema_version": 1,
         "generated_on": generated_on,
         "price_blend": {
             "input_tokens": in_tok,
             "output_tokens": out_tok,
-            "ratio_label": f"{ratio}:1 input:output (matches /v1/decide DEFAULT_TASK_TOKENS)",
+            "ratio_label": f"{ratio_text} input:output (matches /v1/decide DEFAULT_TASK_TOKENS)",
         },
         "composite_formula": COMPOSITE_FORMULA,
         "hidden_panels": list(HIDDEN_NO_SOURCE_PANELS),
         "benchmarks": compiled_benches,
         "models": compiled_models,
     }
+    return _scrub_banned(bundle)
 
 
 def write(
