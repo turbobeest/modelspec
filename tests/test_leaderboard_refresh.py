@@ -4311,3 +4311,62 @@ def test_refresh_report_files_carry_no_pull_request_placeholder(tmp_path: Path) 
              and ("Old value" in line or "invented_bench" in line)]
     assert len(table) == 2
     assert table[0].count("|") == table[1].count("|") == 7
+
+
+def test_frontiercode_v1_1_collector_is_retired_and_not_repointed() -> None:
+    import ast
+
+    source = Path(refresh.__file__).read_text(encoding="utf-8")
+    assert "frontiercode-leaderboard/data.json" not in source
+    declared = {
+        node.value
+        for call in ast.walk(ast.parse(source))
+        if isinstance(call, ast.Call)
+        and getattr(call.func, "id", None) == "collect"
+        and len(call.args) > 2
+        for node in ast.walk(call.args[2])
+        if isinstance(node, ast.Constant)
+    }
+    assert declared and "frontiercode_v1_1" not in declared
+
+
+def test_collect_readings_never_fetches_retired_frontiercode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    fetched: list[str] = []
+
+    def fetch(url: str, **_declared) -> bytes:
+        fetched.append(url)
+        raise OSError(f"offline: {url}")
+
+    monkeypatch.setattr(refresh, "_fetch", fetch)
+    readings, failures = refresh.collect_readings(
+        "2026-12-18", refresh.CopyStore(tmp_path / "copies"), (), skip_arena=True,
+    )
+    assert not any("frontiercode" in url or "cognition.com" in url for url in fetched)
+    assert not any(
+        r.key == "frontiercode" or "frontiercode_v1_1" in r.benchmark_ids for r in readings
+    )
+    assert not any(
+        "frontiercode_v1_1" in f.benchmark or "cognition.com" in f.source for f in failures
+    )
+
+
+def test_frontiercode_not_published_since_rows_are_skipped_by_left_stale_rows() -> None:
+    registered = {"model-160-frontiercode": SimpleNamespace(volatility="live")}
+    marked = {
+        "benchmark_id": "frontiercode_v1_1",
+        "source_url": refresh.readers.FRONTIERCODE_URL,
+        "model_id_as_evaluated": "Example Model",
+        "score": 42.0,
+        "sources": [{"source_id": "model-160-frontiercode"}],
+        "observed_at": "2026-11-01",
+        "not_published_since": "2026-12-14",
+    }
+    unmarked = {k: v for k, v in marked.items() if k != "not_published_since"}
+    cards = {"lab/example": {"benchmarks": {"evidence": [marked]}}}
+    assert refresh.left_stale_rows(cards, set(), registered, observed_at="2026-12-18") == []
+
+    unmarked_cards = {"lab/example": {"benchmarks": {"evidence": [unmarked]}}}
+    stale = refresh.left_stale_rows(unmarked_cards, set(), registered, observed_at="2026-12-18")
+    assert [(f.model_id, f.benchmark) for f in stale] == [("lab/example", "frontiercode_v1_1")]

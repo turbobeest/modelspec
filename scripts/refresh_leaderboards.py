@@ -102,7 +102,6 @@ from scripts.refresh_leaderboards_lib.adapters.tbench import (
 )
 from scripts.refresh_leaderboards_lib.adapters.web import (
     _project_finbenchmark,
-    _project_frontiercode,
     _project_osworld,
     _project_scale_hle,
 )
@@ -309,10 +308,10 @@ def collect_readings(observed_at: str, store: CopyStore, tau_urls: Iterable[str]
             "accuracy", card_urls=(TBENCH_URL,),
             row_template=TBENCH_ROW, effort_basis="terminal_bench_v4_0")
 
-    frontier_data = "https://cognition.com/data/frontiercode-leaderboard/data.json"
-    collect("frontiercode", "model-160-frontiercode", ("frontiercode_v1_1",),
-            readers.FRONTIERCODE_URL, frontier_data, _project_frontiercode, "score",
-            card_urls=(readers.FRONTIERCODE_URL,))
+    # FrontierCode 1.1 is retired: Cognition replaced https://cognition.com/frontiercode
+    # with FrontierCode 2.0 and removed data.json (HTTP 404, 2026-12-14). Existing
+    # frontiercode_v1_1 rows are marked not_published_since; never re-point this id at
+    # v2.0 (MODEL-493-F).
     osworld_data = "https://osworld-v2.xlang.ai/static/data/leaderboard/official-results.json?v=leaderboard-v21-v1"
     collect("osworld", "model-160-osworld", ("osworld_2",), readers.OSWORLD_URL,
             osworld_data, _project_osworld, "binary_reward",
