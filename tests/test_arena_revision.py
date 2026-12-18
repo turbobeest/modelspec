@@ -650,20 +650,22 @@ def test_latest_mode_reads_all_seven_configs_at_one_revision(
     assert not any(row.reason.startswith("config fallback:") for row in report.failures)
 
 
-FRONTIER_DATA = "https://cognition.com/data/frontiercode-leaderboard/data.json"
-FRONTIER_ID = "model-160-frontiercode"
+OSWORLD_DATA = (
+    "https://osworld-v2.xlang.ai/static/data/leaderboard/"
+    "official-results.json?v=leaderboard-v21-v1"
+)
+OSWORLD_ID = "model-160-osworld"
 TEXT_ID = "model-160-arena-text"
 
 
-def _frontier_bytes() -> bytes:
+def _osworld_bytes() -> bytes:
     return json.dumps({
-        "v1_1": {
-            "data": {
-                "Example Model": {
-                    "none": {"main": {"new_score": 0.5, "correct": 0.25}},
-                },
-            },
-        },
+        "results": [{
+            "model": "Example Model",
+            "official": True,
+            "binaryAccuracy": 50.0,
+            "partialScore": 25.0,
+        }],
     }).encode()
 
 
@@ -679,7 +681,7 @@ def _changed_arena(_parquet, _config, _category, *, url, page_ref, read_date):
 
 
 def _two_board_card(root: Path) -> Path:
-    frontier_url = refresh.readers.FRONTIERCODE_URL
+    osworld_url = refresh.readers.OSWORLD_URL
     card = root / "models" / "lab" / "model.md"
     card.parent.mkdir(parents=True)
     card.write_text(
@@ -703,18 +705,18 @@ benchmarks:
     - source_id: {TEXT_ID}
       snapshot_ref: sha256:{'a' * 64}
       cited_regions: [rows]
-  - benchmark_id: frontiercode_v1_1
+  - benchmark_id: osworld_2
     model_id_as_evaluated: Example Model
     score: 10.0
     unit: percent
-    source_url: {frontier_url}
+    source_url: {osworld_url}
     source_kind: benchmark_author
     evidence_date: '2026-11-01'
     date_type: published
     verified_at: '2026-11-01'
-    id: lab/model#frontiercode_v1_1#old
+    id: lab/model#osworld_2#old
     sources:
-    - source_id: {FRONTIER_ID}
+    - source_id: {OSWORLD_ID}
       snapshot_ref: sha256:{'c' * 64}
       cited_regions: [rows]
 ---
@@ -764,7 +766,7 @@ def _latest_with_other_board(monkeypatch, tmp_path, fetch, project):
             "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/"
             f"{PIN}/text/latest-00000-of-00001.parquet"
         ),
-        FRONTIER_ID: refresh.readers.FRONTIERCODE_URL,
+        OSWORLD_ID: refresh.readers.OSWORLD_URL,
     })
     (root / "verification").mkdir(parents=True)
     monkeypatch.delenv(ENV, raising=False)
@@ -779,8 +781,8 @@ def _latest_with_other_board(monkeypatch, tmp_path, fetch, project):
 
 def _assert_latest_fallback_writes_nothing(report, card, fetched, projected) -> None:
     assert _scores(card)["arena_elo_overall"] == 1100.0
-    assert _scores(card)["frontiercode_v1_1"] == 50.0
-    assert [change.benchmark for change in report.changes] == ["frontiercode_v1_1"]
+    assert _scores(card)["osworld_2"] == 50.0
+    assert [change.benchmark for change in report.changes] == ["osworld_2"]
     assert projected == []
     assert not any(
         "leaderboard-dataset/resolve/" in url and PIN in url for url in fetched
@@ -800,8 +802,8 @@ def test_latest_resolver_error_writes_no_arena_rows(
             raise OSError("offline")
         if "leaderboard-dataset/resolve/" in url:
             return b"fixture"
-        if url == FRONTIER_DATA:
-            return _frontier_bytes()
+        if url == OSWORLD_DATA:
+            return _osworld_bytes()
         raise OSError(url)
 
     def project(_parquet, _config, _category, *, url, page_ref, read_date):
@@ -835,8 +837,8 @@ def test_latest_missing_config_writes_no_arena_rows(
             raise OSError("missing")
         if "leaderboard-dataset/resolve/" in url:
             return b"fixture"
-        if url == FRONTIER_DATA:
-            return _frontier_bytes()
+        if url == OSWORLD_DATA:
+            return _osworld_bytes()
         raise OSError(url)
 
     def project(_parquet, _config, _category, *, url, page_ref, read_date):
@@ -878,8 +880,8 @@ def test_latest_config_timeout_writes_no_arena_rows(
             raise TimeoutError("timed out")
         if "leaderboard-dataset/resolve/" in url:
             return b"fixture"
-        if url == FRONTIER_DATA:
-            return _frontier_bytes()
+        if url == OSWORLD_DATA:
+            return _osworld_bytes()
         raise OSError(url)
 
     def project(_parquet, _config, _category, *, url, page_ref, read_date):
@@ -1123,7 +1125,7 @@ def test_one_arena_config_error_leaves_the_other_boards(
             "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/"
             f"{NEW}/text/latest-00000-of-00001.parquet"
         ),
-        FRONTIER_ID: refresh.readers.FRONTIERCODE_URL,
+        OSWORLD_ID: refresh.readers.OSWORLD_URL,
     })
     (root / "verification").mkdir()
 
@@ -1132,8 +1134,8 @@ def test_one_arena_config_error_leaves_the_other_boards(
             return json.dumps({"sha": NEW}).encode()
         if "leaderboard-dataset/resolve/" in url:
             return b"fixture"
-        if url == FRONTIER_DATA:
-            return _frontier_bytes()
+        if url == OSWORLD_DATA:
+            return _osworld_bytes()
         raise OSError(url)
 
     def project(_parquet, config, _category, *, url, page_ref, read_date):
@@ -1164,8 +1166,8 @@ def test_one_arena_config_error_leaves_the_other_boards(
     hits = [row for row in report.failures if marker in row.reason]
     assert len(hits) == 1
     assert hits[0].benchmark == "arena:document"
-    assert _scores(card)["frontiercode_v1_1"] == 50.0
-    assert "frontiercode" in report.boards
+    assert _scores(card)["osworld_2"] == 50.0
+    assert "osworld" in report.boards
     assert not any(key.startswith("arena:") and "document" in key for key in report.boards)
 
 

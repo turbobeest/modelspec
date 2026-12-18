@@ -1215,6 +1215,8 @@ def test_trust_open_scale_keeps_unit_diagnostic(balance_catalogue, registry):
 
 @pytest.mark.parametrize("row, reason", [
     ({"field": "terminal_bench_v4_0"}, "board no longer published"),
+    ({"field": "frontiercode_v1_1"}, "board no longer published"),
+    ({"field": "frontiercode_v1_1", "not_published_since": "2026-12-14"}, "not_published_since"),
     ({"field": "terminal_bench_v4_1", "not_published_since": "2026-10-01"}, "not_published_since"),
     ({"field": "terminal_bench_v4_0", "not_published_since": "2026-10-01"}, "not_published_since"),
     ({"field": "terminal_bench_v3"}, "board version not named by an audited field"),
