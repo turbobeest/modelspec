@@ -95,9 +95,12 @@ def guard_request(request: httpx.Request) -> None:
         raise ValueError("refused source")
 
 
-#: Boards the audit reads, by the version a field names (MODEL-509). The 4.0 board is
-#: gone, so its claims are not compared with the 4.1 page.
+#: Boards the audit reads, by the version a field names (MODEL-509). Retired boards
+#: are gone or replaced by a newer version at the same URL, so their claims are not
+#: compared with the current page.
 TBENCH_BOARD_GONE = "terminal_bench_v4_0"
+FRONTIERCODE_BOARD_GONE = "frontiercode_v1_1"
+RETIRED_BOARDS = frozenset({TBENCH_BOARD_GONE, FRONTIERCODE_BOARD_GONE})
 TBENCH_READ_FIELD = "terminal_bench_v4_1"
 
 
@@ -106,7 +109,7 @@ def unauditable(f: dict) -> str | None:
     if f.get("not_published_since") not in (None, ""):
         return "not_published_since"
     field = str(f.get("field") or "")
-    if field == TBENCH_BOARD_GONE:
+    if field in RETIRED_BOARDS:
         return "board no longer published"
     if field.startswith("terminal_bench") and field != TBENCH_READ_FIELD:
         return "board version not named by an audited field"

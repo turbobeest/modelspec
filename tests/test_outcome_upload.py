@@ -11,6 +11,7 @@ import ast
 import asyncio
 import importlib.util
 import json
+import logging
 import re
 import sqlite3
 import sys
@@ -33,6 +34,7 @@ for _path in (str(REPO_ROOT), str(WORKER_SRC)):
         sys.path.insert(0, _path)
 
 import outcome_service as oc  # noqa: E402
+import telemetry  # noqa: E402
 from decision import contract  # noqa: E402
 from ops_cli import outcome as local_outcome  # noqa: E402
 
@@ -485,12 +487,17 @@ def test_withdraw_deletes_only_matching_batches_and_handles_missing() -> None:
     assert again.body["error"]["code"] == "receipt_not_found"
 
 
-@pytest.mark.parametrize("fail_on, action", [
-    ("all", "post"),
-    ("batch", "post"),
-    ("run", "delete"),
+@pytest.mark.parametrize("fail_on, action, expected_where", [
+    ("all", "post", "outcome_service._verify_snapshots"),
+    ("batch", "post", "outcome_service.submit.execute_batch"),
+    ("run", "delete", "outcome_service.withdraw.execute"),
 ])
-def test_d1_storage_outages_return_503_without_false_ack(fail_on: str, action: str) -> None:
+def test_d1_storage_outages_return_503_without_false_ack(
+    caplog: pytest.LogCaptureFixture,
+    fail_on: str,
+    action: str,
+    expected_where: str,
+) -> None:
     d1 = FailingD1Binding(fail_on=fail_on)
     store = oc.Store(
         enabled=True,
@@ -498,17 +505,29 @@ def test_d1_storage_outages_return_503_without_false_ack(fail_on: str, action: s
         pepper=PEPPER,
         known_snapshots=frozenset() if fail_on == "all" else frozenset({SNAP_A}),
     )
-    if action == "post":
-        resp = _submit({"records": [_record(snapshot=SNAP_B if fail_on == "all" else SNAP_A)]},
-                       store=store)
-        assert resp.status == 503
-        assert resp.body["error"]["code"] == "outcome_store_unavailable"
-        assert "receipt" not in resp.body
-    else:
-        resp = _withdraw({"receipts": ["ocr_20261216_" + "a" * 32]}, store=store)
-        assert resp.status == 503
-        assert resp.body["error"]["code"] == "outcome_store_unavailable"
-        assert resp.body.get("status") != "deleted"
+    with caplog.at_level(logging.ERROR, logger=telemetry.LOGGER_NAME):
+        if action == "post":
+            resp = _submit({"records": [_record(snapshot=SNAP_B if fail_on == "all" else SNAP_A)]},
+                           store=store)
+            assert resp.status == 503
+            assert resp.body["error"]["code"] == "outcome_store_unavailable"
+            assert "receipt" not in resp.body
+        else:
+            resp = _withdraw({"receipts": ["ocr_20261216_" + "a" * 32]}, store=store)
+            assert resp.status == 503
+            assert resp.body["error"]["code"] == "outcome_store_unavailable"
+            assert resp.body.get("status") != "deleted"
+
+    telemetry_records = [
+        json.loads(r.getMessage())
+        for r in caplog.records
+        if r.name == telemetry.LOGGER_NAME
+    ]
+    assert len(telemetry_records) == 1
+    assert telemetry_records[0]["event"] == "outcome_store_unavailable"
+    assert telemetry_records[0]["where"] == expected_where
+    assert telemetry_records[0]["error_code"] == "outcome_store_unavailable"
+    assert telemetry_records[0]["exc_type"] == "RuntimeError"
 
 
 # ── 180-day raw retention & k-anonymity weekly aggregation ───────────────────

@@ -46,6 +46,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 
 import body_json
+import telemetry
 
 SCHEMA_VERSION = "1.0"
 RECORD_VERSION = 1
@@ -785,7 +786,13 @@ async def _verify_snapshots(records: list[UploadedRecord], store: Store) -> Outc
             continue
         try:
             rows = await store.db.fetch_all(_CHECK_SNAPSHOT_SQL, (snapshot_id,))
-        except Exception:  # noqa: BLE001 - storage read failure is a 503, never a false pass
+        except Exception as exc:  # noqa: BLE001 - storage read failure is a 503, never a false pass
+            telemetry.log_error(
+                event="outcome_store_unavailable",
+                where="outcome_service._verify_snapshots",
+                exc=exc,
+                error_code="outcome_store_unavailable",
+            )
             return error("outcome_store_unavailable", "the outcome store could not be read; retry")
         if not rows:
             return error(
@@ -848,7 +855,13 @@ async def submit(
     assert store.db is not None
     try:
         await store.db.execute_batch(statements)
-    except Exception:  # noqa: BLE001 - reported to caller, never swallowed or receipted
+    except Exception as exc:  # noqa: BLE001 - reported to caller, never swallowed or receipted
+        telemetry.log_error(
+            event="outcome_store_unavailable",
+            where="outcome_service.submit.execute_batch",
+            exc=exc,
+            error_code="outcome_store_unavailable",
+        )
         return error("outcome_store_unavailable", "the outcome batch could not be stored; retry")
 
     return Outcome(
@@ -909,7 +922,13 @@ async def withdraw(
             if changes > 0:
                 deleted_records += changes
                 deleted_batches += 1
-    except Exception:  # noqa: BLE001 - failed delete must not acknowledge success
+    except Exception as exc:  # noqa: BLE001 - failed delete must not acknowledge success
+        telemetry.log_error(
+            event="outcome_store_unavailable",
+            where="outcome_service.withdraw.execute",
+            exc=exc,
+            error_code="outcome_store_unavailable",
+        )
         return error("outcome_store_unavailable", "the outcomes could not be deleted; retry")
 
     if deleted_records == 0:
