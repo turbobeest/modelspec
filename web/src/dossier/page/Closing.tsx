@@ -1,5 +1,5 @@
 import { COMPOSITE_BENCHES } from '../data/benchmarks';
-import { MODELS } from '../data/models';
+import { liveModels } from '../data/models';
 import { BUTTON, KeyButton, Wordmark } from './bits';
 import { DIRECTORY_HASH, METHOD_URL } from './links';
 
@@ -18,8 +18,8 @@ export function Method() {
         <p className="mt-1">Two models are tied when the gap between them is inside its own 95% interval. ModelSpec then says that the evidence does not separate them, and you choose with a tie-breaker.</p>
       </div>
       <div>
-        <h2 className="font-semibold text-ink">What +6 months shows</h2>
-        <p className="mt-1">It adds eight simulated entrants to show how ranks move when new models are listed. It is not a forecast, and the entrants have no lab.</p>
+        <h2 className="font-semibold text-ink">Adaptive landscape view</h2>
+        <p className="mt-1">Every plot is re-computed from the live ModelSpec catalogue. Switch between At Launch and Today (Live) to see how a model&apos;s standing shifts as newer releases enter the listings.</p>
       </div>
     </section>
   );
@@ -52,7 +52,7 @@ export function Footer() {
     <footer className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 border-t border-line py-6 text-[12.5px] text-ink3">
       <Wordmark size={22} />
       <p className="max-w-[78ch]">
-        ModelSpec is an evidence-based model evaluation and Analysis of Alternatives platform listing {MODELS.length} models with live adaptive plots.{' '}
+        ModelSpec is an evidence-based model evaluation and Analysis of Alternatives platform listing {liveModels().length} models with live adaptive plots.{' '}
         <a href={METHOD_URL} target="_blank" rel="noreferrer" className="text-ink2 underline underline-offset-3 hover:text-ink">
           Read the method
         </a>

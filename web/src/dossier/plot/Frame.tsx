@@ -12,7 +12,7 @@ export const dossierUrl = (ctx: DossierCtx) => `modelspec.dev/m/${ctx.focus.id}`
 
 /** A saved image is not live, so it names its date instead. */
 export const epochLabel = (ctx: DossierCtx, live: boolean) =>
-  ctx.epoch === 'launch' ? 'At launch' : ctx.epoch === 'plus6' ? '+6 months, simulated' : live ? 'Today, live' : 'As of this date';
+  ctx.epoch === 'launch' ? 'At launch' : live ? 'Today, live' : 'As of this date';
 
 // ---------- legend ----------
 
@@ -287,7 +287,7 @@ export function PlotFrame(props: FrameProps) {
         ))}
         {width >= 620 && (
           <g>
-            <Txt x={width - L.pad} y={L.titleY - 1} anchor="end" size={12} weight={600} fill={ctx.epoch === 'plus6' ? C.human : ctx.epoch === 'today' && live ? C.good : C.ink2}>
+            <Txt x={width - L.pad} y={L.titleY - 1} anchor="end" size={12} weight={600} fill={ctx.epoch === 'today' && live ? C.good : C.ink2}>
               {epochLabel(ctx, live)}
             </Txt>
             <Txt x={width - L.pad} y={L.titleY + 15} anchor="end" size={10.5} mono fill={C.ink3}>

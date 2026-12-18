@@ -104,7 +104,7 @@ export function MayQualify(props: AnswerProps & { title?: string }) {
         const via = row.best.o.provider === "Provider not available" ? null : payee(row.best.o.provider);
         return <li className="status-may" key={row.best.o.id}>
           <div className="board-ranked-copy">
-            <strong>{row.m.name}</strong>
+            <a className="board-model-link" href={`/m/${row.m.id}/`}><strong>{row.m.name}</strong></a>
             <span className="eligibility status-may"><span aria-hidden="true">?</span> May qualify</span>
             <small>{row.m.labName}{via && via !== row.m.labName ? ` · via ${via}` : ""}</small>
           </div>
@@ -205,7 +205,7 @@ export function RankedAnswer(props: Omit<AnswerProps, "held"> & {
           resultsFor(model).some((result) => result.offering.provider === plan.provider));
         return <li className={`status-qualifies ${capability ? "" : "without-capability"}`} key={model}>
           <div className="board-ranked-copy">
-            <strong>{row.m.name}{tied.has(model) && <span className="board-tie-tag">tied</span>}{thin.has(model) && <span className="board-thin-tag">not enough evidence</span>}</strong>
+            <a className="board-model-link" href={`/m/${model}/`}><strong>{row.m.name}</strong></a>{tied.has(model) && <span className="board-tie-tag">tied</span>}{thin.has(model) && <span className="board-thin-tag">not enough evidence</span>}
             <span className="eligibility status-qualifies"><span aria-hidden="true">✓</span> Qualifies</span>
             <small>{row.m.labName}</small>
             {resultsFor(model).some((result) => result.warnings.includes("cite_only_not_machine_verified")) && <small>Cited, not machine-verified</small>}

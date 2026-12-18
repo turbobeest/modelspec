@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { automaticPins, makeCtx } from './context';
-import { SAMPLES, type SampleSlug } from './data/models';
+import { fetchLiveDossierBundle, LIVE, resolveLiveModel, dossierPathFor } from './data/liveStore';
 import type { EpochId } from './data/types';
 import { ExportModal } from './export/ExportModal';
 import type { ExportKind } from './export/render';
@@ -29,39 +29,162 @@ function currentRouteKey(): string {
   const hash = location.hash.slice(1).trim();
   if (hash) return hash;
   const path = location.pathname.replace(/\/+$/, '');
-  if (path === '/m' || path === '/m/index.html') return 'directory';
-  const match = path.match(/^\/m\/(?:[^/]+\/)?([^/]+)$/);
+  if (path === '/m' || path === '/m/index.html' || path === '') return 'directory';
+  const match = path.match(/^\/m\/(.+)$/);
   if (match) return match[1];
-  return '';
+  return 'directory';
 }
 
-function useRoute(): SampleSlug | 'directory' {
-  const name = useSyncExternalStore(onRouteChange, currentRouteKey);
-  if (name === 'directory') return name;
-  return SAMPLES.find((s) => s === name) ?? SAMPLES[0];
+function useRouteKey(): string {
+  return useSyncExternalStore(onRouteChange, currentRouteKey, () => 'directory');
+}
+
+function setDocumentMeta(title: string, canonical: string, noindex: boolean) {
+  document.title = title;
+  let link = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+  if (!link) {
+    link = document.createElement('link');
+    link.rel = 'canonical';
+    document.head.appendChild(link);
+  }
+  link.href = canonical;
+
+  let robots = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+  if (noindex) {
+    if (!robots) {
+      robots = document.createElement('meta');
+      robots.name = 'robots';
+      document.head.appendChild(robots);
+    }
+    robots.content = 'noindex, follow';
+  } else if (robots) {
+    robots.remove();
+  }
 }
 
 export function App() {
-  const route = useRoute();
-  const inDirectory = route === 'directory';
+  const routeKey = useRouteKey();
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(LIVE.hydrated ? 'ready' : 'loading');
+  const [errorMsg, setErrorMsg] = useState<string>('');
+  const [reloadTick, setReloadTick] = useState(0);
+
+  useEffect(() => {
+    if (LIVE.hydrated && reloadTick === 0) return;
+    let active = true;
+    fetchLiveDossierBundle()
+      .then(() => {
+        if (active) setStatus('ready');
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load dossier data.');
+        setStatus('error');
+      });
+    return () => {
+      active = false;
+    };
+  }, [reloadTick]);
+
+  const inDirectory = routeKey === 'directory' || routeKey === '';
+  const resolved = status === 'ready' && !inDirectory ? resolveLiveModel(routeKey) : null;
+
   useEffect(() => {
     window.scrollTo(0, 0);
-  }, [inDirectory]);
-  return inDirectory ? (
-    <>
-      <TopBar slug={null} plotLabel="" onExport={() => {}} />
-      <main className="mx-auto max-w-[1440px] space-y-10 px-4 py-6 md:px-6">
-        <Directory />
-        <Conversion />
-        <Footer />
-      </main>
-    </>
-  ) : (
-    <Dossier key={route} slug={route} />
-  );
+  }, [routeKey]);
+
+  useEffect(() => {
+    if (status !== 'ready') return;
+    if (inDirectory) {
+      setDocumentMeta('Model Dossiers · ModelSpec', 'https://modelspec.dev/m/', false);
+    } else if (resolved) {
+      setDocumentMeta(
+        `${resolved.name} Dossier · ModelSpec`,
+        `https://modelspec.dev${dossierPathFor(resolved)}`,
+        false,
+      );
+    } else {
+      setDocumentMeta('Model Not Found · ModelSpec', 'https://modelspec.dev/m/', true);
+    }
+  }, [status, inDirectory, resolved]);
+
+  if (status === 'loading') {
+    return (
+      <>
+        <TopBar slug={null} plotLabel="" onExport={() => {}} />
+        <main className="mx-auto max-w-[1440px] px-4 py-16 md:px-6">
+          <div className="rounded-[9px] border border-line bg-card p-8 text-center">
+            <p className="text-[15px] font-medium text-ink">Loading live ModelSpec dossier data…</p>
+            <p className="mt-1 text-[13px] text-ink3">Fetching verified specs, offerings, and benchmark records.</p>
+          </div>
+        </main>
+      </>
+    );
+  }
+
+  if (status === 'error') {
+    return (
+      <>
+        <TopBar slug={null} plotLabel="" onExport={() => {}} />
+        <main className="mx-auto max-w-[1440px] px-4 py-16 md:px-6">
+          <div className="rounded-[9px] border border-line2 bg-card p-8 text-center">
+            <h1 className="text-[20px] font-semibold text-ink">Could not load live dossier data</h1>
+            <p className="mt-2 text-[14px] text-ink2">{errorMsg}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setStatus('loading');
+                setReloadTick((n) => n + 1);
+              }}
+              className="mt-4 inline-flex h-9 items-center rounded-[6px] border border-line2 bg-plot px-4 text-[13px] font-medium text-ink hover:border-focus"
+            >
+              Retry
+            </button>
+          </div>
+        </main>
+      </>
+    );
+  }
+
+  if (inDirectory) {
+    return (
+      <>
+        <TopBar slug={null} plotLabel="" onExport={() => {}} />
+        <main className="mx-auto max-w-[1440px] space-y-10 px-4 py-6 md:px-6">
+          <Directory />
+          <Conversion />
+          <Footer />
+        </main>
+      </>
+    );
+  }
+
+  if (!resolved) {
+    return (
+      <>
+        <TopBar slug={null} plotLabel="" onExport={() => {}} />
+        <main className="mx-auto max-w-[1440px] space-y-8 px-4 py-12 md:px-6">
+          <section className="rounded-[9px] border border-line2 bg-card p-8">
+            <h1 className="text-[24px] font-semibold text-ink">Model dossier not found</h1>
+            <p className="mt-2 max-w-[64ch] text-[14px] text-ink2">
+              No listed model matches <code className="num text-ink">{routeKey}</code> in the current live ModelSpec catalogue.
+            </p>
+            <a
+              href="/m/"
+              className="mt-5 inline-flex h-9 items-center rounded-[6px] border border-line2 bg-plot px-4 text-[13px] font-medium text-[#8fd6f8] hover:border-focus"
+            >
+              Browse Dossier Directory
+            </a>
+          </section>
+          <Conversion />
+          <Footer />
+        </main>
+      </>
+    );
+  }
+
+  return <Dossier key={resolved.id} slug={resolved.slug} />;
 }
 
-// Kept outside the page component, so a switch to another model keeps the date and the open plot.
 const remembered: { epoch: EpochId; plot: string; perTab: Partial<Record<TabId, string>>; variants: Record<string, string>; view: View } = {
   epoch: 'today',
   plot: 'pareto',
@@ -70,7 +193,7 @@ const remembered: { epoch: EpochId; plot: string; perTab: Partial<Record<TabId, 
   view: 'plot',
 };
 
-function Dossier({ slug }: { slug: SampleSlug }) {
+function Dossier({ slug }: { slug: string }) {
   const [epoch, setEpoch] = useState(remembered.epoch);
   const [plotId, setPlotId] = useState(remembered.plot);
   const [variants, setVariants] = useState(remembered.variants);
@@ -91,8 +214,9 @@ function Dossier({ slug }: { slug: SampleSlug }) {
   }, [epoch, plotId, variants, view]);
 
   useEffect(() => {
+    if (!timeMachine.current) return;
     const observer = new IntersectionObserver(([e]) => setDocked(!e.isIntersecting && e.boundingClientRect.top < 0), { rootMargin: '-60px 0px 0px 0px' });
-    observer.observe(timeMachine.current!);
+    observer.observe(timeMachine.current);
     return () => observer.disconnect();
   }, []);
 

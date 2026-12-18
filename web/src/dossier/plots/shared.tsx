@@ -75,7 +75,6 @@ export function modelLegend(ctx: DossierCtx, { tie = false, prior = false, field
     ...(prior && ctx.prior ? [{ kind: 'line', label: `${ctx.prior.short}, prior version`, color: '#94A3B8', dash: true } as LegendItem] : []),
     ...(tie && ctx.tied.length ? [{ kind: 'ring', label: `Tied with ${ctx.focus.short}`, color: C.focus } as LegendItem] : []),
     ...(field ? [{ kind: 'glyph', label: field, color: C.mute, shape: 'circle' } as LegendItem] : []),
-    ...(ctx.epoch === 'plus6' && field ? [{ kind: 'glyph', label: 'Simulated entrant', color: '#94A3B8', shape: 'circle', hollow: true } as LegendItem] : []),
     ...extra,
   ];
 }

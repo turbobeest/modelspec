@@ -1,34 +1,35 @@
 import { useEffect, useRef, useState } from 'react';
-import { LABS, model, SAMPLES, type SampleSlug } from '../data/models';
+import { dossierPathFor } from '../data/liveStore';
+import { featuredSlugs, LABS, maybeModel, type SampleSlug } from '../data/models';
 import type { ExportKind } from '../export/render';
 import { BUTTON, Icon, KeyButton, Wordmark } from './bits';
 import { DIRECTORY_HASH, HOME_URL } from './links';
 
-const SAMPLE_LABEL: Record<SampleSlug, string> = {
-  'claude-opus-5-5': 'Claude Opus 5.5',
-  'claude-fable-5-2': 'Claude Fable 5.2',
-  'deepseek-v4': 'DeepSeek V4 (Open Weights)',
-};
-
 function Switcher({ slug }: { slug: SampleSlug | null }) {
+  const featured = featuredSlugs(3);
+  if (!featured.length) return null;
   return (
-    <nav aria-label="Sample models" className="scrollx flex rounded-[6px] border border-line bg-plot p-[3px]">
-      {SAMPLES.map((s) => (
-        <a
-          key={s}
-          href={`#${s}`}
-          aria-current={s === slug ? 'page' : undefined}
-          className={`whitespace-nowrap rounded-[4px] px-2.5 py-1 text-[12.5px] font-medium transition-colors ${s === slug ? 'bg-[#1b2942] text-ink' : 'text-ink3 hover:text-ink'}`}
-        >
-          {SAMPLE_LABEL[s]}
-        </a>
-      ))}
+    <nav aria-label="Featured models" className="scrollx flex rounded-[6px] border border-line bg-plot p-[3px]">
+      {featured.map((s) => {
+        const m = maybeModel(s);
+        if (!m) return null;
+        return (
+          <a
+            key={s}
+            href={dossierPathFor(m)}
+            aria-current={s === slug ? 'page' : undefined}
+            className={`whitespace-nowrap rounded-[4px] px-2.5 py-1 text-[12.5px] font-medium transition-colors ${s === slug ? 'bg-[#1b2942] text-ink' : 'text-ink3 hover:text-ink'}`}
+          >
+            {m.name}
+          </a>
+        );
+      })}
     </nav>
   );
 }
 
 function Breadcrumb({ slug, className }: { slug: SampleSlug | null; className: string }) {
-  const m = slug && model(slug);
+  const m = slug ? maybeModel(slug) : undefined;
   return (
     <nav aria-label="Breadcrumb" className={`items-center gap-2 whitespace-nowrap text-[13px] text-ink3 ${className}`}>
       <a href={DIRECTORY_HASH} className="hover:text-ink">

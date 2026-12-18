@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import type { DossierCtx } from '../context';
-import { standingLine, SYNOPSIS } from '../data/copy';
+import { standingLine, synopsisFor } from '../data/copy';
 import { DOSSIERS } from '../data/facts';
 import { LABS, type SampleSlug } from '../data/models';
 import { day, pm, price, rankSpan, usd } from '../lib/format';
@@ -22,8 +22,8 @@ function topSpecs(ctx: DossierCtx): Spec[] {
   const { me, focus } = ctx;
   const facts = new Map(DOSSIERS[focus.slug as SampleSlug].specs.map((s) => [s.id, s]));
   const fact = (id: string, label: string): Spec => {
-    const f = facts.get(id)!;
-    return { label, value: f.value, missing: f.state !== 'verified' };
+    const f = facts.get(id);
+    return f ? { label, value: f.value, missing: f.state !== 'verified' } : { label, value: 'Not disclosed', missing: true };
   };
   return [
     { label: 'Composite rank', value: `${me.rank} of ${me.of}${me.best === me.worst ? '' : `, range ${rankSpan(me.best, me.worst)}`}` },
@@ -49,7 +49,7 @@ export function SummaryCard({ ctx, def, variant, width, height }: { ctx: Dossier
   const footerY = height - 41;
   const creditsY = footerY - creditHeight(credits.length, width - pad * 2, 6) - 3;
 
-  const pitch = SYNOPSIS[focus.slug as SampleSlug](ctx).map((s) => wrap(s, leftW, 14.5));
+  const pitch = synopsisFor(ctx).map((s) => wrap(s, leftW, 14.5));
   const specs = topSpecs(ctx);
   const specTop = creditsY - 12 - 4 * 37;
   const standing = wrap(standingLine(ctx), leftW, 12.5);
@@ -124,7 +124,7 @@ export function SummaryCard({ ctx, def, variant, width, height }: { ctx: Dossier
             {line}
           </Txt>
         ))}
-        <Txt x={right.x + right.w} y={pad + 8} anchor="end" size={12} weight={600} fill={ctx.epoch === 'plus6' ? C.human : C.ink2}>
+        <Txt x={right.x + right.w} y={pad + 8} anchor="end" size={12} weight={600} fill={C.ink2}>
           {epochLabel(ctx, false)}
         </Txt>
         <Txt x={right.x + right.w} y={pad + 24} anchor="end" size={10.5} mono fill={C.ink3}>

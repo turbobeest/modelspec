@@ -5,7 +5,7 @@ and catalogue standing. In production ``deploy-sites.yml`` this runs against
 live ``modelspec-data``; in public PR CI it runs against the public snapshot.
 
 Invariants enforced here:
-- S1: Never emits Artificial Analysis or Zapier as a benchmark or source.
+- S1: Never emits excluded publishers (MODEL-117) as a benchmark or source.
 - S7: Emits structured facts, URLs, and dates only — never raw page bytes.
 - A5: Emits zero private commit SHAs or internal operational metadata.
 - K6 (amended 2026-12-17): Dossiers and adaptive plots are live and public;
@@ -23,12 +23,8 @@ from pathlib import Path
 from typing import Any
 
 from decision.contract import DEFAULT_TASK_TOKENS
+from decision.excluded import REMOVED_ID, REMOVED_TEXT, excluded_publisher
 from pipeline.load import Benchmark, Catalogue, Model
-
-#: Standing rule S1: hosts and labels never admitted as sources or credits.
-_BANNED_SOURCE_RE = re.compile(
-    r"(?i)artificial[\s._-]*analysis|zapier"
-)
 
 #: Panels with no live ModelSpec source today (MODEL-702 owner decision 2026-12-17):
 #: Speed by provider is held under MODEL-635; Failure modes panel 1 has no live feed.
@@ -41,7 +37,13 @@ COMPOSITE_FORMULA = (
 
 
 def _is_banned_source(text: str | None) -> bool:
-    return bool(text and _BANNED_SOURCE_RE.search(text))
+    if not text:
+        return False
+    return bool(
+        excluded_publisher(text)
+        or REMOVED_TEXT.search(text)
+        or REMOVED_ID.search(text)
+    )
 
 
 def _clean_str(value: Any) -> str:

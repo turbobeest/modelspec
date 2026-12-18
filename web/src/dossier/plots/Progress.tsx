@@ -2,7 +2,7 @@ import { rivalOf, type DossierCtx } from '../context';
 import { bench, COMPOSITE_BENCHES } from '../data/benchmarks';
 import { eloAt, monthIndex, monthIso, THIS_MONTH, topFiveSpread } from '../data/extras';
 import { LABS } from '../data/models';
-import { standings, TODAY, type Standing } from '../data/rank';
+import { standings, todayDate, type Standing } from '../data/rank';
 import { score } from '../data/scores';
 import type { Model } from '../data/types';
 import { day, list, monthYear, plural, pm, word } from '../lib/format';
@@ -16,10 +16,14 @@ import { stairBoxes, staircase } from './Pareto';
 import { byLayer, labelColor, look, markBox, ModelMark, modelLegend, standingTip, valueTip } from './shared';
 
 const START = '2025-01-01';
-const endOf = (ctx: DossierCtx) => (ctx.epoch === 'plus6' ? '2027-07-01' : '2027-01-10');
+const endOf = (ctx: DossierCtx) => {
+  void ctx;
+  return todayDate();
+};
 
 function quarterTicks(ctx: DossierCtx, small: boolean): number[] {
-  const last = ctx.epoch === 'plus6' ? 30 : 24;
+  void ctx;
+  const last = 24;
   return steps(0, last, small ? 6 : 3).map((m) => time(monthIso(m)));
 }
 const tickLabel = (t: number) => {
@@ -93,7 +97,6 @@ function TrajectoryBody({ ctx, w, h }: BodyProps) {
     <g>
       <Watermark {...box} />
       <Axes box={box} x={{ scale: x, ticks: quarterTicks(ctx, small), format: tickLabel }} y={{ scale: y, ticks: steps(50, 100, 10), format: (v) => `${v}`, label: 'ModelSpec Composite' }} />
-      {ctx.epoch === 'plus6' && <AfterLine x={x} box={box} at={TODAY} text="Simulated after 17 Dec 2026" />}
       {ctx.epoch === 'launch' && <AfterLine x={x} box={box} at={ctx.asOf} text={`Launch, ${day(ctx.asOf)}`} />}
       <path d={staircase(bestPts, right)} fill="none" stroke={C.good} strokeWidth={9} strokeOpacity={0.1} strokeLinejoin="round" />
       <path d={staircase(bestPts, right)} fill="none" stroke={C.good} strokeWidth={2} strokeLinejoin="round" />
@@ -185,7 +188,7 @@ function ArenaBody({ ctx, w, h }: BodyProps) {
   const small = w < 560;
   const right = small ? 84 : 152;
   const box = { x: 40, y: 2, w: w - 40 - right, h: h - 2 - 30 };
-  const end = ctx.epoch === 'plus6' ? 29 : THIS_MONTH;
+  const end = THIS_MONTH;
   const x = linear([0, end + 0.15], [box.x, box.x + box.w]);
   const all = ctx.listed.map((m) => ({ m, pts: series(ctx, m) }));
   const values = all.flatMap((s) => s.pts.map((p) => p.value));
@@ -216,15 +219,6 @@ function ArenaBody({ ctx, w, h }: BodyProps) {
         x={{ scale: x, ticks: steps(0, end, small ? 6 : 3), format: (i) => (i % 12 === 0 ? monthIso(i).slice(0, 4) : monthYear(monthIso(i)).slice(0, 3)) }}
         y={{ scale: y, ticks: steps(Math.ceil(lo / 50) * 50, hi, 50), format: (v) => `${v}`, label: 'Arena text Elo' }}
       />
-      {ctx.epoch === 'plus6' && (
-        <g>
-          <rect x={x(THIS_MONTH)} y={box.y} width={box.x + box.w - x(THIS_MONTH)} height={box.h} fill="#E8EEF8" fillOpacity={0.03} />
-          <line x1={x(THIS_MONTH)} x2={x(THIS_MONTH)} y1={box.y} y2={box.y + box.h} stroke={C.ink3} strokeDasharray="3 4" />
-          <Txt x={x(THIS_MONTH) - 6} y={box.y + box.h - 10} anchor="end" size={10.5} fill={C.ink3} halo="#0A0F19">
-            Simulated after Dec 2026
-          </Txt>
-        </g>
-      )}
       {all
         .filter((s) => !heavy.includes(s) && s !== prior)
         .map(({ m, pts }) => (
@@ -319,7 +313,7 @@ function SaturationBody({ ctx, w, h }: BodyProps) {
   const small = w < 560;
   const right = small ? 116 : 176;
   const box = { x: 34, y: 2, w: w - 34 - right, h: h - 2 - 30 };
-  const x = linear([time(START), time(ctx.epoch === 'plus6' ? '2027-06-17' : '2026-12-17')], [box.x, box.x + box.w]);
+  const x = linear([time(START), time(todayDate())], [box.x, box.x + box.w]);
   const y = linear([0, 100], [box.y + box.h, box.y]);
   const stop = x(time(ctx.asOf));
   const lines = separation(ctx).map(({ id, top }) => ({ id, pts: bestSoFar(ctx, id), open: top?.separated ?? false }));
@@ -336,8 +330,7 @@ function SaturationBody({ ctx, w, h }: BodyProps) {
   return (
     <g>
       <Watermark {...box} />
-      <Axes box={box} x={{ scale: x, ticks: quarterTicks(ctx, small).filter((t) => t <= time(ctx.epoch === 'plus6' ? '2027-06-17' : '2026-12-17')), format: tickLabel }} y={{ scale: y, ticks: steps(0, 100, 20), format: (v) => `${v}`, label: 'Best score so far, %' }} />
-      {ctx.epoch === 'plus6' && <AfterLine x={x} box={box} at={TODAY} text="Simulated after 17 Dec 2026" />}
+      <Axes box={box} x={{ scale: x, ticks: quarterTicks(ctx, small).filter((t) => t <= time(todayDate())), format: tickLabel }} y={{ scale: y, ticks: steps(0, 100, 20), format: (v) => `${v}`, label: 'Best score so far, %' }} />
       {ctx.epoch === 'launch' && <AfterLine x={x} box={box} at={ctx.asOf} text={`Launch, ${day(ctx.asOf)}`} />}
       {[...lines].sort((a, b) => Number(a.open) - Number(b.open)).map((l) => {
         const pts = l.pts.map((p) => ({ x: x(time(p.date)), y: y(p.value) }));

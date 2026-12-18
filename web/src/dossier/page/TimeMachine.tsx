@@ -1,7 +1,7 @@
 import { useMemo, type KeyboardEvent } from 'react';
 import type { DossierCtx } from '../context';
-import { ALL } from '../data/models';
-import { EPOCHS, epochDate, listedAt, PLUS6, standings, TODAY } from '../data/rank';
+import { liveModels } from '../data/models';
+import { EPOCHS, epochDate, listedAt, standings } from '../data/rank';
 import { composite } from '../data/scores';
 import type { EpochId, Model } from '../data/types';
 import { day, monthYear } from '../lib/format';
@@ -76,7 +76,7 @@ export function ReleaseRug({ ctx }: { ctx: DossierCtx }) {
   const base = h - 19;
   const x = linear([time(FROM), time(TO)], [6, Math.max(60, width - 6)]);
   const y = linear([44, 99], [base - 6, 20]);
-  const points = useMemo(() => ALL.map((m) => ({ m, value: composite(m.slug).value })).sort((a, b) => a.m.released.localeCompare(b.m.released) || b.value - a.value), []);
+  const points = useMemo(() => liveModels().map((m) => ({ m, value: composite(m.slug).value })).sort((a, b) => a.m.released.localeCompare(b.m.released) || b.value - a.value), []);
   const best: { x: number; y: number }[] = [];
   let top = 0;
   for (const p of points)
@@ -96,12 +96,6 @@ export function ReleaseRug({ ctx }: { ctx: DossierCtx }) {
               <rect x={0} y={0} height={h} style={{ width: head, transition: 'width 620ms cubic-bezier(0.22, 0.8, 0.24, 1)' }} />
             </clipPath>
           </defs>
-          <rect x={x(time(TODAY))} y={18} width={x(time(PLUS6)) - x(time(TODAY))} height={base - 18} fill={C.ink} fillOpacity={0.035} />
-          {width > 480 && (
-            <text x={(x(time(TODAY)) + x(time(PLUS6))) / 2} y={base - 5} textAnchor="middle" fontSize={10} fill={C.mute}>
-              simulated
-            </text>
-          )}
           {points.map(({ m, value }) => {
             const px = x(time(m.released));
             const isFocus = m.slug === ctx.focus.slug;

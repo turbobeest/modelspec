@@ -1,21 +1,23 @@
-import { ENTRANTS, MODELS, model } from './models';
+import { LIVE } from './liveStore';
+import { liveModels, maybeModel } from './models';
 import { blended, composite } from './scores';
 import type { EpochId, Model } from './types';
 
-export const TODAY = '2026-12-17';
-export const PLUS6 = '2027-06-17';
+export function todayDate(): string {
+  return LIVE.generatedOn || '2026-12-17';
+}
 
 export const EPOCHS: { id: EpochId; label: string }[] = [
   { id: 'launch', label: 'At Launch' },
   { id: 'today', label: 'Today (Live)' },
-  { id: 'plus6', label: '+6 Months Shift' },
 ];
 
-export const epochDate = (focus: Model, epoch: EpochId) => (epoch === 'launch' ? focus.released : epoch === 'today' ? TODAY : PLUS6);
+export const epochDate = (focus: Model, epoch: EpochId) => (epoch === 'launch' ? focus.released : todayDate());
 
 export function listedAt(focus: Model, epoch: EpochId): Model[] {
-  if (epoch === 'launch') return MODELS.filter((m) => m.released <= focus.released);
-  return epoch === 'today' ? MODELS : [...MODELS, ...ENTRANTS];
+  const all = liveModels();
+  if (epoch === 'launch') return all.filter((m) => m.released <= focus.released);
+  return all;
 }
 
 export interface Estimate {
@@ -65,7 +67,16 @@ export interface Standing extends Placing {
 export function standings(listed: Model[]): Standing[] {
   const entries = listed.map((m) => ({ slug: m.slug, ...composite(m.slug) }));
   return listed
-    .map((m) => ({ model: m, value: composite(m.slug).value, ci: composite(m.slug).ci, blended: blended(m), ...place(entries, m.slug)! }))
+    .map((m) => {
+      const c = composite(m.slug);
+      return {
+        model: m,
+        value: c.value,
+        ci: c.ci,
+        blended: blended(m),
+        ...place(entries, m.slug)!,
+      };
+    })
     .sort((a, b) => b.value - a.value);
 }
 
@@ -82,7 +93,7 @@ export function nearestRivals(focus: Model, listed: Model[]): string[] {
   const labs = new Set([focus.lab]);
   const out: string[] = [];
   const byDistance = listed
-    .filter((m) => !m.simulated)
+    .filter((m) => m.slug !== focus.slug)
     .sort((a, b) => Math.abs(composite(a.slug).value - mine) - Math.abs(composite(b.slug).value - mine));
   for (const m of byDistance) {
     if (labs.has(m.lab)) continue;
@@ -93,4 +104,4 @@ export function nearestRivals(focus: Model, listed: Model[]): string[] {
   return out;
 }
 
-export const priorOf = (m: Model) => (m.prior ? model(m.prior) : undefined);
+export const priorOf = (m: Model) => (m.prior ? maybeModel(m.prior) : undefined);

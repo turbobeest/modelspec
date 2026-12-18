@@ -183,6 +183,7 @@
   "tests/test_deploy_retry.py": 0.206,
   "tests/test_derived_recompute.py": 4.748,
   "tests/test_discovery.py": 0.016,
+  "tests/test_dossier.py": 11.5,
   "tests/test_duplicate_keys.py": 1.949,
   "tests/test_effort_word_in_name.py": 0.126,
   "tests/test_eligible_batch.py": 0.016,

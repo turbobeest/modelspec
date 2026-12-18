@@ -216,12 +216,12 @@ def dossier_capsule() -> str:
     return (
         '<main class="capsule"><h1>ModelSpec Model Dossiers</h1>'
         f'<p>{e(entity.ONE_SENTENCE)}</p>'
-        "<p>Each public dossier brings together two-key machine-verified specifications, "
-        "multi-provider pricing and data-residency facts, adaptive benchmark plots re-plotted "
-        "across all listed models with confidence intervals and source citations, and signed "
-        "editorial nuance kept visually distinct from verified facts. When benchmark evidence "
-        "cannot separate two models within their intervals, ModelSpec states the tie honestly "
-        "rather than ranking on noise or defaulting to the lowest price.</p>"
+        "<p>Each public dossier surfaces model specifications, multi-provider pricing "
+        "and data-residency facts, adaptive benchmark plots re-plotted across listed "
+        "models with available intervals and source links, and editorial nuance kept "
+        "visually distinct from verified facts. When benchmark evidence cannot separate "
+        "two models within their intervals, ModelSpec states the tie honestly rather "
+        "than ranking on noise or defaulting to the lowest price.</p>"
         '<p>Dossiers and adaptive plots are live and open for humans to inspect and export. '
         'For workload-matched Analysis of Alternatives and programmatic API or MCP access, '
         'use <a href="/decide/">the decision board</a> or read '
