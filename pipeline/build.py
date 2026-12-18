@@ -1098,6 +1098,9 @@ def build_site(args: argparse.Namespace, root: Path) -> int:
     pricing_counts = pricing.write(ms, root, build)
     ms_paths.extend(pricing_counts["sitemap_paths"])
 
+    from pipeline import dossier
+    dossier.write(ms, models, benchmarks, catalogue, r.build_day(build))
+
     # Benchmark pages sit beside /m/ and /p/. The catalogue carries the headline
     # figures the build computes, so those counts cannot drift from the cards.
     ms_paths.append("/benchmarks/")

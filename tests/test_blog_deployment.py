@@ -84,6 +84,7 @@ def built(tmp_path: Path) -> tuple[Path, Path]:
     write(web, "decide.html", '<html><body><div id="root"></div></body></html>')
     write(web, "decide-details.html", '<html><body><div id="root"></div></body></html>')
     write(web, "decision.html", '<html><body><div id="root"></div></body></html>')
+    write(web, "dossier.html", '<html><body><div id="root"></div></body></html>')
     structured_data.inject(tree)
     return source, web
 

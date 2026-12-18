@@ -42,6 +42,7 @@ const siteFonts = (): Plugin => ({
 const serveDecisionPage = (server: ViteDevServer | PreviewServer) => {
   server.middlewares.use((req, _res, next) => {
     if (/^\/d(?:\/|\?|$)/.test(req.url ?? "")) req.url = "/decision.html";
+    else if (/^\/m(?:\/|\?|$)/.test(req.url ?? "") && !/^\/m\/dossier-data\.json(?:\?|$)/.test(req.url ?? "")) req.url = "/dossier.html";
     else if (/^\/decide\/details\/?(?:\?|$)/.test(req.url ?? "")) req.url = "/decide-details.html";
     else if (/^\/decide\/?(?:\?|$)/.test(req.url ?? "")) req.url = "/decide.html";
     next();
@@ -58,7 +59,14 @@ export default defineConfig({
   define: handoffDefines(),
   plugins: [react(), tailwindcss(), siteFonts(), decisionPage()],
   build: {
-    rolldownOptions: { input: { decide: "decide.html", details: "decide-details.html", decision: "decision.html" } },
+    rolldownOptions: {
+      input: {
+        decide: "decide.html",
+        details: "decide-details.html",
+        decision: "decision.html",
+        dossier: "dossier.html",
+      },
+    },
   },
   server: {
     fs: { allow: [".."] },

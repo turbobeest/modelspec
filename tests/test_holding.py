@@ -57,8 +57,12 @@ def trees(built_public_site: Path, tmp_path_factory: pytest.TempPathFactory) -> 
         '<!doctype html><meta name="robots" content="noindex, nofollow, noarchive">'
         '<meta name="referrer" content="no-referrer"><title>Decision summary</title>'
         '<div id="root"></div><script type="module" src="/assets/decision-x.js"></script>', encoding="utf-8")
+    (web / "dossier.html").write_text(
+        '<!doctype html><title>Model Dossiers</title>'
+        '<body><div id="root"></div><script type="module" src="/assets/dossier-x.js"></script></body>', encoding="utf-8")
     (web / "assets" / "decide-x.js").write_text("", encoding="utf-8")
     (web / "assets" / "decision-x.js").write_text("", encoding="utf-8")
+    (web / "assets" / "dossier-x.js").write_text("", encoding="utf-8")
     (web / "assets" / "main-x.js").write_text("", encoding="utf-8")
     assert live.main(["build", "--src", str(built_public_site), "--web", str(web),
                       "--out", str(out / "dist-live")]) == 0
@@ -534,10 +538,12 @@ def test_every_live_page_carries_one_json_ld_graph(trees):
 
 def test_the_live_tree_is_an_allowlist(trees):
     ms = trees["live"] / "modelspec"
-    for gone in ("m", "p", "b", "models", "providers", "benchmarks", "downselect",
+    for gone in ("p", "b", "models", "providers", "benchmarks", "downselect",
                  "_worker.js", "_routes.json", "functions", "instrument.css",
                  "assets/main-x.js"):
         assert not (ms / gone).exists(), gone
+    assert (ms / "m" / "index.html").is_file()
+    assert (ms / "m" / "dossier-data.json").is_file()
     assert (ms / "assets" / "decide-x.js").is_file()
     decide = (ms / "decide" / "index.html").read_text(encoding="utf-8")
     not_found = (ms / "404.html").read_text(encoding="utf-8")
@@ -693,8 +699,9 @@ def test_every_executable_inline_script_is_in_the_policy_and_both_trees_carry_it
 def test_legacy_v1_urls_redirect_to_decide_and_the_api_is_untouched(trees):
     rules = (trees["live"] / "modelspec" / "_redirects").read_text(encoding="utf-8")
     for source in ("/models", "/models/", "/providers/", "/benchmarks/", "/downselect/",
-                   "/m/*", "/p/*", "/b/*"):
+                   "/p/*", "/b/*"):
         assert f"{source}  /decide/  301\n" in rules, source
+    assert "/m/*  /m/index.html  200\n" in rules
     assert "/landing/  /  301\n" in rules
     assert "/api" not in rules
 
