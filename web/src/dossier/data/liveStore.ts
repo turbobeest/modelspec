@@ -93,12 +93,9 @@ const BENCH_ALIASES: Record<string, string> = {
   swe_pro: 'swe_pro',
   swe_bench_pro: 'swe_pro',
   lcb_pro: 'lcb_pro',
-  livecodebench: 'lcb_pro',
   livecodebench_pro: 'lcb_pro',
   aime: 'aime',
   aime_2026: 'aime',
-  aime_2025: 'aime',
-  aime_2024: 'aime',
   frontiermath: 'frontiermath',
   mmlu_pro: 'mmlu_pro',
   simpleqa: 'simpleqa',
@@ -110,8 +107,6 @@ const BENCH_ALIASES: Record<string, string> = {
   swe_verified: 'swe_verified',
   swe_bench_verified: 'swe_verified',
   terminal: 'terminal',
-  terminal_bench: 'terminal',
-  terminal_bench_4_0: 'terminal',
   terminal_bench_4_1: 'terminal',
   osworld: 'osworld',
   webarena: 'webarena',
@@ -122,17 +117,13 @@ const BENCH_ALIASES: Record<string, string> = {
   docvqa: 'docvqa',
   arena_text: 'arena_text',
   arena_elo_text: 'arena_text',
-  chatbot_arena_elo: 'arena_text',
-  lmarena_text: 'arena_text',
   arena_vision: 'arena_vision',
   arena_elo_vision: 'arena_vision',
-  lmarena_vision: 'arena_vision',
   ruler: 'ruler',
   needlebench: 'needlebench',
   harmbench: 'harmbench',
   xstest: 'xstest',
   airbench: 'airbench',
-  air_bench: 'airbench',
   air_bench_2024: 'airbench',
 };
 
@@ -253,25 +244,25 @@ function buildDossier(rec: LiveModelRecord, generatedOn: string): Dossier {
   const sources: Source[] = [];
   const sourceIndex = new Map<string, number>();
   const addSource = (title: string, url: string): number => {
-    const clean = url || 'https://modelspec.dev/method/';
-    const existing = sourceIndex.get(clean);
+    if (!url) return 0;
+    const existing = sourceIndex.get(url);
     if (existing !== undefined) return existing;
     const n = sources.length + 1;
-    sources.push({ n, title: title || clean, url: clean });
-    sourceIndex.set(clean, n);
+    sources.push({ n, title: title || url, url });
+    sourceIndex.set(url, n);
     return n;
   };
 
-  for (const link of rec.links) addSource(link.label, link.url);
-  const primarySrc = sources.length ? 1 : addSource(`${rec.lab_name} model card`, 'https://modelspec.dev/method/');
-  const checked = generatedOn || '2026-12-17';
+  for (const link of rec.links ?? []) addSource(link.label, link.url);
+  const primarySrc = sources.length ? 1 : 0;
+  const checked = generatedOn || '';
 
   const makeCell = (value: string, state: FactState, source = primarySrc, region = 'Model card', date = checked): Cell => ({
     value,
-    state,
+    state: source > 0 ? state : state === 'verified' ? 'unverified' : state,
     source,
     region,
-    checked: date || checked,
+    checked: date,
   });
 
   const specs: SpecFact[] = [
@@ -289,8 +280,8 @@ function buildDossier(rec: LiveModelRecord, generatedOn: string): Dossier {
       id: 'input_mods',
       label: 'Input modalities',
       ...makeCell(
-        rec.input_modalities.length ? rec.input_modalities.join(', ') : 'Not disclosed',
-        rec.input_modalities.length ? 'verified' : 'not_disclosed',
+        (rec.input_modalities ?? []).length ? rec.input_modalities.join(', ') : 'Not disclosed',
+        (rec.input_modalities ?? []).length ? 'verified' : 'not_disclosed',
         primarySrc,
         'Modalities',
       ),
@@ -299,8 +290,8 @@ function buildDossier(rec: LiveModelRecord, generatedOn: string): Dossier {
       id: 'output_mods',
       label: 'Output modalities',
       ...makeCell(
-        rec.output_modalities.length ? rec.output_modalities.join(', ') : 'Not disclosed',
-        rec.output_modalities.length ? 'verified' : 'not_disclosed',
+        (rec.output_modalities ?? []).length ? rec.output_modalities.join(', ') : 'Not disclosed',
+        (rec.output_modalities ?? []).length ? 'verified' : 'not_disclosed',
         primarySrc,
         'Modalities',
       ),
@@ -315,7 +306,7 @@ function buildDossier(rec: LiveModelRecord, generatedOn: string): Dossier {
       label: 'Weights & licence',
       ...makeCell(
         `${rec.weights === 'open' ? 'Open weights' : 'Closed weights'}${rec.license_type ? ` (${rec.license_type})` : ''}`,
-        'verified',
+        primarySrc > 0 ? 'verified' : 'unverified',
         primarySrc,
         'Licensing',
       ),
@@ -333,9 +324,9 @@ function buildDossier(rec: LiveModelRecord, generatedOn: string): Dossier {
     },
   ];
 
-  const offerings: Offering[] = rec.offerings.map((o) => {
-    const src = addSource(`${o.provider} pricing`, o.source_url || (rec.links[0]?.url ?? 'https://modelspec.dev/method/'));
-    const d = o.checked || checked;
+  const offerings: Offering[] = (rec.offerings ?? []).map((o) => {
+    const src = addSource(`${o.provider} pricing`, o.source_url || '');
+    const d = o.checked || '';
     const batchText =
       o.batch_in !== null && o.batch_out !== null ? `${fmtUsd(o.batch_in)} / ${fmtUsd(o.batch_out)}` : 'Not disclosed';
     return {
@@ -345,7 +336,7 @@ function buildDossier(rec: LiveModelRecord, generatedOn: string): Dossier {
       cached: makeCell(fmtUsd(o.cached), o.cached !== null ? 'verified' : 'not_disclosed', src, 'Cached input', d),
       output: makeCell(fmtUsd(o.output), o.output !== null ? 'verified' : 'not_disclosed', src, 'Output price', d),
       batch: makeCell(batchText, o.batch_in !== null && o.batch_out !== null ? 'verified' : 'not_disclosed', src, 'Batch pricing', d),
-      tiers: makeCell('Standard', 'verified', src, 'Pricing tiers', d),
+      tiers: makeCell('Not disclosed', 'not_disclosed', src, 'Pricing tiers', d),
       eu: makeCell(
         o.eu_resident === true ? 'Yes' : o.eu_resident === false ? 'No' : 'Unverified',
         o.eu_resident !== null ? 'verified' : 'unverified',
@@ -372,14 +363,13 @@ function buildDossier(rec: LiveModelRecord, generatedOn: string): Dossier {
 
   return {
     sources,
-    links: rec.links,
+    links: rec.links ?? [],
     specs,
     offerings,
   };
 }
 
 export function hydrateLiveBundle(bundle: LiveDossierBundle): void {
-  LIVE.hydrated = true;
   LIVE.generatedOn = bundle.generated_on || '';
   if (bundle.price_blend) LIVE.priceBlend = bundle.price_blend;
   if (bundle.composite_formula) LIVE.compositeFormula = bundle.composite_formula;
@@ -402,7 +392,7 @@ export function hydrateLiveBundle(bundle: LiveDossierBundle): void {
       name: b.name || existing?.name || cid,
       version: b.version || existing?.version || '',
       publisher: b.publisher || existing?.publisher || '',
-      verified: bundle.generated_on || existing?.verified || null,
+      verified: existing?.verified ?? null,
       unit: b.unit === 'Elo' ? 'Elo' : '%',
     });
   }
@@ -418,7 +408,7 @@ export function hydrateLiveBundle(bundle: LiveDossierBundle): void {
       short: shortName(rec.name),
       lab: rec.lab,
       labName: rec.lab_name || rec.lab,
-      released: rec.released || bundle.generated_on || '2026-01-01',
+      released: rec.released || '',
       price: rec.price ?? { in: 0, out: 0 },
       hasPrice: rec.price !== null,
       weights: rec.weights === 'open' ? 'open' : 'closed',
@@ -451,12 +441,12 @@ export function hydrateLiveBundle(bundle: LiveDossierBundle): void {
       const en = rec.editorial_nuance;
       const body: string[] = [];
       if (en.summary) body.push(en.summary);
-      if (en.strengths.length) body.push(`Strengths: ${en.strengths.join('; ')}.`);
-      if (en.caveats.length) body.push(`Caveats: ${en.caveats.join('; ')}.`);
-      for (const n of en.notes) body.push(n);
+      if ((en.strengths ?? []).length) body.push(`Strengths: ${en.strengths.join('; ')}.`);
+      if ((en.caveats ?? []).length) body.push(`Caveats: ${en.caveats.join('; ')}.`);
+      for (const n of en.notes ?? []) body.push(n);
       editorial.set(m.slug, {
         author: en.author || 'ModelSpec editorial',
-        date: en.updated_at || bundle.generated_on,
+        date: en.updated_at || '',
         title: `${m.name} editorial note`,
         body,
       });
@@ -474,6 +464,7 @@ export function hydrateLiveBundle(bundle: LiveDossierBundle): void {
   LIVE.dossiers = dossiers;
   LIVE.synopses = synopses;
   LIVE.editorial = editorial;
+  LIVE.hydrated = true;
 }
 
 export async function fetchLiveDossierBundle(url = '/m/dossier-data.json'): Promise<LiveDossierBundle> {
@@ -492,7 +483,8 @@ export async function fetchLiveDossierBundle(url = '/m/dossier-data.json'): Prom
 export function resolveLiveModel(routeKey: string): Model | null {
   if (!routeKey) return null;
   const clean = routeKey.replace(/^\/+|\/+$/g, '');
-  return LIVE.byId.get(clean) ?? LIVE.bySlug.get(clean) ?? LIVE.bySlug.get(clean.split('/').pop() ?? '') ?? null;
+  if (clean.includes('/')) return LIVE.byId.get(clean) ?? null;
+  return LIVE.bySlug.get(clean) ?? null;
 }
 
 export function dossierPathFor(m: Pick<Model, 'id'>): string {

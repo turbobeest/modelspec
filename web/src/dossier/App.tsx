@@ -26,12 +26,11 @@ const onRouteChange = (fn: () => void) => {
 };
 
 function currentRouteKey(): string {
-  const hash = location.hash.slice(1).trim();
-  if (hash) return hash;
   const path = location.pathname.replace(/\/+$/, '');
-  if (path === '/m' || path === '/m/index.html' || path === '') return 'directory';
   const match = path.match(/^\/m\/(.+)$/);
-  if (match) return match[1];
+  if (match && match[1] !== 'index.html') return match[1];
+  const hash = location.hash.slice(1).trim();
+  if (hash === 'directory' || hash.includes('/')) return hash;
   return 'directory';
 }
 
@@ -39,15 +38,19 @@ function useRouteKey(): string {
   return useSyncExternalStore(onRouteChange, currentRouteKey, () => 'directory');
 }
 
-function setDocumentMeta(title: string, canonical: string, noindex: boolean) {
+function setDocumentMeta(title: string, canonical: string | null, noindex: boolean) {
   document.title = title;
   let link = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-  if (!link) {
-    link = document.createElement('link');
-    link.rel = 'canonical';
-    document.head.appendChild(link);
+  if (canonical) {
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'canonical';
+      document.head.appendChild(link);
+    }
+    link.href = canonical;
+  } else if (link) {
+    link.remove();
   }
-  link.href = canonical;
 
   let robots = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
   if (noindex) {
@@ -103,7 +106,7 @@ export function App() {
         false,
       );
     } else {
-      setDocumentMeta('Model Not Found · ModelSpec', 'https://modelspec.dev/m/', true);
+      setDocumentMeta('Model Not Found · ModelSpec', null, true);
     }
   }, [status, inDirectory, resolved]);
 

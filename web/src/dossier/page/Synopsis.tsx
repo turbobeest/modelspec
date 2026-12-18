@@ -12,7 +12,7 @@ export function Synopsis({ ctx }: { ctx: DossierCtx }) {
           What it is great at, and the catch
         </h2>
         <div className="mt-1.5 max-w-[72ch] space-y-1.5 text-[16px] leading-[1.5] text-ink" aria-live="polite">
-          {lines.map((s) => (
+          {lines.slice(0, 1).map((s) => (
             <p key={s}>{s}</p>
           ))}
         </div>
