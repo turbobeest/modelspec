@@ -30,34 +30,50 @@ export function PlotLightbox({
   onClose,
 }: PlotLightboxProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return;
-    if (!el.open) el.showModal();
-    const onFsChange = () => setIsFullscreen(document.fullscreenElement === el);
+    const dialogEl = dialogRef.current;
+    const fsEl = contentRef.current;
+    if (!dialogEl) return;
+    if (!dialogEl.open) dialogEl.showModal();
+    const onFsChange = () => setIsFullscreen(document.fullscreenElement === fsEl);
     document.addEventListener('fullscreenchange', onFsChange);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
-      if (document.fullscreenElement === el) {
+      if (fsEl && document.fullscreenElement === fsEl) {
         void document.exitFullscreen().catch(() => {});
       }
+      if (dialogEl.open) dialogEl.close();
     };
   }, []);
 
   const toggleFullscreen = async () => {
-    const el = dialogRef.current;
-    if (!el) return;
+    const fsEl = contentRef.current;
+    if (!fsEl) return;
     try {
-      if (document.fullscreenElement === el) {
+      if (document.fullscreenElement === fsEl) {
         await document.exitFullscreen();
-      } else if (typeof el.requestFullscreen === 'function') {
-        await el.requestFullscreen();
+      } else if (typeof fsEl.requestFullscreen === 'function') {
+        await fsEl.requestFullscreen();
       }
     } catch {
       // Fullscreen may be unavailable or denied in embedded contexts.
     }
+  };
+
+  const handleExport = async () => {
+    const fsEl = contentRef.current;
+    if (fsEl && document.fullscreenElement === fsEl) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // Ignore if fullscreen already exited.
+      }
+    }
+    onClose();
+    onExport();
   };
 
   return (
@@ -74,7 +90,10 @@ export function PlotLightbox({
           : 'm-auto max-h-[92vh] w-[min(94vw,1520px)] max-w-none overflow-hidden rounded-[12px] border border-line2 bg-plot text-ink shadow-[0_24px_80px_rgb(0_0_0/0.75)] backdrop:bg-black/75'
       }
     >
-      <div className="flex h-full max-h-[inherit] flex-col">
+      <div
+        ref={contentRef}
+        className={isFullscreen ? 'flex h-screen w-screen flex-col bg-plot text-ink' : 'flex h-full max-h-[inherit] flex-col bg-plot text-ink'}
+      >
         <header className="flex flex-wrap items-center gap-3 border-b border-line bg-card px-4 py-2.5 sm:px-5">
           <div className="min-w-0">
             <h2 className="truncate text-[15px] font-semibold text-ink">{plot.label}</h2>
@@ -113,7 +132,7 @@ export function PlotLightbox({
                 ))}
               </div>
             )}
-            <button type="button" onClick={onExport} className={`${BUTTON.secondary} h-7.5 text-[12.5px]`}>
+            <button type="button" onClick={() => void handleExport()} className={`${BUTTON.secondary} h-7.5 text-[12.5px]`}>
               <Icon name="download" size={13} />
               Export
             </button>

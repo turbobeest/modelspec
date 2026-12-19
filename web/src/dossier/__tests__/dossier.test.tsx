@@ -2,6 +2,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { makeCtx } from "../context";
 import { hydrateLiveBundle, resolveLiveModel, type LiveDossierBundle } from "../data/liveStore";
+import { place, standings } from "../data/rank";
+import { liveModels } from "../data/models";
 import { PLOTS, plotById } from "../plots";
 import { PlotFrame } from "../plot/Frame";
 import { SummaryCard } from "../export/SummaryCard";
@@ -163,5 +165,25 @@ describe("MODEL-702 live dossier UI", () => {
     expect(lightboxHtml).toContain("Close");
     expect(lightboxHtml).toContain("Frontier");
     expect(lightboxHtml).toContain("All Scored");
+  });
+
+  it("matches exact place() tie boundaries in O(N log N) standings() and keeps headline standing invariant to cohort", () => {
+    const models = liveModels();
+    const table = standings(models);
+    const entries = table.map((s) => ({ slug: s.model.slug, value: s.value, ci: s.ci }));
+    for (const row of table) {
+      const ref = place(entries, row.model.slug)!;
+      expect(row.rank).toBe(ref.rank);
+      expect(row.best).toBe(ref.best);
+      expect(row.worst).toBe(ref.worst);
+      expect(row.of).toBe(ref.of);
+      expect(row.percentile).toBe(ref.percentile);
+      expect([...row.tiedWith].sort()).toEqual([...ref.tiedWith].sort());
+    }
+    const ctxFrontier = makeCtx("claude-opus-5-5", "today", null, "frontier");
+    const ctxAll = makeCtx("claude-opus-5-5", "today", null, "all");
+    expect(ctxFrontier.me.rank).toBe(ctxAll.me.rank);
+    expect(ctxFrontier.me.of).toBe(ctxAll.me.of);
+    expect(ctxFrontier.me.percentile).toBe(ctxAll.me.percentile);
   });
 });

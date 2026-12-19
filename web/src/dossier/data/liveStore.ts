@@ -425,7 +425,11 @@ export function hydrateLiveBundle(bundle: LiveDossierBundle): void {
     bySlug.set(m.slug, m);
     byId.set(m.id, m);
 
-    const slugScores = new Map<string, Measured>();
+    let slugScores = scoresBySlug.get(m.slug);
+    if (!slugScores) {
+      slugScores = new Map<string, Measured>();
+      scoresBySlug.set(m.slug, slugScores);
+    }
     for (const [rawBench, s] of Object.entries(rec.scores || {})) {
       const cid = canonicalBenchId(rawBench);
       const key = `${m.slug}|${cid}`;

@@ -13,7 +13,7 @@ const useEpochRanks = (focus: Model) =>
   useMemo(
     () =>
       EPOCHS.map((e) => {
-        const listed = listedAt(focus, e.id);
+        const listed = listedAt(focus, e.id, 'all');
         const me = standings(listed).find((s) => s.model.slug === focus.slug)!;
         return { ...e, date: epochDate(focus, e.id), rank: me.rank, of: me.of };
       }),

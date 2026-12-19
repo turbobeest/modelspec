@@ -265,7 +265,10 @@ function Dossier({ slug }: { slug: string }) {
           onPin={onPin}
           onResetPins={() => setPinned(null)}
           onPopout={() => setPoppedOut(true)}
-          onExport={() => setExporting('plot')}
+          onExport={() => {
+            setPoppedOut(false);
+            setExporting('plot');
+          }}
         />
         <div className="space-y-12 pt-7">
           <Facts ctx={ctx} />
@@ -283,7 +286,10 @@ function Dossier({ slug }: { slug: string }) {
           onCohort={setCohort}
           onVariant={(id) => setVariants((v) => ({ ...v, [plot.id]: id }))}
           onPin={onPin}
-          onExport={() => setExporting('plot')}
+          onExport={() => {
+            setPoppedOut(false);
+            setExporting('plot');
+          }}
           onClose={() => setPoppedOut(false)}
         />
       )}

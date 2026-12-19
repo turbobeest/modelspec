@@ -51,10 +51,13 @@ export function automaticPins(focus: Model, epoch: EpochId, cohort: CohortId = '
 
 export function makeCtx(slug: SampleSlug, epoch: EpochId, pins: Pins | null, cohort: CohortId = 'frontier'): DossierCtx {
   const focus = model(slug);
-  const listed = listedAt(focus, epoch, cohort);
+  const pinnedSlugs = (pins ?? []).filter((s): s is string => Boolean(s));
+  const listed = listedAt(focus, epoch, cohort, pinnedSlugs);
   const listedSlugs = new Set(listed.map((m) => m.slug));
   const table = standings(listed);
-  const me = table.find((s) => s.model.slug === slug)!;
+  // Headline rank, percentile, and ties always evaluate over all scored models at this epoch so display cohort filters never shift published standing.
+  const fullTable = cohort === 'all' ? table : standings(listedAt(focus, epoch, 'all'));
+  const me = fullTable.find((s) => s.model.slug === slug) ?? table.find((s) => s.model.slug === slug)!;
   const tiedSlugs = new Set(me.tiedWith);
   const chosen = pins ?? automaticPins(focus, epoch, cohort);
   const prior = priorOf(focus);
@@ -67,7 +70,7 @@ export function makeCtx(slug: SampleSlug, epoch: EpochId, pins: Pins | null, coh
     listedSlugs,
     standings: table,
     me,
-    tied: table.filter((s) => tiedSlugs.has(s.model.slug)),
+    tied: fullTable.filter((s) => tiedSlugs.has(s.model.slug)),
     tiedSlugs,
     rivals: chosen.flatMap((s, slot) => (s && listedSlugs.has(s) ? [{ model: model(s), slot, ...SLOTS[slot] }] : [])),
     prior: prior && listedSlugs.has(prior.slug) ? prior : undefined,

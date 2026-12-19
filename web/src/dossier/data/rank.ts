@@ -20,10 +20,21 @@ export const COHORTS: { id: CohortId; label: string }[] = [
 
 export const epochDate = (focus: Model, epoch: EpochId) => (epoch === 'launch' ? focus.released : todayDate());
 
-export function listedAt(focus: Model, epoch: EpochId, cohort: CohortId = 'frontier'): Model[] {
+export function listedAt(
+  focus: Model,
+  epoch: EpochId,
+  cohort: CohortId = 'frontier',
+  extraSlugs?: Iterable<string>,
+): Model[] {
   const all = liveModels();
-  const byEpoch = epoch === 'launch' && focus.released ? all.filter((m) => !m.released || m.released <= focus.released) : all;
-  const scored = byEpoch.filter((m) => composite(m.slug).used > 0 || m.slug === focus.slug || m.slug === focus.prior);
+  const pinned = new Set<string>(extraSlugs ?? []);
+  const byEpoch =
+    epoch === 'launch' && focus.released
+      ? all.filter((m) => m.slug === focus.slug || m.slug === focus.prior || (Boolean(m.released) && m.released <= focus.released))
+      : all;
+  const scored = byEpoch.filter(
+    (m) => composite(m.slug).used > 0 || m.slug === focus.slug || m.slug === focus.prior || pinned.has(m.slug),
+  );
 
   if (cohort === 'all') return scored.length ? scored : byEpoch;
 
@@ -33,13 +44,13 @@ export function listedAt(focus: Model, epoch: EpochId, cohort: CohortId = 'front
     const cutoffMonths = refYear * 12 + refMonth - 18;
     const cutoffIso = `${Math.floor((cutoffMonths - 1) / 12)}-${String(((cutoffMonths - 1) % 12) + 1).padStart(2, '0')}-01`;
     const recent = scored.filter(
-      (m) => m.slug === focus.slug || m.slug === focus.prior || (m.released && m.released >= cutoffIso),
+      (m) => m.slug === focus.slug || m.slug === focus.prior || pinned.has(m.slug) || (Boolean(m.released) && m.released >= cutoffIso),
     );
     return recent.length >= 6 ? recent : scored;
   }
 
-  // 'frontier': focus + prior + Pareto-frontier priced models + top-32 scored models (capped ~44 for crisp legibility).
-  const keep = new Set<string>([focus.slug]);
+  // 'frontier': focus + prior + pinned rivals + Pareto-frontier priced models + top-2 per lab (top 80) + top scored fill to 40.
+  const keep = new Set<string>([focus.slug, ...pinned]);
   if (focus.prior) keep.add(focus.prior);
 
   const ranked = [...scored].sort((a, b) => composite(b.slug).value - composite(a.slug).value);
@@ -117,6 +128,7 @@ export function standings(listed: Model[]): Standing[] {
     .sort((a, b) => b.value - a.value);
 
   const n = rows.length;
+  // Exact upper bound for tied(): Math.hypot(a.ci, b.ci) <= Math.SQRT2 * maxCi, with rows sorted descending by value.
   const maxCi = rows.reduce((mx, r) => Math.max(mx, r.ci), 0);
   const maxBand = Math.SQRT2 * maxCi;
 
