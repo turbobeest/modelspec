@@ -34,22 +34,24 @@ function Body({ ctx, w, h, variant }: BodyProps) {
   const box = { x: 36, y: 2, w: w - 36 - 8, h: h - 2 - 46 };
   const base = box.y + box.h;
 
-  const yDomain: [number, number] = near ? [me.value - 6.5, Math.min(99, me.value + 6.5)] : [48, 100];
-  const shown = ctx.standings.filter((s) => s.value >= yDomain[0] && s.value <= yDomain[1]);
+  const priced = ctx.standings.filter((s) => s.model.hasPrice && s.blended > 0 && s.value > 0);
+  const yDomain: [number, number] = near && me.value > 0 ? [me.value - 6.5, Math.min(99, me.value + 6.5)] : [48, 100];
+  const shown = priced.filter((s) => s.value >= yDomain[0] && s.value <= yDomain[1]);
   const prices = shown.map((s) => s.blended);
-  const xDomain: [number, number] = near ? [Math.min(...prices) * 0.72, Math.max(...prices) * 1.45] : [0.1, 20];
+  const xDomain: [number, number] = near && prices.length ? [Math.max(0.01, Math.min(...prices) * 0.72), Math.max(...prices) * 1.45] : [0.1, 20];
   const x = log(xDomain, [box.x, box.x + box.w]);
   const y = linear(yDomain, [base, box.y]);
 
-  const onFrontier = frontier(ctx.standings.map((s) => ({ x: s.blended, y: s.value, slug: s.model.slug })));
+  const onFrontier = frontier(priced.map((s) => ({ x: s.blended, y: s.value, slug: s.model.slug })));
   const pts = onFrontier.map((p) => ({ x: x(p.x), y: clamp(y(p.y), box.y - 40, base + 40) }));
   const stair = staircase(pts, box.x + box.w);
 
   const half = Math.SQRT2 * me.ci;
   const bandTop = y(me.value + half * 1.7);
-  const bandH = y(me.value - half * 1.7) - bandTop;
-  const fx = x(me.blended);
-  const fy = y(me.value);
+  const bandH = Math.max(0, y(me.value - half * 1.7) - bandTop);
+  const focusHasPoint = me.model.hasPrice && me.blended > 0 && me.value > 0;
+  const fx = focusHasPoint ? x(me.blended) : box.x;
+  const fy = focusHasPoint ? y(me.value) : base;
 
   const marks: Box[] = [yLabelBox(box, 'ModelSpec Composite'), ...shown.map((s) => markBox(x(s.blended), y(s.value), look(ctx, s.model).r + 2)), ...stairBoxes(pts, box.x + box.w), { x: fx - 1, y: fy, w: 2, h: base - fy }];
   const noteText = ctx.tied.length ? `Tie band: too close to ${ctx.focus.short} to separate` : 'Tie band: no other model falls inside it';

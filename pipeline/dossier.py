@@ -215,22 +215,50 @@ def _extract_offerings(front: dict[str, Any]) -> tuple[list[dict[str, Any]], dic
             if best_blend is None or blend < best_blend:
                 best_price = {"in": p_in, "out": p_out}
 
-    # Fall back to top-level pricing block if card carries one without offerings[].
+    # Fall back to top-level cost / pricing blocks (ModelSpec v3.0 cards use `cost:`, USD per 1M tokens).
     if best_price is None:
-        top_pricing = front.get("pricing")
-        if isinstance(top_pricing, dict):
+        for block_name in ("cost", "pricing"):
+            top_pricing = front.get(block_name)
+            if not isinstance(top_pricing, dict):
+                continue
             p_in = _as_float(
-                top_pricing.get("input_per_million_usd")
+                top_pricing.get("input")
+                if top_pricing.get("input") is not None
+                else top_pricing.get("input_per_million_usd")
                 if top_pricing.get("input_per_million_usd") is not None
                 else top_pricing.get("input_price_per_million")
             )
             p_out = _as_float(
-                top_pricing.get("output_per_million_usd")
+                top_pricing.get("output")
+                if top_pricing.get("output") is not None
+                else top_pricing.get("output_per_million_usd")
                 if top_pricing.get("output_per_million_usd") is not None
                 else top_pricing.get("output_price_per_million")
             )
-            if p_in is not None and p_out is not None:
-                best_price = {"in": p_in, "out": p_out}
+            if p_in is None or p_out is None:
+                continue
+            p_cached = _as_float(top_pricing.get("cache_read"))
+            p_batch_in = _as_float(top_pricing.get("batch_input"))
+            p_batch_out = _as_float(top_pricing.get("batch_output"))
+            best_price = {"in": p_in, "out": p_out}
+            if not offerings:
+                provider = _clean_str(front.get("provider_display") or front.get("provider"))
+                if provider:
+                    offerings.append({
+                        "provider": provider,
+                        "region": "",
+                        "input": p_in,
+                        "cached": p_cached,
+                        "output": p_out,
+                        "batch_in": p_batch_in,
+                        "batch_out": p_batch_out,
+                        "eu_resident": None,
+                        "zero_retention": None,
+                        "retention_days": None,
+                        "source_url": "",
+                        "checked": "",
+                    })
+            break
 
     return offerings, best_price
 
