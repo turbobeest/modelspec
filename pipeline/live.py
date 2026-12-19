@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import html
 import http.client
+import json
 import os
 import subprocess
 import re
@@ -91,7 +92,7 @@ RETIRED = (
 )
 #: Paths a clean agent guessed for the agent guide, each a 404 until MODEL-316.
 GUIDE_ALIASES = ("/agents", "/docs", "/agent-guide")
-REDIRECTS = "/d/*  /d/index.html  200\n/m/*  /m/index.html  200\n/landing/  /  301\n" + "".join(
+REDIRECTS = "/d/*  /d/index.html  200\n/landing/  /  301\n" + "".join(
     f"{rule}{suffix}  /decide/  301\n"
     for rule in LEGACY
     for suffix in (("",) if rule.endswith("*") else ("", "/"))
@@ -447,6 +448,7 @@ def build(src: Path, web: Path, out: Path) -> None:
     from pipeline import blog_indexnow
     blog_indexnow.write_key(tree)
     structured_data.inject(tree)
+    _write_per_model_dossier_shells(tree)
     headers = (real / "_headers").read_text(encoding="utf-8")
     headers = headers.rstrip("\n") + "\n" + HEADERS
     if public_data.enabled():
@@ -456,6 +458,45 @@ def build(src: Path, web: Path, out: Path) -> None:
     (out / "benchgraph").mkdir()
     shutil.copy2(src / "benchgraph" / "_redirects", out / "benchgraph" / "_redirects")
     _make_writable(out / "benchgraph" / "_redirects")
+
+
+_SAFE_MODEL_ID = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+
+def _write_per_model_dossier_shells(tree: Path) -> int:
+    """Emit static ``/m/<provider>/<slug>/index.html`` shells for Cloudflare Pages.
+
+    Cloudflare Pages ignores ``200`` SPA rewrites in ``_redirects`` when a root
+    ``404.html`` exists, so each listed model in ``m/dossier-data.json`` gets its
+    own static shell carrying per-model ``<title>`` and ``<link rel="canonical">``.
+    Unknown ``/m/<bogus>/`` paths then return a genuine HTTP 404.
+    """
+    data_path = tree / "m" / "dossier-data.json"
+    shell_path = tree / "m" / "index.html"
+    if not data_path.is_file() or not shell_path.is_file():
+        return 0
+    shell_html = shell_path.read_text(encoding="utf-8")
+    payload = json.loads(data_path.read_text(encoding="utf-8"))
+    written = 0
+    for rec in payload.get("models", ()):
+        mid = str(rec.get("id") or "")
+        if not _SAFE_MODEL_ID.match(mid) or ".." in mid.split("/"):
+            continue
+        name = html.escape(str(rec.get("name") or mid), quote=False)
+        page = shell_html.replace(
+            "<title>Model Dossiers · ModelSpec</title>",
+            f"<title>{name} Dossier · ModelSpec</title>",
+            1,
+        ).replace(
+            '<link rel="canonical" href="https://modelspec.dev/m/" />',
+            f'<link rel="canonical" href="https://modelspec.dev/m/{mid}/" />',
+            1,
+        )
+        dest = tree / "m" / mid / "index.html"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(page, encoding="utf-8")
+        written += 1
+    return written
 
 
 def resolves(tree: Path, path: str) -> bool:
