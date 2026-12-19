@@ -5,6 +5,7 @@ import { hydrateLiveBundle, resolveLiveModel, type LiveDossierBundle } from "../
 import { PLOTS, plotById } from "../plots";
 import { PlotFrame } from "../plot/Frame";
 import { SummaryCard } from "../export/SummaryCard";
+import { PlotLightbox } from "../page/PlotLightbox";
 
 const TEST_BUNDLE: LiveDossierBundle = {
   schema_version: 1,
@@ -134,5 +135,33 @@ describe("MODEL-702 live dossier UI", () => {
       expect(markup).not.toMatch(/synthetic sample data/i);
       expect(markup).not.toMatch(/knowledge graph/i);
     }
+  });
+
+  it("applies frontier cohort capping while preserving focus and renders PlotLightbox controls", () => {
+    const ctxFrontier = makeCtx("claude-opus-5-5", "today", null, "frontier");
+    const ctxAll = makeCtx("claude-opus-5-5", "today", null, "all");
+    expect(ctxFrontier.cohort).toBe("frontier");
+    expect(ctxFrontier.listed.some((m) => m.slug === "claude-opus-5-5")).toBe(true);
+    expect(ctxAll.listed.length).toBe(2);
+
+    const pareto = plotById("pareto");
+    const lightboxHtml = renderToStaticMarkup(
+      <PlotLightbox
+        plot={pareto}
+        ctx={ctxFrontier}
+        variant=""
+        cohort="frontier"
+        onVariant={() => {}}
+        onCohort={() => {}}
+        onPin={() => {}}
+        onExport={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(lightboxHtml).toContain("Fullscreen");
+    expect(lightboxHtml).toContain("Export");
+    expect(lightboxHtml).toContain("Close");
+    expect(lightboxHtml).toContain("Frontier");
+    expect(lightboxHtml).toContain("All Scored");
   });
 });

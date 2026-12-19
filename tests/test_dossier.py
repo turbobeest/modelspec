@@ -149,7 +149,9 @@ def test_compile_dossier_bundle_preserves_zero_ci_and_blended_best_price(tmp_pat
     assert entry["scores"]["aime_2026"]["ci"] == 0.0
     assert entry["scores"]["aime_2026"]["kind"] == "verified"
     assert entry["scores"]["gpqa"]["kind"] == "reported"
-    assert entry["scores"]["gpqa"]["verified"] is None
+    assert "verified" not in entry["scores"]["gpqa"]
+    assert "ci" not in entry["scores"]["gpqa"]
+    assert "source" not in entry["scores"]["gpqa"]
     assert "Quoted text" not in entry["synopsis"]
     assert "Clean ModelSpec synopsis" in entry["synopsis"]
 

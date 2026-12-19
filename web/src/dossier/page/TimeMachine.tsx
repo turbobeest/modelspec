@@ -1,6 +1,5 @@
 import { useMemo, type KeyboardEvent } from 'react';
 import type { DossierCtx } from '../context';
-import { liveModels } from '../data/models';
 import { EPOCHS, epochDate, listedAt, standings } from '../data/rank';
 import { composite } from '../data/scores';
 import type { EpochId, Model } from '../data/types';
@@ -76,7 +75,14 @@ export function ReleaseRug({ ctx }: { ctx: DossierCtx }) {
   const base = h - 19;
   const x = linear([time(FROM), time(TO)], [6, Math.max(60, width - 6)]);
   const y = linear([44, 99], [base - 6, 20]);
-  const points = useMemo(() => liveModels().map((m) => ({ m, value: composite(m.slug).value })).sort((a, b) => a.m.released.localeCompare(b.m.released) || b.value - a.value), []);
+  const points = useMemo(
+    () =>
+      ctx.listed
+        .filter((m) => m.released && composite(m.slug).used > 0)
+        .map((m) => ({ m, value: composite(m.slug).value }))
+        .sort((a, b) => a.m.released.localeCompare(b.m.released) || b.value - a.value),
+    [ctx.listed],
+  );
   const best: { x: number; y: number }[] = [];
   let top = 0;
   for (const p of points)

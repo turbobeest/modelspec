@@ -306,14 +306,20 @@ def _extract_scores(
         verified_at = _clean_str(rec.get("verified_at"))
         as_of = _clean_str(rec.get("date") or rec.get("as_of"))
         is_verified = bool(verified_at or rec.get("verified") is True)
-        out[canonical] = {
+        entry: dict[str, Any] = {
             "value": round(val, 2),
-            "ci": _as_float(raw_ci),
-            "verified": (verified_at or as_of) if is_verified else None,
-            "as_of": (verified_at or as_of) or None,
-            "source": source or None,
             "kind": "verified" if is_verified else "reported",
         }
+        ci_val = _as_float(raw_ci)
+        if ci_val is not None:
+            entry["ci"] = ci_val
+        if is_verified and (verified_at or as_of):
+            entry["verified"] = verified_at or as_of
+        elif as_of:
+            entry["as_of"] = as_of
+        if source:
+            entry["source"] = source
+        out[canonical] = entry
     for bid, raw_val in model.scores.items():
         if _is_banned_source(bid):
             continue
@@ -325,13 +331,15 @@ def _extract_scores(
         if val is None:
             continue
         source = _clean_url(model.scores_source)
-        out[canonical] = {
+        entry = {
             "value": round(val, 2),
-            "ci": None,
-            "verified": model.scores_as_of,
-            "source": source or None,
             "kind": "reported",
         }
+        if model.scores_as_of:
+            entry["verified"] = model.scores_as_of
+        if source:
+            entry["source"] = source
+        out[canonical] = entry
     return out
 
 

@@ -1,6 +1,6 @@
 import { model, type SampleSlug } from './data/models';
 import { epochDate, listedAt, nearestRivals, priorOf, standings, type Standing } from './data/rank';
-import type { EpochId, LabId, Model } from './data/types';
+import type { CohortId, EpochId, LabId, Model } from './data/types';
 import { C } from './plot/theme';
 
 export type Shape = 'circle' | 'square' | 'triangle' | 'diamond';
@@ -16,6 +16,7 @@ export interface Rival {
 export interface DossierCtx {
   focus: Model;
   epoch: EpochId;
+  cohort: CohortId;
   asOf: string;
   listed: Model[];
   listedSlugs: Set<string>;
@@ -38,9 +39,9 @@ const LAB_SLOT: Partial<Record<LabId, number>> = { openai: 0, google: 1, qwen: 2
 
 export type Pins = (string | null)[];
 
-export function automaticPins(focus: Model, epoch: EpochId): Pins {
+export function automaticPins(focus: Model, epoch: EpochId, cohort: CohortId = 'frontier'): Pins {
   const pins: Pins = [null, null, null];
-  for (const slug of nearestRivals(focus, listedAt(focus, epoch))) {
+  for (const slug of nearestRivals(focus, listedAt(focus, epoch, cohort))) {
     const wanted = LAB_SLOT[model(slug).lab] ?? 0;
     const slot = pins[wanted] === null ? wanted : pins.indexOf(null);
     pins[slot] = slug;
@@ -48,18 +49,19 @@ export function automaticPins(focus: Model, epoch: EpochId): Pins {
   return pins;
 }
 
-export function makeCtx(slug: SampleSlug, epoch: EpochId, pins: Pins | null): DossierCtx {
+export function makeCtx(slug: SampleSlug, epoch: EpochId, pins: Pins | null, cohort: CohortId = 'frontier'): DossierCtx {
   const focus = model(slug);
-  const listed = listedAt(focus, epoch);
+  const listed = listedAt(focus, epoch, cohort);
   const listedSlugs = new Set(listed.map((m) => m.slug));
   const table = standings(listed);
   const me = table.find((s) => s.model.slug === slug)!;
   const tiedSlugs = new Set(me.tiedWith);
-  const chosen = pins ?? automaticPins(focus, epoch);
+  const chosen = pins ?? automaticPins(focus, epoch, cohort);
   const prior = priorOf(focus);
   return {
     focus,
     epoch,
+    cohort,
     asOf: epochDate(focus, epoch),
     listed,
     listedSlugs,

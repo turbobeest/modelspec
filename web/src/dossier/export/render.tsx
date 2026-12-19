@@ -2,7 +2,7 @@ import type { ReactElement } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import type { DossierCtx } from '../context';
-import { FONT_CSS } from '../fonts';
+import { FONT_CSS } from './fontCss';
 import type { PlotDef } from '../plot/def';
 import { dossierUrl, PlotFrame } from '../plot/Frame';
 import { frameWidth } from './fit';

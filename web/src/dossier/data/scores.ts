@@ -7,6 +7,18 @@ const VISION_SET = new Set(VISION_BENCHES);
 const UNVERIFIED: Measured = { state: 'unverified' };
 const TEXT_ONLY: Measured = { state: 'not_applicable', why: 'Text only. The benchmark needs image input.' };
 
+let cachedScoresRef: Map<string, Map<string, Measured>> | null = null;
+const compositeCache = new Map<string, Composite>();
+const categoryCache = new Map<string, CategoryScore>();
+
+function ensureCache() {
+  if (cachedScoresRef !== LIVE.scoresBySlug) {
+    cachedScoresRef = LIVE.scoresBySlug;
+    compositeCache.clear();
+    categoryCache.clear();
+  }
+}
+
 export function hasImages(slug: string): boolean {
   const m = maybeModel(slug);
   if (!m) return false;
@@ -15,7 +27,7 @@ export function hasImages(slug: string): boolean {
 }
 
 export function score(slug: string, benchId: string): Measured {
-  const recorded = LIVE.scores.get(`${slug}|${benchId}`);
+  const recorded = LIVE.scoresBySlug.get(slug)?.get(benchId);
   if (recorded) return recorded;
   if (VISION_SET.has(benchId) && !hasImages(slug)) return TEXT_ONLY;
   return UNVERIFIED;
@@ -62,16 +74,22 @@ export interface CategoryScore {
 }
 
 export function categoryIndex(slug: string, category: CategoryId): CategoryScore {
+  ensureCache();
+  const key = `${slug}|${category}`;
+  const hit = categoryCache.get(key);
+  if (hit) return hit;
   const cat = CATEGORIES.find((c) => c.id === category)!;
   const benches = cat.benches.map((id) => ({ id, score: score(slug, id) }));
   const m = meanIndex(slug, cat.benches);
-  return {
+  const res: CategoryScore = {
     value: m.state === 'measured' ? m.value : 0,
     ci: m.state === 'measured' ? m.ci : 0,
     hasData: m.state === 'measured',
     measured: m,
     benches,
   };
+  categoryCache.set(key, res);
+  return res;
 }
 
 export interface Composite {
@@ -83,24 +101,37 @@ export interface Composite {
 
 /** Unweighted plain average of admitted category indices (MODEL-702 owner decision). */
 export function composite(slug: string): Composite {
+  ensureCache();
+  const hit = compositeCache.get(slug);
+  if (hit) return hit;
   const parts: { value: number; ci: number }[] = [];
   for (const cat of CATEGORIES) {
     const c = categoryIndex(slug, cat.id).measured;
     if (c.state === 'measured') parts.push({ value: c.value, ci: c.ci });
   }
+  let res: Composite;
   if (!parts.length) {
+    const slugScores = LIVE.scoresBySlug.get(slug);
     const anyPct: { value: number; ci: number }[] = [];
-    for (const [k, v] of LIVE.scores.entries()) {
-      if (k.startsWith(`${slug}|`) && v.state === 'measured' && v.value >= 0 && v.value <= 100) {
-        anyPct.push({ value: v.value, ci: v.ci });
+    if (slugScores) {
+      for (const v of slugScores.values()) {
+        if (v.state === 'measured' && v.value >= 0 && v.value <= 100) {
+          anyPct.push({ value: v.value, ci: v.ci });
+        }
       }
     }
-    if (!anyPct.length) return { value: 0, ci: 0, used: 0, of: CATEGORIES.length };
-    const avg = weighted(anyPct);
-    return { value: avg.value, ci: avg.ci, used: 1, of: CATEGORIES.length };
+    if (!anyPct.length) {
+      res = { value: 0, ci: 0, used: 0, of: CATEGORIES.length };
+    } else {
+      const avg = weighted(anyPct);
+      res = { value: avg.value, ci: avg.ci, used: 1, of: CATEGORIES.length };
+    }
+  } else {
+    const avg = weighted(parts);
+    res = { value: avg.value, ci: avg.ci, used: parts.length, of: CATEGORIES.length };
   }
-  const avg = weighted(parts);
-  return { value: avg.value, ci: avg.ci, used: parts.length, of: CATEGORIES.length };
+  compositeCache.set(slug, res);
+  return res;
 }
 
 /** Blended price per 1M tokens using /v1/decide DEFAULT_TASK_TOKENS (40k in : 4k out = 10:1). */
