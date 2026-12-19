@@ -1,6 +1,8 @@
 import { useRef, type KeyboardEvent } from 'react';
 import type { DossierCtx } from '../context';
 import { bench } from '../data/benchmarks';
+import { COHORTS } from '../data/rank';
+import type { CohortId } from '../data/types';
 import { list } from '../lib/format';
 import type { PlotDef, TabId } from '../plot/def';
 import { LivePlot } from '../plot/LivePlot';
@@ -72,17 +74,20 @@ export interface ExplorerProps {
   plot: PlotDef;
   variant: string;
   view: View;
+  cohort: CohortId;
   customPins: boolean;
   onTab: (tab: TabId) => void;
   onPlot: (id: string) => void;
   onVariant: (id: string) => void;
   onView: (view: View) => void;
+  onCohort: (cohort: CohortId) => void;
   onPin: (slug: string) => void;
   onResetPins: () => void;
+  onPopout: () => void;
   onExport: () => void;
 }
 
-export function Explorer({ ctx, plot, variant, view, customPins, onTab, onPlot, onVariant, onView, onPin, onResetPins, onExport }: ExplorerProps) {
+export function Explorer({ ctx, plot, variant, view, cohort, customPins, onTab, onPlot, onVariant, onView, onCohort, onPin, onResetPins, onPopout, onExport }: ExplorerProps) {
   const tabs = useRef<HTMLDivElement>(null);
   const tab = TABS.find((t) => t.id === plot.tab)!;
   const plots = applicable(ctx, tab.id);
@@ -132,8 +137,15 @@ export function Explorer({ ctx, plot, variant, view, customPins, onTab, onPlot, 
           ))}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Segmented label="Model cohort" value={cohort} options={COHORTS} onChange={onCohort} />
           {plot.variants && <Segmented label="Version of this plot" value={variant} options={plot.variants} onChange={onVariant} />}
           <Segmented label="View" value={view} options={[{ id: 'plot', label: 'Plot' }, { id: 'table', label: 'Data' }]} onChange={onView} />
+          <button type="button" onClick={onPopout} className={`${BUTTON.secondary} h-7 text-[12.5px]`}>
+            <svg width={13} height={13} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden>
+              <path d="M9.5 2.5h4v4M13.5 2.5l-5 5M6.5 13.5h-4v-4M2.5 13.5l5-5" />
+            </svg>
+            Pop out
+          </button>
           <button type="button" onClick={onExport} className={`${BUTTON.secondary} h-7 text-[12.5px]`}>
             <Icon name="download" size={13} />
             Export plot

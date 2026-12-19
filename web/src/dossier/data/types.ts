@@ -4,6 +4,8 @@ export type CategoryId = 'reasoning' | 'coding' | 'math' | 'knowledge' | 'instru
 
 export type EpochId = 'launch' | 'today';
 
+export type CohortId = 'frontier' | 'recent' | 'all';
+
 /** A value is measured with an interval, or it says why it is missing. There is no default number. */
 export type Measured =
   | { state: 'measured'; value: number; ci: number }

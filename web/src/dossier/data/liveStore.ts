@@ -142,6 +142,7 @@ export interface LiveState {
   byId: Map<string, Model>;
   benchmarks: Map<string, Benchmark>;
   scores: Map<string, Measured>;
+  scoresBySlug: Map<string, Map<string, Measured>>;
   dossiers: Map<string, Dossier>;
   synopses: Map<string, string>;
   editorial: Map<string, Editorial | null>;
@@ -202,6 +203,7 @@ export const LIVE: LiveState = {
   byId: new Map(),
   benchmarks: makeInitialBenchmarks(),
   scores: new Map(),
+  scoresBySlug: new Map(),
   dossiers: new Map(),
   synopses: new Map(),
   editorial: new Map(),
@@ -379,6 +381,7 @@ export function hydrateLiveBundle(bundle: LiveDossierBundle): void {
   const bySlug = new Map<string, Model>();
   const byId = new Map<string, Model>();
   const scores = new Map<string, Measured>();
+  const scoresBySlug = new Map<string, Map<string, Measured>>();
   const dossiers = new Map<string, Dossier>();
   const synopses = new Map<string, string>();
   const editorial = new Map<string, Editorial | null>();
@@ -422,17 +425,25 @@ export function hydrateLiveBundle(bundle: LiveDossierBundle): void {
     bySlug.set(m.slug, m);
     byId.set(m.id, m);
 
+    let slugScores = scoresBySlug.get(m.slug);
+    if (!slugScores) {
+      slugScores = new Map<string, Measured>();
+      scoresBySlug.set(m.slug, slugScores);
+    }
     for (const [rawBench, s] of Object.entries(rec.scores || {})) {
       const cid = canonicalBenchId(rawBench);
       const key = `${m.slug}|${cid}`;
       if (!scores.has(key) || s.kind === 'verified') {
-        scores.set(key, { state: 'measured', value: s.value, ci: s.ci ?? 0 });
+        const measured: Measured = { state: 'measured', value: s.value, ci: s.ci ?? 0 };
+        scores.set(key, measured);
+        slugScores.set(cid, measured);
       }
       const b = benchmarks.get(cid);
       if (b && s.verified && (!b.verified || s.verified > b.verified)) {
         b.verified = s.verified;
       }
     }
+    scoresBySlug.set(m.slug, slugScores);
 
     dossiers.set(m.slug, buildDossier(rec, bundle.generated_on));
     synopses.set(m.slug, rec.synopsis || '');
@@ -461,6 +472,7 @@ export function hydrateLiveBundle(bundle: LiveDossierBundle): void {
   LIVE.byId = byId;
   LIVE.benchmarks = benchmarks;
   LIVE.scores = scores;
+  LIVE.scoresBySlug = scoresBySlug;
   LIVE.dossiers = dossiers;
   LIVE.synopses = synopses;
   LIVE.editorial = editorial;

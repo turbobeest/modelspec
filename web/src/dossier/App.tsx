@@ -1,20 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { automaticPins, makeCtx } from './context';
 import { fetchLiveDossierBundle, LIVE, resolveLiveModel, dossierPathFor } from './data/liveStore';
-import type { EpochId } from './data/types';
-import { ExportModal } from './export/ExportModal';
+import type { CohortId, EpochId } from './data/types';
 import type { ExportKind } from './export/render';
 import { Conversion, Footer, Method } from './page/Closing';
 import { Directory } from './page/Directory';
 import { applicable, Explorer, type View } from './page/Explorer';
 import { Facts } from './page/Facts';
 import { Identity } from './page/Identity';
+import { PlotLightbox } from './page/PlotLightbox';
 import { togglePin, type PinState } from './page/Rail';
 import { Synopsis } from './page/Synopsis';
 import { EpochSwitch } from './page/TimeMachine';
 import { TopBar } from './page/TopBar';
 import type { TabId } from './plot/def';
 import { plotById } from './plots';
+
+const ExportModal = lazy(() => import('./export/ExportModal').then((m) => ({ default: m.ExportModal })));
 
 const onRouteChange = (fn: () => void) => {
   window.addEventListener('hashchange', fn);
@@ -188,8 +190,9 @@ export function App() {
   return <Dossier key={resolved.id} slug={resolved.slug} />;
 }
 
-const remembered: { epoch: EpochId; plot: string; perTab: Partial<Record<TabId, string>>; variants: Record<string, string>; view: View } = {
+const remembered: { epoch: EpochId; cohort: CohortId; plot: string; perTab: Partial<Record<TabId, string>>; variants: Record<string, string>; view: View } = {
   epoch: 'today',
+  cohort: 'frontier',
   plot: 'pareto',
   perTab: {},
   variants: {},
@@ -198,23 +201,25 @@ const remembered: { epoch: EpochId; plot: string; perTab: Partial<Record<TabId, 
 
 function Dossier({ slug }: { slug: string }) {
   const [epoch, setEpoch] = useState(remembered.epoch);
+  const [cohort, setCohort] = useState(remembered.cohort);
   const [plotId, setPlotId] = useState(remembered.plot);
   const [variants, setVariants] = useState(remembered.variants);
   const [view, setView] = useState(remembered.view);
   const [pinned, setPinned] = useState<PinState | null>(null);
+  const [poppedOut, setPoppedOut] = useState(false);
   const [exporting, setExporting] = useState<ExportKind | null>(null);
   const timeMachine = useRef<HTMLDivElement>(null);
   const [docked, setDocked] = useState(false);
 
-  const ctx = useMemo(() => makeCtx(slug, epoch, pinned?.pins ?? null), [slug, epoch, pinned]);
+  const ctx = useMemo(() => makeCtx(slug, epoch, pinned?.pins ?? null, cohort), [slug, epoch, pinned, cohort]);
   const wanted = plotById(plotId);
   const plot = wanted.notApplicable?.(ctx) ? applicable(ctx, wanted.tab)[0] : wanted;
   const variant = variants[plot.id] ?? plot.variants?.[0].id ?? '';
 
   useEffect(() => {
-    Object.assign(remembered, { epoch, plot: plotId, variants, view });
+    Object.assign(remembered, { epoch, cohort, plot: plotId, variants, view });
     remembered.perTab[plotById(plotId).tab] = plotId;
-  }, [epoch, plotId, variants, view]);
+  }, [epoch, cohort, plotId, variants, view]);
 
   useEffect(() => {
     if (!timeMachine.current) return;
@@ -223,7 +228,7 @@ function Dossier({ slug }: { slug: string }) {
     return () => observer.disconnect();
   }, []);
 
-  const onPin = useCallback((s: string) => setPinned((was) => (s === slug ? was : togglePin(was ?? { pins: automaticPins(ctx.focus, epoch), age: [0, 1, 2] }, s))), [slug, ctx.focus, epoch]);
+  const onPin = useCallback((s: string) => setPinned((was) => (s === slug ? was : togglePin(was ?? { pins: automaticPins(ctx.focus, epoch, cohort), age: [0, 1, 2] }, s))), [slug, ctx.focus, epoch, cohort]);
 
   return (
     <>
@@ -250,14 +255,20 @@ function Dossier({ slug }: { slug: string }) {
           plot={plot}
           variant={variant}
           view={view}
+          cohort={cohort}
           customPins={!!pinned}
           onTab={(t: TabId) => setPlotId(applicable(ctx, t).find((p) => p.id === remembered.perTab[t])?.id ?? applicable(ctx, t)[0].id)}
           onPlot={setPlotId}
           onVariant={(id) => setVariants((v) => ({ ...v, [plot.id]: id }))}
           onView={setView}
+          onCohort={setCohort}
           onPin={onPin}
           onResetPins={() => setPinned(null)}
-          onExport={() => setExporting('plot')}
+          onPopout={() => setPoppedOut(true)}
+          onExport={() => {
+            setPoppedOut(false);
+            setExporting('plot');
+          }}
         />
         <div className="space-y-12 pt-7">
           <Facts ctx={ctx} />
@@ -266,7 +277,27 @@ function Dossier({ slug }: { slug: string }) {
           <Footer />
         </div>
       </main>
-      {exporting && <ExportModal kind={exporting} ctx={ctx} plot={plot} variant={variant} onKind={setExporting} onClose={() => setExporting(null)} />}
+      {poppedOut && (
+        <PlotLightbox
+          ctx={ctx}
+          plot={plot}
+          variant={variant}
+          cohort={cohort}
+          onCohort={setCohort}
+          onVariant={(id) => setVariants((v) => ({ ...v, [plot.id]: id }))}
+          onPin={onPin}
+          onExport={() => {
+            setPoppedOut(false);
+            setExporting('plot');
+          }}
+          onClose={() => setPoppedOut(false)}
+        />
+      )}
+      {exporting && (
+        <Suspense fallback={null}>
+          <ExportModal kind={exporting} ctx={ctx} plot={plot} variant={variant} onKind={setExporting} onClose={() => setExporting(null)} />
+        </Suspense>
+      )}
     </>
   );
 }
