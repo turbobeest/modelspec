@@ -158,5 +158,33 @@ def test_live_routes_expose_m_dossier_and_no_longer_redirect_m_to_decide() -> No
     assert "/m/" in live.PAGES
     assert "/m/" in live.PAGE_SOURCES
     assert "/m/*" not in live.LEGACY
-    assert "/m/*  /m/index.html  200\n" in live.REDIRECTS
     assert "/m/*  /decide/  301\n" not in live.REDIRECTS
+    assert "/m/*  /m/index.html  200\n" not in live.REDIRECTS
+
+
+def test_write_per_model_dossier_shells_emits_static_html_and_rejects_traversal(tmp_path: Path) -> None:
+    m_dir = tmp_path / "m"
+    m_dir.mkdir(parents=True)
+    (m_dir / "index.html").write_text(
+        '<!doctype html><html><head>'
+        '<title>Model Dossiers · ModelSpec</title>'
+        '<link rel="canonical" href="https://modelspec.dev/m/" />'
+        '</head><body><div id="root"></div></body></html>',
+        encoding="utf-8",
+    )
+    (m_dir / "dossier-data.json").write_text(
+        json.dumps({
+            "models": [
+                {"id": "anthropic/claude-opus-5-5", "name": "Claude Opus 5.5"},
+                {"id": "../escape", "name": "Bad"},
+                {"id": "no-slash", "name": "Bad"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    written = live._write_per_model_dossier_shells(tmp_path)
+    assert written == 1
+    page = (m_dir / "anthropic" / "claude-opus-5-5" / "index.html").read_text(encoding="utf-8")
+    assert "<title>Claude Opus 5.5 Dossier · ModelSpec</title>" in page
+    assert '<link rel="canonical" href="https://modelspec.dev/m/anthropic/claude-opus-5-5/" />' in page
+    assert not (tmp_path / "escape").exists()

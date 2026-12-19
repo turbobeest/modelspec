@@ -544,6 +544,7 @@ def test_the_live_tree_is_an_allowlist(trees):
         assert not (ms / gone).exists(), gone
     assert (ms / "m" / "index.html").is_file()
     assert (ms / "m" / "dossier-data.json").is_file()
+    assert len(list((ms / "m").glob("*/*/index.html"))) > 0
     assert (ms / "assets" / "decide-x.js").is_file()
     decide = (ms / "decide" / "index.html").read_text(encoding="utf-8")
     not_found = (ms / "404.html").read_text(encoding="utf-8")
@@ -701,7 +702,7 @@ def test_legacy_v1_urls_redirect_to_decide_and_the_api_is_untouched(trees):
     for source in ("/models", "/models/", "/providers/", "/benchmarks/", "/downselect/",
                    "/p/*", "/b/*"):
         assert f"{source}  /decide/  301\n" in rules, source
-    assert "/m/*  /m/index.html  200\n" in rules
+    assert "/m/*  /decide/  301\n" not in rules
     assert "/landing/  /  301\n" in rules
     assert "/api" not in rules
 
