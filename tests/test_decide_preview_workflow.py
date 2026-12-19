@@ -107,9 +107,11 @@ def test_live_assembly_matches_internal_and_preserves_holding_byte_for_byte(tmp_
         'web/dist/decide.html': DECIDE.read_bytes().replace(b'/src/decide/simple/main.tsx', b'/assets/decide-abc.js'),
         'web/dist/decide-details.html': (ROOT / 'web/decide-details.html').read_bytes().replace(b'/src/decide/main.tsx', b'/assets/details-abc.js'),
         'web/dist/decision.html': DECISION.read_bytes().replace(b'/src/decision-link/main.tsx', b'/assets/decision-abc.js'),
+        'web/dist/dossier.html': (ROOT / 'web/dossier.html').read_bytes().replace(b'/src/dossier/main.tsx', b'/assets/dossier-abc.js'),
         'web/dist/assets/decide-abc.js': b'decide bundle',
         'web/dist/assets/details-abc.js': b'details bundle',
         'web/dist/assets/decision-abc.js': b'decision link bundle',
+        'web/dist/assets/dossier-abc.js': b'dossier bundle',
         'web/dist/assets/decide-abc.css': b'decide styles',
         'web/dist/assets/main-old.js': b'old graph bundle, harmless but unreachable',
         'web/dist/favicon.svg': b'old graph app icon',
@@ -172,8 +174,9 @@ def test_live_assembly_matches_internal_and_preserves_holding_byte_for_byte(tmp_
     assert live['modelspec/og-card-pricing.png'] == b'pricing card'
     # MODEL-251: the v1 build may still hold a graph or a digest; live never does.
     assert 'modelspec/llms-full.txt' not in live
-    for removed in ('downselect', 'models', 'm', 'graph'):
+    for removed in ('downselect', 'models', 'graph'):
         assert not (tmp_path / 'dist' / 'modelspec' / removed).exists()
+    assert (tmp_path / 'dist' / 'modelspec' / 'm' / 'index.html').is_file()
     # MODEL-221: the feedback page and its control, in the sitemap.
     assert page('modelspec/feedback/index.html') == readable(b'feedback page')
     assert live['modelspec/feedback-assets/feedback.js'] == b'feedback control'

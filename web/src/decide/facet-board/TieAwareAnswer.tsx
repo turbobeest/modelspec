@@ -128,7 +128,7 @@ export function TieAwareAnswer({
         const row = byModel.get(model);
         const pickedBy = picks.filter((pick) => pick.model === model).map((pick) => pick.label);
         return <li key={model}>
-          <strong>{nameOf(model)}</strong>
+          <a className="board-model-link" href={`/m/${model}/`}><strong>{nameOf(model)}</strong></a>
           {row && <small>{row.m.labName} · via {payee(row.best.o.provider)}</small>}
           {pickedBy.length > 0 && <span className="board-tie-pick">picked by {pickedBy.join(", ")}</span>}
         </li>;
@@ -142,7 +142,7 @@ export function TieAwareAnswer({
             const value = deciding(key, byModel.get(model));
             return <li key={key}>
               <span>{capitalise(label)}</span>
-              <strong>{nameOf(model)}</strong>
+              <a className="board-model-link" href={`/m/${model}/`}><strong>{nameOf(model)}</strong></a>
               {value && <small>{value}</small>}
             </li>;
           })}
@@ -159,7 +159,7 @@ export function TieAwareAnswer({
       <h3>The rest, in order</h3>
       <ol className="board-band-rest">
         {bands.rest.map((entry) => <li key={entry.model}>
-          <strong>{nameOf(entry.model)}</strong>
+          <a className="board-model-link" href={`/m/${entry.model}/`}><strong>{nameOf(entry.model)}</strong></a>
           {estimateText(entry) && <small>{estimateText(entry)}</small>}
           {entry.cost_per_task !== null && <small>{money(entry.cost_per_task)} per task</small>}
           {answer?.kind !== "tied" && uncertainBeat(entry.p_beats_leader) && bands.leader && <small>{percent(entry.p_beats_leader)} likely to score at least as well as {nameOf(bands.leader)}</small>}
@@ -170,7 +170,7 @@ export function TieAwareAnswer({
       <h3>Not enough evidence yet</h3>
       <ul className="board-band-thin">
         {bands.thin.map((entry) => <li key={entry.model}>
-          <strong>{nameOf(entry.model)}</strong>
+          <a className="board-model-link" href={`/m/${entry.model}/`}><strong>{nameOf(entry.model)}</strong></a>
           <small>{measured(entry)}</small>
           {estimateText(entry) && <small>{estimateText(entry)}</small>}
         </li>)}

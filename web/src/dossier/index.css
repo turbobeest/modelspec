@@ -1,0 +1,117 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Instrument Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  --color-page: #090d16;
+  --color-plot: #0b101b;
+  --color-card: #111827;
+  --color-raised: #141c2b;
+  --color-line: #1f2a3c;
+  --color-line2: #2c3a51;
+  --color-ink: #e8eef8;
+  --color-ink2: #b4c0d4;
+  --color-ink3: #8190a8;
+  --color-focus: #38bdf8;
+  --color-good: #10b981;
+  --color-bad: #f43f5e;
+  --color-human: #f59e0b;
+  --breakpoint-xs: 26rem;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html {
+  background: #090d16;
+  scroll-padding-top: 64px;
+}
+
+body {
+  margin: 0;
+  background: #090d16;
+  color: #e8eef8;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'zero' 0;
+}
+
+.narrow {
+  font-stretch: 86%;
+}
+
+svg text {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Marks move when the time machine moves. Exports render without this class. */
+.live .mv {
+  transition:
+    transform 620ms cubic-bezier(0.22, 0.8, 0.24, 1),
+    opacity 420ms ease;
+}
+.live .fade {
+  transition: opacity 380ms ease;
+}
+.live path.mv {
+  transition:
+    d 620ms cubic-bezier(0.22, 0.8, 0.24, 1),
+    opacity 420ms ease;
+}
+
+.scrollx {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #2c3a51 transparent;
+}
+
+.pulse {
+  animation: pulse 2.4s ease-out infinite;
+}
+@keyframes pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgb(16 185 129 / 0.55);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 7px rgb(16 185 129 / 0);
+  }
+}
+
+dialog::backdrop {
+  background: rgb(4 7 13 / 0.78);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live .mv,
+  .live .fade,
+  .live path.mv {
+    transition: none;
+  }
+  .pulse {
+    animation: none;
+  }
+}

@@ -42,6 +42,7 @@ CRUMBS = {
     "/orchestrators/": "Choose models for your orchestrator",
     "/decide/": "Which AI model fits your job",
     "/decide/details/": "Which AI model fits your job",
+    "/m/": "Model Dossiers",
     "/pricing/": "Pricing",
     "/legal/terms/": "Terms",
     "/legal/privacy/": "Privacy",

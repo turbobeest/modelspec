@@ -30,6 +30,7 @@ def test_both_decide_routes_are_composed_and_describe_their_own_page(tmp_path, p
         # A missing production entry must fail the route assertion, not fixture setup.
         (web / name).write_text(source.read_text() if source.exists() else '<div id="root"></div>')
     (web / "decision.html").write_text('<div id="root"></div>')
+    (web / "dossier.html").write_text('<div id="root"></div>')
     live.build(src, web, out)
     published = out / "modelspec" / path.lstrip("/") / "index.html"
     assert published.is_file(), f"{path} is absent from the live composition"

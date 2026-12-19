@@ -319,7 +319,8 @@ jobs:
           test ! -e dist/modelspec/models
           test ! -e dist/modelspec/providers
           test ! -e dist/modelspec/benchmarks
-          test ! -e dist/modelspec/m
+          test -s dist/modelspec/m/index.html
+          test -s dist/modelspec/m/dossier-data.json
           test ! -e dist/modelspec/p
           test ! -e dist/modelspec/b
           diff -r dist dist-internal

@@ -64,7 +64,7 @@ KEEP_FILES = (
 #: The public pages, in sitemap order.
 PAGES = (
     "/", "/about/", "/method/", "/orchestrators/", "/decide/", "/decide/details/",
-    "/pricing/", "/feedback/", "/brand/",
+    "/m/", "/pricing/", "/feedback/", "/brand/",
     "/legal/terms/", "/legal/privacy/", "/legal/neutrality/", "/legal/dmca/",
     "/legal/tester-terms/",
 )
@@ -79,7 +79,7 @@ DISCOVERY = (
 #: these rules (MODEL-238). Never a rule on /api/*.
 LEGACY = (
     "/downselect", "/models", "/providers", "/benchmarks",
-    "/m/*", "/p/*", "/b/*",
+    "/p/*", "/b/*",
 )
 #: Retired by MODEL-251: the 3D graph explorer and the catalogue digest.
 #: Old links land on the home page and on llms.txt instead of a 404.
@@ -91,7 +91,7 @@ RETIRED = (
 )
 #: Paths a clean agent guessed for the agent guide, each a 404 until MODEL-316.
 GUIDE_ALIASES = ("/agents", "/docs", "/agent-guide")
-REDIRECTS = "/d/*  /d/index.html  200\n/landing/  /  301\n" + "".join(
+REDIRECTS = "/d/*  /d/index.html  200\n/m/*  /m/index.html  200\n/landing/  /  301\n" + "".join(
     f"{rule}{suffix}  /decide/  301\n"
     for rule in LEGACY
     for suffix in (("",) if rule.endswith("*") else ("", "/"))
@@ -113,6 +113,7 @@ PAGE_SOURCES = {
                         "registry/templates.yaml"),
     "/decide/": ("web/decide.html", "web/src/decide", "pipeline/live.py"),
     "/decide/details/": ("web/decide-details.html", "web/src/decide", "pipeline/live.py"),
+    "/m/": ("web/dossier.html", "web/src/dossier", "pipeline/dossier.py", "pipeline/live.py"),
     "/pricing/": ("pipeline/pricing.py", "api/worker/tiers.json"),
     "/feedback/": ("pipeline/feedback_page.py",),
     "/brand/": ("pipeline/brand_page.py", "pipeline/brand.py", "pipeline/brand_assets", "brand"),
@@ -206,6 +207,26 @@ def sitemap(dates: dict[str, str] | None = None, *,
                   for path, stamp in {**(blog_dates or {}), **(use_case_dates or {}),
                                       **(comparison_dates or {}), **(guide_dates or {})}.items())
         + "</urlset>\n"
+    )
+
+
+def dossier_capsule() -> str:
+    """The Model Dossiers page's description before JavaScript loads."""
+    e = lambda text: html.escape(text, quote=False)  # noqa: E731
+    return (
+        '<main class="capsule"><h1>ModelSpec Model Dossiers</h1>'
+        f'<p>{e(entity.ONE_SENTENCE)}</p>'
+        "<p>Each public dossier surfaces model specifications, multi-provider pricing "
+        "and data-residency facts, adaptive benchmark plots re-plotted across listed "
+        "models with available intervals and source links, and editorial nuance kept "
+        "visually distinct from verified facts. When benchmark evidence cannot separate "
+        "two models within their intervals, ModelSpec states the tie honestly rather "
+        "than ranking on noise or defaulting to the lowest price.</p>"
+        '<p>Dossiers and adaptive plots are live and open for humans to inspect and export. '
+        'For workload-matched Analysis of Alternatives and programmatic API or MCP access, '
+        'use <a href="/decide/">the decision board</a> or read '
+        '<a href="/method/">the ModelSpec method</a> and '
+        '<a href="/pricing/">API plans</a>.</p></main>'
     )
 
 
@@ -374,6 +395,7 @@ def build(src: Path, web: Path, out: Path) -> None:
     for entry, route, capsule in (
         ("decide.html", "decide", decide_capsule()),
         ("decide-details.html", "decide/details", details_capsule()),
+        ("dossier.html", "m", dossier_capsule()),
     ):
         page = (web / entry).read_text(encoding="utf-8")
         if page.count('<div id="root"></div>') != 1:
@@ -388,6 +410,11 @@ def build(src: Path, web: Path, out: Path) -> None:
         _make_writable(tree / "decide" / "templates")
     (tree / "d").mkdir()
     shutil.copy2(web / "decision.html", tree / "d" / "index.html")
+    dossier_data = real / "m" / "dossier-data.json"
+    if dossier_data.is_file():
+        (tree / "m").mkdir(exist_ok=True)
+        shutil.copy2(dossier_data, tree / "m" / "dossier-data.json")
+        _make_writable(tree / "m" / "dossier-data.json")
     (tree / "404.html").write_text(not_found(), encoding="utf-8")
     shutil.copytree(web / "assets", tree / "assets",
                     ignore=shutil.ignore_patterns("main-*"))

@@ -45,7 +45,7 @@ export function SimpleAnswer({ decision, vocabulary, selection, onRemoveLimit, o
     const band = decision.bands?.best.find((row) => row.model === id) ?? decision.bands?.rest.find((row) => row.model === id);
     const route = cheapest ?? result ?? band;
     const provider = route?.offering.provider;
-    return <li key={id} className="simple-model"><span><strong>{name(id)}</strong><span className="simple-provider">{provider ? `via ${payee(vocabulary.providers[provider] ?? provider)}` : route ? "Run on your own hardware" : "Route unknown"}</span></span><span className="simple-price">{money(route?.cost_per_task)}</span></li>;
+    return <li key={id} className="simple-model"><span><strong><a className="simple-model-link" href={`/m/${id}/`}>{name(id)}</a></strong><span className="simple-provider">{provider ? `via ${payee(vocabulary.providers[provider] ?? provider)}` : route ? "Run on your own hardware" : "Route unknown"}</span></span><span className="simple-price">{money(route?.cost_per_task)}</span></li>;
   });
   return <section className="simple-answer" aria-label="Decision answer" data-decision-id={decision.decision_id}>
     <p className="simple-scope">{selection.jobLabel}. {selection.priorityLabel}. {scope}.</p>
